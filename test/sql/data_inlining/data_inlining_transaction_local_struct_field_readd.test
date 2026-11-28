@@ -53,11 +53,11 @@ SELECT count(*) FROM ducklake.t WHERE s.b IS NULL
 
 # the field got a new column id
 query III
-SELECT column_name, begin_snapshot, end_snapshot FROM ducklake_meta.ducklake_column
+SELECT column_name, column_id, begin_snapshot FROM ducklake_meta.ducklake_column
 WHERE column_name = 'b' ORDER BY column_id
 ----
-b	1	2
-b	2	NULL
+b	4	1
+b	5	2
 
 # an insert between the drop and the add
 statement ok

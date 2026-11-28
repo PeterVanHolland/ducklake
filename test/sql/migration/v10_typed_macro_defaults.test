@@ -9,9 +9,11 @@ require parquet
 # written by DuckDB 1.5.2, which stored the default DATE '2026-01-01' as 2026-01-01'::DAT
 unzip data/old_ducklake/v10_typed_macro_defaults.db.gz {TEST_DIR}/v10_typed_macro_defaults.db
 
+# the migration to 2.0 converts no inlined rows, a 1.1 catalog keeps them
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/v10_typed_macro_defaults.db' AS lake
-	(DATA_PATH '{TEST_DIR}/v10_typed_macro_defaults_data', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+	(DATA_PATH '{TEST_DIR}/v10_typed_macro_defaults_data', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1',
+	AUTOMATIC_MIGRATION TRUE)
 
 query I
 SELECT * FROM lake.keep
@@ -129,6 +131,27 @@ query III
 SELECT * FROM lake.m_date(1, p := DATE '2027-02-02')
 ----
 1	2027-02-02	DATE
+
+# the migration to 2.0 converts no inlined rows, the flush writes them to files first
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_typed_macro_defaults.db' AS lake
+	(DATA_PATH '{TEST_DIR}/v10_typed_macro_defaults_data', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT * FROM lake.keep
+----
+1
+
+query III
+SELECT * FROM lake.m_date(1)
+----
+1	2026-01-01	DATE
 
 statement ok
 DROP MACRO TABLE lake.m_ts

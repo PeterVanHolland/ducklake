@@ -1019,18 +1019,6 @@ bool IsSimpleCast(const ParsedExpression &expr) {
 	return true;
 }
 
-//! Whether a cast to the type reads an instant in the time zone of the session
-static bool CastReadsTimeZone(const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-	case LogicalTypeId::TIME_TZ:
-		return true;
-	default:
-		return false;
-	}
-}
-
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
                                                                    const LogicalType &target, ColumnChangeInfo &result,
                                                                    optional_idx parent_idx,
@@ -1137,7 +1125,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	// re-create with the new type
 	auto column_data = source_id.GetColumnData().Copy();
 	// a time zone type casts the default like the scan casts the stored values, and keeps the instant it gives
-	bool session_cast = context && CastReadsTimeZone(target);
+	bool session_cast = context && DuckLakeUtil::DependsOnTimeZone(target);
 	if (column_data.initial_default.IsNull()) {
 		column_data.initial_default = Value(target);
 	} else if (session_cast) {

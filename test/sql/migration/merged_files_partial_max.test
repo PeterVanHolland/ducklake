@@ -28,20 +28,22 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_${version}.db' AS x
 (DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
 
-# before the snapshot that wrote each merged file and before the next schema version, the rewritten file 25 has none
-# the two files that file 43 was merged from are of one snapshot, 49
+# before the snapshot that wrote each merged file and before the next one that ended a column of its table
+# the rewritten file 25 has none, the flushed file 52 keeps its own, the sources of file 44 are of one snapshot
 query II
 SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY 1
 ----
 4	5
-19	13
-20	18
+19	22
+20	22
 21	22
 28	31
 35	41
 37	43
-40	46
-43	49
+41	48
+44	51
+51	62
+52	56
 
 query II
 SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
@@ -108,11 +110,18 @@ SELECT (SELECT list(id ORDER BY id) FROM x.e AT (VERSION => 38)), (SELECT list(i
 ----
 [4]	[4, 5]
 
-# s was created from a query in snapshot 45, the first snapshot of its merged file
+# the merged file of k begins in snapshot 47, which also dropped a column of k
 query II
-SELECT (SELECT list(id ORDER BY id) FROM x.s AT (VERSION => 45)), (SELECT list(id ORDER BY id) FROM x.s AT (VERSION => 46))
+SELECT (SELECT list(a ORDER BY a) FROM x.k AT (VERSION => 47)), (SELECT list(a ORDER BY a) FROM x.k AT (VERSION => 48))
 ----
-[1]	[1, 2]
+[1, 2]	[1, 2, 3]
+
+# the merged file of f holds a flushed file with the rows of snapshots 59 and 61, h lost a column in snapshot 60
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 59)), (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 60)),
+       (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 61))
+----
+[1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
 
 statement ok
 DETACH x

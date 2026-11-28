@@ -14,7 +14,7 @@ ATTACH 'ducklake:{TEST_DIR}/merged_files_later_merge.db' AS x
 (DATA_PATH '{TEST_DIR}/merged_files_later_merge/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
  DATA_INLINING_ROW_LIMIT 0)
 
-# the newest snapshot of the merged file stays before the schema change
+# the newest snapshot of the merged file stays before the snapshot that dropped the column
 query II
 SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE table_id = 5
 ----
@@ -26,7 +26,7 @@ INSERT INTO x.c VALUES (3)
 
 statement ok
 COPY (SELECT content FROM read_blob('data/old_ducklake/merged_files/main/c/*.parquet'))
-TO '{TEST_DIR}/merged_files_later_merge/main/c/ducklake-01a22343-5d59-7da9-8c3d-c8a6534905a3.parquet' (FORMAT BLOB)
+TO '{TEST_DIR}/merged_files_later_merge/main/c/ducklake-01a22354-5612-7867-98bf-9e3d07260ed3.parquet' (FORMAT BLOB)
 
 statement ok
 CALL ducklake_merge_adjacent_files('x', 'c')

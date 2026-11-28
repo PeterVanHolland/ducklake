@@ -87,13 +87,16 @@ SELECT row_id FROM dlmeta.ducklake_inlined_data_3_3 LIMIT 0
 statement ok
 DETACH dl
 
+# the migration to 2.0 converts no inlined rows, an attach at 1.1 repairs the table of the v1.0 session
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1')
 
 query I
 SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
-2.0-dev1
+1.1
 
 statement ok
 INSERT INTO dl.e VALUES (2);
@@ -119,7 +122,9 @@ DETACH dl
 
 # the next attach does not fail on it either
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1')
 
 query III
 SELECT (SELECT i FROM dl.t), (SELECT i FROM dl.e), (SELECT row_id FROM dl.u)
@@ -130,6 +135,32 @@ statement error
 SELECT * FROM dl.c
 ----
 reattach with AUTOMATIC_MIGRATION TRUE
+
+# the catalog flushes once that table is gone
+statement ok
+DROP TABLE dl.c
+
+statement ok
+CHECKPOINT dl
+
+statement ok
+DETACH dl
+
+# the flush wrote the inlined rows to files, so the migrating attach takes the catalog to 2.0-dev1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query III
+SELECT (SELECT i FROM dl.t), (SELECT i FROM dl.e), (SELECT row_id FROM dl.u)
+----
+1	2	3
 
 # a snapshot rebuild interrupted after its rename batch resumes before the repair reads the snapshots
 statement ok
@@ -142,7 +173,9 @@ statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ AUTOMATIC_MIGRATION TRUE)
 
 query I
 SELECT value FROM dl.options() WHERE option_name = 'version'
@@ -154,19 +187,11 @@ SELECT (SELECT i FROM dl.t), (SELECT i FROM dl.e), (SELECT row_id FROM dl.u)
 ----
 1	2	3
 
-statement error
-SELECT * FROM dl.c
-----
-reattach with AUTOMATIC_MIGRATION TRUE
-
-# the catalog flushes again once that table is gone
 statement ok
-DROP TABLE dl.c
-
-statement ok
-CHECKPOINT dl
+INSERT INTO dl.e VALUES (4);
 
 query I
-SELECT * FROM dl.e
+SELECT * FROM dl.e ORDER BY i
 ----
 2
+4

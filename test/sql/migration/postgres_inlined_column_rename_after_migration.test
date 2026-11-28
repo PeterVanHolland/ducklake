@@ -68,14 +68,16 @@ reattach with AUTOMATIC_MIGRATION TRUE
 statement ok
 DETACH dl
 
-# the migrating attach takes the catalog to 2.0-dev1 and repairs the tables of the v1.0 session
+# the migration to 2.0 converts no inlined rows, an attach at 1.1 repairs the tables of the v1.0 session
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
 
 query I
 SELECT value FROM dl.options() WHERE option_name = 'version'
 ----
-2.0-dev1
+1.1
 
 query I
 SELECT * FROM dl.n
@@ -111,9 +113,35 @@ true	true
 statement ok
 DETACH dl
 
+# the flush wrote the inlined rows to files, so the migrating attach takes the catalog to 2.0-dev1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query II
+SELECT * FROM dl.t ORDER BY i
+----
+1	NULL
+3	4
+
+query I
+SELECT * FROM dl.n
+----
+5
+
+statement ok
+DETACH dl
+
 # the catalog stays readable without the option
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10)
 
 query II
 SELECT * FROM dl.t ORDER BY i

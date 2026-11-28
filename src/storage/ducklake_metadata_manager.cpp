@@ -1073,8 +1073,10 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 }
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
-	// a migration to 2.0 that began has taken the snapshots of a file out of the file table
-	if (Query(ColumnProbeSql({{"ducklake_data_file", "begin_snapshot"}}))->HasError()) {
+	// a migration to 2.0 that began has taken away tables or columns that tell when a file or a field was valid
+	vector<std::pair<string, string>> ranges {{"ducklake_data_file", "begin_snapshot"},
+	                                          {"ducklake_column", "end_snapshot"}};
+	if (!HasV1_1Layout() || Query(ColumnProbeSql(ranges))->HasError()) {
 		return;
 	}
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources

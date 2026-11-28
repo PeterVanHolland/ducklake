@@ -164,6 +164,28 @@ endloop
 statement ok
 RESET GLOBAL default_collation
 
+# a catalog that names a dev version of 1.1 after its migration to 2.0 has no snapshots in its file table
+statement ok
+ATTACH '{TEST_DIR}/merged_files_partial_max_1.1.db' AS meta
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = '1.1-dev1' WHERE key = 'version'
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_1.1.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)
+----
+[1, 2, 3]
+
+statement ok
+DETACH x
+
 # a catalog pinned to 1.0 stops before the later migrations
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_0.4.db' AS pinned

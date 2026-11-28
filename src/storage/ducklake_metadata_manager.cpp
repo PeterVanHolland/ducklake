@@ -1073,6 +1073,10 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 }
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
+	// a migration to 2.0 that began has taken the snapshots of a file out of the file table
+	if (Query(ColumnProbeSql({{"ducklake_data_file", "begin_snapshot"}}))->HasError()) {
+		return;
+	}
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
 	// its rows are older than the snapshot that wrote it and than the next one that changed the fields of its table
 	auto column_name = DuckLakeUtil::WithBinaryCollation("column_name");
@@ -1138,10 +1142,7 @@ string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 }
 
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
-	// a migration that resumes has taken the file table away already
-	if (!from_dev1 && HasV1_1Layout()) {
-		MigrateMergedPartialMax();
-	}
+	MigrateMergedPartialMax();
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();

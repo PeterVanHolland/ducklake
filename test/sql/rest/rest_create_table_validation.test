@@ -164,18 +164,18 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 
 # the refused requests changed nothing
 query II rest_db:rest_server_con
-SELECT table_id, table_name FROM __ducklake_metadata_rest_lake.ducklake_table WHERE end_snapshot IS NULL ORDER BY table_id
+SELECT table_id, table_name FROM __ducklake_metadata_rest_lake.ducklake_table ORDER BY table_id
 ----
 1	t
 2	t2
 
 query II rest_db:rest_server_con
-SELECT view_id, view_name FROM __ducklake_metadata_rest_lake.ducklake_view WHERE end_snapshot IS NULL
+SELECT view_id, view_name FROM __ducklake_metadata_rest_lake.ducklake_view
 ----
 3	v
 
 query II rest_db:rest_server_con
-SELECT table_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column WHERE end_snapshot IS NULL ORDER BY table_id, column_id
+SELECT table_id, column_name FROM __ducklake_metadata_rest_lake.ducklake_column ORDER BY table_id, column_id
 ----
 1	i
 2	s

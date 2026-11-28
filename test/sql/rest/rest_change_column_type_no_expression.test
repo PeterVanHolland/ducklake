@@ -138,6 +138,11 @@ f	float64	4
 s	struct	1
 x	int32	1
 
+query II
+SELECT typeof(i), typeof(f) FROM dl.t LIMIT 1
+----
+HUGEINT	DOUBLE
+
 query I
 SELECT count(*) FROM dl.t
 ----

@@ -309,6 +309,7 @@
         "test/sql/comments/drop_view_expires_view_column_tags.test",
         "test/sql/compaction/compaction_file_level_conflicts.test",
         "test/sql/compaction/compaction_partitioned_non_adjacent.test",
+        "test/sql/compaction/compaction_late_schema_version_begin.test",
         "test/sql/compaction/compaction_partitioned_table.test",
         "test/sql/compaction/compaction_schema_version_per_table.test",
         "test/sql/compaction/compaction_session_target_file_size.test",
@@ -607,7 +608,8 @@
         "test/sql/migration/v20_inlined_dropped_table_rows.test",
         "test/sql/migration/v20_inlined_orphan_deletions.test",
         "test/sql/migration/v20_inlined_rows_after_first_batch.test",
-        "test/sql/migration/v20_inlined_interrupted_step.test"
+        "test/sql/migration/v20_inlined_interrupted_step.test",
+        "test/sql/compaction/compaction_shared_schema_version_begin.test"
       ]
     },
     {

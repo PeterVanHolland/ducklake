@@ -525,6 +525,10 @@ public:
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The snapshots at which a column of the table began or ended, in ascending order
+	vector<idx_t> GetColumnChangeSnapshots(TableIndex table_id);
+	//! Whether a column of the table began at a snapshot that begins none of its schema versions
+	bool HasColumnWithoutSchemaVersion(TableIndex table_id);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
@@ -532,7 +536,12 @@ public:
 	                                                                  DuckLakeSnapshot snapshot,
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
-	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The snapshot a schema version of a table is read at, with an invalid schema version when it is unknown
+	virtual DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The snapshots that ended columns of the table, in order
+	vector<idx_t> GetColumnEndSnapshots(TableIndex table_id);
+	//! The newest snapshot the transaction sees the table at, invalid when there is none
+	DuckLakeSnapshot GetNewestTableSnapshot(TableIndex table_id);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -1182,6 +1191,8 @@ protected:
 	bool probed_metadata_schema = false;
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
+	//! The tables with a column that began at a snapshot that begins none of their schema versions, once read
+	shared_ptr<const unordered_set<idx_t>> tables_without_schema_version;
 	bool read_file_counts = false;
 };
 

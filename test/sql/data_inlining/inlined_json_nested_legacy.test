@@ -10,8 +10,10 @@ require json
 
 require sqlite_scanner
 
+# a catalog of an older version holds its inlined rows at 1.1, the migration to 2.0 converts none
 statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_json_nested_legacy.sqlite' AS lk (DATA_PATH '{TEST_DIR}/inlined_json_nested_legacy/', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_json_nested_legacy.sqlite' AS lk
+	(DATA_PATH '{TEST_DIR}/inlined_json_nested_legacy/', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
 
 statement ok
 CREATE TABLE lk.t (id INTEGER, l JSON[], s STRUCT(j JSON, l JSON[]))
@@ -28,7 +30,8 @@ SELECT l, s FROM __ducklake_metadata_lk.ducklake_inlined_data_1_1
 # older versions wrote the elements of a JSON list as the JSON itself, with NULL for a missing element and null for
 # a JSON null, and a JSON field of a struct quoted like any string
 statement ok
-INSERT INTO __ducklake_metadata_lk.ducklake_inlined_data_1_1 VALUES
+INSERT INTO __ducklake_metadata_lk.ducklake_inlined_data_1_1
+	(_ducklake_row_id, _ducklake_begin_snapshot, _ducklake_end_snapshot, id, l, s) VALUES
 	(1, 2, NULL, 2, '[NULL]', '{''j'': NULL, ''l'': [NULL, null]}'),
 	(2, 2, NULL, 3, '[{"id":1}, null, "[1, 2]", "it''s, a \"quote\"", "", "NULL", 1, true]',
 		'{''j'': ''"null"'', ''l'': []}'),
@@ -70,3 +73,48 @@ SELECT id, l, s FROM lk.t ORDER BY id
 2	[NULL]	{'j': NULL, 'l': [NULL, null]}
 3	[{"id":1}, null, "[1, 2]", "it's, a \"quote\"", "", "NULL", 1, true]	{'j': '"null"', 'l': []}
 4	[]	{'j': '[1, {"k": "v, w"}]', 'l': [{"a": [null, "NULL"]}]}
+
+# the flushed catalog migrates, and a 2.0 catalog can hold the older text too, its inlined tables end with the branch
+statement ok
+DETACH lk
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_json_nested_legacy.sqlite' AS lk
+	(DATA_PATH '{TEST_DIR}/inlined_json_nested_legacy/', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO lk.t VALUES (5, ['{"id":5}'], {'j': '5', 'l': ['6']})
+
+statement ok
+INSERT INTO __ducklake_metadata_lk.ducklake_inlined_data_1_2
+	(_ducklake_row_id, _ducklake_begin_snapshot, id, l, s, _ducklake_branch_id) VALUES
+	(5, 4, 6, '[NULL, null, {"id":6}]', '{''j'': ''"null"'', ''l'': [NULL, null]}', 0)
+
+query III
+SELECT id, l, s FROM lk.t ORDER BY id
+----
+1	[{"id":1}]	{'j': 1, 'l': [2]}
+2	[NULL]	{'j': NULL, 'l': [NULL, null]}
+3	[{"id":1}, null, "[1, 2]", "it's, a \"quote\"", "", "NULL", 1, true]	{'j': '"null"', 'l': []}
+4	[]	{'j': '[1, {"k": "v, w"}]', 'l': [{"a": [null, "NULL"]}]}
+5	[{"id":5}]	{'j': 5, 'l': [6]}
+6	[NULL, null, {"id":6}]	{'j': '"null"', 'l': [NULL, null]}
+
+query III
+SELECT l[1] IS NULL, l[2] IS NULL, s.l[1] IS NULL FROM lk.t ORDER BY id OFFSET 5 LIMIT 1
+----
+true	false	true
+
+statement ok
+CALL ducklake_flush_inlined_data('lk')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lk', 't')
+----
+2
+
+query III
+SELECT id, l, s FROM lk.t ORDER BY id OFFSET 4
+----
+5	[{"id":5}]	{'j': 5, 'l': [6]}
+6	[NULL, null, {"id":6}]	{'j': '"null"', 'l': [NULL, null]}

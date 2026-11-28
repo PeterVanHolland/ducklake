@@ -832,6 +832,7 @@ ALTER TABLE {METADATA_CATALOG}.ducklake_table_column_stats ADD COLUMN {IF_NOT_EX
 }
 
 void DuckLakeMetadataManager::MigrateV03(bool allow_failures) {
+	// a flushed file names its newest snapshot, a merged file lists the rows of each of its snapshots
 	string migrate_query = R"(
 CREATE TABLE {IF_NOT_EXISTS} {METADATA_CATALOG}.ducklake_macro(schema_id BIGINT, macro_id BIGINT, macro_name VARCHAR, begin_snapshot BIGINT, end_snapshot BIGINT);
 CREATE TABLE {IF_NOT_EXISTS} {METADATA_CATALOG}.ducklake_macro_impl(macro_id BIGINT, impl_id BIGINT, dialect VARCHAR, sql VARCHAR, type VARCHAR);
@@ -846,9 +847,10 @@ ALTER TABLE {METADATA_CATALOG}.ducklake_schema_versions ADD COLUMN {IF_NOT_EXIST
 ALTER TABLE {METADATA_CATALOG}.ducklake_data_file ADD COLUMN {IF_NOT_EXISTS} partial_max BIGINT;
 ALTER TABLE {METADATA_CATALOG}.ducklake_delete_file ADD COLUMN {IF_NOT_EXISTS} partial_max BIGINT;
 CREATE TEMP TABLE {IF_NOT_EXISTS} __ducklake_partial_max_migration AS
-SELECT data_file_id, TRY_CAST(regexp_extract(partial_file_info, 'partial_max:(\d+)', 1) AS BIGINT) AS partial_max
+SELECT data_file_id,
+	list_max(TRY_CAST(regexp_extract_all(partial_file_info, '(\d+)(:\d+)?', 1) AS BIGINT[])) AS partial_max
 FROM {METADATA_CATALOG}.ducklake_data_file
-WHERE partial_file_info IS NOT NULL AND partial_file_info LIKE '%partial_max:%';
+WHERE partial_file_info IS NOT NULL;
 ALTER TABLE {METADATA_CATALOG}.ducklake_data_file DROP COLUMN {IF_EXISTS} partial_file_info;
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS df
 SET partial_max = m.partial_max
@@ -1071,12 +1073,36 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 	result->ThrowIfError("Failed to clear the bounds of retyped columns while migrating to v1.1: ");
 }
 
+void DuckLakeMetadataManager::MigrateMergedPartialMax() {
+	// a file that did not exist at a snapshot of its own was merged, a rewritten one ends its source instead
+	auto result = Execute(R"(
+UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
+SET partial_max = merged.partial_max
+FROM (
+	SELECT f.data_file_id, created.snapshot_id - 1 AS partial_max
+	FROM {METADATA_CATALOG}.ducklake_data_file f
+	ASOF JOIN {METADATA_CATALOG}.ducklake_snapshot own ON own.snapshot_id >= f.begin_snapshot
+	ASOF JOIN (
+		SELECT next_file_id, MIN(snapshot_id) AS snapshot_id
+		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
+	) created ON created.next_file_id > f.data_file_id
+	WHERE f.partial_max IS NULL AND f.data_file_id >= own.next_file_id
+	AND (f.row_id_start IS NOT NULL OR NOT EXISTS (
+		SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file source
+		WHERE source.table_id = f.table_id AND source.end_snapshot = f.begin_snapshot))
+) merged
+WHERE data.data_file_id = merged.data_file_id;
+)");
+	result->ThrowIfError("Failed to set the newest snapshot of merged files while migrating DuckLake: ");
+}
+
 void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	// rename first so a conflict aborts before the version is updated, dev catalogs may already be renamed
 	MigrateInlinedColumnNames(from_dev1);
 	MigrateInlinedSchemaVersions();
 	MigrateRenamedFieldDefaults();
 	MigrateRetypedBounds();
+	MigrateMergedPartialMax();
 	MigrateInlinedDataTypes();
 	// DDL locks the metadata tables exclusively on Postgres, skip it when a dev catalog has every addition
 	auto has_additions = from_dev1 && HasV1_1Additions();
@@ -1100,6 +1126,10 @@ string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 }
 
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
+	// a migration that resumes has taken the file table away already
+	if (!from_dev1 && HasV1_1Layout()) {
+		MigrateMergedPartialMax();
+	}
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();

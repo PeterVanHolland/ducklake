@@ -1,0 +1,81 @@
+# name: test/sql/migration/merged_files_partial_max.test
+# description: A migration sets the partial_max of the files that DuckDB 1.4 merged in catalogs that a release migrated
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4 and migrated to 1.0 by DuckDB 1.5.6 and to 1.1 by DuckDB 2.0.1, which left no partial_max
+unzip data/old_ducklake/merged_files_v10.db.gz {TEST_DIR}/merged_files_partial_max_1.0.db
+
+unzip data/old_ducklake/merged_files_v11.db.gz {TEST_DIR}/merged_files_partial_max_1.1.db
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_${version}.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '${version}')
+
+# the first snapshot of the merged file 4 and the snapshot of file 24, which was not merged
+statement ok
+CALL ducklake_expire_snapshots('x', versions => [2, 27])
+
+statement ok
+DETACH x
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_${version}.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the snapshot before the one that wrote each merged file, the rewritten file 25 has none
+query II
+SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY 1
+----
+4	5
+19	22
+20	22
+21	22
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+[1, 2, 3]	[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT count(*) FROM x.t AT (VERSION => 3)
+----
+3
+
+# the second merged file holds the rows of snapshots 7 to 13, rows 2 and 5 are deleted in snapshot 8
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 7)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 9)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 12))
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[1, 3, 4, 6, 7, 8, 9]	[1, 3, 4, 6, 7, 8, 9, 10]
+
+# the file of n was merged from files whose row ids do not follow each other
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.n AT (VERSION => 15)), (SELECT list(id ORDER BY id) FROM x.n AT (VERSION => 16)),
+       (SELECT list(id ORDER BY id) FROM x.n AT (VERSION => 18))
+----
+[1, 2]	[1, 2, 3]	[1, 2, 4]
+
+# the merged file of u begins with the update of snapshot 21, which ended the file of snapshot 20
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 20)), (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 21)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 22))
+----
+[1, 2]	[11, 12]	[3, 11, 12]
+
+# the rewritten file of r begins with the delete of snapshot 26
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.r AT (VERSION => 25)), (SELECT list(id ORDER BY id) FROM x.r AT (VERSION => 26)),
+       (SELECT list(id ORDER BY id) FROM x.r AT (VERSION => 28))
+----
+[1, 2, 3]	[1, 3]	[1, 3, 4]
+
+statement ok
+DETACH x
+
+endloop

@@ -308,6 +308,7 @@
         "test/sql/comments/drop_view_expires_tags.test",
         "test/sql/comments/drop_view_expires_view_column_tags.test",
         "test/sql/compaction/compaction_file_level_conflicts.test",
+        "test/sql/compaction/compaction_files_before_schema_versions.test",
         "test/sql/compaction/compaction_partitioned_non_adjacent.test",
         "test/sql/compaction/compaction_partitioned_table.test",
         "test/sql/compaction/compaction_schema_version_per_table.test",

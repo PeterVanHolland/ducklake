@@ -786,7 +786,7 @@ The definition of a column in a catalog change.
 | `column_name` | `string` | The name of the column. |
 | `column_type` | `logical_type` | The type of the column. |
 | `default` | `string` (optional) | The default of the column, as a SQL expression. |
-| `initial_default` | `string` (optional) | The text of the value that rows from before the column was added get, already cast to the column type. A client evaluates a literal default in the time zone of its session and sends the result, with an explicit offset for `TIMESTAMPTZ` and `TIMETZ`, and may omit a NULL. A request with a literal default that depends on the time zone and no `initial_default` is rejected, as the server does not know the time zone of the client. |
+| `initial_default` | `string` (optional) | The text of the value that rows from before the column was added get, already cast to the column type. A client evaluates a literal default in the time zone of its session and sends the result, with an explicit offset for `TIMESTAMPTZ` and `TIMETZ`, and may omit a NULL. A request with a literal default that depends on the time zone and no `initial_default` is rejected, as the server does not know the time zone of the client. So is an `initial_default` of these types without an offset. |
 | `comment` | `string` (optional) | The comment of the column. |
 | `not_null` | `bool` (default `false`) | Whether the column is `NOT NULL`. |
 

@@ -103,6 +103,7 @@
       "paths": [
         "test/sql/add_files/add_files_type_check_reader_types.test",
         "test/sql/default/literal_default_rendering.test",
+        "test/sql/rest/rest_initial_default_offset.test",
         "test/sql/partitioning/partition_transform_column_types.test",
         "test/sql/stats/filter_pushdown_postgres_types.test",
         "test/sql/stats/timestamptz_retype_stats_time_zone.test",

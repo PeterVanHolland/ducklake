@@ -1021,7 +1021,8 @@ bool IsSimpleCast(const ParsedExpression &expr) {
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
                                                                    const LogicalType &target, ColumnChangeInfo &result,
-                                                                   optional_idx parent_idx) {
+                                                                   optional_idx parent_idx,
+                                                                   optional_ptr<ClientContext> context) {
 	auto &source_type = source_id.Type();
 	if (source_type.id() != target.id()) {
 		throw NotImplementedException("Type evolution is not supported from type %s to type %s", source_type, target);
@@ -1065,7 +1066,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 		// the name exists in both the source and target
 		// recursively perform type promotion
 		promoted_children[source_idx] =
-		    TypePromotion(*source_children[source_idx], target_type, result, column_data.id.index);
+		    TypePromotion(*source_children[source_idx], target_type, result, column_data.id.index, context);
 		// erase from the source map to indicate this field has been handled
 		source_type_map.erase(target_name);
 	}
@@ -1090,9 +1091,10 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFieldId &source_id,
                                                               const LogicalType &target, ColumnChangeInfo &result,
-                                                              optional_idx parent_idx) {
+                                                              optional_idx parent_idx,
+                                                              optional_ptr<ClientContext> context) {
 	if (!source_id.Children().empty()) {
-		return GetNestedEvolution(source_id, target, result, parent_idx);
+		return GetNestedEvolution(source_id, target, result, parent_idx, context);
 	}
 	auto &source_type = source_id.Type();
 	if (source_type == target) {
@@ -1122,8 +1124,21 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 
 	// re-create with the new type
 	auto column_data = source_id.GetColumnData().Copy();
+	// a time zone type casts the default like the scan casts the stored values, and keeps the instant it gives
+	bool session_cast = context && DuckLakeUtil::DependsOnTimeZone(target);
 	if (column_data.initial_default.IsNull()) {
 		column_data.initial_default = Value(target);
+	} else if (session_cast && result.promoted_initial_defaults) {
+		// the client of a REST server cast the default in its session, the server does not know its time zone
+		auto promoted = result.promoted_initial_defaults->find(column_data.id.index);
+		if (promoted == result.promoted_initial_defaults->end()) {
+			throw InvalidInputException("The promoted initial default of column %s depends on the time zone, send "
+			                            "it in initial_defaults",
+			                            source_id.Name());
+		}
+		column_data.initial_default = Value(promoted->second).DefaultCastAs(target);
+	} else if (session_cast) {
+		column_data.initial_default = column_data.initial_default.CastAs(*context, target);
 	} else {
 		// the catalog stores the default as text and casts it to the type of the column
 		column_data.initial_default = Value(column_data.initial_default.ToString()).DefaultCastAs(target);
@@ -1132,6 +1147,9 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	if (!parent_idx.IsValid()) {
 		// root column - get the info from the table directly
 		new_col.column_info = GetColumnInfo(column_data.id);
+		if (session_cast) {
+			new_col.column_info.initial_default = column_data.initial_default;
+		}
 	} else {
 		// nested column - generate the info here
 		new_col.column_info.id = column_data.id;
@@ -1162,10 +1180,12 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
 	auto change_info = make_uniq<ColumnChangeInfo>();
+	change_info->promoted_initial_defaults = transaction.GetPromotedInitialDefaults();
 	if (info.target_type.IsNested()) {
 		RequireNextColumnId(transaction);
 	}
-	auto new_field_id = TypePromotion(field_id, info.target_type, *change_info, optional_idx());
+	auto new_field_id =
+	    TypePromotion(field_id, info.target_type, *change_info, optional_idx(), transaction.context.lock());
 	ValidateAddedFieldsCanSkipStats(field_id, *new_field_id);
 	col.SetType(new_field_id->Type());
 	CheckSupportedType(col.Type());

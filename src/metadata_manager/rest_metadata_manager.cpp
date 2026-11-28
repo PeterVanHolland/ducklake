@@ -12,6 +12,7 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_types.hpp"
+#include "common/ducklake_util.hpp"
 #include "rest/ducklake_rest_catalog_changes.hpp"
 #include "rest/ducklake_rest_filters.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -995,12 +996,30 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		auto &alter = *last_request.Cast<RESTAlterRequest>().alter;
+		if (alter.type == RESTAlterationType::CHANGE_COLUMN_TYPE) {
+			// the session cast these defaults in its time zone, which the server does not know
+			auto &change = alter.Cast<RESTChangeColumnType>();
+			for (auto &field : table.GetChangedFields().new_fields) {
+				auto &initial_default = field.column_info.initial_default;
+				auto field_type = DuckLakeTypes::FromString(field.column_info.type);
+				if (initial_default.IsNull() || !DuckLakeUtil::DependsOnTimeZone(field_type)) {
+					continue;
+				}
+				RESTPromotedInitialDefault promoted;
+				promoted.column_id = field.column_info.id.index;
+				promoted.initial_default = initial_default.ToString();
+				change.initial_defaults.push_back(std::move(promoted));
+			}
+		}
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {

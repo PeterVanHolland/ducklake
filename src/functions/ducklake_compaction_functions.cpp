@@ -571,7 +571,11 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 		throw InternalException("DuckLakeCompactor: failed to find table entry for partition schema");
 	}
 	partition_data = partition_table->GetPartitionData();
-	if (!partition_data || partition_data->partition_id != partition_id) {
+	if (!partition_data) {
+		// the table is read without a spec whose column an older migration from 0.1 lost
+		return nullptr;
+	}
+	if (partition_data->partition_id != partition_id) {
 		throw InternalException("DuckLakeCompactor: failed to find partition spec");
 	}
 	return partition_table;

@@ -686,6 +686,8 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 				// Merge Adjacent Tables does not support compaction
 				throw InternalException("merge_adjacent_files should not be used to rewrite files with deletes");
 			}
+			// only a partial file dates its rows by the snapshots it embeds
+			result.rows_begin_at_snapshot_id = !source.max_partial_file_snapshot.IsValid();
 			break;
 		}
 		default:

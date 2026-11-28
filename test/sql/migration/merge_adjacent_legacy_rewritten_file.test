@@ -1,0 +1,60 @@
+# name: test/sql/migration/merge_adjacent_legacy_rewritten_file.test
+# description: Time travel after merging a data file that DuckDB 1.4 rewrote
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, whose rewrite began the new file at the delete and kept the insert snapshots of its rows
+unzip data/old_ducklake/rewritten_file_merge.db.gz {TEST_DIR}/rewritten_file_merge.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rewritten_file_merge.db' AS lake
+	(DATA_PATH '{TEST_DIR}/rewritten_file_merge', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the merge writes into the table directory, which an empty insert creates for copies of the data files
+statement ok
+INSERT INTO lake.t SELECT 0 WHERE false
+
+loop i 0 5
+
+statement ok
+SET VARIABLE data_file = (
+	SELECT file FROM glob('data/old_ducklake/rewritten_file_merge/main/t/*.parquet') ORDER BY file LIMIT 1 OFFSET {i}
+)
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('data_file')))
+TO ('{TEST_DIR}/rewritten_file_merge/main/t/' || parse_filename(getvariable('data_file'))) (FORMAT BLOB)
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+# the older file holds the rewritten row until the delete
+query I
+SELECT list(id ORDER BY id) FROM lake.t AT (VERSION => 3)
+----
+[1, 2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t AT (VERSION => 4)
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t AT (VERSION => 5)
+----
+[1, 3, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[1, 3, 4]

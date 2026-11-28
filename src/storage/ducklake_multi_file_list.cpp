@@ -511,6 +511,9 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 			snapshot_id = Value(LogicalType::BIGINT);
 		}
 		extended_info->options["snapshot_id"] = std::move(snapshot_id);
+		if (files[i].rows_begin_at_snapshot_id) {
+			extended_info->options["rows_begin_at_snapshot_id"] = Value::BOOLEAN(true);
+		}
 		if (!file.encryption_key.empty()) {
 			extended_info->options["encryption_key"] = Value::BLOB_RAW(file.encryption_key);
 		}

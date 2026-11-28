@@ -729,15 +729,16 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// a data file embeds the insert snapshot of each row, a deletion scan reports the snapshot of its delete
 		bool scans_deleted_rows =
 		    read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS && reader_data.reader->deletion_filter;
-		if (!scans_deleted_rows &&
+		auto &extended_info = reader_data.file_to_be_opened.extended_info;
+		bool rows_begin_with_file = extended_info && extended_info->options.count("rows_begin_at_snapshot_id");
+		if (!scans_deleted_rows && !rows_begin_with_file &&
 		    FindColumnByFieldId(local_columns, MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID).IsValid()) {
 			return MultiFileReaderVirtualColumnBinding(*snapshot_id_column.get());
 		}
-		// get the row id start for this file
-		if (!reader_data.file_to_be_opened.extended_info) {
+		if (!extended_info) {
 			throw InternalException("Extended info not found for reading snapshot id column");
 		}
-		auto &options = reader_data.file_to_be_opened.extended_info->options;
+		auto &options = extended_info->options;
 		auto entry = options.find("snapshot_id");
 		if (entry == options.end()) {
 			throw InternalException("snapshot_id not found for reading snapshot_id column");

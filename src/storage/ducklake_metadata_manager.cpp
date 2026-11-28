@@ -1074,13 +1074,13 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
-	// its rows are older than the snapshot that wrote it and than the next drop, rename or retype of a column
+	// its rows are older than the snapshot that wrote it and than the next one that changed the fields of its table
 	auto column_name = DuckLakeUtil::WithBinaryCollation("column_name");
 	auto result = Execute(StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
 SET partial_max = merged.partial_max
 FROM (
-	SELECT f.data_file_id, LEAST(created.snapshot_id, changed.end_snapshot) - 1 AS partial_max
+	SELECT f.data_file_id, LEAST(created.snapshot_id, changed.snapshot_id) - 1 AS partial_max
 	FROM {METADATA_CATALOG}.ducklake_data_file f
 	ASOF JOIN {METADATA_CATALOG}.ducklake_snapshot own ON own.snapshot_id >= f.begin_snapshot
 	ASOF JOIN (
@@ -1088,11 +1088,13 @@ FROM (
 		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
 	) created ON created.next_file_id > f.data_file_id
 	ASOF LEFT JOIN (
-		SELECT table_id, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
-		WHERE (table_id, column_id, %s, column_type, end_snapshot) NOT IN (
-			SELECT table_id, column_id, %s, column_type, begin_snapshot
-			FROM {METADATA_CATALOG}.ducklake_column)
-	) changed ON changed.table_id = f.table_id AND changed.end_snapshot > f.begin_snapshot
+		SELECT table_id, snapshot_id FROM (
+			SELECT table_id, column_id, %s AS column_name, column_type, begin_snapshot AS snapshot_id
+			FROM {METADATA_CATALOG}.ducklake_column
+			UNION ALL
+			SELECT table_id, column_id, %s, column_type, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
+		) GROUP BY table_id, snapshot_id, column_id, column_name, column_type HAVING COUNT(*) = 1
+	) changed ON changed.table_id = f.table_id AND changed.snapshot_id > f.begin_snapshot
 	LEFT JOIN (
 		SELECT table_id, end_snapshot, SUM(record_count) AS record_count
 		FROM {METADATA_CATALOG}.ducklake_data_file GROUP BY table_id, end_snapshot

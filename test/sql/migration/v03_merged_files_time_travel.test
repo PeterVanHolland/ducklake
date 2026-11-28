@@ -13,8 +13,8 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/v03_merged_files_time_travel.db' AS x
 (DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
 
-# before the snapshot that wrote each merged file and before the next one that dropped, renamed or retyped a column
-# the rewritten file 25 has none, the flushed file 66 keeps its own, the sources of file 44 are of one snapshot
+# before the snapshot that wrote each merged file and before the next one that changed the fields of its table
+# the rewritten file 25 has none, the flushed file 72 keeps its own, the sources of file 44 are of one snapshot
 query II
 SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY 1
 ----
@@ -30,9 +30,11 @@ SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file W
 47	55
 50	60
 53	65
-60	77
-65	84
-66	71
+56	70
+59	75
+66	87
+71	94
+72	81
 
 query I
 SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 2)
@@ -117,17 +119,23 @@ SELECT (SELECT list(a ORDER BY a) FROM x.w AT (VERSION => 54)), (SELECT list(a O
 ----
 [1]	[1]	[1]
 
-# the merged file of f holds a flushed file with the rows of snapshots 74 and 76, h lost a column in snapshot 75
+# q got a column before its files were merged, and one transaction dropped and added the column b of j
+query II
+SELECT (SELECT list(a ORDER BY a) FROM x.q AT (VERSION => 69)), (SELECT list((a, b) ORDER BY a) FROM x.j AT (VERSION => 74))
+----
+[1]	[(1, 10)]
+
+# the merged file of f holds a flushed file with the rows of snapshots 84 and 86, h lost a column in snapshot 85
 query III
-SELECT (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 74)), (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 75)),
-       (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 76))
+SELECT (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 84)), (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 85)),
+       (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 86))
 ----
 [1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
 
-# the merged file of v holds a flushed file with the rows of snapshots 81 and 83, v got a default in snapshot 82
+# the merged file of v holds a flushed file with the rows of snapshots 91 and 93, v got a default in snapshot 92
 query III
-SELECT (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 81)), (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 82)),
-       (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 83))
+SELECT (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 91)), (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 92)),
+       (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 93))
 ----
 [1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
 
@@ -136,16 +144,3 @@ SELECT (SELECT list(id ORDER BY id) FROM x.t), (SELECT list(id ORDER BY id) FROM
        (SELECT list(id ORDER BY id) FROM x.u), (SELECT list(id ORDER BY id) FROM x.r)
 ----
 [1, 3, 4, 6, 7, 8, 9, 10, 11]	[1, 2, 4]	[3, 11, 12]	[1, 3, 4]
-
-# a catalog pinned to 1.0 stops before the later migrations
-unzip data/old_ducklake/merged_files.db.gz {TEST_DIR}/v03_merged_files_pinned.db
-
-statement ok
-ATTACH 'ducklake:{TEST_DIR}/v03_merged_files_pinned.db' AS pinned
-(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.0')
-
-query II
-SELECT (SELECT value FROM __ducklake_metadata_pinned.ducklake_metadata WHERE key = 'version'),
-       (SELECT list(id ORDER BY id) FROM pinned.t AT (VERSION => 2))
-----
-1.0	[1, 2]

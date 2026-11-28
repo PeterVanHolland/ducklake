@@ -21,6 +21,8 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 		file_entry.emplace_back("file_size", Value::UBIGINT(file.file_size_bytes));
 		file_entry.emplace_back("etag", Value(""));
 		file_entry.emplace_back("last_modified", Value::TIMESTAMP(timestamp_t(0)));
+		// files managed by DuckLake are never modified - we can keep them cached
+		file_entry.emplace_back("validate_external_file_cache", Value::BOOLEAN(false));
 		if (!file.encryption_key.empty()) {
 			file_entry.emplace_back("encryption_key", Value::BLOB_RAW(file.encryption_key));
 		}
@@ -65,8 +67,8 @@ const vector<Identifier> &ParquetFileScanner::GetNames() const {
 	return return_names;
 }
 
-optional_idx ParquetFileScanner::FindColumn(const string &name) const {
-	auto index = StringUtil::CIFind(return_names, Identifier(name));
+optional_idx ParquetFileScanner::FindColumn(const Identifier &name) const {
+	auto index = StringUtil::CIFind(return_names, name);
 	return index == DConstants::INVALID_INDEX ? optional_idx() : optional_idx(index);
 }
 
@@ -80,7 +82,9 @@ void ParquetFileScanner::SetColumnIds(vector<column_t> column_ids_p) {
 
 void ParquetFileScanner::InitializeScan() {
 	if (initialized) {
+		// LCOV_EXCL_START
 		return;
+		// LCOV_EXCL_STOP
 	}
 
 	// If no column_ids specified, read all columns

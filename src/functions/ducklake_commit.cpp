@@ -6,9 +6,10 @@
 namespace duckdb {
 
 struct DuckLakeCommitBindData : public TableFunctionData {
-	string metadata_schema_name;
+	Identifier metadata_schema_name;
 	int64_t schema_version = 0;
 	DuckLakeRetryConfig retry_config;
+	bool files_owned_by_client = false;
 };
 
 static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctionBindInput &input,
@@ -19,18 +20,20 @@ static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctio
 		}
 	}
 	auto result = make_uniq<DuckLakeCommitBindData>();
-	result->metadata_schema_name = StringValue::Get(input.inputs[0]);
+	result->metadata_schema_name = input.inputs[0].GetValue<Identifier>();
 	result->schema_version = input.inputs[1].GetValue<int64_t>();
 	for (auto &entry : input.named_parameters) {
 		if (entry.second.IsNull()) {
 			continue;
 		}
 		if (entry.first == "max_retry_count") {
-			result->retry_config.max_retry_count = static_cast<idx_t>(entry.second.GetValue<int64_t>());
+			result->retry_config.max_retry_count = entry.second.GetValue<uint64_t>();
 		} else if (entry.first == "retry_wait_ms") {
-			result->retry_config.retry_wait_ms = static_cast<idx_t>(entry.second.GetValue<int64_t>());
+			result->retry_config.retry_wait_ms = entry.second.GetValue<uint64_t>();
 		} else if (entry.first == "retry_backoff") {
 			result->retry_config.retry_backoff = entry.second.GetValue<double>();
+		} else if (entry.first == "files_owned_by_client") {
+			result->files_owned_by_client = entry.second.GetValue<bool>();
 		}
 	}
 	names.emplace_back("committed_snapshot_id");
@@ -53,11 +56,19 @@ static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &da
 
 	DuckLakeServerSideCommit commit(context, data.metadata_schema_name, data.schema_version);
 	commit.SetRetryConfigOverride(data.retry_config);
+	commit.SetFilesOwnedByClient(data.files_owned_by_client);
 	DuckLakeServerSideCommitResult result;
 	try {
 		result = commit.Run();
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
+		// a commit that is or can be published fails with an IO error, which a client does not take for a rejection
+		if (commit.GetCommitOutcome() == DuckLakeCommitOutcome::PUBLISHED) {
+			ErrorAfterPublication(error).Throw();
+		}
+		if (commit.GetCommitOutcome() == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
+			ErrorOfUnknownPublication(error).Throw();
+		}
 		if (error.Type() != ExceptionType::INTERNAL) {
 			throw;
 		}
@@ -79,9 +90,10 @@ DuckLakeCommitFunction::DuckLakeCommitFunction()
                         .AddPositionalOnly("schema_version", LogicalType::BIGINT),
                     DuckLakeCommitExecute, DuckLakeCommitBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("max_retry_count", LogicalType::BIGINT)
-		    .Add("retry_wait_ms", LogicalType::BIGINT)
-		    .Add("retry_backoff", LogicalType::DOUBLE);
+		options.Add("max_retry_count", LogicalType::UBIGINT)
+		    .Add("retry_wait_ms", LogicalType::UBIGINT)
+		    .Add("retry_backoff", LogicalType::DOUBLE)
+		    .Add("files_owned_by_client", LogicalType::BOOLEAN);
 	});
 }
 

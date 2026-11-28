@@ -53,10 +53,12 @@ SELECT id, d = TIMESTAMPTZ '2024-01-01 08:00:00+00' FROM l.t ORDER BY id
 1	true
 2	true
 
-query I
-SELECT initial_default FROM __ducklake_metadata_l.ducklake_column WHERE column_name = 'd' AND end_snapshot IS NULL
+query II
+SELECT column_type, initial_default FROM __ducklake_metadata_l.ducklake_column WHERE column_name = 'd'
+ORDER BY begin_snapshot
 ----
-2024-01-01 08:00:00+00
+date	2024-01-01
+timestamptz	2024-01-01 08:00:00+00
 
 # a timestamp without time zone is read in the session too
 statement ok

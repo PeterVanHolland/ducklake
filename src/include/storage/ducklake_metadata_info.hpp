@@ -439,7 +439,7 @@ struct DuckLakeFileListEntry {
 	DuckLakeFileData delete_file;
 	optional_idx row_id_start;
 	optional_idx snapshot_id;
-	//! Whether every row counts from snapshot_id on, whatever snapshot the file embeds for it
+	//! Whether no row counts before snapshot_id, whatever snapshot the file embeds for it
 	bool rows_begin_at_snapshot_id = false;
 	//! Upper bound filter, we only include rows where _ducklake_internal_snapshot_id <= snapshot_filter
 	optional_idx snapshot_filter_max;

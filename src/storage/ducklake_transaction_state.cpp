@@ -951,7 +951,11 @@ CompactionInformation DuckLakeTransactionState::GetCompactionChanges(DuckLakeCom
 				}
 				auto new_file = GetNewDataFile(written_file, commit_state, table_id, file_row_id_start);
 				new_file.begin_snapshot = output_begin_snapshot;
-				if (output_max_partial_snapshot.IsValid()) {
+				// a source file may embed newer snapshots than the catalog records for it
+				auto &written_max_snapshot = new_file.max_partial_file_snapshot;
+				if (output_max_partial_snapshot.IsValid() &&
+				    (!written_max_snapshot.IsValid() ||
+				     written_max_snapshot.GetIndex() < output_max_partial_snapshot.GetIndex())) {
 					new_file.max_partial_file_snapshot = output_max_partial_snapshot;
 				}
 				if (!first_new_id.IsValid()) {

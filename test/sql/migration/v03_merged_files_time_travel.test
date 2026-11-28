@@ -136,3 +136,16 @@ SELECT (SELECT list(id ORDER BY id) FROM x.t), (SELECT list(id ORDER BY id) FROM
        (SELECT list(id ORDER BY id) FROM x.u), (SELECT list(id ORDER BY id) FROM x.r)
 ----
 [1, 3, 4, 6, 7, 8, 9, 10, 11]	[1, 2, 4]	[3, 11, 12]	[1, 3, 4]
+
+# a catalog pinned to 1.0 stops before the later migrations
+unzip data/old_ducklake/merged_files.db.gz {TEST_DIR}/v03_merged_files_pinned.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_merged_files_pinned.db' AS pinned
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.0')
+
+query II
+SELECT (SELECT value FROM __ducklake_metadata_pinned.ducklake_metadata WHERE key = 'version'),
+       (SELECT list(id ORDER BY id) FROM pinned.t AT (VERSION => 2))
+----
+1.0	[1, 2]

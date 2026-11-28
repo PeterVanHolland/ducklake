@@ -33,6 +33,13 @@ SELECT count(*) FROM x.t AT (VERSION => 2)
 ----
 2
 
+# a change feed that ends inside the merged file
+query II
+SELECT snapshot_id, list(id ORDER BY id) FROM ducklake_table_insertions('x', 'main', 't', 3, 4) GROUP BY ALL ORDER BY ALL
+----
+3	[3]
+4	[4, 5, 6]
+
 # the second merged file holds the rows of snapshots 7 to 13, rows 2 and 5 are deleted in snapshot 8
 query III
 SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 7)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 9)),

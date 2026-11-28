@@ -328,6 +328,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;
 		}
+		if (file.after_late_column) {
+			// its group keeps the merged file apart from the files that a later compaction still takes
+			return false;
+		}
 		if (file.schema_version == latest_schema_version && !file.schema_snapshot.IsValid()) {
 			return true;
 		}

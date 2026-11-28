@@ -1630,6 +1630,21 @@ void DuckLakeCatalog::CacheSchemaVersionSnapshot(TableIndex table_id, idx_t sche
 	schema_version_snapshots[make_pair(table_id.index, schema_version)] = snapshot;
 }
 
+shared_ptr<const unordered_set<idx_t>> DuckLakeCatalog::TryGetTablesWithoutSchemaVersion(idx_t schema_version) {
+	lock_guard<mutex> guard(tables_without_schema_version_lock);
+	if (!tables_without_schema_version_at.IsValid() || tables_without_schema_version_at.GetIndex() != schema_version) {
+		return nullptr;
+	}
+	return tables_without_schema_version;
+}
+
+void DuckLakeCatalog::CacheTablesWithoutSchemaVersion(idx_t schema_version,
+                                                      shared_ptr<const unordered_set<idx_t>> tables) {
+	lock_guard<mutex> guard(tables_without_schema_version_lock);
+	tables_without_schema_version_at = schema_version;
+	tables_without_schema_version = std::move(tables);
+}
+
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 	lock_guard<mutex> guard(columns_with_values_lock);
 	if (!columns_with_values_snapshot.IsValid() || columns_with_values_snapshot.GetIndex() != snapshot_id) {

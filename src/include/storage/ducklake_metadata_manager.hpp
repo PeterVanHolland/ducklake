@@ -525,6 +525,10 @@ public:
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The snapshots at which a column of the table began or ended, in ascending order
+	vector<idx_t> GetColumnChangeSnapshots(TableIndex table_id);
+	//! Whether a column of the table began at a snapshot that begins none of its schema versions
+	bool HasColumnWithoutSchemaVersion(TableIndex table_id);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
@@ -1187,6 +1191,8 @@ protected:
 	bool probed_metadata_schema = false;
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
+	//! The tables with a column that began at a snapshot that begins none of their schema versions, once read
+	shared_ptr<const unordered_set<idx_t>> tables_without_schema_version;
 	bool read_file_counts = false;
 };
 

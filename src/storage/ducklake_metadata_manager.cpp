@@ -2254,6 +2254,53 @@ vector<idx_t> DuckLakeMetadataManager::GetColumnEndSnapshots(TableIndex table_id
 	return snapshots;
 }
 
+vector<idx_t> DuckLakeMetadataManager::GetColumnChangeSnapshots(TableIndex table_id) {
+	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+	auto result = Query(StringUtil::Format(R"(
+SELECT begin_snapshot FROM {METADATA_CATALOG}.ducklake_column WHERE table_id = %d%s
+UNION
+SELECT end_snapshot FROM {METADATA_CATALOG}.%s AND table_id = %d
+ORDER BY 1 ASC)",
+	                                       table_id.index, row_visibility ? " AND branch_id = 0" : "",
+	                                       row_visibility ? "ducklake_column_visibility WHERE branch_id = 0"
+	                                                      : "ducklake_column WHERE end_snapshot IS NOT NULL",
+	                                       table_id.index));
+	result->ThrowIfError("Failed to get the snapshots that changed the columns of a table from DuckLake: ");
+	vector<idx_t> snapshots;
+	for (auto &row : *result) {
+		snapshots.push_back(row.GetValue<idx_t>(0));
+	}
+	return snapshots;
+}
+
+bool DuckLakeMetadataManager::HasColumnWithoutSchemaVersion(TableIndex table_id) {
+	auto &catalog = transaction.GetCatalog();
+	auto schema_version = transaction.GetSnapshot().schema_version;
+	if (!tables_without_schema_version) {
+		// column rows only come with a schema change, so the catalog keeps the tables for a schema version
+		tables_without_schema_version = catalog.TryGetTablesWithoutSchemaVersion(schema_version);
+	}
+	if (!tables_without_schema_version) {
+		auto result = Query(StringUtil::Format(R"(
+SELECT DISTINCT col.table_id
+FROM {METADATA_CATALOG}.ducklake_column col
+WHERE %sNOT EXISTS (
+	SELECT 1
+	FROM {METADATA_CATALOG}.ducklake_schema_versions sv
+	WHERE sv.table_id = col.table_id AND sv.begin_snapshot = col.begin_snapshot
+))",
+		                                       catalog.SupportsRowVisibility() ? "col.branch_id = 0 AND " : ""));
+		result->ThrowIfError("Failed to get the tables with a column outside of their schema versions from DuckLake: ");
+		auto tables = make_shared_ptr<unordered_set<idx_t>>();
+		for (auto &row : *result) {
+			tables->insert(row.GetValue<idx_t>(0));
+		}
+		tables_without_schema_version = tables;
+		catalog.CacheTablesWithoutSchemaVersion(schema_version, tables_without_schema_version);
+	}
+	return tables_without_schema_version->count(table_id.index) > 0;
+}
+
 string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
                                                           bool file_events, bool require_exact,
                                                           bool exclude_new_files) {
@@ -4461,6 +4508,7 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	    options.max_file_size.IsValid() ? options.max_file_size.GetIndex() : options.target_file_size;
 	string data_select_list = "data.data_file_id, data.record_count, data.row_id_start, data.begin_snapshot, "
 	                          "data.end_snapshot, data.mapping_id, sr.schema_version, sr.shared_begin_end, "
+	                          "sr.begin_snapshot, NULLIF(sr.end_snapshot, 9223372036854775807), "
 	                          "data.partial_max, data.partition_id, partition_info.keys, " +
 	                          GetDataFileSelectList("data");
 	string delete_select_list = "del.data_file_id AS del_data_file_id,"
@@ -4572,6 +4620,9 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 	vector<DuckLakeCompactionFileEntry> files;
 	// the end of the range of the files whose schema version shares its begin with an earlier one
 	map<idx_t, idx_t> shared_begin_ends;
+	// the range of the files of a table whose schema versions miss the begin of a column
+	map<idx_t, pair<idx_t, optional_idx>> late_ranges;
+	bool late_columns = HasColumnWithoutSchemaVersion(table_id);
 	for (auto &row : *result) {
 		idx_t col_idx = 0;
 		DuckLakeCompactionFileEntry new_entry;
@@ -4587,6 +4638,8 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		col_idx++;
 		new_entry.schema_version = row.GetValue<idx_t>(col_idx++);
 		auto shared_begin_end = OptIdx(row, col_idx++);
+		auto range_begin = OptIdx(row, col_idx++);
+		auto range_end = OptIdx(row, col_idx++);
 		new_entry.max_partial_file_snapshot = OptIdx(row, col_idx++);
 		new_entry.file.partition_id = OptIdx(row, col_idx++);
 		if (!row.IsNull(col_idx)) {
@@ -4601,6 +4654,8 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 			// new file - push it into the file list
 			if (shared_begin_end.IsValid()) {
 				shared_begin_ends[files.size()] = shared_begin_end.GetIndex();
+			} else if (late_columns && range_begin.IsValid()) {
+				late_ranges[files.size()] = make_pair(range_begin.GetIndex(), range_end);
 			}
 			files.push_back(std::move(new_entry));
 		}
@@ -4634,6 +4689,31 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 			}
 		}
 	}
+	if (!late_ranges.empty()) {
+		auto column_changes = GetColumnChangeSnapshots(table_id);
+		for (auto &entry : late_ranges) {
+			auto &file = files[entry.first];
+			auto file_snapshot = file.max_partial_file_snapshot.IsValid() ? file.max_partial_file_snapshot.GetIndex()
+			                                                              : file.file.begin_snapshot;
+			auto change = std::upper_bound(column_changes.begin(), column_changes.end(), file_snapshot);
+			if (change == column_changes.begin() || *(change - 1) <= entry.second.first) {
+				// no column changed between the begin of the schema version and the file
+				continue;
+			}
+			file.after_late_column = true;
+			if (file.max_partial_file_snapshot.IsValid()) {
+				// a merged file has the columns of the table it was merged with, which nothing records
+				continue;
+			}
+			// the table of the schema version is not the one of the file, the table before the next column change is
+			auto schema_end = entry.second.second;
+			if (change != column_changes.end() && (!schema_end.IsValid() || *change < schema_end.GetIndex())) {
+				schema_end = *change;
+			}
+			file.schema_snapshot =
+			    schema_end.IsValid() ? schema_end.GetIndex() - 1 : GetNewestTableSnapshot(table_id).snapshot_id;
+		}
+	}
 
 	if (type == CompactionType::REWRITE_DELETES) {
 		for (auto &file : files) {
@@ -4652,6 +4732,12 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		}
 	}
 
+	// such a merged file is left as it is
+	files.erase(std::remove_if(files.begin(), files.end(),
+	                           [](const DuckLakeCompactionFileEntry &file) {
+		                           return file.after_late_column && file.max_partial_file_snapshot.IsValid();
+	                           }),
+	            files.end());
 	SetPartitionSchemaVersions(table, files);
 
 	if (type == CompactionType::REWRITE_DELETES) {

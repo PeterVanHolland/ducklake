@@ -494,6 +494,9 @@ public:
 	//! Cache the snapshot a committed (table, schema version) pair is read at. The table keeps the schema of the
 	//! version at that snapshot, so the mapping is permanent.
 	void CacheSchemaVersionSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! The tables with a column that begins none of their schema versions, nullptr when not read at the schema version
+	shared_ptr<const unordered_set<idx_t>> TryGetTablesWithoutSchemaVersion(idx_t schema_version);
+	void CacheTablesWithoutSchemaVersion(idx_t schema_version, shared_ptr<const unordered_set<idx_t>> tables);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -607,6 +610,10 @@ private:
 	//! version at that snapshot, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, DuckLakeSnapshot> schema_version_snapshots;
+	//! The tables with a column that begins none of their schema versions, as read at a schema version
+	mutex tables_without_schema_version_lock;
+	optional_idx tables_without_schema_version_at;
+	shared_ptr<const unordered_set<idx_t>> tables_without_schema_version;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

@@ -1,0 +1,209 @@
+# name: test/sql/compaction/compaction_late_schema_version_begin.test
+# description: compaction of data files written after a column was added whose schema version begins later
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.r (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.r VALUES (2, 20, 200), (22, 21, 201)
+
+statement ok
+INSERT INTO dl.r VALUES (3, 30, 300)
+
+statement ok
+CREATE TABLE dl.m (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO dl.m VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.m VALUES (2, 20, 200)
+
+statement ok
+INSERT INTO dl.m VALUES (3, 30, 300)
+
+statement ok
+ALTER TABLE dl.m DROP COLUMN a
+
+statement ok
+INSERT INTO dl.m VALUES (4, 400)
+
+statement ok
+CREATE TABLE dl.d (id INTEGER, a INTEGER)
+
+statement ok
+INSERT INTO dl.d VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.d VALUES (2, 20, 200), (22, 21, 201)
+
+statement ok
+ALTER TABLE dl.d ALTER COLUMN a SET DEFAULT 0
+
+statement ok
+INSERT INTO dl.d VALUES (3, 30, 300)
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN c INTEGER
+
+statement ok
+CREATE TABLE dl.f (id INTEGER, a INTEGER)
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN a SET DEFAULT 0
+
+statement ok
+INSERT INTO dl.f VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.f VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN b FLOAT DEFAULT 0.1
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN b TYPE DOUBLE
+
+query III
+SELECT begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1
+3	2	1
+6	3	2
+8	4	2
+11	5	2
+13	6	3
+15	7	3
+17	8	3
+19	9	3
+20	10	4
+21	11	4
+24	12	4
+25	13	4
+
+# the migration of a DuckDB 1.3 catalog begins a schema version at the oldest snapshot an expiry left of it
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 5 WHERE schema_version = 2
+
+# and has no row for a schema version that no snapshot is left of
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version = 4
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 12 WHERE schema_version = 5
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version IN (7, 8, 11, 12)
+
+statement ok
+DELETE FROM dl.r WHERE id = 22
+
+# the file with the deleted row has the added column, which the table of the schema version before lacks
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+main	r	1	1
+
+query III
+SELECT id, a, b FROM dl.r ORDER BY id
+----
+1	10	NULL
+2	20	200
+3	30	300
+
+# the two files of m written with the added column merge with each other, as the table before the other column ended
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('dl', 'm')
+----
+main	m	2	1
+
+query II
+SELECT id, b FROM dl.m ORDER BY id
+----
+1	NULL
+2	200
+3	300
+4	400
+
+query III
+SELECT id, a, b FROM dl.m AT (VERSION => 10) ORDER BY id
+----
+1	10	NULL
+2	20	200
+3	30	300
+
+# nothing records the table a merged file was written with, so the merged file is left as it is
+statement ok
+DELETE FROM dl.m WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dl', 'm', delete_threshold => 0)
+----
+
+query II
+SELECT id, b FROM dl.m ORDER BY id
+----
+1	NULL
+2	200
+4	400
+
+# the files of d with the added column do not merge with the older file, whose schema version would take them over
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'd')
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'd')
+----
+3
+
+statement ok
+DELETE FROM dl.d WHERE id = 22
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dl', 'd', delete_threshold => 0)
+----
+main	d	1	1
+
+query III
+SELECT id, a, b FROM dl.d ORDER BY id
+----
+1	10	NULL
+2	20	200
+3	30	300
+
+# the files of f are merged as the table before b was added, so b keeps the default of its last type
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('dl', 'f')
+----
+main	f	2	1
+
+query IT
+SELECT id, b::VARCHAR FROM dl.f ORDER BY id
+----
+1	0.1
+2	0.1

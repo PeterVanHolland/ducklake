@@ -546,6 +546,8 @@ struct DuckLakeCompactionFileEntry {
 	idx_t schema_version;
 	//! The snapshot whose table has the columns of the file, when its schema version cannot tell them
 	optional_idx schema_snapshot;
+	//! Whether the file is younger than a column that the table of its schema version lacks
+	bool after_late_column = false;
 	//! Schema version used to resolve the file's partition spec.
 	optional_idx partition_schema_version;
 	//! The snapshot whose table has the partition spec of the file, when that schema version cannot tell it

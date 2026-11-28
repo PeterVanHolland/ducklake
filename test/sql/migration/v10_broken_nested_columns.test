@@ -9,9 +9,11 @@ require parquet
 # written by DuckDB 1.5.6, which added the nested columns and renamed or retyped them in one transaction
 unzip data/old_ducklake/v10_broken_nested_columns.db.gz {TEST_DIR}/v10_broken_nested_columns.db
 
+# the migration to 2.0 converts no inlined rows, a 1.1 catalog keeps them
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/v10_broken_nested_columns.db' AS lake
-	(DATA_PATH '{TEST_DIR}/v10_broken_nested_columns', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+	(DATA_PATH '{TEST_DIR}/v10_broken_nested_columns', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1',
+	AUTOMATIC_MIGRATION TRUE)
 
 # the table next to them is not affected
 query I

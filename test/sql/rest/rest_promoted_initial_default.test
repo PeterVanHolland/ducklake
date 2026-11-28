@@ -1,0 +1,114 @@
+# name: test/sql/rest/rest_promoted_initial_default.test
+# description: A REST client sends the initial default of a column that it promotes to a time zone type
+# group: [rest]
+
+require json
+
+require icu
+
+include test/template/rest_setup.test_template
+
+# the server reads a time zone in another zone than the client does
+statement ok rest_db:rest_server_con
+SET GLOBAL TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+statement ok
+CREATE TABLE dl.f(id INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (1)
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+INSERT INTO dl.f(id) VALUES (2)
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN d TYPE TIMESTAMPTZ
+
+# the row from before the column and the later row read the instant of the time zone of the client
+query II
+SELECT id, d = TIMESTAMPTZ '2024-01-01 08:00:00+00' FROM dl.f ORDER BY id
+----
+1	true
+2	true
+
+query I rest_db:rest_server_con
+SELECT initial_default FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE column_name = 'd' AND column_type = 'timestamptz'
+----
+2024-01-01 08:00:00+00
+
+# a field of a struct
+statement ok
+CREATE TABLE dl.s(id INTEGER, st STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.s VALUES (1, {'a': 1})
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN st.e DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+ALTER TABLE dl.s ALTER COLUMN st TYPE STRUCT(a INTEGER, e TIMESTAMPTZ)
+
+query I
+SELECT st.e = TIMESTAMPTZ '2024-01-01 08:00:00+00' FROM dl.s
+----
+true
+
+# a type that does not depend on the time zone needs no initial default in the request
+statement ok
+CREATE TABLE dl.r(i INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (1)
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN n INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN c DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+SET VARIABLE r_alter = (SELECT '{"alter": {"entry_id": ' || table_id || ', "alter": {"change_column_type": '
+FROM ducklake_table_info('dl') WHERE table_name = 'r')
+
+statement ok
+SET VARIABLE c_type = '{"column_path": ["c"], "column_type": {"id": "timestamptz"},
+"expression": "CAST(c AS TIMESTAMP WITH TIME ZONE)"'
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [' || getvariable('r_alter') || '{"column_path": ["n"], "column_type": {"id": "int64"},
+    "expression": "CAST(n AS BIGINT)"}}}}]}')
+----
+200
+
+# a request that promotes an initial default to a time zone type without its value is rejected
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [' || getvariable('r_alter') || getvariable('c_type') || '}}}}]}')
+----
+400	The promoted initial default of column "c" depends on the time zone, send it in initial_defaults
+
+# the rows that exist get the initial default of the request
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    '{"requests": [' || getvariable('r_alter') || getvariable('c_type') ||
+    ', "initial_defaults": [{"column_id": 3, "initial_default": "2024-01-01 08:00:00+00"}]}}}}]}')
+----
+200
+
+query II
+SELECT n, c = TIMESTAMPTZ '2024-01-01 08:00:00+00' FROM dl.r
+----
+7	true

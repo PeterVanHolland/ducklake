@@ -1100,6 +1100,18 @@ static Value GetAddedInitialDefault(ClientContext &context, const RESTAlteration
 	}
 }
 
+//! The initial defaults that the client cast for a type change, none for other alterations
+static unique_ptr<unordered_map<idx_t, string>> ReadPromotedInitialDefaults(const RESTAlteration &alteration) {
+	if (alteration.type != RESTAlterationType::CHANGE_COLUMN_TYPE) {
+		return nullptr;
+	}
+	auto result = make_uniq<unordered_map<idx_t, string>>();
+	for (auto &promoted : alteration.Cast<RESTChangeColumnType>().initial_defaults) {
+		(*result)[promoted.column_id] = promoted.initial_default;
+	}
+	return result;
+}
+
 void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	auto &name = GetEntryName(parameters.entry_id);
 	if (name.type != CatalogType::TABLE_ENTRY && name.type != CatalogType::VIEW_ENTRY) {
@@ -1108,8 +1120,10 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	AlterEntryData entry(GetEntryQualifiedName(name.schema_path, name.name), OnEntryNotFound::THROW_EXCEPTION);
 	auto info = DuckLakeRESTCatalogChanges::ReadAlter(context, *parameters.alter, entry);
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
+	transaction.SetPromotedInitialDefaults(ReadPromotedInitialDefaults(*parameters.alter));
 	catalog.Alter(context, *info);
 	transaction.SetInitialDefault(Value());
+	transaction.SetPromotedInitialDefaults(nullptr);
 	if (parameters.alter->type == RESTAlterationType::RENAME_TABLE) {
 		name.name = parameters.alter->Cast<RESTRenameTable>().new_name;
 	} else if (parameters.alter->type == RESTAlterationType::RENAME_VIEW) {

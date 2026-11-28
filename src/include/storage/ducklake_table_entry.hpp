@@ -37,6 +37,8 @@ struct ColumnChangeInfo {
 	vector<FieldIndex> dropped_fields;
 	//! Fields retyped to a finer timestamp unit
 	vector<FieldIndex> refined_timestamp_fields;
+	//! The initial defaults that the client of a REST server cast to the new types, by field id
+	optional_ptr<const unordered_map<idx_t, string>> promoted_initial_defaults;
 
 	void DropField(const DuckLakeFieldId &field_id);
 };

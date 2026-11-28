@@ -348,6 +348,13 @@ public:
 		initial_default = Value();
 		return result;
 	}
+	//! The initial defaults of the next type change in their new types by field id, set by the REST server
+	void SetPromotedInitialDefaults(unique_ptr<unordered_map<idx_t, string>> defaults) {
+		promoted_initial_defaults = std::move(defaults);
+	}
+	optional_ptr<const unordered_map<idx_t, string>> GetPromotedInitialDefaults() const {
+		return promoted_initial_defaults.get();
+	}
 
 	void CreateSnapshotTag(const string &name, idx_t snapshot_id, const Value &expires_at);
 	void DropSnapshotTag(const string &name);
@@ -542,6 +549,7 @@ private:
 	//! The files the metadata transaction removed from the deletion schedule
 	vector<DuckLakeFileForCleanup> cleaned_up_files;
 	Value initial_default;
+	unique_ptr<unordered_map<idx_t, string>> promoted_initial_defaults;
 
 	atomic<idx_t> catalog_version;
 	mutex transaction_views_lock;

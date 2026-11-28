@@ -1128,6 +1128,15 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	bool session_cast = context && DuckLakeUtil::DependsOnTimeZone(target);
 	if (column_data.initial_default.IsNull()) {
 		column_data.initial_default = Value(target);
+	} else if (session_cast && result.promoted_initial_defaults) {
+		// the client of a REST server cast the default in its session, the server does not know its time zone
+		auto promoted = result.promoted_initial_defaults->find(column_data.id.index);
+		if (promoted == result.promoted_initial_defaults->end()) {
+			throw InvalidInputException("The promoted initial default of column %s depends on the time zone, send "
+			                            "it in initial_defaults",
+			                            source_id.Name());
+		}
+		column_data.initial_default = Value(promoted->second).DefaultCastAs(target);
 	} else if (session_cast) {
 		column_data.initial_default = column_data.initial_default.CastAs(*context, target);
 	} else {
@@ -1171,6 +1180,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
 	auto change_info = make_uniq<ColumnChangeInfo>();
+	change_info->promoted_initial_defaults = transaction.GetPromotedInitialDefaults();
 	if (info.target_type.IsNested()) {
 		RequireNextColumnId(transaction);
 	}

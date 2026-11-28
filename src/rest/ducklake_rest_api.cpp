@@ -330,6 +330,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCha
 	result.Add("column_path", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.column_path));
 	result.Add("column_type", RESTWriteValue<RESTLogicalTypeCodec>(writer, value.column_type));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "expression", value.expression, !RESTIsNull(value.expression));
+	result.Add("initial_defaults", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTPromotedInitialDefault>>>(
+	                                   writer, value.initial_defaults));
 	return result;
 }
 
@@ -340,6 +342,8 @@ RESTChangeColumnType DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTListCodec<RESTStringCodec>>(in.Get("column_path"), result.column_path);
 	RESTReadValue<RESTLogicalTypeCodec>(in.Get("column_type"), result.column_type);
 	RESTReadOptional<RESTStringCodec>(in, "expression", result.expression);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTPromotedInitialDefault>>>(in, "initial_defaults",
+	                                                                             result.initial_defaults);
 	return result;
 }
 
@@ -1179,6 +1183,22 @@ DuckLakePartitionInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "partition_id", result.id);
 	RESTReadOptional<RESTUInt64Codec>(in, "table_id", result.table_id);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakePartitionFieldInfo>>>(in, "fields", result.fields);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTPromotedInitialDefault &value) {
+	auto result = writer.CreateObject();
+	result.Add("column_id", RESTWriteValue<RESTUInt64Codec>(writer, value.column_id));
+	result.Add("initial_default", RESTWriteValue<RESTStringCodec>(writer, value.initial_default));
+	return result;
+}
+
+template <>
+RESTPromotedInitialDefault DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "PromotedInitialDefault");
+	RESTPromotedInitialDefault result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("column_id"), result.column_id);
+	RESTReadValue<RESTStringCodec>(in.Get("initial_default"), result.initial_default);
 	return result;
 }
 

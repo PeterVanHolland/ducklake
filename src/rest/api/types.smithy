@@ -1124,6 +1124,10 @@ list PartitionInfoList {
     member: PartitionInfo
 }
 
+list PromotedInitialDefaultList {
+    member: PromotedInitialDefault
+}
+
 list ResultColumnList {
     member: ResultColumn
 }

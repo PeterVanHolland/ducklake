@@ -776,6 +776,7 @@ The catalog at a snapshot.
 | `column_path` | list of `string` | The path of the column. |
 | `column_type` | `logical_type` | The new type. |
 | `expression` | `string` (optional) | The `USING` expression that converts the old values. |
+| `initial_defaults` | list of [`PromotedInitialDefault`](#promotedinitialdefault) (default `[]`) | The initial defaults of the promoted columns and fields whose new type depends on the time zone. A client casts them in the time zone of its session and sends the results with an explicit offset. A request that promotes an initial default to such a type without its value is rejected, as the server does not know the time zone of the client. |
 
 ### `ColumnDefinition`
 
@@ -1263,6 +1264,15 @@ The partitioning of a table.
 | `partition_id` | `uint64` (optional) | The id of the partitioning. |
 | `table_id` | `uint64` (optional) | The table. |
 | `fields` | list of [`PartitionField`](#partitionfield) (default `[]`) | The partition keys. |
+
+### `PromotedInitialDefault`
+
+The initial default of a column or of a field after a type change.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `column_id` | `uint64` | The field id of the column or field. |
+| `initial_default` | `string` | The text of the initial default, already cast to the new type. |
 
 ### `RemoveColumn`
 

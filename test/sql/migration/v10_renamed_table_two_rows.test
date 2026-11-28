@@ -9,9 +9,11 @@ require parquet
 # written by DuckDB 1.5.6 with ADD COLUMN, an insert and RENAME TO in one transaction, and a comment and a rename of v
 unzip data/old_ducklake/v10_renamed_table_two_rows.db.gz {TEST_DIR}/v10_renamed_table_two_rows.db
 
+# the migration to 2.0 converts no inlined rows, a 1.1 catalog keeps them
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/v10_renamed_table_two_rows.db' AS lake
-	(DATA_PATH '{TEST_DIR}/v10_renamed_table_two_rows', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+	(DATA_PATH '{TEST_DIR}/v10_renamed_table_two_rows', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1',
+	AUTOMATIC_MIGRATION TRUE)
 
 query I
 SELECT * FROM lake.u
@@ -57,6 +59,46 @@ query I
 SELECT * FROM lake.v2
 ----
 42
+
+# the migration to 2.0 converts no inlined rows, the flush writes them to files first
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_table_two_rows.db' AS lake
+	(DATA_PATH '{TEST_DIR}/v10_renamed_table_two_rows', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the migration leaves both rows live, the newest one still has the name
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY ALL
+----
+t2
+u
+
+query II
+SELECT * FROM lake.t2 ORDER BY ALL
+----
+1	10
+2	20
+
+query I
+SELECT table_name FROM ducklake_table_info('lake') ORDER BY ALL
+----
+t2
+u
+
+query II
+SELECT * FROM lake.t AT (VERSION => 6)
+----
+1	10
+
+query I
+SELECT view_name FROM duckdb_views() WHERE database_name = 'lake'
+----
+v2
 
 # the column that the transaction added is not in the catalog, so it is added again
 statement ok

@@ -26,6 +26,7 @@ class DuckLakeMultiFileList : public MultiFileList {
 public:
 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeDataFile> transaction_local_files,
 	                      shared_ptr<DuckLakeInlinedData> transaction_local_data,
+	                      identifier_set_t flushed_inlined_tables,
 	                      unique_ptr<FilterPushdownInfo> filter_info = nullptr);
 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, vector<DuckLakeFileListEntry> files_to_scan);
 	DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info, const DuckLakeInlinedTableInfo &inlined_table);
@@ -76,6 +77,8 @@ private:
 	void GetTableInsertions() const;
 	void GetTableDeletions() const;
 	void AddInlinedDataTables(DuckLakeTransaction &transaction) const;
+	//! The inlined data tables of the scan, without those the transaction had flushed when the scan was bound
+	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(DuckLakeTransaction &transaction) const;
 	void AddFilterToPushdownInfo(FilterPushdownInfo &pushdown_info, column_t column_id,
 	                             unique_ptr<TableFilter> filter) const;
 	//! Build the node for a table filter on one column - a leaf, or a conjunction of them when it
@@ -125,6 +128,8 @@ private:
 	vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data
 	shared_ptr<DuckLakeInlinedData> transaction_local_data;
+	//! The inlined data tables that the transaction had flushed when the scan was bound
+	identifier_set_t flushed_inlined_tables;
 	//! Inlined data tables
 	mutable vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	//! The field ids a scan reads, set before its file list is read, with the snapshot id column under its own id

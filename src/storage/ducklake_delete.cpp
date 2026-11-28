@@ -505,9 +505,15 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		return;
 	}
 	if (data_file_info.data_type == DuckLakeDataType::INLINED_DATA) {
+		Identifier inlined_table(data_file_info.file.path);
+		if (transaction.InlinedTableFlushed(inlined_table)) {
+			// the flush moved the rows to a file after the statement read them, where these deletes would be lost
+			throw NotImplementedException("Cannot delete or update rows of table %s in the statement that flushes its "
+			                              "inlined data. Call ducklake_flush_inlined_data in a statement of its own",
+			                              table.name);
+		}
 		// deletes from inlined data are not written to a file but pushed directly into the metadata manager
-		transaction.AddNewInlinedDeletes(table.GetTableId(), Identifier(data_file_info.file.path),
-		                                 std::move(sorted_deletes));
+		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table, std::move(sorted_deletes));
 		return;
 	}
 	DuckLakeDeleteFile delete_file;

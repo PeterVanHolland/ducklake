@@ -826,6 +826,16 @@ bool DuckLakeUtil::DependsOnTimeZone(const LogicalType &type) {
 	});
 }
 
+bool DuckLakeUtil::DefaultReadsAsStored(const Value &stored_default, const Value &latest_default) {
+	auto &latest_type = latest_default.type();
+	// a stored value reads in the time zone of the session, the default is one instant
+	if (DependsOnTimeZone(latest_type)) {
+		return false;
+	}
+	auto read_default = stored_default.DefaultTryCastAs(latest_type);
+	return read_default && Value::NotDistinctFrom(*read_default, latest_default);
+}
+
 bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &result,
                                       optional_ptr<ClientContext> context) {
 	if (expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {

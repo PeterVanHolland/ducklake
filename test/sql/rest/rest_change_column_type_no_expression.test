@@ -28,12 +28,16 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transacti
 ----
 200
 
-query II rest_db:rest_server_con
-SELECT column_name, column_type FROM __ducklake_metadata_rest_lake.ducklake_column WHERE end_snapshot IS NULL AND parent_column IS NULL ORDER BY column_order
+# each promotion adds a row with the new type at its snapshot, the row of the old type stays
+query III rest_db:rest_server_con
+SELECT column_name, column_type, begin_snapshot FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE parent_column IS NULL ORDER BY column_order, begin_snapshot
 ----
-i	int64
-f	float64
-s	struct
+i	int32	1
+i	int64	3
+f	float32	1
+f	float64	4
+s	struct	1
 
 query III
 SELECT i, f, s FROM dl.t ORDER BY i
@@ -122,13 +126,17 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 400	remove_field requires a column_path
 
 # the refused requests changed nothing and the server still answers
-query II rest_db:rest_server_con
-SELECT column_name, column_type FROM __ducklake_metadata_rest_lake.ducklake_column WHERE end_snapshot IS NULL ORDER BY column_order, column_id
+query III rest_db:rest_server_con
+SELECT column_name, column_type, begin_snapshot FROM __ducklake_metadata_rest_lake.ducklake_column
+ORDER BY column_order, column_id, begin_snapshot
 ----
-i	int128
-f	float64
-s	struct
-x	int32
+i	int32	1
+i	int64	3
+i	int128	5
+f	float32	1
+f	float64	4
+s	struct	1
+x	int32	1
 
 query I
 SELECT count(*) FROM dl.t

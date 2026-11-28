@@ -1075,7 +1075,8 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
 	// its rows are older than the snapshot that wrote it and than the next drop, rename or retype of a column
-	auto result = Execute(R"(
+	auto column_name = DuckLakeUtil::WithBinaryCollation("column_name");
+	auto result = Execute(StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
 SET partial_max = merged.partial_max
 FROM (
@@ -1088,8 +1089,8 @@ FROM (
 	) created ON created.next_file_id > f.data_file_id
 	ASOF LEFT JOIN (
 		SELECT table_id, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
-		WHERE (table_id, column_id, column_name, column_type, end_snapshot) NOT IN (
-			SELECT table_id, column_id, column_name, column_type, begin_snapshot
+		WHERE (table_id, column_id, %s, column_type, end_snapshot) NOT IN (
+			SELECT table_id, column_id, %s, column_type, begin_snapshot
 			FROM {METADATA_CATALOG}.ducklake_column)
 	) changed ON changed.table_id = f.table_id AND changed.end_snapshot > f.begin_snapshot
 	LEFT JOIN (
@@ -1100,7 +1101,8 @@ FROM (
 	AND (f.row_id_start IS NOT NULL OR f.record_count >= COALESCE(ended.record_count, 0))
 ) merged
 WHERE data.data_file_id = merged.data_file_id;
-)");
+)",
+	                                         column_name, column_name));
 	result->ThrowIfError("Failed to set the newest snapshot of merged files while migrating DuckLake: ");
 }
 

@@ -26,7 +26,7 @@ INSERT INTO x.c VALUES (3)
 
 statement ok
 COPY (SELECT content FROM read_blob('data/old_ducklake/merged_files/main/c/*.parquet'))
-TO '{TEST_DIR}/merged_files_later_merge/main/c/ducklake-01a22360-fb3c-7164-8d9f-6a07984b436d.parquet' (FORMAT BLOB)
+TO '{TEST_DIR}/merged_files_later_merge/main/c/ducklake-01a2236a-2eb5-7eed-b009-0734ee798adc.parquet' (FORMAT BLOB)
 
 statement ok
 CALL ducklake_merge_adjacent_files('x', 'c')

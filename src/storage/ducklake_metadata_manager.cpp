@@ -1074,22 +1074,27 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 }
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
-	// a file that did not exist at a snapshot of its own was merged, a rewritten one ends its source instead
+	// a file that did not exist at a snapshot of its own was merged, a rewrite holds fewer rows than its sources
+	// its rows are older than the snapshot that wrote it and than the next schema version of its table
 	auto result = Execute(R"(
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
 SET partial_max = merged.partial_max
 FROM (
-	SELECT f.data_file_id, created.snapshot_id - 1 AS partial_max
+	SELECT f.data_file_id, LEAST(created.snapshot_id, changed.begin_snapshot) - 1 AS partial_max
 	FROM {METADATA_CATALOG}.ducklake_data_file f
 	ASOF JOIN {METADATA_CATALOG}.ducklake_snapshot own ON own.snapshot_id >= f.begin_snapshot
 	ASOF JOIN (
 		SELECT next_file_id, MIN(snapshot_id) AS snapshot_id
 		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
 	) created ON created.next_file_id > f.data_file_id
+	ASOF LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions changed
+		ON changed.table_id = f.table_id AND changed.begin_snapshot > f.begin_snapshot
+	LEFT JOIN (
+		SELECT table_id, end_snapshot, SUM(record_count) AS record_count
+		FROM {METADATA_CATALOG}.ducklake_data_file GROUP BY table_id, end_snapshot
+	) ended ON ended.table_id = f.table_id AND ended.end_snapshot = f.begin_snapshot
 	WHERE f.partial_max IS NULL AND f.data_file_id >= own.next_file_id
-	AND (f.row_id_start IS NOT NULL OR NOT EXISTS (
-		SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file source
-		WHERE source.table_id = f.table_id AND source.end_snapshot = f.begin_snapshot))
+	AND (f.row_id_start IS NOT NULL OR f.record_count >= COALESCE(ended.record_count, 0))
 ) merged
 WHERE data.data_file_id = merged.data_file_id;
 )");

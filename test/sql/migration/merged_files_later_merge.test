@@ -1,0 +1,43 @@
+# name: test/sql/migration/merged_files_later_merge.test
+# description: A file that DuckDB 1.4 merged after a column was dropped keeps the column when newer files are merged
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4 and migrated to 1.0 by DuckDB 1.5.6, c lost its column b in snapshot 32 and was merged in 33
+unzip data/old_ducklake/merged_files_v10.db.gz {TEST_DIR}/merged_files_later_merge.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_files_later_merge.db' AS x
+(DATA_PATH '{TEST_DIR}/merged_files_later_merge/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+ DATA_INLINING_ROW_LIMIT 0)
+
+# the newest snapshot of the merged file stays before the schema change
+query II
+SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE table_id = 5
+----
+28	31
+
+# writes the directory of c, which then gets the merged file
+statement ok
+INSERT INTO x.c VALUES (3)
+
+statement ok
+COPY (SELECT content FROM read_blob('data/old_ducklake/merged_files/main/c/*.parquet'))
+TO '{TEST_DIR}/merged_files_later_merge/main/c/ducklake-01a22343-5d59-7da9-8c3d-c8a6534905a3.parquet' (FORMAT BLOB)
+
+statement ok
+CALL ducklake_merge_adjacent_files('x', 'c')
+
+query II
+SELECT (SELECT list((a, b) ORDER BY a) FROM x.c AT (VERSION => 30)),
+       (SELECT list((a, b) ORDER BY a) FROM x.c AT (VERSION => 31))
+----
+[(1, 10)]	[(1, 10), (2, 20)]
+
+query I
+SELECT list(a ORDER BY a) FROM x.c
+----
+[1, 2, 3]

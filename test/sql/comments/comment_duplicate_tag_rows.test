@@ -1,0 +1,99 @@
+# name: test/sql/comments/comment_duplicate_tag_rows.test
+# description: Comments that an old release stored twice for one transaction can be changed and dropped
+# group: [comments]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE dl.d(i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 42 AS a
+
+statement ok
+CREATE VIEW dl.w AS SELECT 43 AS a
+
+statement ok
+COMMENT ON TABLE dl.t IS 'x'
+
+statement ok
+COMMENT ON TABLE dl.d IS 'x'
+
+statement ok
+COMMENT ON VIEW dl.v IS 'x'
+
+statement ok
+COMMENT ON VIEW dl.w IS 'x'
+
+statement ok
+COMMENT ON COLUMN dl.t.i IS 'x'
+
+statement ok
+COMMENT ON COLUMN dl.t.j IS 'x'
+
+# releases before 1.5.2 wrote a row for each COMMENT of one transaction
+statement ok
+INSERT INTO meta.ducklake_tag SELECT * REPLACE ('y' AS value) FROM meta.ducklake_tag
+
+statement ok
+INSERT INTO meta.ducklake_column_tag SELECT * REPLACE ('y' AS value) FROM meta.ducklake_column_tag
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# a new comment replaces both rows
+statement ok
+COMMENT ON TABLE dl.t IS 'z'
+
+statement ok
+COMMENT ON VIEW dl.v IS 'z'
+
+statement ok
+COMMENT ON COLUMN dl.t.i IS 'z'
+
+query III
+SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'dl' AND table_name = 't'),
+       (SELECT comment FROM duckdb_views() WHERE database_name = 'dl' AND view_name = 'v'),
+       (SELECT comment FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 't' AND column_name = 'i')
+----
+z	z	z
+
+# entries whose comment has both rows can be dropped
+statement ok
+ALTER TABLE dl.t DROP COLUMN j
+
+statement ok
+DROP TABLE dl.d
+
+statement ok
+DROP VIEW dl.w
+
+query I
+SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+t
+
+query I
+SELECT string_agg(view_name, ',' ORDER BY view_name) FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal
+----
+v
+
+query I
+SELECT string_agg(column_name, ',') FROM (DESCRIBE dl.t)
+----
+i

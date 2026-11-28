@@ -1074,7 +1074,7 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
-	// its rows are older than the snapshot that wrote it and than the next one that ended a column of its table
+	// its rows are older than the snapshot that wrote it and than the next drop, rename or retype of a column
 	auto result = Execute(R"(
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
 SET partial_max = merged.partial_max
@@ -1086,8 +1086,12 @@ FROM (
 		SELECT next_file_id, MIN(snapshot_id) AS snapshot_id
 		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
 	) created ON created.next_file_id > f.data_file_id
-	ASOF LEFT JOIN {METADATA_CATALOG}.ducklake_column changed
-		ON changed.table_id = f.table_id AND changed.end_snapshot > f.begin_snapshot
+	ASOF LEFT JOIN (
+		SELECT table_id, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
+		WHERE (table_id, column_id, column_name, column_type, end_snapshot) NOT IN (
+			SELECT table_id, column_id, column_name, column_type, begin_snapshot
+			FROM {METADATA_CATALOG}.ducklake_column)
+	) changed ON changed.table_id = f.table_id AND changed.end_snapshot > f.begin_snapshot
 	LEFT JOIN (
 		SELECT table_id, end_snapshot, SUM(record_count) AS record_count
 		FROM {METADATA_CATALOG}.ducklake_data_file GROUP BY table_id, end_snapshot

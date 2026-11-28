@@ -28,8 +28,8 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_${version}.db' AS x
 (DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
 
-# before the snapshot that wrote each merged file and before the next one that ended a column of its table
-# the rewritten file 25 has none, the flushed file 52 keeps its own, the sources of file 44 are of one snapshot
+# before the snapshot that wrote each merged file and before the next one that dropped, renamed or retyped a column
+# the rewritten file 25 has none, the flushed file 63 keeps its own, the sources of file 44 are of one snapshot
 query II
 SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY 1
 ----
@@ -42,8 +42,11 @@ SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file W
 37	43
 41	48
 44	51
-51	62
-52	56
+47	55
+50	60
+57	72
+62	79
+63	66
 
 query II
 SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
@@ -116,10 +119,23 @@ SELECT (SELECT list(a ORDER BY a) FROM x.k AT (VERSION => 47)), (SELECT list(a O
 ----
 [1, 2]	[1, 2, 3]
 
-# the merged file of f holds a flushed file with the rows of snapshots 59 and 61, h lost a column in snapshot 60
+# a column of w was renamed and a column of y retyped before their files were merged
+query II
+SELECT (SELECT list(a ORDER BY a) FROM x.w AT (VERSION => 54)), (SELECT list(a ORDER BY a) FROM x.y AT (VERSION => 59))
+----
+[1]	[1]
+
+# the merged file of f holds a flushed file with the rows of snapshots 69 and 71, h lost a column in snapshot 70
 query III
-SELECT (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 59)), (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 60)),
-       (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 61))
+SELECT (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 69)), (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 70)),
+       (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 71))
+----
+[1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
+
+# the merged file of v holds a flushed file with the rows of snapshots 76 and 78, v got a default in snapshot 77
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 76)), (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 77)),
+       (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 78))
 ----
 [1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
 

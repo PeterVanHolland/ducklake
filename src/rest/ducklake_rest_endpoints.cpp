@@ -256,10 +256,58 @@ static bool SameFields(const DuckLakeFieldId &written, const DuckLakeFieldId &fi
 	return true;
 }
 
+//! The written child with the field id of a child
+static optional_ptr<const DuckLakeFieldId> GetWrittenChild(const DuckLakeFieldId &written,
+                                                           const DuckLakeFieldId &child) {
+	for (auto &candidate : written.Children()) {
+		if (candidate->GetFieldIndex() == child.GetFieldIndex()) {
+			return candidate.get();
+		}
+	}
+	return nullptr;
+}
+
+//! Whether the projection includes a child of a field, and what it selects of the child
+static bool ReadsChild(const DuckLakeFieldId &field, optional_ptr<const RESTColumnIdentifier> identifier,
+                       const DuckLakeFieldId &child, optional_ptr<const RESTColumnIdentifier> &child_identifier) {
+	child_identifier = nullptr;
+	// only the fields of a struct are selected
+	if (!identifier || identifier->children.empty() || field.Type().id() != LogicalTypeId::STRUCT) {
+		return true;
+	}
+	for (auto &candidate : identifier->children) {
+		if (candidate.field_id == child.GetFieldIndex().index) {
+			child_identifier = candidate;
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether a (nested) field that the client reads was written without a time zone and has one now
+static bool GetsTimeZone(const DuckLakeFieldId &written, const DuckLakeFieldId &field,
+                         optional_ptr<const RESTColumnIdentifier> identifier) {
+	if (written.Children().empty()) {
+		return !DuckLakeUtil::DependsOnTimeZone(written.Type()) && DuckLakeUtil::DependsOnTimeZone(field.Type());
+	}
+	for (auto &child : field.Children()) {
+		optional_ptr<const RESTColumnIdentifier> child_identifier;
+		if (!ReadsChild(field, identifier, *child, child_identifier)) {
+			continue;
+		}
+		auto written_child = GetWrittenChild(written, *child);
+		if (written_child && GetsTimeZone(*written_child, *child, child_identifier)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! The expression that turns a value of a field as it was written into a value of the field as it is, matching the
-//! (nested) fields by their field ids
+//! (nested) fields by their field ids. A field of a struct that the client does not read is NULL
 static string EvolveFieldExpression(const string &expression, const DuckLakeFieldId &written,
-                                    const DuckLakeFieldId &field, idx_t depth) {
+                                    const DuckLakeFieldId &field, idx_t depth,
+                                    optional_ptr<const RESTColumnIdentifier> identifier) {
 	if (SameFields(written, field)) {
 		return expression;
 	}
@@ -273,17 +321,15 @@ static string EvolveFieldExpression(const string &expression, const DuckLakeFiel
 		}
 		vector<string> entries;
 		for (auto &child : children) {
-			optional_ptr<const DuckLakeFieldId> written_child;
-			for (auto &candidate : written_children) {
-				if (candidate->GetFieldIndex() == child->GetFieldIndex()) {
-					written_child = candidate.get();
-				}
-			}
+			auto written_child = GetWrittenChild(written, *child);
+			optional_ptr<const RESTColumnIdentifier> child_identifier;
 			string value;
-			if (written_child) {
+			if (!ReadsChild(field, identifier, *child, child_identifier)) {
+				value = StringUtil::Format("CAST(NULL AS %s)", child->Type().ToString());
+			} else if (written_child) {
 				auto extracted = StringUtil::Format("struct_extract(%s, %s)", expression,
 				                                    SQLString::ToString(written_child->Name().GetIdentifierName()));
-				value = EvolveFieldExpression(extracted, *written_child, *child, depth + 1);
+				value = EvolveFieldExpression(extracted, *written_child, *child, depth + 1, child_identifier);
 			} else {
 				value = MissingFieldExpression(*child);
 			}
@@ -297,8 +343,9 @@ static string EvolveFieldExpression(const string &expression, const DuckLakeFiel
 		if (written.Type().id() != LogicalTypeId::LIST || written_children.size() != 1 || children.size() != 1) {
 			break;
 		}
-		return StringUtil::Format("list_transform(%s, lambda %s: %s)", expression, variable,
-		                          EvolveFieldExpression(variable, *written_children[0], *children[0], depth + 1));
+		return StringUtil::Format(
+		    "list_transform(%s, lambda %s: %s)", expression, variable,
+		    EvolveFieldExpression(variable, *written_children[0], *children[0], depth + 1, nullptr));
 	case LogicalTypeId::MAP:
 		if (written.Type().id() != LogicalTypeId::MAP || written_children.size() != 2 || children.size() != 2) {
 			break;
@@ -307,9 +354,9 @@ static string EvolveFieldExpression(const string &expression, const DuckLakeFiel
 		    "map_from_entries(list_transform(map_entries(%s), lambda %s: {'key': %s, 'value': %s}))", expression,
 		    variable,
 		    EvolveFieldExpression(StringUtil::Format("struct_extract(%s, 'key')", variable), *written_children[0],
-		                          *children[0], depth + 1),
+		                          *children[0], depth + 1, nullptr),
 		    EvolveFieldExpression(StringUtil::Format("struct_extract(%s, 'value')", variable), *written_children[1],
-		                          *children[1], depth + 1));
+		                          *children[1], depth + 1, nullptr));
 	default:
 		break;
 	}
@@ -325,16 +372,14 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 	auto &entries = StructVector::GetEntries(column);
 	auto &children = field.Children();
 	for (idx_t i = 0; i < children.size() && i < entries.size(); i++) {
-		auto child = std::find_if(
-		    identifier.children.begin(), identifier.children.end(),
-		    [&](const RESTColumnIdentifier &child) { return child.field_id == children[i]->GetFieldIndex().index; });
+		optional_ptr<const RESTColumnIdentifier> child_identifier;
 		entries[i].Flatten();
-		if (child == identifier.children.end()) {
+		if (!ReadsChild(field, identifier, *children[i], child_identifier)) {
 			entries[i].Reference(Value(entries[i].GetType()), count_t(count));
 			entries[i].Flatten();
 			continue;
 		}
-		RemoveUnreadFields(entries[i], count, *children[i], *child);
+		RemoveUnreadFields(entries[i], count, *children[i], *child_identifier);
 	}
 }
 
@@ -344,17 +389,18 @@ static void RemoveUnreadFields(Vector &column, idx_t count, const DuckLakeFieldI
 static unique_ptr<RESTInlinedRows>
 ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
-                const RESTOptional<vector<RESTColumnIdentifier>> &projection) {
+                const RESTOptional<vector<RESTColumnIdentifier>> &projection, const string &time_zone) {
 	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
 	if (inlined_tables.empty()) {
 		return nullptr;
 	}
-	// timestamps of columns that were changed to TIMESTAMPTZ are in UTC (without ICU, all timestamps are)
+	// timestamps of retyped columns are in UTC unless the client names a time zone (without ICU, all are)
 	auto &connection = request.transaction->GetConnection();
 	Value current_time_zone;
 	if (connection.context->TryGetCurrentSetting("TimeZone", current_time_zone)) {
 		connection.Query("SET TimeZone = 'UTC'")->ThrowIfError();
 	}
+	bool reads_in_time_zone = time_zone.empty() || StringUtil::CIEquals(time_zone, "UTC");
 	unordered_map<idx_t, reference<const RESTColumnIdentifier>> projected_fields;
 	for (auto &column : projection.value) {
 		projected_fields.emplace(column.field_id, column);
@@ -392,14 +438,23 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 		for (idx_t i = 0; i < DuckLakeInlinedColNames::COLUMN_COUNT; i++) {
 			columns.push_back(SQLIdentifier::ToString(names[i]));
 		}
-		for (auto &field : fields) {
+		for (idx_t i = 0; i < fields.size(); i++) {
+			auto &field = fields[i];
 			auto written = table_at_version->GetFieldData().GetByFieldIndex(field.get().GetFieldIndex());
 			if (!written) {
 				columns.push_back(MissingFieldExpression(field.get()));
 				continue;
 			}
+			if (!reads_in_time_zone && GetsTimeZone(*written, field.get(), identifiers[i])) {
+				auto set_result = connection.Query("SET TimeZone = " + SQLString(time_zone));
+				if (set_result->HasError()) {
+					throw InvalidInputException("Cannot read the inlined rows in the time zone \"%s\": %s", time_zone,
+					                            set_result->GetErrorObject().RawMessage());
+				}
+				reads_in_time_zone = true;
+			}
 			auto read = metadata_manager.CastColumnToTarget(SQLIdentifier::ToString(written->Name()), written->Type());
-			columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0));
+			columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0, identifiers[i]));
 		}
 		auto query_result = read_rows(inlined_table.table_name, columns);
 		query_result->ThrowIfError("Failed to read inlined data: ");
@@ -569,7 +624,8 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
 		                     !parameters.extended && !parameters.filters && parameters.aggregates.empty() &&
-		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
+		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value &&
+		                     parameters.time_zone.empty());
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTSelectResponse page;
@@ -616,7 +672,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	    [&](const Identifier &inlined_table_name, const vector<string> &columns) {
 		    return metadata_manager.ReadInlinedData(snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns);
+	    parameters.columns, parameters.time_zone);
 	return result;
 }
 
@@ -641,7 +697,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
 		                     RESTIsNull(parameters.start_snapshot) && !parameters.start_snapshot_id.IsValid() &&
 		                     parameters.changes.empty() && parameters.known_column_mappings.empty() &&
-		                     !parameters.columns.has_value);
+		                     !parameters.columns.has_value && parameters.time_zone.empty());
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTTableChangesResponse page;
@@ -683,7 +739,7 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		    }
 		    return metadata_manager.ReadInlinedDataInsertions(start_snapshot, snapshot, inlined_table_name, columns);
 	    },
-	    parameters.columns);
+	    parameters.columns, parameters.time_zone);
 	return result;
 }
 

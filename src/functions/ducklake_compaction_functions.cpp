@@ -163,6 +163,8 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 			throw InternalException("DuckLakeCompaction - expected output files for %llu rows", rows_to_write);
 		}
 	}
+	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
+	DuckLakeCompactor::WidenFloatBounds(transaction, table, global_state.written_files);
 	// set the partition values correctly
 	for (auto &file : global_state.written_files) {
 		for (idx_t col_idx = 0; col_idx < partition_values.size(); col_idx++) {
@@ -179,7 +181,6 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 	compaction_entry.written_files = global_state.written_files;
 	compaction_entry.type = type;
 
-	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
 	if (!transaction.AddCompaction(global_state.table.GetTableId(), std::move(compaction_entry))) {
 		auto &fs = FileSystem::GetFileSystem(context);
 		for (auto &file : global_state.written_files) {
@@ -588,6 +589,35 @@ DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &cata
 		}
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
+}
+
+//! The FLOAT fields that the latest table reads as DOUBLE
+static void GetFloatWidenedFields(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                  const DuckLakeFieldData &latest, set<FieldIndex> &result) {
+	for (auto &older_field : older_fields) {
+		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
+		if (latest_field && older_field->Type().id() == LogicalTypeId::FLOAT &&
+		    latest_field->Type().id() == LogicalTypeId::DOUBLE) {
+			result.insert(older_field->GetFieldIndex());
+		}
+		GetFloatWidenedFields(older_field->Children(), latest, result);
+	}
+}
+
+void DuckLakeCompactor::WidenFloatBounds(DuckLakeTransaction &transaction, const DuckLakeTableEntry &table,
+                                         vector<DuckLakeDataFile> &written_files) {
+	// the bounds of a file are read with the latest type of its columns
+	auto &latest_table = GetLatestTableEntry(transaction.GetCatalog(), transaction, table);
+	set<FieldIndex> widened_fields;
+	GetFloatWidenedFields(table.GetFieldData().GetFieldIds(), latest_table.GetFieldData(), widened_fields);
+	for (auto &file : written_files) {
+		for (auto &field_index : widened_fields) {
+			auto stats_entry = file.column_stats.find(field_index);
+			if (stats_entry != file.column_stats.end()) {
+				stats_entry->second.WidenFloatBounds();
+			}
+		}
+	}
 }
 
 unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(

@@ -176,6 +176,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 		}
 	}
 
+	DuckLakeCompactor::WidenFloatBounds(transaction, table, global_state.written_files);
 	// Compute total rows flushed before moving files
 	for (auto &file : global_state.written_files) {
 		global_state.rows_flushed += file.row_count;

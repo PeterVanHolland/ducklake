@@ -1,0 +1,128 @@
+# name: test/sql/migration/v01_dropped_before_partition.test
+# description: migration from v0.1 of a partition column that follows a column dropped after the spec was set
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.3.0 with these statements
+#   CREATE TABLE live (a INTEGER, b INTEGER, k INTEGER), ALTER TABLE live SET PARTITIONED BY (k)
+#   ALTER TABLE live DROP COLUMN a
+#   CREATE TABLE ended (a INTEGER, b INTEGER, k INTEGER), ALTER TABLE ended SET PARTITIONED BY (k)
+#   ALTER TABLE ended RESET PARTITIONED BY, ALTER TABLE ended DROP COLUMN a
+#   BEGIN, CREATE TABLE same (a INTEGER, k INTEGER), ALTER TABLE same SET PARTITIONED BY (k), COMMIT
+#   ALTER TABLE same DROP COLUMN a
+#   CREATE TABLE dropped (a INTEGER, b INTEGER, k INTEGER), CREATE TABLE renamed (a INTEGER, b INTEGER, k INTEGER)
+#   BEGIN, ALTER TABLE dropped DROP COLUMN a, ALTER TABLE dropped SET PARTITIONED BY (k), COMMIT
+#   BEGIN, ALTER TABLE renamed RENAME COLUMN a TO c, ALTER TABLE renamed SET PARTITIONED BY (k), COMMIT
+#   ALTER TABLE renamed RENAME COLUMN c TO d
+#   CREATE TABLE twice (a INTEGER, b INTEGER, k INTEGER)
+#   BEGIN, ALTER TABLE twice RENAME COLUMN a TO c, ALTER TABLE twice RENAME COLUMN c TO d,
+#   ALTER TABLE twice SET PARTITIONED BY (k), COMMIT, ALTER TABLE twice RENAME COLUMN d TO e
+#   CREATE TABLE earlier (a INTEGER, b INTEGER, k INTEGER)
+#   BEGIN, ALTER TABLE earlier RENAME COLUMN a TO c, ALTER TABLE earlier RENAME COLUMN c TO d, COMMIT
+#   ALTER TABLE earlier SET PARTITIONED BY (k), ALTER TABLE earlier RENAME COLUMN d TO e
+unzip data/old_ducklake/v01_dropped_before_partition.db.gz {TEST_DIR}/v01_dropped_before_partition.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v01_dropped_before_partition.db' AS dl
+	(DATA_PATH '{TEST_DIR}/v01_dropped_before_partition_files', METADATA_CATALOG 'meta', OVERRIDE_DATA_PATH TRUE,
+	AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+# v0.1 stored the position of k among the columns the table had when the spec was set
+# the rows of a renamed column overlap, DuckDB 1.3.0 moved the end of them all with the next rename
+# two renames in one transaction left two rows, DuckDB 1.3.0 read them as two columns from the next transaction on
+query II
+SELECT partition_id, column_id FROM meta.ducklake_partition_column ORDER BY ALL
+----
+2	3
+4	3
+7	2
+10	3
+11	3
+13	3
+15	3
+
+# the table is read at the snapshot of its ended spec
+query I
+SELECT count(*) FROM dl.ended AT (VERSION => 5)
+----
+0
+
+statement ok
+INSERT INTO dl.live VALUES (10, 1)
+
+statement ok
+INSERT INTO dl.live VALUES (20, 1)
+
+query I
+SELECT DISTINCT regexp_extract(data_file, 'k=[0-9]+') FROM ducklake_list_files('dl', 'live')
+----
+k=1
+
+query II
+SELECT b, k FROM dl.live WHERE k = 1 ORDER BY b
+----
+10	1
+20	1
+
+statement ok
+CREATE TABLE dl.two (k1 INTEGER, k2 INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.two SET PARTITIONED BY (k1, k2)
+
+# an older migration of such a catalog left the spec without its column, or without one of its columns
+statement ok
+UPDATE meta.ducklake_partition_column SET column_id = NULL
+WHERE partition_key_index = 1 OR table_id <> (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'two')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v01_dropped_before_partition.db' AS dl
+	(DATA_PATH '{TEST_DIR}/v01_dropped_before_partition_files', OVERRIDE_DATA_PATH TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+# the tables are read as tables without that spec
+query II
+SELECT b, k FROM dl.live WHERE k = 1 ORDER BY b
+----
+10	1
+20	1
+
+query I
+SELECT count(*) FROM dl.ended AT (VERSION => 5)
+----
+0
+
+statement ok
+INSERT INTO dl.live VALUES (30, 2)
+
+statement ok
+INSERT INTO dl.two VALUES (1, 2, 3)
+
+query I
+SELECT regexp_extract(data_file, 'k1=[0-9]+') FROM ducklake_list_files('dl', 'two')
+----
+(empty)
+
+# the files of the spec merge and stay in their directory
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('dl', 'live')
+----
+main	live	2	1
+
+query I
+SELECT regexp_extract(data_file, 'k=[0-9]+') FROM ducklake_list_files('dl', 'live') ORDER BY ALL
+----
+(empty)
+k=1
+
+query II
+SELECT b, k FROM dl.live ORDER BY b
+----
+10	1
+20	1
+30	2

@@ -1,0 +1,296 @@
+# name: test/sql/compaction/compaction_promoted_default.test
+# description: Compaction leaves a file alone when writing it would change the default that its rows read
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/compaction_promoted_default.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/promoted_default', DATA_INLINING_ROW_LIMIT 0)
+
+# the transaction that adds the column writes rows 1 and 2 to a file without it
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b FLOAT DEFAULT 0.1
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.t (id) VALUES (3), (4)
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.t WHERE id IN (2, 4)
+
+# only the file that holds the column is rewritten, a FLOAT written to the other one would read as another DOUBLE
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+query IT
+SELECT id, b::VARCHAR FROM dl.t ORDER BY id
+----
+1	0.1
+3	0.10000000149011612
+
+# a rewrite from before the type change wrote its file without the column
+statement ok
+CREATE TABLE dl.r (id INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN b FLOAT DEFAULT 0.1
+
+statement ok
+DELETE FROM dl.r WHERE id = 3
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'r', delete_threshold => 0)
+
+statement ok
+ALTER TABLE dl.r ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.r WHERE id = 2
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'r', delete_threshold => 0)
+----
+0
+
+query IT
+SELECT id, b::VARCHAR FROM dl.r
+----
+1	0.1
+
+# a merge leaves the file alone as well
+statement ok
+CREATE TABLE dl.m (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.m VALUES (1)
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN b FLOAT DEFAULT 0.1
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.m (id) VALUES (2)
+
+statement ok
+INSERT INTO dl.m (id) VALUES (3)
+
+statement ok
+ALTER TABLE dl.m ALTER COLUMN b TYPE DOUBLE
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dl', 'm')
+----
+main	m	2	1
+
+query IT
+SELECT id, b::VARCHAR FROM dl.m ORDER BY id
+----
+1	0.1
+2	0.10000000149011612
+3	0.10000000149011612
+
+# of two added files, the one with the column is rewritten
+statement ok
+CREATE TABLE dl.a (id INTEGER)
+
+statement ok
+ALTER TABLE dl.a ADD COLUMN b FLOAT DEFAULT 0.1
+
+statement ok
+COPY (SELECT range::INTEGER AS id FROM range(2)) TO '{DATA_PATH}/promoted_default_no_column.parquet'
+
+statement ok
+COPY (SELECT 2 + range::INTEGER AS id, 0.25::FLOAT AS b FROM range(2)) TO '{DATA_PATH}/promoted_default_column.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a', '{DATA_PATH}/promoted_default_no_column.parquet', allow_missing => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a', '{DATA_PATH}/promoted_default_column.parquet')
+
+statement ok
+ALTER TABLE dl.a ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.a WHERE id IN (1, 3)
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dl', 'a', delete_threshold => 0)
+----
+main	a	1	1
+
+query IT
+SELECT id, b::VARCHAR FROM dl.a ORDER BY id
+----
+0	0.1
+2	0.25
+
+# a file of the transaction that created the table holds its columns
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.c (id INTEGER, b FLOAT DEFAULT 0.1)
+
+statement ok
+INSERT INTO dl.c (id) VALUES (1), (2)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.c ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.c WHERE id = 2
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dl', 'c', delete_threshold => 0)
+----
+main	c	1	1
+
+query IT
+SELECT id, b::VARCHAR FROM dl.c
+----
+1	0.10000000149011612
+
+# a file without rows left is retired, also when its deletions are inlined
+statement ok
+CREATE TABLE dl.d (id INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'd')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.d SELECT range FROM range(20)
+
+statement ok
+ALTER TABLE dl.d ADD COLUMN b FLOAT DEFAULT 0.1
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.d ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.d WHERE id < 10
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'd', delete_threshold => 0)
+----
+0
+
+statement ok
+DELETE FROM dl.d WHERE id >= 10
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'd', delete_threshold => 0)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'd')
+----
+0
+
+# a default that reads the same in the new type is written
+statement ok
+CREATE TABLE dl.s (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.s VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN b INTEGER DEFAULT 5
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.s ALTER COLUMN b TYPE BIGINT
+
+statement ok
+DELETE FROM dl.s WHERE id = 2
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dl', 's', delete_threshold => 0)
+----
+main	s	1	1
+
+query II
+SELECT id, b FROM dl.s
+----
+1	5
+
+# a time zone type reads a stored DATE in the zone of the session, the default is one instant
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+statement ok
+CREATE TABLE dl.z (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.z VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.z ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.z ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+CREATE TEMP TABLE before_z AS SELECT id, d FROM dl.z
+
+statement ok
+DELETE FROM dl.z WHERE id = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'z', delete_threshold => 0)
+
+query IT
+SELECT id, z.d IS NOT DISTINCT FROM before_z.d FROM dl.z JOIN before_z USING (id)
+----
+1	true

@@ -1,0 +1,316 @@
+# name: test/sql/compaction/merge_adjacent_promoted_default.test
+# description: compaction keeps what each version reads for a default that changed its type after the files were written
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/promoted', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+# defaults promoted to a time zone type after the files were written
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN ts TIMESTAMP DEFAULT TIMESTAMP '2024-01-01 00:00:00'
+
+statement ok
+SET VARIABLE earlier_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.t ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE ducklake.t ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+SET VARIABLE latest_rows = (SELECT list((id, d, ts) ORDER BY id) FROM ducklake.t)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 't')
+
+query IIII
+SELECT id, d, ts, typeof(d) FROM ducklake.t AT (VERSION => getvariable('earlier_version')) ORDER BY id
+----
+1	2024-01-01	2024-01-01 00:00:00	DATE
+2	2024-01-01	2024-01-01 00:00:00	DATE
+
+query I
+SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('earlier_version')) WHERE d = DATE '2024-01-01'
+----
+2
+
+query III
+SELECT id, d, ts FROM ducklake_table_insertions('ducklake', 'main', 't', 0, getvariable('earlier_version')) ORDER BY id
+----
+1	2024-01-01	2024-01-01 00:00:00
+2	2024-01-01	2024-01-01 00:00:00
+
+query I
+SELECT list((id, d, ts) ORDER BY id) = getvariable('latest_rows') FROM ducklake.t
+----
+true
+
+# a default whose latest type has no cast back to the type it was added with
+statement ok
+CREATE TABLE ducklake.s (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.s VALUES (1)
+
+statement ok
+INSERT INTO ducklake.s VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.s ADD COLUMN c TIMESTAMP_S DEFAULT TIMESTAMP_S '2024-01-01 00:00:00'
+
+statement ok
+SET VARIABLE earlier_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.s ALTER COLUMN c TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE ducklake.s ALTER COLUMN c TYPE TIMESTAMP_NS
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 's')
+
+query III
+SELECT id, c, typeof(c) FROM ducklake.s AT (VERSION => getvariable('earlier_version')) ORDER BY id
+----
+1	2024-01-01 00:00:00	TIMESTAMP_S
+2	2024-01-01 00:00:00	TIMESTAMP_S
+
+query III
+SELECT id, c, typeof(c) FROM ducklake.s ORDER BY id
+----
+1	2024-01-01 00:00:00	TIMESTAMP_NS
+2	2024-01-01 00:00:00	TIMESTAMP_NS
+
+# a merge before the type change stores the default in one file, the next merge leaves that file as it is
+statement ok
+CREATE TABLE ducklake.r (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.r VALUES (1)
+
+statement ok
+INSERT INTO ducklake.r VALUES (2)
+
+statement ok
+CREATE TABLE ducklake.marker (i INTEGER)
+
+statement ok
+SET VARIABLE boundary = (SELECT snapshot_time FROM ducklake_snapshots('ducklake') ORDER BY snapshot_id DESC LIMIT 1)
+
+statement ok
+INSERT INTO ducklake.r VALUES (3)
+
+statement ok
+INSERT INTO ducklake.r VALUES (4)
+
+statement ok
+ALTER TABLE ducklake.r ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'r', older_than => getvariable('boundary'))
+
+statement ok
+SET VARIABLE earlier_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.r ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+SET VARIABLE latest_rows = (SELECT list((id, d) ORDER BY id) FROM ducklake.r)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'r')
+
+query II
+SELECT id, d FROM ducklake.r AT (VERSION => getvariable('earlier_version')) ORDER BY id
+----
+1	2024-01-01
+2	2024-01-01
+3	2024-01-01
+4	2024-01-01
+
+query I
+SELECT list((id, d) ORDER BY id) = getvariable('latest_rows') FROM ducklake.r
+----
+true
+
+# a rewrite leaves a file that holds the stored default of the earlier type as it is
+statement ok
+CREATE TABLE ducklake.w (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.w VALUES (1)
+
+statement ok
+INSERT INTO ducklake.w VALUES (2)
+
+statement ok
+INSERT INTO ducklake.w VALUES (3)
+
+statement ok
+ALTER TABLE ducklake.w ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'w')
+
+statement ok
+ALTER TABLE ducklake.w ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+DELETE FROM ducklake.w WHERE id = 3
+
+statement ok
+SET VARIABLE latest_rows = (SELECT list((id, d) ORDER BY id) FROM ducklake.w)
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'w', delete_threshold => 0)
+
+query I
+SELECT list((id, d) ORDER BY id) = getvariable('latest_rows') FROM ducklake.w
+----
+true
+
+# the same for a stored FLOAT default that reads as another value than the DOUBLE default
+statement ok
+CREATE TABLE ducklake.x (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.x VALUES (1)
+
+statement ok
+INSERT INTO ducklake.x VALUES (2)
+
+statement ok
+INSERT INTO ducklake.x VALUES (3)
+
+statement ok
+ALTER TABLE ducklake.x ADD COLUMN f FLOAT DEFAULT 0.1
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'x')
+
+statement ok
+ALTER TABLE ducklake.x ALTER COLUMN f TYPE DOUBLE
+
+statement ok
+DELETE FROM ducklake.x WHERE id = 3
+
+statement ok
+SET VARIABLE latest_rows = (SELECT list((id, f) ORDER BY id) FROM ducklake.x)
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'x', delete_threshold => 0)
+
+query I
+SELECT list((id, f) ORDER BY id) = getvariable('latest_rows') FROM ducklake.x
+----
+true
+
+# a merge after the column was dropped keeps the stored default for the versions that had the column
+statement ok
+CREATE TABLE ducklake.g (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.g VALUES (1)
+
+statement ok
+INSERT INTO ducklake.g VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.g ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'g')
+
+statement ok
+ALTER TABLE ducklake.g ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+SET VARIABLE tz_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+SET VARIABLE tz_rows = (SELECT list((id, d) ORDER BY id) FROM ducklake.g)
+
+statement ok
+ALTER TABLE ducklake.g DROP COLUMN d
+
+statement ok
+INSERT INTO ducklake.g VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'g')
+
+query I
+SELECT list((id, d) ORDER BY id) = getvariable('tz_rows') FROM ducklake.g AT (VERSION => getvariable('tz_version'))
+----
+true
+
+# defaults that read the same in every type they had, and a time zone default that kept its type
+statement ok
+CREATE TABLE ducklake.k (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.k VALUES (1)
+
+statement ok
+INSERT INTO ducklake.k VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.k ADD COLUMN tz TIMESTAMPTZ DEFAULT TIMESTAMPTZ '2024-01-01 00:00:00+00'
+
+statement ok
+ALTER TABLE ducklake.k ADD COLUMN i INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.k ADD COLUMN n DATE
+
+statement ok
+SET VARIABLE earlier_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.k ALTER COLUMN i TYPE BIGINT
+
+statement ok
+ALTER TABLE ducklake.k ALTER COLUMN n TYPE TIMESTAMPTZ
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'k')
+
+query IIIII
+SELECT id, tz, i, n, typeof(i) FROM ducklake.k AT (VERSION => getvariable('earlier_version')) ORDER BY id
+----
+1	2023-12-31 16:00:00-08	7	NULL	INTEGER
+2	2023-12-31 16:00:00-08	7	NULL	INTEGER
+
+query IIIII
+SELECT id, tz, i, n, typeof(i) FROM ducklake.k ORDER BY id
+----
+1	2023-12-31 16:00:00-08	7	NULL	BIGINT
+2	2023-12-31 16:00:00-08	7	NULL	BIGINT

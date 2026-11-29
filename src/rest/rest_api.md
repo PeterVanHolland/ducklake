@@ -369,6 +369,7 @@ Response:
 | `extended_files` | list of [`FileListExtendedEntry`](#filelistextendedentry) (optional) | The files of the scan, for `extended` scans. |
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows of the table, absent if it has no inlined data. |
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files of the response and the files of all its pages. |
+| `ended_files` | list of [`EndedFile`](#endedfile) (default `[]`) | The files of the response that end after the snapshot of the scan without a rewrite of the table. A file that was written after that snapshot and embeds row ids skips the rows that such a file holds. |
 | `aggregate_results` | list of [`AggregateResult`](#aggregateresult) (default `[]`) | The results of the `aggregates` of the request, in their order. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
 
@@ -989,6 +990,15 @@ A data file that is deleted entirely.
 | `path` | `path` | The path of the file. |
 | `record_count` | `uint64` | The number of rows of the file. |
 | `file_size_bytes` | `uint64` | The size of the file. |
+
+### `EndedFile`
+
+A file of a scan that ends after the snapshot of the scan.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `file_id` | `uint64` | The id of the data file. |
+| `max_snapshot` | `uint64` | The newest snapshot of the rows of the file. |
 
 ### `ErrorInfo`
 

@@ -3859,7 +3859,8 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		              ", del.begin_snapshot";
 	} else {
 		select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
-		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
+		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.end_snapshot, "
+		              "data.record_count, data.mapping_id, " +
 		              GetDeleteFileSelectList("del") + stats_select_list;
 	}
 
@@ -3938,6 +3939,15 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	auto inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes);
 
 	vector<DuckLakeFileListEntry> files;
+	//! A file of the list that ends after the snapshot
+	struct EndedFile {
+		idx_t position;
+		idx_t end_snapshot;
+		idx_t max_snapshot;
+		idx_t record_count;
+	};
+	vector<EndedFile> ended_files;
+	auto last_end = snapshot;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
 		idx_t col_idx = 0;
@@ -3945,9 +3955,16 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		file_entry.file = ReadDataFile(table, row, col_idx, IsEncrypted());
 		file_entry.row_id_start = OptIdx(row, col_idx++);
 		file_entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
-		if (!row.IsNull(col_idx)) {
-			auto partial_max = row.GetValue<idx_t>(col_idx);
-			SetSnapshotFilter(snapshot, partial_max, file_entry);
+		auto partial_max = OptIdx(row, col_idx++);
+		if (partial_max.IsValid()) {
+			SetSnapshotFilter(snapshot, partial_max.GetIndex(), file_entry);
+		}
+		auto end_snapshot = OptIdx(row, col_idx++);
+		if (end_snapshot.IsValid()) {
+			auto max_snapshot = partial_max.IsValid() ? partial_max : file_entry.snapshot_id;
+			ended_files.push_back(
+			    {files.size(), end_snapshot.GetIndex(), max_snapshot.GetIndex(), row.GetValue<idx_t>(col_idx)});
+			last_end.snapshot_id = MaxValue(last_end.snapshot_id, end_snapshot.GetIndex());
 		}
 		col_idx++;
 		if (!row.IsNull(col_idx)) {
@@ -3970,6 +3987,18 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		}
 
 		files.push_back(std::move(file_entry));
+	}
+	if (!ended_files.empty()) {
+		// a rewrite replaces a file from its own snapshot on, no file holds the rows of that file before it
+		auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, snapshot, last_end);
+		for (auto &ended_file : ended_files) {
+			if (rewrite_snapshots.count(ended_file.end_snapshot)) {
+				continue;
+			}
+			auto &file_entry = files[ended_file.position];
+			file_entry.ended_max_snapshot = ended_file.max_snapshot;
+			file_entry.file.row_count = ended_file.record_count;
+		}
 	}
 	if (WritesFileVisibilityEvents() && !OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);

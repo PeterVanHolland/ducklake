@@ -398,9 +398,23 @@ RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapsho
 		    page_request.page_token = page_token;
 		    return GetClient().Select(page_request);
 	    },
-	    [&](RESTSelectResponse &page) { AppendEntries(response.files, page.files); });
+	    [&](RESTSelectResponse &page) {
+		    AppendEntries(response.files, page.files);
+		    AppendEntries(response.ended_files, page.ended_files);
+	    });
 	if (plan.fetch) {
 		inlined_rows_cache.Add(inlined_key, plan.projection, std::move(response.inlined_data));
+	}
+	// the server names the files that end after the snapshot, a file written after it skips the rows they hold
+	unordered_map<idx_t, idx_t> ended_files;
+	for (auto &ended_file : response.ended_files) {
+		ended_files.emplace(ended_file.file_id, ended_file.max_snapshot);
+	}
+	for (auto &file : response.files) {
+		auto ended_file = ended_files.find(file.file_id.index);
+		if (ended_file != ended_files.end()) {
+			file.ended_max_snapshot = ended_file->second;
+		}
 	}
 	return std::move(response.files);
 }

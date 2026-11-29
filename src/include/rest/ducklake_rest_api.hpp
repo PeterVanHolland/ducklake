@@ -137,6 +137,7 @@ struct RESTCompactionResult;
 struct RESTCreatedEntry;
 struct RESTDropNotNull;
 struct RESTDroppedFile;
+struct RESTEndedFile;
 struct RESTErrorInfo;
 struct RESTErrorResponse;
 struct RESTFileOrder;
@@ -261,6 +262,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeDeleteScanEntry &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDropNotNull &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTDroppedFile &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTEndedFile &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTErrorResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeFileColumnStats &value);
@@ -374,6 +376,8 @@ template <>
 RESTDropNotNull DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTEndedFile DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTErrorInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -825,6 +829,14 @@ struct RESTDroppedFile {
 	idx_t file_size_bytes = 0;
 };
 
+//! A file of a scan that ends after the snapshot of the scan.
+struct RESTEndedFile {
+	//! The id of the data file.
+	idx_t file_id = 0;
+	//! The newest snapshot of the rows of the file.
+	idx_t max_snapshot = 0;
+};
+
 //! The details of an error.
 struct RESTErrorInfo {
 	//! The type of the DuckDB exception, e.g. `Catalog`.
@@ -1145,6 +1157,8 @@ struct RESTSelectResponse {
 	unique_ptr<RESTInlinedRows> inlined_data;
 	//! The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files
 	vector<string> page_tokens;
+	//! The files of the response that end after the snapshot of the scan without a rewrite of the table.
+	vector<RESTEndedFile> ended_files;
 	//! The results of the `aggregates` of the request, in their order.
 	vector<RESTAggregateResult> aggregate_results;
 	//! The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does

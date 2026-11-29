@@ -1,0 +1,211 @@
+# name: test/sql/rest/rest_inlined_retype_time_zone.test
+# description: A REST client reads the inlined rows of a column retyped to TIMESTAMPTZ in the time zone of its session
+# group: [rest]
+
+require json
+
+require icu
+
+include test/template/rest_setup.test_template
+
+# the server has another time zone than the client
+statement ok rest_db:rest_server_con
+SET GLOBAL TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+statement ok
+CREATE TABLE dl.g (id INTEGER, d DATE, t TIMESTAMP)
+
+statement ok
+INSERT INTO dl.g VALUES (1, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'g')
+
+statement ok
+INSERT INTO dl.g VALUES (2, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+SET VARIABLE inlined = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+ALTER TABLE dl.g ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE dl.g ALTER COLUMN t TYPE TIMESTAMPTZ
+
+# row 1 is in a data file, row 2 is inlined with the values it was written with
+query III
+SELECT id, d, t FROM dl.g ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+query I
+SELECT count(*) FROM dl.g WHERE d = TIMESTAMPTZ '2024-01-01 08:00:00+00'
+----
+2
+
+query III
+SELECT id, d, t FROM ducklake_table_insertions('dl', 'main', 'g', getvariable('inlined'), getvariable('inlined') + 2)
+----
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+# a delete acts on the instant that the client reads
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.g WHERE d = TIMESTAMPTZ '2024-01-01 00:00:00+00'
+
+query I
+SELECT list(id ORDER BY id) FROM dl.g
+----
+[1, 2]
+
+statement ok
+ROLLBACK
+
+# a transaction reads the rows again when its session changes the time zone, as it reads the data file
+statement ok
+BEGIN
+
+query II
+SELECT id, d FROM dl.g ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+statement ok
+SET TimeZone = 'UTC'
+
+query II
+SELECT id, d FROM dl.g ORDER BY id
+----
+1	2024-01-01 00:00:00+00
+2	2024-01-01 00:00:00+00
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, d FROM dl.g ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+statement ok
+COMMIT
+
+# a time zone that the server does not know is refused, and a page has the time zone of its request
+query II
+SELECT status, (response->>'$.error.message') LIKE 'Cannot read the inlined rows in the time zone "Mars/Olympus"%'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"time_zone": "Mars/Olympus"}')
+----
+400	true
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"page_token": "x.0", "time_zone": "UTC"}')
+----
+400
+
+# a flush writes the values as they are, the file is read like the inlined rows were
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'g')
+
+query III
+SELECT id, d, t FROM dl.g ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+# the time zone is not looked at for a struct that keeps its time zone field and gets another field
+statement ok
+CREATE TABLE dl.h (id INTEGER, s STRUCT(t TIMESTAMPTZ))
+
+statement ok
+INSERT INTO dl.h VALUES (1, {'t': TIMESTAMPTZ '2024-01-01 08:00:00+00'})
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN s.n INTEGER
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{"time_zone": "Mars/Olympus"}')
+----
+200
+
+query II
+SELECT id, s FROM dl.h
+----
+1	{'t': '2024-01-01 00:00:00-08', 'n': NULL}
+
+# a field of a struct gets its time zone with the type of the struct, and counts only if the client reads it
+statement ok
+CREATE TABLE dl.n (id INTEGER, s STRUCT(f TIMESTAMP, n INTEGER))
+
+statement ok
+INSERT INTO dl.n VALUES (1, {'f': TIMESTAMP '2024-01-01 00:00:00', 'n': 7})
+
+statement ok
+ALTER TABLE dl.n ALTER COLUMN s TYPE STRUCT(f TIMESTAMPTZ, n INTEGER)
+
+query II
+SELECT id, s FROM dl.n
+----
+1	{'f': '2024-01-01 00:00:00-08', 'n': 7}
+
+query II
+SELECT (SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/3/scan',
+        '{"time_zone": "Mars/Olympus", "columns": [{"field_id": 2, "children": [{"field_id": 4}]}]}')),
+       (SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/3/scan',
+        '{"time_zone": "Mars/Olympus", "columns": [{"field_id": 2, "children": [{"field_id": 3}]}]}'))
+----
+200	400
+
+# a field that the client does not read is not converted, its values need not be valid in the time zone
+statement ok
+CREATE TABLE dl.m (id INTEGER, s STRUCT(t TIMESTAMP, m MAP(TIMESTAMP, INTEGER)))
+
+statement ok
+INSERT INTO dl.m VALUES (1, {'t': TIMESTAMP '2024-01-01 00:00:00',
+'m': MAP {TIMESTAMP '2024-03-10 02:30:00': 1, TIMESTAMP '2024-03-10 03:30:00': 2}})
+
+statement ok
+ALTER TABLE dl.m ALTER COLUMN s TYPE STRUCT(t TIMESTAMPTZ, m MAP(TIMESTAMPTZ, INTEGER))
+
+query II
+SELECT (SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/4/scan',
+        '{"time_zone": "America/Los_Angeles", "columns": [{"field_id": 2, "children": [{"field_id": 3}]}]}')),
+       (SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/4/scan',
+        '{"time_zone": "America/Los_Angeles", "columns": [{"field_id": 2, "children": [{"field_id": 4}]}]}'))
+----
+200	400
+
+# the elements of a list are read in the time zone as well
+statement ok
+CREATE TABLE dl.a (id INTEGER, a TIMESTAMP[], b STRUCT(f TIMESTAMP)[])
+
+statement ok
+INSERT INTO dl.a VALUES (1, [TIMESTAMP '2024-01-01 00:00:00'], [{'f': TIMESTAMP '2024-01-01 00:00:00'}])
+
+statement ok
+ALTER TABLE dl.a ALTER COLUMN a TYPE TIMESTAMPTZ[]
+
+statement ok
+ALTER TABLE dl.a ALTER COLUMN b TYPE STRUCT(f TIMESTAMPTZ)[]
+
+query II
+SELECT a, b[1].f FROM dl.a
+----
+['2024-01-01 00:00:00-08']	2024-01-01 00:00:00-08
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

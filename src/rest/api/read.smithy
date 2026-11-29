@@ -127,8 +127,8 @@ structure SnapshotData {
 /// inlined deletions, and the rows of the table that are inlined in the catalog. `inlined_data` holds the visible
 /// inlined rows, with the row id, the begin and end snapshot
 /// and the columns of the table at the snapshot, whatever the schema of the table was when the rows were written. Values of a
-/// column that was changed from `TIMESTAMP` to `TIMESTAMPTZ` are the timestamps in UTC. It is absent if the table has
-/// no inlined rows.
+/// column that was changed from `DATE` or `TIMESTAMP` to `TIMESTAMPTZ` are read in the `time_zone` of the request. It
+/// is absent if the table has no inlined rows.
 ///
 /// The files of a partitioned table have the `partition_id` of the partitioning they were written with and the values of
 /// their partition keys (`partition_values`), so clients can group the files by partition.
@@ -173,6 +173,11 @@ operation Select {
         /// begin and end snapshot. All columns of the table if absent.
         @cppType("RESTOptional<vector<RESTColumnIdentifier>>")
         columns: ColumnIdentifierList
+
+        /// The time zone of the session of the client, UTC if absent.
+        /// Inlined values that were written without a time zone are read in it when their column has one now. A time
+        /// zone that the server does not know is refused then.
+        time_zone: String
     }
 
     output := {
@@ -274,6 +279,11 @@ operation TableChanges {
         /// begin and end snapshot. All columns of the table if absent.
         @cppType("RESTOptional<vector<RESTColumnIdentifier>>")
         columns: ColumnIdentifierList
+
+        /// The time zone of the session of the client, UTC if absent.
+        /// Inlined values that were written without a time zone are read in it when their column has one now. A time
+        /// zone that the server does not know is refused then.
+        time_zone: String
     }
 
     output := {

@@ -527,6 +527,8 @@ public:
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
+	//! Sets the fields that a file holds, or may hold, without the time zone that the column got
+	void SetZonelessFields(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
 	                                                                  double deletion_threshold,
 	                                                                  DuckLakeSnapshot snapshot,

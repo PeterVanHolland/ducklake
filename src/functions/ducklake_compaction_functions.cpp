@@ -352,6 +352,31 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 
 	// iterate over the files and split into separate compaction groups
 	compaction_map_t<DuckLakeCompactionCandidates> candidates;
+	// a field that a file holds without the time zone of its schema version is converted in the session time zone
+	unordered_map<idx_t, optional_ptr<DuckLakeTableEntry>> zoneless_version_tables;
+	auto converts_time_zone = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		if (candidate.zoneless_fields.empty()) {
+			return false;
+		}
+		auto cached = zoneless_version_tables.find(candidate.schema_version);
+		if (cached == zoneless_version_tables.end()) {
+			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, candidate.schema_version);
+			cached = zoneless_version_tables.emplace(candidate.schema_version, version_table).first;
+		}
+		if (!cached->second) {
+			// LCOV_EXCL_START
+			return false;
+			// LCOV_EXCL_STOP
+		}
+		auto &version_fields = cached->second->GetFieldData();
+		for (auto &field_index : candidate.zoneless_fields) {
+			auto field = version_fields.GetByFieldIndex(field_index);
+			if (field && CastUsesSessionTimeZone(field->Type(), candidate.file.mapping_id.IsValid())) {
+				return true;
+			}
+		}
+		return false;
+	};
 	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
 		auto &candidate = files[file_idx];
 		if (candidate.file.data.file_size_bytes >= target_file_size && type != CompactionType::REWRITE_DELETES) {
@@ -366,6 +391,9 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			continue;
 		}
 		if (files_compacted_in_transaction.count(candidate.file.id)) {
+			continue;
+		}
+		if (converts_time_zone(candidate)) {
 			continue;
 		}
 		// only added files have a name mapping

@@ -1568,6 +1568,20 @@ DuckLakeCatalog::GetInlinedDeletionTables(idx_t snapshot_id, const std::function
 	return tables;
 }
 
+shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>
+DuckLakeCatalog::GetLateDeleteFiles(optional_idx snapshot_id,
+                                    const std::function<unordered_map<idx_t, map<idx_t, idx_t>>()> &load) {
+	lock_guard<mutex> guard(late_delete_files_lock);
+	// only an expiry changes the list, so the list of an earlier snapshot holds what a later one reads
+	bool read_later = snapshot_id.IsValid() && (!late_delete_files_snapshot.IsValid() ||
+	                                            snapshot_id.GetIndex() < late_delete_files_snapshot.GetIndex());
+	if (!late_delete_files || read_later) {
+		late_delete_files = make_shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>(load());
+		late_delete_files_snapshot = snapshot_id;
+	}
+	return late_delete_files;
+}
+
 void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists) {
 	lock_guard<mutex> guard(inlined_deletion_cache_lock);
 	if (exists) {

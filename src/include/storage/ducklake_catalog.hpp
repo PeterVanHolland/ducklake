@@ -484,6 +484,9 @@ public:
 	idx_t GetFirstUnreadRewriteSnapshot();
 	//! Cache the rewrite snapshots of every table, read from the snapshot changes up to end_snapshot
 	void CacheRewriteSnapshots(const vector<pair<TableIndex, idx_t>> &rewrites, idx_t end_snapshot);
+	//! The late delete files by table and data file, as a transaction at snapshot_id reads them or as last read
+	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>
+	GetLateDeleteFiles(optional_idx snapshot_id, const std::function<unordered_map<idx_t, map<idx_t, idx_t>>()> &load);
 	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
@@ -599,6 +602,11 @@ private:
 	mutex rewrite_snapshots_lock;
 	optional_idx rewrite_snapshots_read_until;
 	unordered_map<idx_t, set<idx_t>> rewrite_snapshots;
+	//! A late delete file ends before it begins, a rewrite of DuckDB 1.4 ended it with its data file
+	mutex late_delete_files_lock;
+	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>> late_delete_files;
+	//! The snapshot of the transaction that read them, if it is known
+	optional_idx late_delete_files_snapshot;
 	//! The inlined deletion tables of the metadata catalog, listed per snapshot id for the latest snapshots
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed

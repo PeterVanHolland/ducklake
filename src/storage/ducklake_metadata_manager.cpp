@@ -4586,6 +4586,24 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 	return files;
 }
 
+set<DataFileIndex> DuckLakeMetadataManager::GetFilesWithColumns(TableIndex table_id,
+                                                                const set<FieldIndex> &column_ids) {
+	// the statistics of a column that a file does not hold have no size
+	auto result = Query(StringUtil::Format(R"(
+SELECT data_file_id
+FROM {METADATA_CATALOG}.ducklake_file_column_stats
+WHERE table_id = %d AND column_id IN (%s) AND column_size_bytes > 0
+GROUP BY data_file_id
+HAVING COUNT(DISTINCT column_id) = %d)",
+	                                       table_id.index, GenerateIDList(column_ids), column_ids.size()));
+	result->ThrowIfError("Failed to get the files that hold columns of a table from DuckLake: ");
+	set<DataFileIndex> files;
+	for (auto &row : *result) {
+		files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+	}
+	return files;
+}
+
 template <class T>
 string DuckLakeMetadataManager::FlushDrop(const string &metadata_table_name, const string &id_name,
                                           const set<T> &dropped_entries) {

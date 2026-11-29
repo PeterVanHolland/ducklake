@@ -1,4 +1,5 @@
 #include "duckdb/common/bind_helpers.hpp"
+#include "common/ducklake_util.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -292,6 +293,20 @@ static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &
 	return false;
 }
 
+//! Collects the fields of `older_fields` whose default reads as another value in the type `latest` gives them
+static void GetDefaultsChangedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                       const DuckLakeFieldData &latest, set<FieldIndex> &changed_defaults) {
+	for (auto &older_field : older_fields) {
+		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
+		auto &older_default = older_field->GetColumnData().initial_default;
+		if (latest_field && !older_default.IsNull() && older_field->Type() != latest_field->Type() &&
+		    !DuckLakeUtil::DefaultReadsAsStored(older_default, latest_field->GetColumnData().initial_default)) {
+			changed_defaults.insert(older_field->GetFieldIndex());
+		}
+		GetDefaultsChangedInLatest(older_field->Children(), latest, changed_defaults);
+	}
+}
+
 void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
                                             vector<unique_ptr<LogicalOperator>> &compactions) {
 	auto &metadata_manager = transaction.GetMetadataManager();
@@ -349,6 +364,29 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		rounds_added_timestamps[schema_version] = result;
 		return result;
 	};
+	// per schema version, the files that hold every column whose default reads as another value in the latest type
+	unordered_map<idx_t, unique_ptr<set<DataFileIndex>>> files_with_changed_defaults;
+	auto changes_default = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		if (candidate.schema_version == latest_schema_version) {
+			return false;
+		}
+		auto cached = files_with_changed_defaults.find(candidate.schema_version);
+		if (cached == files_with_changed_defaults.end()) {
+			set<FieldIndex> changed_defaults;
+			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, candidate.schema_version);
+			if (version_table) {
+				GetDefaultsChangedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data,
+				                           changed_defaults);
+			}
+			unique_ptr<set<DataFileIndex>> files_with_columns;
+			if (!changed_defaults.empty()) {
+				files_with_columns =
+				    make_uniq<set<DataFileIndex>>(metadata_manager.GetFilesWithColumns(table_id, changed_defaults));
+			}
+			cached = files_with_changed_defaults.emplace(candidate.schema_version, std::move(files_with_columns)).first;
+		}
+		return cached->second && !cached->second->count(candidate.file.id);
+	};
 
 	// iterate over the files and split into separate compaction groups
 	compaction_map_t<DuckLakeCompactionCandidates> candidates;
@@ -370,6 +408,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		}
 		// only added files have a name mapping
 		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate.schema_version)) {
+			continue;
+		}
+		// writing a column that the file lacks would change the default that its remaining rows read
+		if (candidate.delete_ratio < 1 && changes_default(candidate)) {
 			continue;
 		}
 		// construct the compaction group for this file - i.e. the set of candidate files we can compact it with

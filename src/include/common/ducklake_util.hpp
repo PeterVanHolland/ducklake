@@ -44,6 +44,8 @@ public:
 
 	//! Whether a cast to or from the type reads an instant in the time zone of the session, also in a nested type
 	static bool DependsOnTimeZone(const LogicalType &type);
+	//! Whether a value stored as `stored_default` reads as `latest_default` in the type of the latter
+	static bool DefaultReadsAsStored(const Value &stored_default, const Value &latest_default);
 	//! The value of a literal or of a cast over one, a cast of a time zone type needs the context
 	static bool TryGetLiteralValue(const ParsedExpression &expr, Value &result,
 	                               optional_ptr<ClientContext> context = nullptr);

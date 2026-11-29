@@ -354,8 +354,22 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	compaction_map_t<DuckLakeCompactionCandidates> candidates;
 	// a field that a file holds without the time zone of its schema version is converted in the session time zone
 	unordered_map<idx_t, optional_ptr<DuckLakeTableEntry>> zoneless_version_tables;
+	unordered_map<idx_t, vector<pair<FieldIndex, string>>> mapped_hive_columns;
 	auto converts_time_zone = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
-		if (candidate.zoneless_fields.empty()) {
+		// only added files have a name mapping, they can take a field from their hive path
+		bool added_file = candidate.file.mapping_id.IsValid();
+		optional_ptr<vector<pair<FieldIndex, string>>> hive_columns;
+		if (added_file) {
+			auto mapping = mapped_hive_columns.find(candidate.file.mapping_id.index);
+			if (mapping == mapped_hive_columns.end()) {
+				auto name_map = transaction.GetMappingById(candidate.file.mapping_id);
+				mapping =
+				    mapped_hive_columns.emplace(candidate.file.mapping_id.index, name_map->GetHiveColumns()).first;
+			}
+			hive_columns = mapping->second;
+		}
+		bool has_hive_columns = hive_columns && !hive_columns->empty();
+		if (candidate.zoneless_fields.empty() && !has_hive_columns) {
 			return false;
 		}
 		auto cached = zoneless_version_tables.find(candidate.schema_version);
@@ -371,7 +385,20 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		auto &version_fields = cached->second->GetFieldData();
 		for (auto &field_index : candidate.zoneless_fields) {
 			auto field = version_fields.GetByFieldIndex(field_index);
-			if (field && CastUsesSessionTimeZone(field->Type(), candidate.file.mapping_id.IsValid())) {
+			if (field && CastUsesSessionTimeZone(field->Type(), added_file)) {
+				return true;
+			}
+		}
+		if (!has_hive_columns) {
+			return false;
+		}
+		// every scan parses a hive value again, in its own time zone when the value names none
+		auto hive_values = HivePartitioning::Parse(candidate.file.data.path);
+		for (auto &hive_column : *hive_columns) {
+			auto field = version_fields.GetByFieldIndex(hive_column.first);
+			auto hive_value = hive_values.find(hive_column.second);
+			if (field && hive_value != hive_values.end() &&
+			    DuckLakeNameMap::HiveValueUsesSessionTimeZone(field->Type(), hive_value->second)) {
 				return true;
 			}
 		}

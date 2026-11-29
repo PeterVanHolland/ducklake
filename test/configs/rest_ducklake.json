@@ -118,6 +118,7 @@
         "test/sql/checkpoint/checkpoint_binary_as_string.test",
         "test/sql/checkpoint/checkpoint_updates_interleaved.test",
         "test/sql/compaction/compaction_delete_conflict.test",
+        "test/sql/compaction/compaction_hive_time_zone.test",
         "test/sql/compaction/compaction_multiple_rename_column.test",
         "test/sql/compaction/compaction_partition_spec_time_travel.test",
         "test/sql/compaction/compaction_per_thread_output.test",

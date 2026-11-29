@@ -533,6 +533,8 @@ public:
 	                                                                  DuckLakeFileSizeOptions options);
 	//! The data files of a table that hold every one of the given columns
 	virtual set<DataFileIndex> GetFilesWithColumns(TableIndex table_id, const set<FieldIndex> &column_ids);
+	//! The initial defaults, in every type they have had, of the columns of a table that changed their type
+	virtual map<FieldIndex, vector<Value>> GetPromotedInitialDefaults(TableIndex table_id);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);

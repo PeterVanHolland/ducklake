@@ -107,6 +107,9 @@ public:
 	                                               TableIndex table_index, const vector<OrderByNode> &pre_bound_orders);
 	static DuckLakeTableEntry &GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
 	                                               const DuckLakeTableEntry &table);
+	//! Widens the bounds of files written with a FLOAT field of the table that the latest table reads as DOUBLE
+	static void WidenFloatBounds(DuckLakeTransaction &transaction, const DuckLakeTableEntry &table,
+	                             vector<DuckLakeDataFile> &written_files);
 	static unique_ptr<LogicalOperator>
 	PlanRewriteScan(ClientContext &context, Binder &binder, DuckLakeTableEntry &table, DuckLakeCopyInput &copy_input,
 	                bool write_snapshot_id,

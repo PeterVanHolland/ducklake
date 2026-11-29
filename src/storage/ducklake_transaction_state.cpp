@@ -49,6 +49,15 @@ bool DuckLakeCommitState::WidensFloatColumns(TableIndex table_id) const {
 
 void DuckLakeCommitState::PrepareFloatBounds(TableIndex table_id, map<FieldIndex, DuckLakeColumnStats> &column_stats,
                                              bool can_widen) const {
+	auto others_entry = float_columns_widened_by_others.find(table_id);
+	if (others_entry != float_columns_widened_by_others.end()) {
+		for (const auto &field_index : others_entry->second) {
+			auto column_entry = column_stats.find(field_index);
+			if (column_entry != column_stats.end()) {
+				column_entry->second.WidenFloatBounds();
+			}
+		}
+	}
 	auto entry = float_widened_columns.find(table_id);
 	if (entry == float_widened_columns.end()) {
 		return;
@@ -2399,13 +2408,9 @@ struct FloatWidenedBounds {
 	map<TableIndex, set<FieldIndex>> cleared;
 };
 
-static FloatWidenedBounds GetFloatBoundsToRewrite(DuckLakeCommitState &commit_state,
-                                                  const DuckLakeCommitContext &context) {
-	FloatWidenedBounds result;
-	auto column_pairs = DuckLakeMetadataManager::WriteColumnIdPairs(commit_state.float_widened_columns);
-	if (column_pairs.empty()) {
-		return result;
-	}
+//! The version rows of the given columns with their type and whether they are live at the commit snapshot
+static unique_ptr<QueryResult> GetColumnVersions(const string &column_pairs, DuckLakeCommitState &commit_state,
+                                                 const DuckLakeCommitContext &context) {
 	unique_ptr<QueryResult> query_result;
 	if (context.supports_row_visibility) {
 		// the live version rows are those no end of main closes at the commit snapshot
@@ -2424,6 +2429,17 @@ FROM {METADATA_CATALOG}.ducklake_column WHERE (table_id, column_id) IN (%s))",
 		query_result = context.query_metadata(query);
 	}
 	query_result->ThrowIfError("Failed to read column types before widening FLOAT bounds: ");
+	return query_result;
+}
+
+static FloatWidenedBounds GetFloatBoundsToRewrite(DuckLakeCommitState &commit_state,
+                                                  const DuckLakeCommitContext &context) {
+	FloatWidenedBounds result;
+	auto column_pairs = DuckLakeMetadataManager::WriteColumnIdPairs(commit_state.float_widened_columns);
+	if (column_pairs.empty()) {
+		return result;
+	}
+	auto query_result = GetColumnVersions(column_pairs, commit_state, context);
 	auto float_type = DuckLakeTypes::ToString(LogicalType::FLOAT);
 	map<TableIndex, set<FieldIndex>> live_float;
 	map<TableIndex, set<FieldIndex>> older_type;
@@ -2451,11 +2467,49 @@ FROM {METADATA_CATALOG}.ducklake_column WHERE (table_id, column_id) IN (%s))",
 	return result;
 }
 
+void DuckLakeTransactionState::FindFloatColumnsWidenedByOthers(DuckLakeCommitState &commit_state,
+                                                               const DuckLakeCommitContext &context) const {
+	// a flush or a compaction commits after an ALTER of another transaction, which only saw the files of its snapshot
+	map<TableIndex, set<FieldIndex>> float_columns;
+	auto add_files = [&](TableIndex table_id, const vector<DuckLakeDataFile> &files) {
+		for (auto &file : files) {
+			for (auto &entry : file.column_stats) {
+				if (entry.second.type.id() == LogicalTypeId::FLOAT) {
+					float_columns[table_id].insert(entry.first);
+				}
+			}
+		}
+	};
+	for (auto &entry : local_changes.Changes()) {
+		if (tables_changed_by_others.find(entry.first) == tables_changed_by_others.end()) {
+			continue;
+		}
+		add_files(entry.first, entry.second.new_data_files);
+		for (auto &compaction : entry.second.compactions) {
+			add_files(entry.first, compaction.written_files);
+		}
+	}
+	auto column_pairs = DuckLakeMetadataManager::WriteColumnIdPairs(float_columns);
+	if (column_pairs.empty()) {
+		return;
+	}
+	auto query_result = GetColumnVersions(column_pairs, commit_state, context);
+	auto double_type = DuckLakeTypes::ToString(LogicalType::DOUBLE);
+	for (auto &row : *query_result) {
+		bool live = context.supports_row_visibility ? row.GetValue<bool>(3) : row.IsNull(3);
+		if (live && row.GetValue<string>(2) == double_type) {
+			auto table_id = TableIndex(row.GetValue<idx_t>(0));
+			commit_state.float_columns_widened_by_others[table_id].insert(FieldIndex(row.GetValue<idx_t>(1)));
+		}
+	}
+}
+
 string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state,
                                                TransactionChangeInformation &transaction_changes,
                                                optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats,
                                                const DuckLakeCommitContext &context,
                                                map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
+	FindFloatColumnsWidenedByOthers(commit_state, context);
 	committed_table_options.clear();
 	added_field_stats.clear();
 	refreshed_table_sizes.clear();

@@ -712,6 +712,22 @@ RESTDroppedFile DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTEndedFile &value) {
+	auto result = writer.CreateObject();
+	result.Add("file_id", RESTWriteValue<RESTUInt64Codec>(writer, value.file_id));
+	result.Add("max_snapshot", RESTWriteValue<RESTUInt64Codec>(writer, value.max_snapshot));
+	return result;
+}
+
+template <>
+RESTEndedFile DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "EndedFile");
+	RESTEndedFile result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("file_id"), result.file_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("max_snapshot"), result.max_snapshot);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTErrorInfo &value) {
 	auto result = writer.CreateObject();
 	result.Add("type", RESTWriteValue<RESTStringCodec>(writer, value.type));
@@ -1881,6 +1897,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListExtendedEntry>>>(
 	    writer, result, "extended_files", value.extended_files, !RESTIsNull(value.extended_files));
 	result.Add("page_tokens", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.page_tokens));
+	result.Add("ended_files", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTEndedFile>>>(writer, value.ended_files));
 	result.Add("aggregate_results",
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTAggregateResult>>>(writer, value.aggregate_results));
 	result.Add("column_mappings", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(
@@ -1896,6 +1913,7 @@ RESTSelectResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeFileListExtendedEntry>>>(in, "extended_files",
 	                                                                                result.extended_files);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "page_tokens", result.page_tokens);
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTEndedFile>>>(in, "ended_files", result.ended_files);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTAggregateResult>>>(in, "aggregate_results",
 	                                                                      result.aggregate_results);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(in, "column_mappings",

@@ -565,6 +565,19 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 	return all_answered;
 }
 
+//! Names the files of a response that end after the snapshot of the scan
+static void AddEndedFiles(RESTSelectResponse &response) {
+	for (auto &file : response.files) {
+		if (!file.ended_max_snapshot.IsValid()) {
+			continue;
+		}
+		RESTEndedFile ended_file;
+		ended_file.file_id = file.file_id.index;
+		ended_file.max_snapshot = file.ended_max_snapshot.GetIndex();
+		response.ended_files.push_back(ended_file);
+	}
+}
+
 RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters) {
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
@@ -574,6 +587,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTSelectResponse page;
 		GetPage(plan->files, plan->page_size, page_index, page.files);
+		AddEndedFiles(page);
 		GetPage(plan->extended_files, plan->page_size, page_index, page.extended_files);
 		set<idx_t> mapping_ids;
 		AddMappingIds(page.files, mapping_ids);
@@ -605,6 +619,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	}
 	SplitIntoPages(request, table.GetTableId(), result.files, &DuckLakeRESTPlan::files,
 	               parameters.known_column_mappings, result.page_tokens);
+	AddEndedFiles(result);
 	SplitIntoPages(request, table.GetTableId(), result.extended_files, &DuckLakeRESTPlan::extended_files,
 	               parameters.known_column_mappings, result.page_tokens);
 	set<idx_t> mapping_ids;

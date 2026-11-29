@@ -881,6 +881,7 @@ DELETE FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE table_id IS NULL;
 }
 
 void DuckLakeMetadataManager::MigrateV04() {
+	MigrateMergedPartialMax();
 	auto result = Execute(R"(
 UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.0' WHERE key = 'version';
 	)");
@@ -1071,12 +1072,55 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 	result->ThrowIfError("Failed to clear the bounds of retyped columns while migrating to v1.1: ");
 }
 
+void DuckLakeMetadataManager::MigrateMergedPartialMax() {
+	// a migration to 2.0 that began has taken away tables or columns that tell when a file or a field was valid
+	vector<std::pair<string, string>> ranges {{"ducklake_data_file", "begin_snapshot"},
+	                                          {"ducklake_column", "end_snapshot"}};
+	if (!HasV1_1Layout() || Query(ColumnProbeSql(ranges))->HasError()) {
+		return;
+	}
+	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
+	// its rows are older than the snapshot that wrote it and than the next one that changed the fields of its table
+	auto column_name = DuckLakeUtil::WithBinaryCollation("column_name");
+	auto result = Execute(StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
+SET partial_max = merged.partial_max
+FROM (
+	SELECT f.data_file_id, LEAST(created.snapshot_id, changed.snapshot_id) - 1 AS partial_max
+	FROM {METADATA_CATALOG}.ducklake_data_file f
+	ASOF JOIN {METADATA_CATALOG}.ducklake_snapshot own ON own.snapshot_id >= f.begin_snapshot
+	ASOF JOIN (
+		SELECT next_file_id, MIN(snapshot_id) AS snapshot_id
+		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
+	) created ON created.next_file_id > f.data_file_id
+	ASOF LEFT JOIN (
+		SELECT table_id, snapshot_id FROM (
+			SELECT table_id, column_id, %s AS column_name, column_type, begin_snapshot AS snapshot_id
+			FROM {METADATA_CATALOG}.ducklake_column
+			UNION ALL
+			SELECT table_id, column_id, %s, column_type, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
+		) GROUP BY table_id, snapshot_id, column_id, column_name, column_type HAVING COUNT(*) = 1
+	) changed ON changed.table_id = f.table_id AND changed.snapshot_id > f.begin_snapshot
+	LEFT JOIN (
+		SELECT table_id, end_snapshot, SUM(record_count) AS record_count
+		FROM {METADATA_CATALOG}.ducklake_data_file GROUP BY table_id, end_snapshot
+	) ended ON ended.table_id = f.table_id AND ended.end_snapshot = f.begin_snapshot
+	WHERE f.partial_max IS NULL AND f.data_file_id >= own.next_file_id
+	AND (f.row_id_start IS NOT NULL OR f.record_count >= COALESCE(ended.record_count, 0))
+) merged
+WHERE data.data_file_id = merged.data_file_id;
+)",
+	                                         column_name, column_name));
+	result->ThrowIfError("Failed to set the newest snapshot of merged files while migrating DuckLake: ");
+}
+
 void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	// rename first so a conflict aborts before the version is updated, dev catalogs may already be renamed
 	MigrateInlinedColumnNames(from_dev1);
 	MigrateInlinedSchemaVersions();
 	MigrateRenamedFieldDefaults();
 	MigrateRetypedBounds();
+	MigrateMergedPartialMax();
 	MigrateInlinedDataTypes();
 	// DDL locks the metadata tables exclusively on Postgres, skip it when a dev catalog has every addition
 	auto has_additions = from_dev1 && HasV1_1Additions();
@@ -1100,6 +1144,7 @@ string DuckLakeMetadataManager::GetMainBranchRowStatement() {
 }
 
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
+	MigrateMergedPartialMax();
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();
@@ -3814,7 +3859,8 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		              ", del.begin_snapshot";
 	} else {
 		select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
-		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
+		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.end_snapshot, "
+		              "data.record_count, data.mapping_id, " +
 		              GetDeleteFileSelectList("del") + stats_select_list;
 	}
 
@@ -3893,6 +3939,15 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	auto inlined_deletions = ReadInlinedFileDeletions(table_id, snapshot, include_local_changes);
 
 	vector<DuckLakeFileListEntry> files;
+	//! A file of the list that ends after the snapshot
+	struct EndedFile {
+		idx_t position;
+		idx_t end_snapshot;
+		idx_t max_snapshot;
+		idx_t record_count;
+	};
+	vector<EndedFile> ended_files;
+	auto last_end = snapshot;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
 		idx_t col_idx = 0;
@@ -3900,9 +3955,16 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		file_entry.file = ReadDataFile(table, row, col_idx, IsEncrypted());
 		file_entry.row_id_start = OptIdx(row, col_idx++);
 		file_entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
-		if (!row.IsNull(col_idx)) {
-			auto partial_max = row.GetValue<idx_t>(col_idx);
-			SetSnapshotFilter(snapshot, partial_max, file_entry);
+		auto partial_max = OptIdx(row, col_idx++);
+		if (partial_max.IsValid()) {
+			SetSnapshotFilter(snapshot, partial_max.GetIndex(), file_entry);
+		}
+		auto end_snapshot = OptIdx(row, col_idx++);
+		if (end_snapshot.IsValid()) {
+			auto max_snapshot = partial_max.IsValid() ? partial_max : file_entry.snapshot_id;
+			ended_files.push_back(
+			    {files.size(), end_snapshot.GetIndex(), max_snapshot.GetIndex(), row.GetValue<idx_t>(col_idx)});
+			last_end.snapshot_id = MaxValue(last_end.snapshot_id, end_snapshot.GetIndex());
 		}
 		col_idx++;
 		if (!row.IsNull(col_idx)) {
@@ -3925,6 +3987,18 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		}
 
 		files.push_back(std::move(file_entry));
+	}
+	if (!ended_files.empty()) {
+		// a rewrite replaces a file from its own snapshot on, no file holds the rows of that file before it
+		auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, snapshot, last_end);
+		for (auto &ended_file : ended_files) {
+			if (rewrite_snapshots.count(ended_file.end_snapshot)) {
+				continue;
+			}
+			auto &file_entry = files[ended_file.position];
+			file_entry.ended_max_snapshot = ended_file.max_snapshot;
+			file_entry.file.row_count = ended_file.record_count;
+		}
 	}
 	if (WritesFileVisibilityEvents() && !OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);

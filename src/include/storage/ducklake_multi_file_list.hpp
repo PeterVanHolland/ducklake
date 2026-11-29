@@ -16,6 +16,7 @@
 #include "storage/ducklake_metadata_manager.hpp"
 
 namespace duckdb {
+class DuckLakeEndedFiles;
 
 //! The DuckLakeMultiFileList implements the MultiFileList API to allow injecting it into the regular DuckDB parquet
 //! scan
@@ -47,6 +48,8 @@ public:
 	//! managers that return the inlined rows with the file list only have to return these columns
 	void SetProjection(vector<DuckLakeProjectedColumn> columns) const;
 	const DuckLakeFileListEntry &GetFileEntry(idx_t file_idx) const;
+	//! The files that end after the snapshot of the scan, with the rows they hold
+	shared_ptr<DuckLakeEndedFiles> GetEndedFiles(ClientContext &context) const;
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,
 	                    const vector<ColumnIndex> &column_ids) const;
@@ -136,6 +139,8 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
+	mutable mutex ended_files_lock;
+	mutable shared_ptr<DuckLakeEndedFiles> ended_files;
 };
 
 } // namespace duckdb

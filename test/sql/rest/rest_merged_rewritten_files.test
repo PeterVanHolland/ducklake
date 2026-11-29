@@ -1,0 +1,60 @@
+# name: test/sql/rest/rest_merged_rewritten_files.test
+# description: A REST client reads a row once that DuckDB 1.4 kept in a rewrite and then merged into another file
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# written by DuckDB 1.4.4, which rewrote files of t, u, w and p and merged the rewritten files
+unzip data/old_ducklake/merged_rewritten_files.db.gz {TEST_DIR}/rest_merged_rewritten_files.db
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_merged_rewritten_files.db' AS rest_lake
+(DATA_PATH 'data/old_ducklake/merged_rewritten_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS x
+
+# the server names the file that ends at snapshot 4, the client skips its rows in the merged file
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)), (SELECT count(*) FROM x.t AT (VERSION => 3))
+----
+[1, 2, 3]	3
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 10)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 11))
+----
+[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]
+
+# the client reads the row ids of the rewritten file of w that ends at snapshot 24
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.w AT (VERSION => 20)),
+       (SELECT list(id ORDER BY id) FROM x.w AT (VERSION => 23)),
+       (SELECT count(*) FROM x.w AT (VERSION => 23))
+----
+[1, 2, 3, 4, 5]	[2, 3, 4, 5, 6]	5
+
+# the row ids of the merged file of p that ends at snapshot 34 lie in the range of the other file that ends there
+query II
+SELECT (SELECT list(id * 1000 + v ORDER BY id) FROM x.p AT (VERSION => 33)),
+       (SELECT count(*) FROM x.p AT (VERSION => 33))
+----
+[1010, 2021, 3030, 4040, 5050, 6060, 8080]	7
+
+# the response of a scan names the file of t that ends at snapshot 4, until that snapshot
+query II
+SELECT (SELECT response->'$.ended_files' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+        '{"snapshot_id": 3}', accept := 'application/json')),
+       (SELECT response->'$.ended_files' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+        '{"snapshot_id": 4}', accept := 'application/json'))
+----
+[{"file_id":0,"max_snapshot":2}]	[]

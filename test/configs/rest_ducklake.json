@@ -213,6 +213,7 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
+        "test/sql/time_travel/time_travel_updated_row_merged.test",
         "test/sql/transaction/drop_altered_table_local_changes.test"
       ]
     },

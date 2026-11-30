@@ -190,6 +190,10 @@ operation Select {
         /// of the response and the files of all its pages.
         page_tokens: StringList = []
 
+        /// The files of the response that end after the snapshot of the scan without a rewrite of the table.
+        /// A file that was written after that snapshot and embeds row ids skips the rows that such a file holds.
+        ended_files: EndedFileList = []
+
         /// The results of the `aggregates` of the request, in their order.
         aggregate_results: AggregateResultList = []
 
@@ -408,6 +412,21 @@ structure AggregateResult {
 
     /// The result, `null` if the aggregate is NULL (e.g. the `min` of a column without values) or not answered.
     value: Text
+}
+
+/// A file of a scan that ends after the snapshot of the scan.
+structure EndedFile {
+    /// The id of the data file.
+    @required
+    file_id: UInt64
+
+    /// The newest snapshot of the rows of the file.
+    @required
+    max_snapshot: UInt64
+}
+
+list EndedFileList {
+    member: EndedFile
 }
 
 list AggregateList {

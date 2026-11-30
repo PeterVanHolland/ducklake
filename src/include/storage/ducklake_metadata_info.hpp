@@ -433,6 +433,25 @@ struct DuckLakeFileColumnStats {
 	bool has_contains_nan = false;
 };
 
+//! Rows of a data file that ends after the snapshot of a scan, a range of row ids with a snapshot up to max_snapshot
+struct DuckLakeEndedFileRows {
+	DataFileIndex file_id;
+	idx_t row_id_start = 0;
+	//! The row id after the last one of the range
+	idx_t row_id_end = 0;
+	idx_t max_snapshot = 0;
+	//! The position in the file of the first row of the range
+	idx_t position_start = 0;
+};
+
+//! The delete files that DuckDB 1.4 ended while their data file lived on, no later release writes such files
+struct DuckLakeLegacyDeleteFiles {
+	//! The begin of the late delete file of a data file by table, such a delete file ends before it begins
+	unordered_map<idx_t, map<idx_t, idx_t>> late_delete_files;
+	//! The delete files that end where the next one of their data file begins, which holds their rows too
+	set<idx_t> previous_delete_files;
+};
+
 struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;
@@ -445,6 +464,8 @@ struct DuckLakeFileListEntry {
 	optional_idx snapshot_filter_min;
 	//! We skip the rows whose _ducklake_internal_snapshot_id is one of these rewrite snapshots
 	vector<idx_t> snapshot_filter_excluded;
+	//! The newest row snapshot of a file that ends later without a rewrite, not set for other files
+	optional_idx ended_max_snapshot;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
 	//! The partitioning the file was written with and the values of its partition keys, only set by

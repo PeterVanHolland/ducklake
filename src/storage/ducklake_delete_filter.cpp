@@ -50,6 +50,17 @@ idx_t DuckLakeDeleteData::Filter(row_t start_row_index, idx_t count, SelectionVe
 	return result_count;
 }
 
+bool DuckLakeDeleteData::IsDeleted(idx_t position, optional_idx snapshot_filter) const {
+	auto entry = std::lower_bound(deleted_rows.begin(), deleted_rows.end(), position);
+	if (entry == deleted_rows.end() || *entry != position) {
+		return false;
+	}
+	if (!snapshot_filter.IsValid() || snapshot_ids.empty()) {
+		return true;
+	}
+	return snapshot_ids[NumericCast<idx_t>(entry - deleted_rows.begin())] <= snapshot_filter.GetIndex();
+}
+
 bool DuckLakeDeleteData::HasEmbeddedSnapshots() const {
 	return !snapshot_ids.empty();
 }
@@ -240,13 +251,16 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeFile
 }
 
 void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes) {
+	Initialize(inlined_deletes.rows);
+}
+
+void DuckLakeDeleteFilter::Initialize(const set<idx_t> &deleted_rows) {
 	D_ASSERT(std::is_sorted(delete_data->deleted_rows.begin(), delete_data->deleted_rows.end()));
 
 	// Fast path: existing delete data has no per-row snapshot tracking.
 	if (delete_data->snapshot_ids.empty()) {
 		auto mid_idx = delete_data->deleted_rows.size();
-		delete_data->deleted_rows.insert(delete_data->deleted_rows.end(), inlined_deletes.rows.begin(),
-		                                 inlined_deletes.rows.end());
+		delete_data->deleted_rows.insert(delete_data->deleted_rows.end(), deleted_rows.begin(), deleted_rows.end());
 		std::inplace_merge(delete_data->deleted_rows.begin(), delete_data->deleted_rows.begin() + mid_idx,
 		                   delete_data->deleted_rows.end());
 		// a row can be deleted in both stores
@@ -256,7 +270,7 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 	}
 
 	// Merge existing deletes with inlined deletes.
-	const idx_t merged_size = delete_data->deleted_rows.size() + inlined_deletes.rows.size();
+	const idx_t merged_size = delete_data->deleted_rows.size() + deleted_rows.size();
 	vector<idx_t> merged_rows;
 	vector<idx_t> merged_snapshot_ids;
 	merged_rows.reserve(merged_size);
@@ -264,9 +278,9 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 
 	auto lhs_row_it = delete_data->deleted_rows.begin();
 	auto lhs_snapshot_it = delete_data->snapshot_ids.begin();
-	auto rhs_row_it = inlined_deletes.rows.begin();
-	while (lhs_row_it != delete_data->deleted_rows.end() || rhs_row_it != inlined_deletes.rows.end()) {
-		if (rhs_row_it == inlined_deletes.rows.end() ||
+	auto rhs_row_it = deleted_rows.begin();
+	while (lhs_row_it != delete_data->deleted_rows.end() || rhs_row_it != deleted_rows.end()) {
+		if (rhs_row_it == deleted_rows.end() ||
 		    (lhs_row_it != delete_data->deleted_rows.end() && *lhs_row_it < *rhs_row_it)) {
 			merged_rows.push_back(*lhs_row_it);
 			merged_snapshot_ids.push_back(*lhs_snapshot_it);
@@ -374,6 +388,98 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 
 void DuckLakeDeleteFilter::SetSnapshotFilter(idx_t snapshot_filter_p) {
 	snapshot_filter = snapshot_filter_p;
+}
+
+void DuckLakeDeleteFilter::SkipEndedFileRows(ClientContext &context, DataChunk &scan_chunk,
+                                             DataChunk &output_chunk) const {
+	if (!ended_files) {
+		return;
+	}
+	auto row_ids = scan_chunk.data[row_id_column].Values<int64_t>();
+	auto snapshot_ids = scan_chunk.data[snapshot_column].Values<int64_t>();
+	SelectionVector kept_rows(scan_chunk.size());
+	idx_t kept_count = 0;
+	for (idx_t i = 0; i < scan_chunk.size(); i++) {
+		auto row_id = NumericCast<idx_t>(row_ids[i].GetValue());
+		auto snapshot_id = NumericCast<idx_t>(snapshot_ids[i].GetValue());
+		if (!ended_files->HoldsRow(context, data_file_id, row_id, snapshot_id)) {
+			kept_rows.set_index(kept_count++, i);
+		}
+	}
+	if (kept_count < scan_chunk.size()) {
+		output_chunk.Slice(kept_rows, kept_count);
+	}
+}
+
+DuckLakeEndedFiles::DuckLakeEndedFiles(vector<DuckLakeEndedFileRows> rows_p, idx_t snapshot_id)
+    : rows(std::move(rows_p)), max_row_id_ends(rows.size()), snapshot_id(snapshot_id) {
+	std::sort(rows.begin(), rows.end(), [](const DuckLakeEndedFileRows &left, const DuckLakeEndedFileRows &right) {
+		return left.row_id_start < right.row_id_start;
+	});
+	SetMaxRowIdEnds(0, rows.size());
+}
+
+idx_t DuckLakeEndedFiles::SetMaxRowIdEnds(idx_t begin, idx_t end) {
+	if (begin >= end) {
+		return 0;
+	}
+	auto middle = begin + (end - begin) / 2;
+	auto max_row_id_end = MaxValue(SetMaxRowIdEnds(begin, middle), SetMaxRowIdEnds(middle + 1, end));
+	max_row_id_ends[middle] = MaxValue(max_row_id_end, rows[middle].row_id_end);
+	return max_row_id_ends[middle];
+}
+
+void DuckLakeEndedFiles::AddDeletes(const DuckLakeFileListEntry &file) {
+	if (file.delete_file.path.empty() && file.inlined_file_deletions.empty()) {
+		return;
+	}
+	auto &file_deletes = deletes[file.file_id.index];
+	file_deletes.delete_file = file.delete_file;
+	file_deletes.inlined_deletions = file.inlined_file_deletions;
+}
+
+bool DuckLakeEndedFiles::IsDeleted(ClientContext &context, const DuckLakeEndedFileRows &range, idx_t row_id) {
+	auto entry = deletes.find(range.file_id.index);
+	if (entry == deletes.end()) {
+		return false;
+	}
+	auto &file_deletes = entry->second;
+	CallOnce(file_deletes.read, [&]() {
+		if (!file_deletes.delete_file.path.empty()) {
+			file_deletes.filter.Initialize(context, file_deletes.delete_file);
+		}
+		file_deletes.filter.Initialize(file_deletes.inlined_deletions);
+	});
+	auto position = range.position_start + (row_id - range.row_id_start);
+	return file_deletes.filter.delete_data->IsDeleted(position, snapshot_id);
+}
+
+bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end, DataFileIndex file_id, idx_t row_id,
+                                  idx_t row_snapshot) {
+	if (begin >= end) {
+		return false;
+	}
+	auto middle = begin + (end - begin) / 2;
+	if (max_row_id_ends[middle] <= row_id) {
+		return false;
+	}
+	if (HoldsRow(context, begin, middle, file_id, row_id, row_snapshot)) {
+		return true;
+	}
+	auto &range = rows[middle];
+	if (range.row_id_start > row_id) {
+		return false;
+	}
+	// the older file is the one that the row is read from, unless the file has deleted it
+	if (row_id < range.row_id_end && range.file_id.index < file_id.index && row_snapshot <= range.max_snapshot &&
+	    !IsDeleted(context, range, row_id)) {
+		return true;
+	}
+	return HoldsRow(context, middle + 1, end, file_id, row_id, row_snapshot);
+}
+
+bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, DataFileIndex file_id, idx_t row_id, idx_t row_snapshot) {
+	return HoldsRow(context, 0, rows.size(), file_id, row_id, row_snapshot);
 }
 
 } // namespace duckdb

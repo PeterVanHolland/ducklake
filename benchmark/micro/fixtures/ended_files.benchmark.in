@@ -1,0 +1,31 @@
+# name: benchmark/micro/fixtures/ended_files.benchmark.in
+# description: Read-only lake whose 256 files and a merged file of updated rows end with one DELETE after the merge
+# group: [fixtures]
+
+cache_file ended_files_ready.marker
+
+# The merge and the DELETE are the last two snapshots, before_merge is the version before them
+load
+@create ended_files
+@attach ended_files AS lake (DATA_PATH '${BENCHMARK_DIR}/ended_files_data', DATA_INLINING_ROW_LIMIT 0)
+CREATE TABLE lake.events (id BIGINT, val DOUBLE);
+CALL lake.set_option('parquet_row_group_size', 2048, table_name => 'events');
+SET ducklake_target_file_size = '4KB';
+INSERT INTO lake.events SELECT i, i * 0.5 FROM range(256 * 2048) t(i);
+RESET ducklake_target_file_size;
+UPDATE lake.events SET val = val + 1 WHERE id % 2048 < 64;
+INSERT INTO lake.events SELECT i, i * 0.5 FROM range(256 * 2048, 257 * 2048) t(i);
+CALL ducklake_merge_adjacent_files('lake', 'events');
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'events')) <> 257
+THEN error('events must consist of 256 files with a delete file and one merged file') END;
+DELETE FROM lake.events;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal ended_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/ended_files_ready.marker' (FORMAT CSV);
+@attach ended_files AS lake (READ_ONLY)
+SET VARIABLE before_merge = (SELECT max(snapshot_id) - 2 FROM lake.snapshots());
+
+reload
+@attach ended_files AS lake (READ_ONLY)
+SET VARIABLE before_merge = (SELECT max(snapshot_id) - 2 FROM lake.snapshots());

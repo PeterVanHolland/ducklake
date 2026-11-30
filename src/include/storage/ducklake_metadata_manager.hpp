@@ -996,6 +996,12 @@ public:
 	void MigrateRenamedFieldDefaults();
 	//! Clears the bounds that older versions may have stored in the type of a file or of an earlier column type
 	void MigrateRetypedBounds();
+	//! Sets the partial_max of the files that DuckLake 0.3 merged, which the migration to 0.4 leaves without one
+	void MigrateMergedPartialMax();
+	//! Ends a data file that DuckLake 0.3 rewrote before its last delete at the snapshot of that delete
+	void MigrateRewrittenFileEnds();
+	//! The delete files that DuckDB 1.4 ended, an expiry passes no snapshot as it needs no file another one removed
+	shared_ptr<const DuckLakeLegacyDeleteFiles> GetLegacyDeleteFiles(optional_idx snapshot_id = optional_idx());
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}

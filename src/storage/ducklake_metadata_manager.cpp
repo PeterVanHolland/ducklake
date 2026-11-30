@@ -351,13 +351,14 @@ string DuckLakeMetadataManager::GetSnapshotChangesTableStatement() {
 
 string DuckLakeMetadataManager::BranchedSnapshotTableColumns() {
 	// branch_id comes last so the readers of the 1.x columns keep their positions
+	// it has no default, so the five values of a 1.x writer fail on Postgres too, where the key would be NULL
 	return "snapshot_id BIGINT, snapshot_time TIMESTAMPTZ, schema_version BIGINT, next_catalog_id BIGINT, "
-	       "next_file_id BIGINT, branch_id BIGINT DEFAULT 0, PRIMARY KEY(branch_id, snapshot_id)";
+	       "next_file_id BIGINT, branch_id BIGINT, PRIMARY KEY(branch_id, snapshot_id)";
 }
 
 string DuckLakeMetadataManager::BranchedSnapshotChangesTableColumns() {
 	return "snapshot_id BIGINT, changes_made VARCHAR, author VARCHAR, commit_message VARCHAR, "
-	       "commit_extra_info VARCHAR, branch_id BIGINT DEFAULT 0, PRIMARY KEY(branch_id, snapshot_id)";
+	       "commit_extra_info VARCHAR, branch_id BIGINT, PRIMARY KEY(branch_id, snapshot_id)";
 }
 
 string DuckLakeMetadataManager::GetSchemaTableStatement() {

@@ -484,9 +484,9 @@ public:
 	idx_t GetFirstUnreadRewriteSnapshot();
 	//! Cache the rewrite snapshots of every table, read from the snapshot changes up to end_snapshot
 	void CacheRewriteSnapshots(const vector<pair<TableIndex, idx_t>> &rewrites, idx_t end_snapshot);
-	//! The tables with an open row whose columns all ended, read again for a later snapshot_id
-	shared_ptr<const vector<TableIndex>> GetTablesWithoutColumns(optional_idx snapshot_id,
-	                                                             const std::function<vector<TableIndex>()> &load);
+	//! The open rows an expiry repairs, read again for a later snapshot_id
+	shared_ptr<const DuckLakeDanglingRows> GetDanglingRows(optional_idx snapshot_id,
+	                                                       const std::function<DuckLakeDanglingRows()> &load);
 	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
@@ -602,9 +602,9 @@ private:
 	mutex rewrite_snapshots_lock;
 	optional_idx rewrite_snapshots_read_until;
 	unordered_map<idx_t, set<idx_t>> rewrite_snapshots;
-	mutex tables_without_columns_lock;
-	shared_ptr<const vector<TableIndex>> tables_without_columns;
-	optional_idx tables_without_columns_snapshot;
+	mutex dangling_rows_lock;
+	shared_ptr<const DuckLakeDanglingRows> dangling_rows;
+	optional_idx dangling_rows_snapshot;
 	//! The inlined deletion tables of the metadata catalog, listed per snapshot id for the latest snapshots
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed

@@ -1,0 +1,136 @@
+# name: test/sql/catalog/macro_of_ended_schema.test
+# description: A macro with an open row in a schema that ended is not loaded, an expiry ends that row
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+# snapshot 1 creates keep, 2 and 3 the schemas, 4 and 5 their macros, 6 drops s1, 7 drops s2, 8 fills keep
+statement ok
+CREATE TABLE dl.keep (i INTEGER)
+
+statement ok
+CREATE SCHEMA dl.s1
+
+statement ok
+CREATE SCHEMA dl.s2
+
+statement ok
+CREATE MACRO dl.s1.m1(x) AS x + 1
+
+statement ok
+CREATE MACRO dl.s2.m2(n) AS TABLE SELECT * FROM range(n)
+
+statement ok
+DROP SCHEMA dl.s1 CASCADE
+
+statement ok
+DROP SCHEMA dl.s2 CASCADE
+
+statement ok
+INSERT INTO dl.keep VALUES (1), (2)
+
+# the row that DuckLake 1.0 left when it committed the drop of s1 after the macro
+statement ok
+UPDATE meta.ducklake_macro SET end_snapshot = NULL WHERE macro_name = 'm1'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+query II
+SELECT (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'dl'), (SELECT count(*) FROM dl.keep)
+----
+0	2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+query III
+SELECT macro_name, begin_snapshot, end_snapshot FROM meta.ducklake_macro ORDER BY macro_id
+----
+m1	4	6
+m2	5	7
+
+# a release that still writes this catalog leaves such a row for m2, the next expiry finds it
+statement ok
+UPDATE meta.ducklake_macro SET end_snapshot = NULL WHERE macro_name = 'm2'
+
+statement ok
+INSERT INTO dl.keep VALUES (3)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+query III
+SELECT macro_name, begin_snapshot, end_snapshot FROM meta.ducklake_macro ORDER BY macro_id
+----
+m1	4	6
+m2	5	7
+
+statement ok
+DETACH dl
+
+# the same row for m2 in the layout of 2.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DELETE FROM meta.ducklake_macro_visibility
+WHERE macro_id IN (SELECT macro_id FROM meta.ducklake_macro WHERE macro_name = 'm2')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'dl'), (SELECT count(*) FROM dl.keep)
+----
+0	3
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [8])
+
+query IIII
+SELECT mac.macro_name, vis.row_branch_id, vis.row_snapshot, vis.end_snapshot
+FROM meta.ducklake_macro mac JOIN meta.ducklake_macro_visibility vis USING (macro_id) ORDER BY macro_id
+----
+m1	0	4	6
+m2	0	5	7
+
+# the macros go with the snapshots that read them
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [3, 4, 5, 6])
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_macro), (SELECT list(schema_name) FROM meta.ducklake_schema)
+----
+0	[main]
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM dl.keep
+----
+3

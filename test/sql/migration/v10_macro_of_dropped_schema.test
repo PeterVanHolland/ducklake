@@ -1,0 +1,223 @@
+# name: test/sql/migration/v10_macro_of_dropped_schema.test
+# description: A macro that DuckDB 1.5.6 left in a schema dropped by another connection is not loaded
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, which committed the drop of the schemas s1 and s2 with CASCADE as snapshot 11
+# after another connection created the macro m1 in s1 and the table macro tm in s2, both macro rows are open
+unzip data/old_ducklake/macro_of_dropped_schema.db.gz {TEST_DIR}/v10_macro_of_dropped_schema.db
+
+unzip data/old_ducklake/macro_of_dropped_schema.db.gz {TEST_DIR}/v10_macro_of_dropped_schema_kept.db
+
+unzip data/old_ducklake/macro_of_dropped_schema.db.gz {TEST_DIR}/v10_macro_of_dropped_schema_no_schema.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE)
+
+query II
+SELECT (SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake'),
+       (SELECT string_agg(schema_name || '.' || function_name, ',' ORDER BY schema_name, function_name)
+        FROM duckdb_functions() WHERE database_name = 'lake')
+----
+live,main	live.twice
+
+query II
+SELECT (SELECT count(*) FROM lake.keep), lake.live.twice(21)
+----
+2	42
+
+statement error
+SELECT lake.s1.m1(1)
+----
+Scalar Function with name m1 does not exist
+
+statement ok
+INSERT INTO lake.keep VALUES (3)
+
+# the names of the schema and of the macro are free
+statement ok
+CREATE SCHEMA lake.s1
+
+statement ok
+CREATE MACRO lake.s1.m1(x) AS x + 100
+
+query I
+SELECT lake.s1.m1(1)
+----
+101
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+# the flush lets the catalog migrate
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query III
+SELECT (SELECT string_agg(schema_name || '.' || function_name, ',' ORDER BY schema_name, function_name)
+        FROM duckdb_functions() WHERE database_name = 'lake'),
+       (SELECT count(*) FROM lake.keep), lake.s1.m1(1)
+----
+live.twice,s1.m1	3	101
+
+# an expiry ends the macros where their schema ended
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [12])
+
+query IIIII
+SELECT * FROM __ducklake_metadata_lake.ducklake_macro_visibility ORDER BY macro_id
+----
+0	8	0	9	11
+0	9	0	10	11
+
+statement ok
+DETACH lake
+
+# the snapshots before the drop read the macros as they were
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, SNAPSHOT_VERSION 10)
+
+query II
+SELECT lake.s1.m1(1), (SELECT count(*) FROM lake.s2.tm(5))
+----
+2	5
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE)
+
+# the macros go with the snapshots that read them, their schemas later
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [9, 10])
+
+query II
+SELECT (SELECT list(macro_name ORDER BY macro_id) FROM __ducklake_metadata_lake.ducklake_macro),
+       (SELECT list(schema_name ORDER BY schema_id) FROM __ducklake_metadata_lake.ducklake_schema)
+----
+[twice, m1]	[main, live, s1, s2, s3, s1]
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [5, 6, 7, 8])
+
+query I
+SELECT list(schema_name ORDER BY schema_id) FROM __ducklake_metadata_lake.ducklake_schema
+----
+[main, live, s1]
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE)
+
+query II
+SELECT (SELECT string_agg(schema_name || '.' || function_name, ',' ORDER BY schema_name, function_name)
+        FROM duckdb_functions() WHERE database_name = 'lake'), lake.s1.m1(1)
+----
+live.twice,s1.m1	101
+
+statement ok
+DETACH lake
+
+# an expiry on the catalog as DuckDB 1.5.6 left it, also after one that was rolled back
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema_kept.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_kept_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query III
+SELECT macro_name, begin_snapshot, end_snapshot FROM __ducklake_metadata_lake.ducklake_macro ORDER BY macro_id
+----
+twice	4	NULL
+m1	9	11
+tm	10	11
+
+# the schema rows go after the macro rows, so the catalog still loads when they are gone
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [5, 6, 7, 8, 9, 10])
+
+query II
+SELECT (SELECT list(macro_name ORDER BY macro_id) FROM __ducklake_metadata_lake.ducklake_macro),
+       (SELECT list(schema_name ORDER BY schema_id) FROM __ducklake_metadata_lake.ducklake_schema)
+----
+[twice]	[main, live]
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema_kept.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_kept_files/', OVERRIDE_DATA_PATH TRUE)
+
+query II
+SELECT (SELECT count(*) FROM lake.keep), lake.live.twice(21)
+----
+2	42
+
+statement ok
+DETACH lake
+
+# a macro of a schema that begins after the snapshot still fails to load
+statement ok
+ATTACH '{TEST_DIR}/v10_macro_of_dropped_schema_no_schema.db' AS meta
+
+statement ok
+UPDATE meta.ducklake_schema SET begin_snapshot = 100, end_snapshot = NULL WHERE schema_name = 's2'
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema_no_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement error
+SELECT count(*) FROM lake.keep
+----
+could not find schema that corresponds to the macro entry "tm"
+
+statement ok
+DETACH lake
+
+# and so does a macro of a schema without a row
+statement ok
+ATTACH '{TEST_DIR}/v10_macro_of_dropped_schema_no_schema.db' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_schema WHERE schema_name = 's1'
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_macro_of_dropped_schema_no_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_macro_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement error
+SELECT count(*) FROM lake.keep
+----
+could not find schema that corresponds to the macro entry "m1"

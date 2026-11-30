@@ -1578,6 +1578,18 @@ void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckL
 	}
 }
 
+shared_ptr<const vector<TableIndex>>
+DuckLakeCatalog::GetTablesWithoutColumns(optional_idx snapshot_id, const std::function<vector<TableIndex>()> &load) {
+	lock_guard<mutex> guard(tables_without_columns_lock);
+	bool read_later = snapshot_id.IsValid() && (!tables_without_columns_snapshot.IsValid() ||
+	                                            snapshot_id.GetIndex() > tables_without_columns_snapshot.GetIndex());
+	if (!tables_without_columns || read_later) {
+		tables_without_columns = make_shared_ptr<const vector<TableIndex>>(load());
+		tables_without_columns_snapshot = snapshot_id;
+	}
+	return tables_without_columns;
+}
+
 bool DuckLakeCatalog::TryGetRewriteSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot,
                                              set<idx_t> &result) {
 	lock_guard<mutex> guard(rewrite_snapshots_lock);

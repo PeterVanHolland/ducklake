@@ -407,6 +407,14 @@ struct DuckLakeCatalogInfo {
 	vector<DuckLakeSortInfo> sorts;
 };
 
+//! The open rows an expiry repairs
+struct DuckLakeDanglingRows {
+	//! The tables with an open row whose columns all ended
+	vector<TableIndex> tables_without_columns;
+	//! The macros with an open row in a schema that ended
+	vector<MacroIndex> macros_without_schema;
+};
+
 struct DuckLakeFileData {
 	string path;
 	string encryption_key;

@@ -1578,6 +1578,18 @@ void DuckLakeCatalog::CacheInlinedDeletionTableResult(TableIndex table_id, DuckL
 	}
 }
 
+shared_ptr<const DuckLakeDanglingRows>
+DuckLakeCatalog::GetDanglingRows(optional_idx snapshot_id, const std::function<DuckLakeDanglingRows()> &load) {
+	lock_guard<mutex> guard(dangling_rows_lock);
+	bool read_later = snapshot_id.IsValid() &&
+	                  (!dangling_rows_snapshot.IsValid() || snapshot_id.GetIndex() > dangling_rows_snapshot.GetIndex());
+	if (!dangling_rows || read_later) {
+		dangling_rows = make_shared_ptr<const DuckLakeDanglingRows>(load());
+		dangling_rows_snapshot = snapshot_id;
+	}
+	return dangling_rows;
+}
+
 bool DuckLakeCatalog::TryGetRewriteSnapshots(TableIndex table_id, idx_t start_snapshot, idx_t end_snapshot,
                                              set<idx_t> &result) {
 	lock_guard<mutex> guard(rewrite_snapshots_lock);

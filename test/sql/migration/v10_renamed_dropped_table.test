@@ -1,0 +1,193 @@
+# name: test/sql/migration/v10_renamed_dropped_table.test
+# description: A table that DuckDB 1.5.6 brought back by a rename after its drop is not loaded
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, which committed the rename of t to t9 after a drop of t by another connection
+# and the rename of r to r9 after another connection replaced r, t9 and r9 have a table row and no columns
+unzip data/old_ducklake/renamed_dropped_table.db.gz {TEST_DIR}/v10_renamed_dropped_table.db
+
+unzip data/old_ducklake/renamed_dropped_table.db.gz {TEST_DIR}/v10_renamed_dropped_table_no_columns.db
+
+# the same for a table t with two inlined rows, snapshot 5 drops it and snapshot 6 renames it
+unzip data/old_ducklake/renamed_dropped_table_rows.db.gz {TEST_DIR}/v10_renamed_dropped_table_rows.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_files/', OVERRIDE_DATA_PATH TRUE)
+
+query I
+SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+keep,r
+
+query III
+SELECT (SELECT count(*) FROM lake.keep), (SELECT string_agg(column_name, ',') FROM (DESCRIBE lake.r)),
+       (SELECT string_agg(table_name, ',' ORDER BY table_name) FROM ducklake_table_info('lake'))
+----
+2	id,z	keep,r
+
+statement error
+DROP TABLE lake.t9
+----
+Table with name t9 does not exist
+
+# the tables before the drop and the replacement are read as they were
+query II
+SELECT (SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM lake.t AT (VERSION => 3))),
+       (SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM lake.r AT (VERSION => 4)))
+----
+id,v	id,v
+
+statement ok
+INSERT INTO lake.keep VALUES (3)
+
+# the name of such a table is free
+statement ok
+CREATE TABLE lake.t9 (a INTEGER)
+
+statement ok
+INSERT INTO lake.t9 VALUES (42)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+# the flush lets the catalog migrate
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+keep,r,t9
+
+query III
+SELECT (SELECT count(*) FROM lake.keep), (SELECT a FROM lake.t9), (SELECT count(*) FROM lake.t AT (VERSION => 3))
+----
+3	42	0
+
+statement error
+DROP TABLE lake.r9
+----
+Table with name r9 does not exist
+
+# an expiry takes the table rows without columns away
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [3])
+
+query I
+SELECT list(table_name ORDER BY table_id, begin_snapshot) FROM __ducklake_metadata_lake.ducklake_table
+----
+[keep, t, r, r, t9]
+
+statement ok
+DETACH lake
+
+# the inlined rows of such a table stay for time travel like those of a dropped table
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table_rows.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_rows_files/', OVERRIDE_DATA_PATH TRUE)
+
+query I
+SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+keep
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DETACH lake
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table_rows.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_rows_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+----
+inlined data table ducklake_inlined_data_2_2 holds rows of the dropped table t9, kept for time travel
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table_rows.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_rows_files/', OVERRIDE_DATA_PATH TRUE)
+
+# an expiry of the snapshots that read the table takes its rows away, also after one that was rolled back
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [3, 4])
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [3, 4])
+
+query II
+SELECT (SELECT list(table_name) FROM __ducklake_metadata_lake.ducklake_table),
+       (SELECT list(table_name) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables)
+----
+[keep]	[ducklake_inlined_data_1_1]
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table_rows.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_rows_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT string_agg(table_name, ',') FROM duckdb_tables() WHERE database_name = 'lake'),
+       (SELECT count(*) FROM lake.keep)
+----
+keep	2
+
+statement ok
+DETACH lake
+
+# a table with a column that begins after the snapshot still fails to load
+statement ok
+ATTACH '{TEST_DIR}/v10_renamed_dropped_table_no_columns.db' AS meta
+
+statement ok
+UPDATE meta.ducklake_column SET begin_snapshot = 100, end_snapshot = NULL WHERE table_id = 3 AND column_name = 'v'
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table_no_columns.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement error
+SELECT count(*) FROM lake.keep
+----
+Table entry "r9" does not have any columns
+
+statement ok
+DETACH lake
+
+# and so does a table that never had a column
+statement ok
+ATTACH '{TEST_DIR}/v10_renamed_dropped_table_no_columns.db' AS meta
+
+statement ok
+DELETE FROM meta.ducklake_column WHERE table_id = 2
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_renamed_dropped_table_no_columns.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_renamed_dropped_table_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement error
+SELECT count(*) FROM lake.keep
+----
+Table entry "t9" does not have any columns

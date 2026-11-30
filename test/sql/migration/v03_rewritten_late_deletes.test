@@ -21,6 +21,8 @@ unzip data/old_ducklake/rewritten_late_deletes_v10.db.gz {TEST_DIR}/v03_rewritte
 
 unzip data/old_ducklake/rewritten_late_deletes_v11.db.gz {TEST_DIR}/v03_rewritten_late_deletes_pinned.db
 
+unzip data/old_ducklake/rewritten_late_deletes.db.gz {TEST_DIR}/v03_rewritten_late_deletes_rolled_back.db
+
 foreach version 0.3 1.0 1.1
 
 statement ok
@@ -236,3 +238,32 @@ SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5
 
 statement ok con1
 ROLLBACK
+
+statement ok
+DETACH x
+
+statement ok
+DETACH y
+
+# the change feed reads the same after a transaction that expired and read it rolls back
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_rolled_back.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('x', versions => [2, 3, 4])
+
+statement ok
+SELECT * FROM ducklake_table_deletions('x', 'main', 'u', 13, 13)
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+[1]	[1, 2, 4]

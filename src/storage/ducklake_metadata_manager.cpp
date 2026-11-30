@@ -1147,12 +1147,7 @@ WHERE data.data_file_id = late.data_file_id AND data.end_snapshot < late.begin_s
 }
 
 string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id) {
-	// an expiry reads every table and needs no file that another expiry removed
-	optional_idx snapshot_id;
-	if (table_id.IsValid()) {
-		snapshot_id = transaction.GetNewestVisibleSnapshotId();
-	}
-	auto late_delete_files = transaction.GetCatalog().GetLateDeleteFiles(snapshot_id, [&]() {
+	auto load = [&]() {
 		auto result = Query("SELECT table_id, data_file_id, begin_snapshot FROM " + LateDeleteFilesSql(DeleteFiles()));
 		result->ThrowIfError("Failed to get the late delete files from DuckLake: ");
 		unordered_map<idx_t, map<idx_t, idx_t>> files;
@@ -1160,7 +1155,19 @@ string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id) {
 			files[row.GetValue<idx_t>(0)][row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
 		}
 		return files;
-	});
+	};
+	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>> late_delete_files;
+	if (table_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// a rollback can bring back files that this list lacks
+		late_delete_files = make_shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>(load());
+	} else {
+		// an expiry reads every table and needs no file that another expiry removed
+		optional_idx snapshot_id;
+		if (table_id.IsValid()) {
+			snapshot_id = transaction.GetNewestVisibleSnapshotId();
+		}
+		late_delete_files = transaction.GetCatalog().GetLateDeleteFiles(snapshot_id, load);
+	}
 	vector<string> tuples;
 	auto add_tuples = [&](const map<idx_t, idx_t> &files) {
 		for (auto &file : files) {

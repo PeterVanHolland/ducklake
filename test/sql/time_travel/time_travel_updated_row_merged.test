@@ -1,0 +1,145 @@
+# name: test/sql/time_travel/time_travel_updated_row_merged.test
+# description: Time travel reads the new version of an updated row from a merged file while its old file is live
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/time_travel_updated_row_merged.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/updated_row_merged', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.u (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+INSERT INTO dl.u VALUES (4, 40)
+
+statement ok
+UPDATE dl.u SET v = 21 WHERE id = 2
+
+statement ok
+INSERT INTO dl.u VALUES (5, 50)
+
+statement ok
+INSERT INTO dl.u VALUES (6, 60)
+
+# the merge leaves out the files with deleted rows, its file embeds row ids and begins before the merge
+statement ok
+DELETE FROM dl.u WHERE id = 5
+
+statement ok
+SET VARIABLE before_merge = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'u')
+
+# the delete ends the first file without a rewrite, the version before the merge reads it next to the merged file
+statement ok
+DELETE FROM dl.u
+
+query III
+SELECT id, v, rowid FROM dl.u AT (VERSION => getvariable('before_merge')) ORDER BY id
+----
+1	10	0
+2	21	1
+3	30	2
+4	40	3
+6	60	6
+
+query I
+SELECT count(*) FROM dl.u AT (VERSION => getvariable('before_merge'))
+----
+5
+
+query I
+SELECT count(*) FROM dl.u
+----
+0
+
+# two updates of a row in one transaction leave its first new version deleted in the file of the first update
+statement ok
+CREATE TABLE dl.r (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE dl.r SET v = v + 1
+
+statement ok
+UPDATE dl.r SET v = v + 1 WHERE id = 1
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.r VALUES (4, 40)
+
+statement ok
+SET VARIABLE before_merge = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+# the merged file holds the second new version of row 1 with the snapshot of the first one
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'r')
+
+statement ok
+DELETE FROM dl.r
+
+query II
+SELECT id, v FROM dl.r AT (VERSION => getvariable('before_merge')) ORDER BY id
+----
+1	12
+2	21
+3	31
+4	40
+
+# a flush writes the rows of two partitions that were swapped, each file holds the later version of the other's row
+statement ok
+CREATE TABLE dl.s (id INTEGER, part INTEGER)
+
+statement ok
+ALTER TABLE dl.s SET PARTITIONED BY (part)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO dl.s VALUES (1, 1), (2, 2)
+
+statement ok
+SET VARIABLE before_swap = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+UPDATE dl.s SET part = 3 - part
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 's')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok
+DELETE FROM dl.s
+
+query II
+SELECT id, part FROM dl.s AT (VERSION => getvariable('before_swap')) ORDER BY id
+----
+1	1
+2	2
+
+query II
+SELECT id, part FROM dl.s AT (VERSION => getvariable('before_swap') + 1) ORDER BY id
+----
+1	2
+2	1

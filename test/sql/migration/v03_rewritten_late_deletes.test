@@ -1,0 +1,269 @@
+# name: test/sql/migration/v03_rewritten_late_deletes.test
+# description: Time travel reads a file that DuckDB 1.4 rewrote until the last delete of that file
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, whose rewrite ended all of its files at the first of their last deletes
+unzip data/old_ducklake/rewritten_late_deletes.db.gz {TEST_DIR}/v03_rewritten_late_deletes_0.3.db
+
+# migrated to 1.0 by DuckDB 1.5.6
+unzip data/old_ducklake/rewritten_late_deletes_v10.db.gz {TEST_DIR}/v03_rewritten_late_deletes_1.0.db
+
+# migrated to 1.1 by DuckDB 2.0.0
+unzip data/old_ducklake/rewritten_late_deletes_v11.db.gz {TEST_DIR}/v03_rewritten_late_deletes_1.1.db
+
+unzip data/old_ducklake/rewritten_late_deletes_v11.db.gz {TEST_DIR}/v03_rewritten_late_deletes_stopped.db
+
+unzip data/old_ducklake/rewritten_late_deletes_v10.db.gz {TEST_DIR}/v03_rewritten_late_deletes_expired.db
+
+unzip data/old_ducklake/rewritten_late_deletes_v11.db.gz {TEST_DIR}/v03_rewritten_late_deletes_pinned.db
+
+unzip data/old_ducklake/rewritten_late_deletes.db.gz {TEST_DIR}/v03_rewritten_late_deletes_rolled_back.db
+
+foreach version 0.3 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_{version}.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the rewrite ended both files of t at snapshot 4, the first one lost row 1 at snapshot 5
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 5)),
+       (SELECT list(id ORDER BY id) FROM x.t)
+----
+[1, 2, 3, 4]	[1, 2, 4]	[2, 4]	[2, 4]
+
+query III
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (id = 2) FROM x.t AT (VERSION => 4)
+----
+3	3	1
+
+# the files of u end at snapshot 10, the first one lost row 1 at snapshot 11 and row 2 at snapshot 13
+query IIIII
+SELECT (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 9)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 10)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 11)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 12)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 13))
+----
+[1, 2, 3, 4, 5]	[1, 2, 3, 5]	[2, 3, 5]	[2, 3, 5, 6]	[3, 5, 6]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM x.u AT (VERSION => 12)
+----
+4	4
+
+# three files of p end at snapshot 20, with their last deletes at snapshots 20, 21 and 22
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM x.p AT (VERSION => 19)),
+       (SELECT list(id ORDER BY id) FROM x.p AT (VERSION => 20)),
+       (SELECT list(id ORDER BY id) FROM x.p AT (VERSION => 21)),
+       (SELECT list(id ORDER BY id) FROM x.p AT (VERSION => 22))
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[1, 2, 3, 4, 6, 7, 8]	[1, 2, 4, 6, 7, 8]	[2, 4, 6, 7, 8]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM x.p AT (VERSION => 20)
+----
+7	7
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.u), (SELECT list(id ORDER BY id) FROM x.p)
+----
+[3, 5, 6]	[2, 4, 6, 7, 8]
+
+# the last delete of such a file deletes its own rows only, the other rows live on in the rewritten file
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5)),
+       (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 'u', 11, 11)),
+       (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 'u', 13, 13)),
+       (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 'p', 21, 22))
+----
+[1]	[1]	[2]	[1, 3]
+
+# an expiry keeps the delete file of that last delete for the change feed
+statement ok
+CALL ducklake_expire_snapshots('x', versions => [1])
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+[1]	[1, 2, 4]
+
+# a rewritten file is not taken for a merged one after the ends of its sources moved
+query I
+SELECT count(*) FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL
+----
+0
+
+# the migrated catalog reads the same when it is attached again
+statement ok
+DETACH x
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_{version}.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE)
+
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 11)),
+       (SELECT list(id ORDER BY id) FROM x.p AT (VERSION => 21))
+----
+[1, 2, 4]	[2, 3, 5]	[1, 2, 4, 6, 7, 8]
+
+statement ok
+DETACH x
+
+endloop
+
+# a migration that stopped after it ended the first file of t at snapshot 5 resumes with the same result
+statement ok
+ATTACH '{TEST_DIR}/v03_rewritten_late_deletes_stopped.db' AS meta
+
+statement ok
+UPDATE meta.ducklake_data_file SET end_snapshot = 5 WHERE data_file_id = 0
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_stopped.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT count(*) FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+0	[1, 2, 4]
+
+statement ok
+DETACH x
+
+# an expiry on a catalog that stays at 1.0 keeps the file and its last delete for a later migration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_expired.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CALL ducklake_expire_snapshots('x', versions => [2, 3])
+
+statement ok
+DETACH x
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_expired.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4)),
+       (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5))
+----
+[1, 2, 4]	[1]
+
+# a transaction that began before an expiry through another attachment still reads the last delete of the file
+statement ok
+DETACH x
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_expired.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'late_meta')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_expired.db' AS y
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'late_meta')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(id ORDER BY id) FROM x.t
+----
+[2, 4]
+
+statement ok con2
+CALL ducklake_expire_snapshots('y', versions => [4])
+
+statement ok con2
+SELECT * FROM ducklake_table_deletions('x', 'main', 'u', 13, 13)
+
+query I con1
+SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5)
+----
+[1]
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH x
+
+statement ok
+DETACH y
+
+# the same with an attachment at a fixed snapshot
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_pinned.db' AS y
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'pinned_meta',
+ AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_pinned.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'pinned_meta',
+ SNAPSHOT_VERSION 23)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(id ORDER BY id) FROM x.t
+----
+[2, 4]
+
+statement ok con2
+CALL ducklake_expire_snapshots('y', versions => [2, 3, 4])
+
+statement ok con2
+SELECT * FROM ducklake_table_deletions('x', 'main', 'u', 13, 13)
+
+query I con1
+SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5)
+----
+[1]
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH x
+
+statement ok
+DETACH y
+
+# the change feed reads the same after a transaction that expired and read it rolls back
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_rolled_back.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('x', versions => [2, 3, 4])
+
+statement ok
+SELECT * FROM ducklake_table_deletions('x', 'main', 'u', 13, 13)
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', 't', 5, 5)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+[1]	[1, 2, 4]

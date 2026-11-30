@@ -43,7 +43,8 @@ static bool ColumnsHaveFieldIds(const vector<MultiFileColumnDefinition> &columns
 	return !columns.empty();
 }
 
-static optional_idx FindColumnByFieldId(const vector<MultiFileColumnDefinition> &columns, int32_t field_id) {
+optional_idx DuckLakeMultiFileReader::FindColumnByFieldId(const vector<MultiFileColumnDefinition> &columns,
+                                                          int32_t field_id) {
 	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 		auto &identifier = columns[col_idx].identifier;
 		if (identifier.type().id() == LogicalTypeId::INTEGER && !identifier.IsNull() &&
@@ -52,6 +53,18 @@ static optional_idx FindColumnByFieldId(const vector<MultiFileColumnDefinition> 
 		}
 	}
 	return optional_idx();
+}
+
+//! Adds a column of the file to the read columns if needed and returns its index among them
+static idx_t ProjectFileColumn(BaseFileReader &reader, idx_t column_id) {
+	for (idx_t i = 0; i < reader.column_ids.size(); i++) {
+		if (reader.column_indexes[i].GetPrimaryIndex() == column_id) {
+			return i;
+		}
+	}
+	reader.column_indexes.emplace_back(column_id);
+	reader.column_ids.emplace_back(column_id);
+	return reader.column_indexes.size() - 1;
 }
 
 //! Add a snapshot filter to the reader's filter set
@@ -389,9 +402,7 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
 			if (!file_entry.inlined_file_deletions.empty()) {
-				DuckLakeInlinedDataDeletes inlined_deletes;
-				inlined_deletes.rows = file_entry.inlined_file_deletions;
-				delete_filter->Initialize(inlined_deletes);
+				delete_filter->Initialize(file_entry.inlined_file_deletions);
 			}
 			auto txn = read_info.GetTransaction();
 			bool has_local_delete = read_info.include_local_changes && txn &&
@@ -435,23 +446,10 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 		}
 		idx_t snapshot_col_id = snapshot_col.GetIndex();
 		auto snapshot_col_type = reader.columns[snapshot_col_id].type;
-		// check if the column is currently projected
-		optional_idx snapshot_local_id;
-		for (idx_t i = 0; i < reader.column_ids.size(); i++) {
-			if (reader.column_indexes[i].GetPrimaryIndex() == snapshot_col_id) {
-				snapshot_local_id = i;
-				break;
-			}
-		}
-		if (!snapshot_local_id.IsValid()) {
-			snapshot_local_id = reader.column_indexes.size();
-			reader.column_indexes.emplace_back(snapshot_col_id);
-			reader.column_ids.emplace_back(snapshot_col_id);
-		}
+		ColumnIndex snapshot_col_idx(ProjectFileColumn(reader, snapshot_col_id));
 		if (!reader.filters) {
 			reader.filters = make_uniq<TableFilterSet>();
 		}
-		ColumnIndex snapshot_col_idx(snapshot_local_id.GetIndex());
 		// no global column has this index
 		MultiFileGlobalIndex snapshot_filter_identity(global_column_ids.size());
 
@@ -470,6 +468,24 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 		for (auto snapshot_id : file_entry.snapshot_filter_excluded) {
 			AddSnapshotFilter(reader, snapshot_col_idx, snapshot_col_type, snapshot_id,
 			                  ExpressionType::COMPARE_NOTEQUAL, snapshot_filter_identity);
+		}
+	}
+	// only a file written after the snapshot that embeds row ids and snapshots can hold the rows of another file
+	auto row_id_col = FindColumnByFieldId(reader.columns, ROW_ID_FIELD_ID);
+	auto row_snapshot_col = FindColumnByFieldId(reader.columns, LAST_UPDATED_SEQUENCE_NUMBER_ID);
+	if (file_entry.data_type == DuckLakeDataType::DATA_FILE &&
+	    file_entry.file_id.index >= read_info.snapshot.next_file_id && row_id_col.IsValid() &&
+	    row_snapshot_col.IsValid()) {
+		auto ended_files = file_list.GetEndedFiles(context);
+		if (!ended_files->Empty()) {
+			if (!reader.deletion_filter) {
+				reader.deletion_filter = make_uniq<DuckLakeDeleteFilter>();
+			}
+			auto &delete_filter = static_cast<DuckLakeDeleteFilter &>(*reader.deletion_filter);
+			delete_filter.ended_files = std::move(ended_files);
+			delete_filter.data_file_id = file_entry.file_id;
+			delete_filter.row_id_column = ProjectFileColumn(reader, row_id_col.GetIndex());
+			delete_filter.snapshot_column = ProjectFileColumn(reader, row_snapshot_col.GetIndex());
 		}
 	}
 	return result;
@@ -794,7 +810,11 @@ void DuckLakeMultiFileReader::FinalizeChunk(ClientContext &context, const MultiF
 	MultiFileReader::FinalizeChunk(context, bind_data, reader, reader_data, input_chunk, output_chunk, executor,
 	                               global_state);
 
-	if (read_info.scan_type != DuckLakeScanType::SCAN_DELETIONS || !reader.deletion_filter) {
+	if (!reader.deletion_filter) {
+		return;
+	}
+	static_cast<DuckLakeDeleteFilter &>(*reader.deletion_filter).SkipEndedFileRows(context, input_chunk, output_chunk);
+	if (read_info.scan_type != DuckLakeScanType::SCAN_DELETIONS) {
 		return;
 	}
 	// Gather snapshot_id for partial deletion files; remap the global_column_ids indices to output_chunk positions

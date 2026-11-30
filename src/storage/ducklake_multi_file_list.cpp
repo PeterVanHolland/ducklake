@@ -3,6 +3,8 @@
 #include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
+#include "common/parquet_file_scanner.hpp"
+#include "storage/ducklake_delete_filter.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 
 #include "duckdb/common/algorithm.hpp"
@@ -550,6 +552,90 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 const DuckLakeFileListEntry &DuckLakeMultiFileList::GetFileEntry(idx_t file_idx) const {
 	auto &files = GetFiles();
 	return files[file_idx];
+}
+
+//! Adds the rows that a file has at a snapshot as runs of consecutive row ids with one snapshot
+static bool ReadEmbeddedRowIds(ClientContext &context, const DuckLakeFileListEntry &file, idx_t scan_snapshot,
+                               vector<DuckLakeEndedFileRows> &result) {
+	ParquetFileScanner scanner(context, file.file, true);
+	auto row_id_column = scanner.FindColumnByFieldId(MultiFileReader::ROW_ID_FIELD_ID);
+	if (!row_id_column.IsValid()) {
+		return false;
+	}
+	vector<column_t> column_ids {row_id_column.GetIndex()};
+	// the rows of a file without snapshots count from its begin
+	auto snapshot_column = scanner.FindColumnByFieldId(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
+	if (snapshot_column.IsValid()) {
+		column_ids.push_back(snapshot_column.GetIndex());
+	}
+	DataChunk chunk;
+	chunk.Initialize(context, vector<LogicalType>(column_ids.size(), LogicalType::BIGINT));
+	scanner.SetColumnIds(std::move(column_ids));
+	optional_idx run;
+	idx_t position = 0;
+	while (scanner.Scan(chunk)) {
+		auto row_ids = chunk.data[0].Values<int64_t>();
+		auto snapshot_ids = chunk.data[chunk.ColumnCount() - 1].Values<int64_t>();
+		for (idx_t i = 0; i < chunk.size(); i++, position++) {
+			auto row_id = NumericCast<idx_t>(row_ids[i].GetValue());
+			auto snapshot_id = file.ended_max_snapshot.GetIndex();
+			if (snapshot_column.IsValid()) {
+				snapshot_id = NumericCast<idx_t>(snapshot_ids[i].GetValue());
+			}
+			if (snapshot_id > scan_snapshot) {
+				// a row of a later snapshot is not in the file yet
+				run = optional_idx();
+				continue;
+			}
+			if (run.IsValid() && result[run.GetIndex()].row_id_end == row_id &&
+			    result[run.GetIndex()].max_snapshot == snapshot_id) {
+				result[run.GetIndex()].row_id_end++;
+				continue;
+			}
+			run = result.size();
+			result.push_back(DuckLakeEndedFileRows {file.file_id, row_id, row_id + 1, snapshot_id, position});
+		}
+	}
+	return true;
+}
+
+shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContext &context) const {
+	auto &files = GetFiles();
+	lock_guard<mutex> guard(ended_files_lock);
+	if (ended_files) {
+		return ended_files;
+	}
+	// only a file written after the snapshot can hold the rows of an older file
+	idx_t newest_file_id = 0;
+	for (auto &file : files) {
+		if (file.data_type == DuckLakeDataType::DATA_FILE && file.file_id.index >= read_info.snapshot.next_file_id) {
+			newest_file_id = MaxValue(newest_file_id, file.file_id.index);
+		}
+	}
+	vector<DuckLakeEndedFileRows> rows;
+	vector<reference<const DuckLakeFileListEntry>> files_with_rows;
+	for (auto &file : files) {
+		if (!file.ended_max_snapshot.IsValid() || file.file_id.index >= newest_file_id) {
+			continue;
+		}
+		files_with_rows.push_back(file);
+		// embedded row ids take precedence over the first row id of the catalog
+		if (ReadEmbeddedRowIds(context, file, read_info.snapshot.snapshot_id, rows)) {
+			continue;
+		}
+		if (file.row_id_start.IsValid() && file.file.row_count.IsValid()) {
+			auto row_id_start = file.row_id_start.GetIndex();
+			rows.push_back(DuckLakeEndedFileRows {file.file_id, row_id_start,
+			                                      row_id_start + file.file.row_count.GetIndex(),
+			                                      file.ended_max_snapshot.GetIndex(), 0});
+		}
+	}
+	auto result = make_shared_ptr<DuckLakeEndedFiles>(std::move(rows), read_info.snapshot.snapshot_id);
+	for (auto &file : files_with_rows) {
+		result->AddDeletes(file.get());
+	}
+	ended_files = std::move(result);
+	return ended_files;
 }
 
 static DuckLakeFileData GetFileData(const DuckLakeDataFile &file) {

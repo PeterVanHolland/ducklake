@@ -1,0 +1,86 @@
+# name: test/sql/migration/v03_merged_rewritten_files.test
+# description: Time travel reads a row once that DuckDB 1.4 kept in a rewrite and then merged into another file
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, which rewrote files of t, u, w and p and merged the rewritten files
+unzip data/old_ducklake/merged_rewritten_files.db.gz {TEST_DIR}/v03_merged_rewritten_files.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_merged_rewritten_files.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_rewritten_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the file with rows 1 and 2 ends at snapshot 4, the merged file begins at snapshot 3 and holds row 1 as well
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 2)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+[1, 2]	[1, 2, 3]	[1, 3]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM x.t AT (VERSION => 3)
+----
+3	3
+
+query I
+SELECT count(*) FROM x.t AT (VERSION => 3) WHERE id = 1
+----
+1
+
+# the two files of u end at snapshot 12, the merged file begins at snapshot 10 and holds rows 2, 3 and 4 of them
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 9)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 10)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 11)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 12))
+----
+[1, 2, 3, 4, 5]	[1, 2, 3, 4, 5, 6]	[2, 3, 4, 5, 6]	[2, 3, 4, 6]
+
+query II
+SELECT (SELECT count(*) FROM x.u AT (VERSION => 10)), (SELECT count(*) FROM x.u AT (VERSION => 11))
+----
+6	5
+
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 14)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 16)),
+       (SELECT list(id ORDER BY id) FROM x.u)
+----
+[2, 3, 4, 6, 7]	[2, 4, 6, 7]	[2, 4, 6, 7, 8]
+
+# the rows of w were rewritten twice, the first rewritten file ends at snapshot 24 and embeds its row ids
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM x.w AT (VERSION => 20)),
+       (SELECT list(id ORDER BY id) FROM x.w AT (VERSION => 21)),
+       (SELECT list(id ORDER BY id) FROM x.w AT (VERSION => 23)),
+       (SELECT list(id ORDER BY id) FROM x.w AT (VERSION => 24))
+----
+[1, 2, 3, 4, 5]	[2, 3, 4, 5]	[2, 3, 4, 5, 6]	[2, 4, 5, 6]
+
+query III
+SELECT (SELECT count(*) FROM x.w AT (VERSION => 20)), (SELECT count(*) FROM x.w AT (VERSION => 23)),
+       (SELECT count(DISTINCT rowid) FROM x.w AT (VERSION => 23))
+----
+5	5	5
+
+query I
+SELECT list(id ORDER BY id) FROM x.w
+----
+[2, 4, 5, 6, 7]
+
+# the merged file of p holds rows of two files that end at snapshot 34, one of them a merged file with an updated row
+query III
+SELECT (SELECT list(id * 1000 + v ORDER BY id) FROM x.p AT (VERSION => 32)),
+       (SELECT list(id * 1000 + v ORDER BY id) FROM x.p AT (VERSION => 33)),
+       (SELECT list(id * 1000 + v ORDER BY id) FROM x.p AT (VERSION => 34))
+----
+[1010, 2021, 3030, 4040, 5050, 6060]	[1010, 2021, 3030, 4040, 5050, 6060, 8080]	[1010, 2021, 3030, 5050, 8080]
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM x.p AT (VERSION => 33)
+----
+7	7

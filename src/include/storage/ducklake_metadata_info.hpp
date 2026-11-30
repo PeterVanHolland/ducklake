@@ -444,6 +444,14 @@ struct DuckLakeEndedFileRows {
 	idx_t position_start = 0;
 };
 
+//! The delete files that DuckDB 1.4 ended while their data file lived on, no later release writes such files
+struct DuckLakeLegacyDeleteFiles {
+	//! The begin of the late delete file of a data file by table, such a delete file ends before it begins
+	unordered_map<idx_t, map<idx_t, idx_t>> late_delete_files;
+	//! The delete files that end where the next one of their data file begins, which holds their rows too
+	set<idx_t> previous_delete_files;
+};
+
 struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;

@@ -1000,8 +1000,8 @@ public:
 	void MigrateMergedPartialMax();
 	//! Ends a data file that DuckLake 0.3 rewrote before its last delete at the snapshot of that delete
 	void MigrateRewrittenFileEnds();
-	//! The data files with a late delete file as tuples of their id and the begin of that file
-	string GetLateDeleteFileTuples(optional_idx table_id = optional_idx());
+	//! The delete files that DuckDB 1.4 ended, an expiry passes no snapshot as it needs no file another one removed
+	shared_ptr<const DuckLakeLegacyDeleteFiles> GetLegacyDeleteFiles(optional_idx snapshot_id = optional_idx());
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}

@@ -1146,41 +1146,50 @@ WHERE data.data_file_id = late.data_file_id AND data.end_snapshot < late.begin_s
 	    "Failed to end the files that DuckDB 1.4 rewrote at their last delete while migrating DuckLake: ");
 }
 
-string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id) {
+shared_ptr<const DuckLakeLegacyDeleteFiles> DuckLakeMetadataManager::GetLegacyDeleteFiles(optional_idx snapshot_id) {
 	auto load = [&]() {
-		auto result = Query("SELECT table_id, data_file_id, begin_snapshot FROM " + LateDeleteFilesSql(DeleteFiles()));
-		result->ThrowIfError("Failed to get the late delete files from DuckLake: ");
-		unordered_map<idx_t, map<idx_t, idx_t>> files;
+		auto result = Query(StringUtil::Format(R"(
+SELECT f.table_id, f.data_file_id, f.delete_file_id, f.begin_snapshot, f.end_snapshot
+FROM %s f
+WHERE f.end_snapshot < f.begin_snapshot OR (f.end_snapshot > f.begin_snapshot AND EXISTS (
+	SELECT 1 FROM %s next WHERE next.data_file_id = f.data_file_id AND next.begin_snapshot = f.end_snapshot
+));)",
+		                                       DeleteFiles(), DeleteFiles()));
+		result->ThrowIfError("Failed to get the delete files that DuckDB 1.4 ended from DuckLake: ");
+		DuckLakeLegacyDeleteFiles files;
 		for (auto &row : *result) {
-			files[row.GetValue<idx_t>(0)][row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
+			auto begin_snapshot = row.GetValue<idx_t>(3);
+			if (begin_snapshot < row.GetValue<idx_t>(4)) {
+				files.previous_delete_files.insert(row.GetValue<idx_t>(2));
+				continue;
+			}
+			auto &late_begin = files.late_delete_files[row.GetValue<idx_t>(0)][row.GetValue<idx_t>(1)];
+			late_begin = MaxValue(late_begin, begin_snapshot);
 		}
 		return files;
 	};
-	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>> late_delete_files;
-	if (table_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction()) {
+	if (snapshot_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction()) {
 		// a rollback can bring back files that this list lacks
-		late_delete_files = make_shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>(load());
-	} else {
-		// an expiry reads every table and needs no file that another expiry removed
-		optional_idx snapshot_id;
-		if (table_id.IsValid()) {
-			snapshot_id = transaction.GetNewestVisibleSnapshotId();
-		}
-		late_delete_files = transaction.GetCatalog().GetLateDeleteFiles(snapshot_id, load);
+		return make_shared_ptr<const DuckLakeLegacyDeleteFiles>(load());
 	}
+	return transaction.GetCatalog().GetLegacyDeleteFiles(snapshot_id, load);
+}
+
+//! The data files with a late delete file as tuples of their id and the begin of that file
+static string LateDeleteFileTuples(const DuckLakeLegacyDeleteFiles &files, optional_idx table_id = optional_idx()) {
 	vector<string> tuples;
-	auto add_tuples = [&](const map<idx_t, idx_t> &files) {
-		for (auto &file : files) {
+	auto add_tuples = [&](const map<idx_t, idx_t> &late_delete_files) {
+		for (auto &file : late_delete_files) {
 			tuples.push_back(StringUtil::Format("(%d, %d)", file.first, file.second));
 		}
 	};
 	if (table_id.IsValid()) {
-		auto entry = late_delete_files->find(table_id.GetIndex());
-		if (entry != late_delete_files->end()) {
+		auto entry = files.late_delete_files.find(table_id.GetIndex());
+		if (entry != files.late_delete_files.end()) {
 			add_tuples(entry->second);
 		}
 	} else {
-		for (auto &table : *late_delete_files) {
+		for (auto &table : files.late_delete_files) {
 			add_tuples(table.second);
 		}
 	}
@@ -4166,7 +4175,8 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// a rewrite and a late delete file end a data file whose other rows live on
 	string rewrite_end_filter;
 	string rewrite_end_condition;
-	auto late_delete_files = GetLateDeleteFileTuples(table_id.index);
+	auto legacy_delete_files = GetLegacyDeleteFiles(transaction.GetNewestVisibleSnapshotId());
+	auto late_delete_files = LateDeleteFileTuples(*legacy_delete_files, table_id.index);
 	if (!late_delete_files.empty()) {
 		rewrite_end_filter = StringUtil::Format(" AND (data_file_id, end_snapshot) NOT IN (%s)", late_delete_files);
 	}
@@ -8474,7 +8484,8 @@ AND NOT EXISTS (
 
 	auto file_events = WritesFileVisibilityEvents();
 	// a data file is read until its late delete file begins
-	auto late_delete_files = GetLateDeleteFileTuples();
+	auto legacy_delete_files = GetLegacyDeleteFiles();
+	auto late_delete_files = LateDeleteFileTuples(*legacy_delete_files);
 	string read_until_delete;
 	if (!late_delete_files.empty()) {
 		read_until_delete = StringUtil::Format("EXISTS (SELECT 1 FROM (VALUES %s) late(data_file_id, begin_snapshot) "
@@ -8511,13 +8522,23 @@ WHERE data_file_id IN (%s);
 	}
 
 	// that delete file stays as long as its data file
-	string last_delete;
+	vector<string> used_delete_files;
 	if (!late_delete_files.empty()) {
-		last_delete = StringUtil::Format("f.end_snapshot < f.begin_snapshot AND EXISTS (SELECT 1 FROM %s data WHERE "
-		                                 "data.data_file_id = f.data_file_id)",
-		                                 DataFiles());
+		used_delete_files.push_back(
+		    StringUtil::Format("(f.end_snapshot < f.begin_snapshot AND EXISTS (SELECT 1 FROM %s data WHERE "
+		                       "data.data_file_id = f.data_file_id))",
+		                       DataFiles()));
 	}
-	result = Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, last_delete));
+	// a previous delete file stays while the snapshot of the next one exists
+	auto &previous_delete_files = legacy_delete_files->previous_delete_files;
+	if (!previous_delete_files.empty()) {
+		auto previous_ids = StringUtil::Join(previous_delete_files, ", ",
+		                                     [](idx_t delete_file_id) { return to_string(delete_file_id); });
+		used_delete_files.push_back(
+		    StringUtil::Format("(f.delete_file_id IN (%s) AND s.snapshot_id = f.end_snapshot)", previous_ids));
+	}
+	result = Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter,
+	                                StringUtil::Join(used_delete_files, " OR ")));
 	auto cleanup_deletes = read_cleanup_files(*result);
 	if (!cleanup_deletes.empty()) {
 		// delete the delete files

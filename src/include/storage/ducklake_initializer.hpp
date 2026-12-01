@@ -29,6 +29,9 @@ private:
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
+	//! The database file that the ATTACH of the metadata catalog gives to the path manager of DuckDB, empty if it
+	//! gives none, and its access mode, which is read-write when the statement has several access options
+	string MetadataDatabaseFile(DuckLakeTransaction &transaction, const string &attach_query, AccessMode &access_mode);
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();

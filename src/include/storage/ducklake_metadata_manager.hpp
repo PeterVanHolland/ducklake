@@ -352,6 +352,8 @@ public:
 	string InlinedFlushOrder(const string &sort_order_sql) const;
 
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
+	//! The statement that attaches the metadata database, with the names of the catalog filled in
+	string AttachMetadataQuery(const string &attach_query) const;
 
 	virtual bool MetadataExists();
 

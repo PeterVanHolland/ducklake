@@ -96,6 +96,14 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
+	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
+	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
+	//! Lets the request verify a snapshot that it reads at, also one that the catalog has just found if the reads
+	//! that follow can see a concurrent expiry
+	void AddReadSnapshot(idx_t snapshot_id, bool found = false);
+	//! Fails if the catalog has lost a snapshot that the request read at
+	void VerifyReadSnapshots();
 
 	Connection connection;
 	DuckLakeCatalog *catalog;
@@ -112,6 +120,10 @@ public:
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+
+private:
+	//! The snapshots that the request read at and has to find in the catalog
+	set<idx_t> read_snapshots;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while
@@ -123,6 +135,8 @@ struct DuckLakeRESTPlan {
 	idx_t page_size = 1;
 	//! The column mappings that the client of the scan has
 	set<idx_t> known_mappings;
+	//! The snapshots that the scan read at
+	set<idx_t> snapshots;
 	//! The entries that are not in the response of the scan, whichever the scan returns
 	vector<DuckLakeFileListEntry> files;
 	vector<DuckLakeFileListExtendedEntry> extended_files;

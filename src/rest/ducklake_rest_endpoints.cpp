@@ -97,7 +97,7 @@ static void GetKeyPage(DuckLakeRESTRequest &request, vector<T> &entries, const K
 template <class T>
 static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, vector<T> &entries,
                            vector<T> DuckLakeRESTPlan::*member, const set<idx_t> &known_mappings,
-                           vector<string> &page_tokens) {
+                           const set<idx_t> &snapshots, vector<string> &page_tokens) {
 	auto page_size = request.server->FilesPerPage();
 	if (entries.size() <= page_size) {
 		return;
@@ -107,6 +107,7 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	plan->table_id = table_id.index;
 	plan->page_size = page_size;
 	plan->known_mappings = known_mappings;
+	plan->snapshots = snapshots;
 	auto &remainder = plan.get()->*member;
 	for (idx_t i = page_size; i < entries.size(); i++) {
 		remainder.push_back(std::move(entries[i]));
@@ -166,7 +167,7 @@ DuckLakeMetadata DuckLakeRESTEndpoints::GetMetadata(DuckLakeRESTRequest &request
 
 //! Adds the catalog and statistics of the snapshot that the request asks for
 static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncludes &includes,
-                            RESTSnapshotData &result) {
+                            RESTSnapshotData &result, bool verify_snapshot = true) {
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &snapshot = result.snapshot;
 	// clients that pass the versions they have loaded get the catalog and statistics if they changed
@@ -175,6 +176,10 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	                                 includes.cached_metadata_version.GetIndex() != snapshot.schema_version);
 	bool include_stats = includes.include_stats || (includes.cached_data_version.IsValid() &&
 	                                                includes.cached_data_version.GetIndex() != snapshot.next_file_id);
+	if (verify_snapshot && (include_catalog || include_stats)) {
+		// the catalog found the snapshot before these reads
+		request.AddReadSnapshot(snapshot.snapshot_id, true);
+	}
 	if (include_catalog) {
 		result.catalog = make_uniq<DuckLakeCatalogInfo>(metadata_manager.GetCatalogForSnapshot(snapshot));
 		auto next_column_ids = metadata_manager.GetNextColumnIds();
@@ -229,7 +234,8 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		// time travel by timestamp refuses times before expired snapshots
 		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>());
 	}
-	AddSnapshotData(request, parameters, result);
+	// the start of a change feed after the newest snapshot is no snapshot of the catalog
+	AddSnapshotData(request, parameters, result, result.snapshot.snapshot_id <= newest_snapshot_id);
 	return result;
 }
 
@@ -447,6 +453,10 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	if (!plan || plan->prefix != request.prefix || plan->table_id != table_id) {
 		throw CatalogException("The page \"%s\" does not exist: it expired or it belongs to another table", page_token);
 	}
+	// a page reads the column mappings of its files, which an expiry since the scan can have deleted
+	for (auto snapshot_id : plan->snapshots) {
+		request.AddReadSnapshot(snapshot_id);
+	}
 	return plan;
 }
 
@@ -581,7 +591,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		page.column_mappings = GetColumnMappings(request, std::move(mapping_ids), plan->known_mappings);
 		return page;
 	}
-	auto snapshot = request.GetSnapshot(parameters);
+	auto snapshot = request.GetReadSnapshot(parameters);
 	auto &table = GetTableEntry(request, snapshot, TableIndex(parameters.table_id));
 	auto &metadata_manager = request.GetMetadataManager();
 	unique_ptr<FilterPushdownInfo> filters;
@@ -603,10 +613,11 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		result.files = metadata_manager.GetFilesForTable(table, snapshot, filters.get());
 		metadata_manager.ReadFilePartitions(table.GetTableId(), snapshot, result.files);
 	}
+	set<idx_t> snapshots {snapshot.snapshot_id};
 	SplitIntoPages(request, table.GetTableId(), result.files, &DuckLakeRESTPlan::files,
-	               parameters.known_column_mappings, result.page_tokens);
+	               parameters.known_column_mappings, snapshots, result.page_tokens);
 	SplitIntoPages(request, table.GetTableId(), result.extended_files, &DuckLakeRESTPlan::extended_files,
-	               parameters.known_column_mappings, result.page_tokens);
+	               parameters.known_column_mappings, snapshots, result.page_tokens);
 	set<idx_t> mapping_ids;
 	AddMappingIds(result.files, mapping_ids);
 	AddMappingIds(result.extended_files, mapping_ids);
@@ -656,8 +667,17 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	if (parameters.changes.empty()) {
 		throw InvalidInputException("The request for the changes of a table needs the changes to return");
 	}
-	auto snapshot = request.GetSnapshot(parameters);
-	auto start_snapshot = request.GetSnapshot(parameters.start_snapshot, parameters.start_snapshot_id);
+	auto snapshot = request.GetReadSnapshot(parameters);
+	// a range that starts after its last snapshot is empty, such a start need not exist
+	bool empty_range =
+	    !RESTIsNull(parameters.start_snapshot) && parameters.start_snapshot.snapshot_id > snapshot.snapshot_id;
+	auto start_snapshot = empty_range
+	                          ? parameters.start_snapshot
+	                          : request.GetReadSnapshot(parameters.start_snapshot, parameters.start_snapshot_id);
+	set<idx_t> snapshots {snapshot.snapshot_id};
+	if (!empty_range) {
+		snapshots.insert(start_snapshot.snapshot_id);
+	}
 	auto &table = GetTableEntry(request, snapshot, TableIndex(parameters.table_id));
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;
@@ -665,11 +685,11 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	if (deletions) {
 		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
-		               parameters.known_column_mappings, result.page_tokens);
+		               parameters.known_column_mappings, snapshots, result.page_tokens);
 	} else {
 		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
-		               parameters.known_column_mappings, result.page_tokens);
+		               parameters.known_column_mappings, snapshots, result.page_tokens);
 	}
 	set<idx_t> mapping_ids;
 	AddMappingIds(result.insertions, mapping_ids);

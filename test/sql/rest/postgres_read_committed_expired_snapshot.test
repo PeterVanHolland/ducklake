@@ -1,0 +1,143 @@
+# name: test/sql/rest/postgres_read_committed_expired_snapshot.test
+# description: A REST server on a READ COMMITTED Postgres catalog looks the snapshot of a read up after all its reads
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require icu
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok server_con
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS served (DATA_PATH '{DATA_PATH}/rest_read_committed', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
+
+set variable rest_server <variable:server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+# its reads can see an expiry that commits after the server found its newest snapshot, so a scan at that snapshot
+# looks it up when it has read everything
+statement ok
+SET VARIABLE scan = (SELECT '{"snapshot": ' || regexp_extract(response::VARCHAR, '"snapshot":(\{[^}]*\})', 1) || '}' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('scan'))
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+1
+
+# as does a scan at the snapshot that the server found itself
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+2
+
+# and a request for the catalog of the newest snapshot
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+3
+
+# and a request for its statistics, but not a request for the snapshot alone
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_stats=true', '')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+4
+
+# and one for the catalog of the first snapshot at or after a time
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=2&include_catalog=true&value=2000-01-01T00:00:00Z', '')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 0 AND snapshot_id <= 0%'
+----
+1
+
+# the start of a change feed after the newest snapshot is no snapshot of the catalog, so it is not looked up
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=2&include_catalog=true&value=' || strftime(now() AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ'), '')
+----
+200
+
+statement ok
+CALL disable_logging()
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM dl.t
+----
+3
+
+statement ok server_con
+DELETE FROM served.t
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement error con1
+SELECT sum(i) FROM dl.t
+----
+Snapshot 2 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

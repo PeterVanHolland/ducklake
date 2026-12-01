@@ -2480,6 +2480,11 @@ void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 	snapshot = make_uniq<DuckLakeSnapshot>(new_snapshot);
 }
 
+bool DuckLakeTransaction::HasSnapshot(idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot && snapshot->snapshot_id == snapshot_id;
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetCommittedSnapshot() const {
 	return committed_snapshot;
 }

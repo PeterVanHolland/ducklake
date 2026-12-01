@@ -224,6 +224,8 @@ public:
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
+	//! Whether the transaction has its snapshot already and that is the snapshot with the id
+	bool HasSnapshot(idx_t snapshot_id);
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
 	DuckLakeSnapshot GetCommittedSnapshot() const;
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id

@@ -1,0 +1,115 @@
+# name: test/sql/stats/postgres_count_during_flush_read_committed.test
+# description: A count from the catalog on a Postgres catalog at READ COMMITTED sees the rows a concurrent flush moves to a file
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/count_during_flush_read_committed', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200)
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT id FROM ducklake_current_snapshot('dl'))
+
+statement ok
+CREATE TABLE wrong (reader INTEGER, round INTEGER, snapshot BIGINT, counted BIGINT)
+
+concurrentloop k 0 4
+
+statement ok
+SET VARIABLE first_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl') WHERE changes::VARCHAR LIKE '%tables_inserted_into%')
+
+loop j 0 60
+
+# three connections compare the count with the rows that the snapshot of their statement has
+statement ok
+INSERT INTO wrong SELECT {k}, {j}, snapshot, counted
+FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) AS snapshot, (SELECT count(*) FROM dl.t) AS counted)
+WHERE {k} < 3 AND counted <> 200 + 5 * (2 * ((snapshot - getvariable('first_snapshot')) // 3) +
+                                         least((snapshot - getvariable('first_snapshot')) % 3, 2))
+
+# the fourth connection inserts five inlined rows and flushes them after every second insert
+statement ok
+INSERT INTO dl.t SELECT 1000 + {j} * 10 + range FROM range(5) WHERE {k} = 3
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => CASE WHEN {k} = 3 AND {j} % 2 = 1 THEN 't' ELSE 'other' END)
+
+endloop
+
+endloop
+
+query IIII
+SELECT * FROM wrong ORDER BY ALL LIMIT 10
+----
+
+query I
+SELECT count(*) FROM dl.t
+----
+500
+
+# a transaction that starts before more inlined rows are flushed
+statement ok
+INSERT INTO dl.t VALUES (-1), (-2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.other
+----
+0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# the flush wrote a file after the snapshot of the transaction, so its count reads the files and the inlined rows twice
+query I con1
+SELECT count(*) FROM dl.t
+----
+502
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SUM(record_count)%'), count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+# a count at the newest snapshot reads them once, and then the newest snapshot once more for its next file id
+query I
+SELECT count(*) FROM dl.t
+----
+502
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SUM(record_count)%'), count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	4
+
+statement ok con1
+COMMIT

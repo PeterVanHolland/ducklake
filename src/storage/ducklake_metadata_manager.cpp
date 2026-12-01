@@ -2289,11 +2289,27 @@ WHERE {SNAPSHOT_ID} >= %s)",
 }
 
 optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
-	auto file_count = GetNetDataFileRowCountForStats(table.GetTableId(), snapshot);
-	if (!file_count.IsValid()) {
-		return optional_idx();
+	static constexpr idx_t MAX_ATTEMPTS = 10;
+	// reads that show concurrent commits can see a flush or a compaction between the counts, which writes a file
+	bool sees_commits = ShowsConcurrentCommits();
+	auto next_file_id = snapshot.next_file_id;
+	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+		auto file_count = GetNetDataFileRowCountForStats(table.GetTableId(), snapshot);
+		if (!file_count.IsValid()) {
+			return optional_idx();
+		}
+		auto row_count = file_count.GetIndex() + table.GetNetInlinedRowCount(transaction, snapshot);
+		if (!sees_commits) {
+			return row_count;
+		}
+		auto newest_file_id = GetSnapshot()->next_file_id;
+		if (newest_file_id == next_file_id) {
+			return row_count;
+		}
+		next_file_id = newest_file_id;
 	}
-	return file_count.GetIndex() + table.GetNetInlinedRowCount(transaction, snapshot);
+	// the scan counts the rows of a table whose files keep changing
+	return optional_idx(); // LCOV_EXCL_LINE
 }
 
 idx_t DuckLakeMetadataManager::GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) {

@@ -27,77 +27,60 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
 )
 
 statement ok
-SET threads = 1
+CREATE TABLE dl.t (i INTEGER)
 
 statement ok
-CREATE TABLE dl.flush_0 (i INTEGER)
+INSERT INTO dl.t SELECT range FROM range(100)
 
 statement ok
-CREATE TABLE dl.flush_1 (i INTEGER)
+INSERT INTO dl.t VALUES (-1), (-2)
 
-statement ok
-CREATE TABLE dl.flush_2 (i INTEGER)
+concurrentloop threadid 0 3
 
-statement ok
-INSERT INTO dl.flush_1 SELECT range FROM range(100)
-
-statement ok
-INSERT INTO dl.flush_1 VALUES (-1), (-2)
-
-# the first connection scans flush_1 after one wait
-statement ok
-CREATE VIEW scan_0 AS SELECT count(*) AS c, count(DISTINCT i) AS d FROM dl.flush_1
-
-statement ok
-CREATE VIEW scan_1 AS SELECT 102 AS c, 102 AS d
-
-statement ok
-CREATE VIEW scan_2 AS SELECT 102 AS c, 102 AS d
-
-statement ok
-CREATE VIEW wait_0 AS SELECT count(*) FROM range(1500000) WHERE md5(md5(range::VARCHAR)) <> 'x'
-
-# the second connection flushes flush_1 after two waits
-statement ok
-CREATE VIEW wait_1 AS SELECT count(*) FROM range(3000000) WHERE md5(md5(range::VARCHAR)) <> 'x'
-
-# the third connection holds a lock for three waits
-statement ok
-CREATE VIEW wait_2 AS SELECT count(*) FROM range(4500000) WHERE md5(md5(range::VARCHAR)) <> 'x'
-
-concurrentloop t 0 3
-
+# thread 2 locks a table that the file list of a scan reads and a flush does not
+onlyif threadid=2
 statement ok
 BEGIN
 
-# the lock holds the file list of the scan after its inlined rows are read, the flush does not read that table
+onlyif threadid=2
 statement ok
-CALL postgres_execute('pg', 'DO $$ BEGIN IF {t} = 2 THEN
-LOCK TABLE flush_between_statements.ducklake_delete_file IN ACCESS EXCLUSIVE MODE;
-END IF; END $$')
+CALL postgres_execute('pg', 'LOCK TABLE flush_between_statements.ducklake_delete_file IN ACCESS EXCLUSIVE MODE')
 
+onlyif threadid=2
 statement ok
-SELECT * FROM wait_{t}
+SELECT sleep_ms(3000)
 
+onlyif threadid=2
 statement ok
 COMMIT
 
-# a scan that takes the inlined rows of before the flush and the file of after it reads the two rows twice
+# thread 0 has read the inlined rows when its file list waits for the lock, and lists the file of the flush after it
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=0
 statement ok
 SELECT CASE WHEN c = 102 AND d = 102 THEN true ELSE error('scan read ' || c || ' rows, ' || d || ' distinct') END
-FROM scan_{t}
+FROM (SELECT count(*) AS c, count(DISTINCT i) AS d FROM dl.t)
 
+# thread 1 flushes while the scan waits
+onlyif threadid=1
 statement ok
-CALL ducklake_flush_inlined_data('dl', table_name => 'flush_{t}')
+SELECT sleep_ms(1500)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
 
 endloop
 
 query II
-SELECT count(*), count(DISTINCT i) FROM dl.flush_1
+SELECT count(*), count(DISTINCT i) FROM dl.t
 ----
 102	102
 
 query I
-SELECT count(*) FROM ducklake_list_files('dl', 'flush_1')
+SELECT count(*) FROM ducklake_list_files('dl', 't')
 ----
 2

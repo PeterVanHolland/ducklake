@@ -1,0 +1,176 @@
+# name: test/sql/rest/rest_scan_single_request.test
+# description: A scan of a REST client asks the server for the files and the inlined rows of a table once
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+# a file and two inlined rows in t, only an inlined row in u
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT range AS i, range * 2 AS j FROM range(1000)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1000, 5), (1001, 7)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.u AS SELECT 1 AS a, 'x' AS b, {'x': 10, 'y': 20} AS s
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT count(*) FROM dl.t
+----
+1002
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT sum(i), count(*) FROM dl.t
+----
+501501	1002
+
+# the server lists the files of the table once
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# a filter on a column the query does not return
+query I
+SELECT max(j) FROM dl.t WHERE i >= 1000
+----
+7
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+SELECT a, b FROM dl.u
+----
+1	x
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# two scans of one table in a statement, then scans of other columns in a transaction
+query I
+SELECT count(*) FROM dl.t t1 JOIN dl.t t2 ON t1.i = t2.j
+----
+503
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+2
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+statement ok
+BEGIN
+
+query I
+SELECT sum(i) FROM dl.t
+----
+501501
+
+query I
+SELECT sum(j) FROM dl.t
+----
+999012
+
+query II
+SELECT min(i), max(j) FROM dl.t WHERE i > 999
+----
+1000	7
+
+statement ok
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+3
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# two scans of one statement that read other fields of a struct
+query II
+SELECT u1.s.x, u2.s.y FROM dl.u u1 JOIN dl.u u2 ON u1.a = u2.a
+----
+10	20
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+2
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# a scan that reads no column of the table
+query I
+SELECT rowid FROM dl.u
+----
+0
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%ducklake_file_partition_value%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# a scan gets every column of the inlined rows, a file list none
+query I
+SELECT sum(i) FROM dl.t
+----
+501501
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_inlined_data%' AND query LIKE '%j AS col%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+1
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_inlined_data%' AND query LIKE '% AS col4%'
+----
+0
+
+include test/template/rest_teardown.test_template

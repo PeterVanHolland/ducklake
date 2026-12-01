@@ -1,0 +1,40 @@
+# name: benchmark/micro/read/rest_client_scans.benchmark
+# description: Scan a small table 100 times through a REST client, every scan in a transaction of its own
+# group: [read]
+
+name REST Client Scans
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file rest_client_scans_ready.marker
+
+# The client is attached by an expression, the literal of a DuckLake path is kept for @attach
+load
+@create rest_client_scans
+@attach rest_client_scans AS lake (DATA_PATH '${BENCHMARK_DIR}/rest_client_scans_files')
+CREATE TABLE lake.t AS SELECT range AS i FROM range(1000);
+DETACH lake;
+@seal rest_client_scans
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/rest_client_scans_ready.marker' (FORMAT CSV);
+@attach rest_client_scans AS lake
+SET VARIABLE rest_client = (SELECT concat('ducklake', ':rest:', listen_uri) FROM ducklake_rest_serve('lake'));
+ATTACH getvariable('rest_client') AS dl;
+
+reload
+@attach rest_client_scans AS lake
+SET VARIABLE rest_client = (SELECT concat('ducklake', ':rest:', listen_uri) FROM ducklake_rest_serve('lake'));
+ATTACH getvariable('rest_client') AS dl;
+
+run
+@for k in range(100)
+SELECT sum(i) FROM dl.t;
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+499500

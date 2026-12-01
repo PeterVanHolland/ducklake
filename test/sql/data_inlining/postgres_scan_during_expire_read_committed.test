@@ -47,7 +47,15 @@ WHERE (snapshot - (SELECT snapshot FROM first)) % 3 <> 1 AND scanned <> 200000
 
 endloop
 
-# the fourth connection inserts five inlined rows, deletes them and expires the snapshot of the insert
+# a write through the same scan must not find the deleted rows either, it can still meet a write of the fourth
+skipif k=3
+statement maybe
+UPDATE dl.t SET i = -i WHERE abs(i) >= 1000000
+AND (SELECT (id - (SELECT snapshot FROM first)) % 3 FROM ducklake_current_snapshot('dl')) <> 1
+----
+Transaction conflict
+
+# the fourth connection inserts five inlined rows, deletes them, expires the snapshot of the insert and pauses
 onlyif k=3
 statement ok
 INSERT INTO dl.t SELECT 1000000 + range FROM range(5)
@@ -60,6 +68,10 @@ onlyif k=3
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
+onlyif k=3
+statement ok
+SELECT sleep_ms(300)
+
 endloop
 
 endloop
@@ -68,7 +80,9 @@ query IIII
 SELECT * FROM wrong ORDER BY ALL LIMIT 10
 ----
 
-query II
-SELECT id - (SELECT snapshot FROM first), (SELECT count(*) FROM dl.t) FROM ducklake_current_snapshot('dl')
+query III
+SELECT id - (SELECT snapshot FROM first), (SELECT count(*) FROM dl.t),
+       (SELECT count(*) FROM dl.t WHERE i < 0 OR i >= 1000000)
+FROM ducklake_current_snapshot('dl')
 ----
-24	200000
+24	200000	0

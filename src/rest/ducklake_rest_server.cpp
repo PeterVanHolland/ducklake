@@ -8,6 +8,8 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/storage/object_cache.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "ducklake_extension.hpp"
 #include "functions/ducklake_table_functions.hpp"
@@ -556,6 +558,95 @@ void DuckLakeRESTServer::Wait() {
 //===--------------------------------------------------------------------===//
 // Registry
 //===--------------------------------------------------------------------===//
+//! The database files that an isolated database has registered in the path manager of the database that started it
+struct DuckLakeRESTIsolatedFiles : public ObjectCacheEntry {
+	vector<unique_ptr<StoredDatabasePath>> files;
+
+	static string ObjectType() {
+		return "ducklake_rest_isolated_files";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+};
+
+//! Kept by an isolated database, which registers the database files that it attaches
+struct DuckLakeRESTIsolatedDatabase : public ObjectCacheEntry {
+	explicit DuckLakeRESTIsolatedDatabase(ClientContext &caller_context)
+	    : registry_path_manager(DuckLakeRESTServerRegistry::Get().IsolatedPathManager()),
+	      caller_path_manager(DBConfig::GetConfig(caller_context).path_manager), caller(caller_context.db),
+	      files_key(DuckLakeRESTIsolatedFiles::ObjectType() + "_" + UUID::ToString(UUID::GenerateRandomUUID())) {
+	}
+	~DuckLakeRESTIsolatedDatabase() override {
+		// the files in a private path manager of the caller, which releases them itself if it closes first
+		auto db = caller.lock();
+		if (db) {
+			db->GetObjectCache().Delete(files_key);
+		}
+	}
+
+	//! Registers the file for the isolated database, throws if a database that conflicts with it has the file
+	static unique_ptr<StoredDatabasePath> Register(DatabaseFilePathManager &path_manager, DatabaseManager &databases,
+	                                               const string &path, const Identifier &name, AccessMode access_mode) {
+		AttachOptions options(unordered_map<string, Value>(), access_mode);
+		path_manager.InsertDatabasePath(databases, path, name, OnCreateConflict::ERROR_ON_CONFLICT, options);
+		return std::move(options.stored_database_path);
+	}
+
+	void RegisterFile(DatabaseManager &databases, const string &path, const Identifier &name, AccessMode access_mode) {
+		for (auto &file : files) {
+			if (file->path == path) {
+				// an attach that is retried
+				return;
+			}
+		}
+		files.push_back(Register(*registry_path_manager, databases, path, name, access_mode));
+		// DuckDB takes an entry with the name of an attach for that attach, this name is none an attach has by chance
+		Identifier caller_name(name.GetIdentifierName() + " of a DuckLake REST server");
+		if (caller_path_manager) {
+			// a shared path manager outlives the caller
+			files.push_back(Register(*caller_path_manager, databases, path, caller_name, access_mode));
+			return;
+		}
+		auto db = caller.lock();
+		if (!db) {
+			return;
+		}
+		// the path manager of the caller is private, a path that its database manager registers leads to it
+		AttachInfo key;
+		key.path = files_key;
+		AttachOptions key_options(unordered_map<string, Value>(), AccessMode::READ_WRITE);
+		DatabaseManager::Get(*db).InsertDatabasePath(key, key_options);
+		auto file = Register(key_options.stored_database_path->manager, databases, path, caller_name, access_mode);
+		auto caller_files = db->GetObjectCache().GetOrCreate<DuckLakeRESTIsolatedFiles>(files_key);
+		caller_files->files.push_back(std::move(file));
+	}
+
+	//! Holds the database files of the isolated databases of the process
+	shared_ptr<DatabaseFilePathManager> registry_path_manager;
+	//! The path manager of the database that started the isolated database, if other databases share it
+	shared_ptr<DatabaseFilePathManager> caller_path_manager;
+	//! The files in the two path managers above
+	vector<unique_ptr<StoredDatabasePath>> files;
+	//! The database that started the isolated database
+	weak_ptr<DatabaseInstance> caller;
+	//! The key of the files in the object cache of the caller, which is destroyed before its path manager
+	string files_key;
+
+	static string ObjectType() {
+		return "ducklake_rest_isolated_database";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+};
+
 //! Attaches the DuckLake in a database of its own, so the served catalog is isolated from the caller
 static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context, const string &path,
                                                          const string &attach_options, const string &catalog_name) {
@@ -564,6 +655,9 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	config.SetOptionByName("threads",
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
 	DuckDB db(nullptr, &config);
+	// the database files that it attaches are registered with the caller and the other isolated databases first
+	db.instance->GetObjectCache().Put(DuckLakeRESTIsolatedDatabase::ObjectType(),
+	                                  make_shared_ptr<DuckLakeRESTIsolatedDatabase>(context));
 	db.LoadStaticExtension<DucklakeExtension>();
 	Connection con(db);
 	auto query = StringUtil::Format("ATTACH %s AS %s", SQLString(path), SQLIdentifier(catalog_name));
@@ -573,6 +667,18 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	auto result = con.Query(query);
 	result->ThrowIfError("Failed to attach the DuckLake served over REST: ");
 	return db.instance;
+}
+
+void DuckLakeRESTServerRegistry::RegisterIsolatedFile(DatabaseInstance &db, const string &path, const Identifier &name,
+                                                      AccessMode access_mode) {
+	auto isolated = db.GetObjectCache().Get<DuckLakeRESTIsolatedDatabase>(DuckLakeRESTIsolatedDatabase::ObjectType());
+	if (isolated) {
+		isolated->RegisterFile(DatabaseManager::Get(db), path, name, access_mode);
+	}
+}
+
+DuckLakeRESTServerRegistry::DuckLakeRESTServerRegistry()
+    : isolated_path_manager(make_shared_ptr<DatabaseFilePathManager>()) {
 }
 
 DuckLakeRESTServerRegistry &DuckLakeRESTServerRegistry::Get() {

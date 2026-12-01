@@ -267,10 +267,14 @@ string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string
 	return "LIST({" + fields_part + "}" + order_part + ")";
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::AttachMetadata(const string &attach_query) {
+string DuckLakeMetadataManager::AttachMetadataQuery(const string &attach_query) const {
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);
-	return transaction.ExecuteRaw(query);
+	return query;
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::AttachMetadata(const string &attach_query) {
+	return transaction.ExecuteRaw(AttachMetadataQuery(attach_query));
 }
 
 string DuckLakeMetadataManager::MetadataExistsQuery() const {

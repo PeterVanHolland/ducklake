@@ -1,0 +1,154 @@
+# name: test/sql/rest/rest_relay_commit_response.test
+# description: A server whose lake is attached through REST returns the snapshot and the ids of its commits
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER)
+
+# a schema and a table with an option, created through the relay
+statement ok
+CREATE TABLE answers AS SELECT 'create' AS request, status, response
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_schema": {"placeholder_id": -1, "schema_name": "s"}},
+  {"create_table": {"placeholder_id": -2, "schema_id": -1, "table_name": "c",
+                    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}],
+                    "options": {"data_inlining_row_limit": "0"}}}
+]}')
+
+# the snapshot is the one that the first server committed
+query II
+SELECT status, response->'$.snapshot' FROM answers WHERE request = 'create'
+----
+200	{"snapshot_id":2,"schema_version":2,"next_catalog_id":4,"next_file_id":0}
+
+query II rest_db:rest_server_con
+SELECT max(snapshot_id), max(schema_version) FROM ducklake_snapshots('rest_lake')
+----
+2	2
+
+# the created entries have the ids that the first server gave them
+query III
+SELECT j->>'$.placeholder_id', j->>'$.type', j->>'$.id'
+FROM (SELECT unnest(from_json(response->'$.entry_ids', '["JSON"]')) AS j FROM answers WHERE request = 'create')
+ORDER BY ALL
+----
+-1	SCHEMA_ENTRY	2
+-2	TABLE_ENTRY	3
+
+query I rest_db:rest_server_con
+SELECT schema_id FROM __ducklake_metadata_rest_lake.ducklake_schema WHERE schema_name = 's'
+----
+2
+
+query I rest_db:rest_server_con
+SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'c'
+----
+3
+
+query I
+SELECT response->'$.table_options' FROM answers WHERE request = 'create'
+----
+[{"key":"data_inlining_row_limit","value":"0","table_id":3}]
+
+# an append through the relay, alone and as a group commit
+statement ok
+COPY (SELECT 42::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_file.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+COPY (SELECT 43::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_group.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+foreach file file group
+
+statement ok
+SET VARIABLE {file}_body = (SELECT json_object('requests', [json_object('insert_files', json_object('table_id', 1,
+    'files', [json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)]))])
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_{file}.parquet'))
+
+endloop
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('file_body'))
+----
+200	3
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/group-commit', getvariable('group_body'))
+----
+200	4
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(i) FROM rest_lake.t
+----
+2	85
+
+# three group commits that the relay passes on as one commit return the one snapshot of that commit
+loop i 0 3
+
+statement ok
+COPY (SELECT {i}::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_member_{i}.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+endloop
+
+statement ok
+CREATE TABLE members(i INTEGER, status INTEGER, snapshot_id BIGINT)
+
+statement ok relay_db:relay_con
+SET ducklake_debug_rest_commit_hold=3
+
+concurrentloop i 0 3
+
+statement ok
+SET VARIABLE body = (SELECT json_object('requests', [json_object('insert_files', json_object('table_id', 1,
+    'files', [json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)]))])
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_member_{i}.parquet'))
+
+statement ok
+INSERT INTO members SELECT {i}, status, (response->>'$.snapshot.snapshot_id')::BIGINT
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'))
+
+endloop
+
+statement ok relay_db:relay_con
+SET ducklake_debug_rest_commit_hold=0
+
+query III
+SELECT count(*) FILTER (WHERE status = 200), count(DISTINCT snapshot_id), min(snapshot_id) FROM members
+----
+3	1	5
+
+query II rest_db:rest_server_con
+SELECT count(*), max(snapshot_id) FROM ducklake_snapshots('rest_lake')
+----
+6	5
+
+# a commit of an option alone writes no snapshot, so its answer has none
+query II
+SELECT status, response->'$.snapshot'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "value": "zstd"}}}]}')
+----
+200	NULL
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

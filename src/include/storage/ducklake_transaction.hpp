@@ -230,6 +230,9 @@ public:
 	const ducklake_entry_oids_t &GetCommittedEntryOids() const;
 	//! The options that the commit gave the tables the transaction created or altered
 	const vector<DuckLakeConfigOption> &GetCommittedTableOptions() const;
+	//! Stores the snapshot, the entry ids and the table options of a commit that the server made
+	void SetServerSideCommitResult(const DuckLakeSnapshot &snapshot, ducklake_entry_oids_t entry_oids,
+	                               vector<DuckLakeConfigOption> table_options);
 	DuckLakeSnapshot GetSnapshot(optional_ptr<BoundAtClause> at_clause,
 	                             SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot

@@ -40,6 +40,9 @@ process adds it to that server, under its own prefix. Serving a catalog under a 
 catalog. `ducklake_rest_stop` stops serving the catalog of a `listen_uri` with a prefix, and stops the server for a URI
 without one (`http://localhost:8181`).
 
+The catalog of a server can be on another server (`ducklake:rest:`). Such a server passes the requests for snapshots,
+scans and change feeds on to that server and returns its answers, so the pages of a scan are the pages of that server.
+
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
 another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`:

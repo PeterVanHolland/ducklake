@@ -5758,38 +5758,27 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
 	return result;
 }
 
-bool DuckLakeMetadataManager::ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot,
+void DuckLakeMetadataManager::ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot,
                                                  vector<DuckLakeFileListEntry> &files) {
+	if (files.empty()) {
+		return;
+	}
 	unordered_map<idx_t, idx_t> file_positions;
 	for (idx_t i = 0; i < files.size(); i++) {
 		file_positions[files[i].file_id.index] = i;
 	}
-	// the row of the snapshot comes with each partition value, and alone if there is none
 	auto query = StringUtil::Format(R"(
-SELECT files.data_file_id, files.partition_id, files.partition_key_index, files.partition_value
-FROM (
-	SELECT snapshot_id
-	FROM {METADATA_CATALOG}.ducklake_snapshot
-	WHERE snapshot_id = {SNAPSHOT_ID}%s
-) scan_snapshot
-LEFT JOIN (
-	SELECT data.data_file_id, data.partition_id, value.partition_key_index, value.partition_value
-	FROM %s data
-	JOIN {METADATA_CATALOG}.ducklake_file_partition_value value
-	  ON value.data_file_id = data.data_file_id AND value.table_id = data.table_id
-	WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
-	  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
-) files ON TRUE
-ORDER BY files.data_file_id, files.partition_key_index)",
-	                                MainSnapshotFilter(), DataFiles(table_id), table_id.index);
+SELECT data.data_file_id, data.partition_id, value.partition_key_index, value.partition_value
+FROM %s data
+JOIN {METADATA_CATALOG}.ducklake_file_partition_value value
+  ON value.data_file_id = data.data_file_id AND value.table_id = data.table_id
+WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
+  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
+ORDER BY data.data_file_id, value.partition_key_index)",
+	                                DataFiles(table_id), table_id.index);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to read the partition values of the files from DuckLake: ");
-	bool has_snapshot = false;
 	for (auto &row : *result) {
-		has_snapshot = true;
-		if (row.IsNull(0)) {
-			continue;
-		}
 		auto position = file_positions.find(row.GetValue<idx_t>(0));
 		if (position == file_positions.end()) {
 			continue;
@@ -5803,7 +5792,6 @@ ORDER BY files.data_file_id, files.partition_key_index)",
 		partition_value.partition_value = row.IsNull(3) ? Value(LogicalType::VARCHAR) : Value(row.GetValue<string>(3));
 		file.partition_values.push_back(std::move(partition_value));
 	}
-	return has_snapshot;
 }
 
 map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot,

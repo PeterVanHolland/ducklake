@@ -99,8 +99,6 @@ public:
 	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
 	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
-	//! Takes the answer of a read that tells whether the catalog has its snapshot
-	void ConfirmReadSnapshot(idx_t snapshot_id, bool found);
 	//! Fails if the catalog has lost a snapshot that the request read at
 	void VerifyReadSnapshots();
 
@@ -121,8 +119,8 @@ public:
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 
 private:
-	//! The snapshots that the request read at and has not found in the catalog since
-	set<idx_t> unverified_snapshots;
+	//! The snapshots that the request read at and has to find in the catalog
+	set<idx_t> read_snapshots;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while

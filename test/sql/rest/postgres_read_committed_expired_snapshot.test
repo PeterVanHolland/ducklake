@@ -31,8 +31,8 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2)
 
-# its reads can see an expiry that commits after the partition values of a scan were read, so the scan looks its
-# snapshot up when it has read everything
+# its reads can see an expiry that commits after the server found its newest snapshot, so a scan at that snapshot
+# looks it up when it has read everything
 statement ok
 SET VARIABLE scan = (SELECT '{"snapshot": ' || regexp_extract(response::VARCHAR, '"snapshot":(\{[^}]*\})', 1) || '}' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
 

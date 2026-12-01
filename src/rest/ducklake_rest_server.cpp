@@ -161,7 +161,7 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &sn
 	auto result = GetSnapshot(snapshot, snapshot_id);
 	// the catalog has just found the other snapshots, only reads that show concurrent commits can lose them
 	if (!RESTIsNull(snapshot) || GetMetadataManager().ShowsConcurrentCommits()) {
-		unverified_snapshots.insert(result.snapshot_id);
+		read_snapshots.insert(result.snapshot_id);
 	}
 	return result;
 }
@@ -170,23 +170,19 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReferenc
 	return GetReadSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
-void DuckLakeRESTRequest::ConfirmReadSnapshot(idx_t snapshot_id, bool found) {
-	if (!found) {
-		ThrowExpiredSnapshot(snapshot_id);
-	}
-	if (!GetMetadataManager().ShowsConcurrentCommits()) {
-		// the other reads of the request see the same catalog
-		unverified_snapshots.erase(snapshot_id);
-	}
-}
-
 void DuckLakeRESTRequest::VerifyReadSnapshots() {
-	if (unverified_snapshots.empty()) {
+	if (read_snapshots.empty()) {
 		// a request without reads can have ended its transaction
 		return;
 	}
 	auto &metadata_manager = GetMetadataManager();
-	for (auto snapshot_id : unverified_snapshots) {
+	// reads that show concurrent commits can have seen an expiry after the transaction read its own snapshot
+	bool sees_commits = metadata_manager.ShowsConcurrentCommits();
+	for (auto snapshot_id : read_snapshots) {
+		if (!sees_commits && transaction->HasSnapshot(snapshot_id)) {
+			// the reads saw the catalog in which the transaction found its snapshot
+			continue;
+		}
 		BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
 		try {
 			metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);

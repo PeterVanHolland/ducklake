@@ -32,7 +32,10 @@ SELECT status, response->>'$.aggregate_results[0].value' FROM ducklake_rest_requ
 ----
 200	40
 
-# the scan of the files of a table finds its snapshot with their partition values, without a lookup of its own
+statement ok
+SET VARIABLE older_snapshot = (SELECT (response->'$.snapshot')::VARCHAR FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=4', ''))
+
+# a read at the snapshot that the server finds as its newest one needs no lookup of the snapshot
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata')
 
@@ -46,25 +49,14 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 ----
 0
 
-# the other reads look their snapshot up once
-query I
-SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"extended": true, "snapshot": ' || getvariable('snapshot') || '}')
+# a read at an older snapshot looks it up once
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"snapshot": ' || getvariable('older_snapshot') || '}')
 ----
-200
+200	1
 
 query I rest_db:rest_server_con
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 5 AND snapshot_id <= 5%'
-----
-1
-
-# a snapshot that the server finds itself needs no lookup
-query I
-SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"extended": true}')
-----
-200
-
-query I rest_db:rest_server_con
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 5 AND snapshot_id <= 5%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 4 AND snapshot_id <= 4%'
 ----
 1
 

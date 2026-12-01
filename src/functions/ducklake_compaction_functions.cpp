@@ -133,7 +133,10 @@ SourceResultType DuckLakeCompaction::GetDataInternal(ExecutionContext &context, 
 // Sink
 //===--------------------------------------------------------------------===//
 unique_ptr<GlobalSinkState> DuckLakeCompaction::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<DuckLakeInsertGlobalState>(table);
+	auto state = make_uniq<DuckLakeInsertGlobalState>(table);
+	// the rows passed the constraints the table had when they were inserted
+	state->not_null_fields.clear();
+	return std::move(state);
 }
 
 SinkResultType DuckLakeCompaction::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {

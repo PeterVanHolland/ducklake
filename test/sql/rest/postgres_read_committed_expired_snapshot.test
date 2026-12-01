@@ -73,6 +73,17 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 ----
 3
 
+# and one for the catalog of the first snapshot at or after a time
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=2&include_catalog=true&value=2000-01-01T00:00:00Z', '')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 0 AND snapshot_id <= 0%'
+----
+1
+
 # the start of a change feed after the newest snapshot is no snapshot of the catalog, so it is not looked up
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=2&include_catalog=true&value=' || strftime(now() AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ'), '')

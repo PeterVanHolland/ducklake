@@ -235,7 +235,7 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>());
 	}
 	// the start of a change feed after the newest snapshot is no snapshot of the catalog
-	AddSnapshotData(request, parameters, result, bound != SnapshotBound::LOWER_BOUND);
+	AddSnapshotData(request, parameters, result, result.snapshot.snapshot_id <= newest_snapshot_id);
 	return result;
 }
 

@@ -106,3 +106,30 @@ query II
 SELECT count(*) FILTER (WHERE i >= -2), count(*) FILTER (WHERE i = -4) FROM dl.flush_1
 ----
 3000002	1
+
+statement ok
+INSERT INTO dl.flush_1 VALUES (-6)
+
+# the first connection merges an inlined key through the same slow scan, a merge that misses the key inserts it again
+concurrentloop t 0 2
+
+statement ok
+SELECT c FROM step_1 WHERE {t} = 1
+
+statement maybe
+MERGE INTO dl.flush_1 AS tgt USING (SELECT -6 AS i WHERE {t} = 0) src
+ON (md5(md5(md5(md5(tgt.i::VARCHAR)))) = md5(md5(md5(md5(src.i::VARCHAR)))))
+WHEN MATCHED THEN UPDATE SET i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+----
+Transaction conflict
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flush_{t}')
+
+endloop
+
+# the merge either conflicted with the flush or updated its row
+query I
+SELECT count(*) FROM dl.flush_1 WHERE i = -6
+----
+1

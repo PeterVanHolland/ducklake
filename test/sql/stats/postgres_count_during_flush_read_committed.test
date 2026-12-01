@@ -30,24 +30,21 @@ statement ok
 INSERT INTO dl.t SELECT range FROM range(200)
 
 statement ok
-SET VARIABLE first_snapshot = (SELECT id FROM ducklake_current_snapshot('dl'))
+CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
 
 statement ok
-CREATE TABLE wrong (reader INTEGER, round INTEGER, snapshot BIGINT, counted BIGINT)
+CREATE TABLE wrong (reader INTEGER, round INTEGER, commits BIGINT, counted BIGINT)
 
 concurrentloop k 0 4
-
-statement ok
-SET VARIABLE first_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl') WHERE changes::VARCHAR LIKE '%tables_inserted_into%')
 
 loop j 0 60
 
 # three connections compare the count with the rows that the snapshot of their statement has
 statement ok
-INSERT INTO wrong SELECT {k}, {j}, snapshot, counted
-FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) AS snapshot, (SELECT count(*) FROM dl.t) AS counted)
-WHERE {k} < 3 AND counted <> 200 + 5 * (2 * ((snapshot - getvariable('first_snapshot')) // 3) +
-                                         least((snapshot - getvariable('first_snapshot')) % 3, 2))
+INSERT INTO wrong SELECT {k}, {j}, commits, counted
+FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) - (SELECT snapshot FROM first) AS commits,
+             (SELECT count(*) FROM dl.t) AS counted)
+WHERE {k} < 3 AND counted <> 200 + 5 * (2 * (commits // 3) + least(commits % 3, 2))
 
 # the fourth connection inserts five inlined rows and flushes them after every second insert
 statement ok

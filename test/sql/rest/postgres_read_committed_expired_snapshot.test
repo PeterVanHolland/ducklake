@@ -15,7 +15,7 @@ require-env DUCKLAKE_CONNECTION
 test-env DATA_PATH {TEST_DIR}
 
 statement ok server_con
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS served (DATA_PATH '{DATA_PATH}/rest_read_committed', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS served (DATA_PATH '{DATA_PATH}/rest_read_committed', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok server_con
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
@@ -48,6 +48,17 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
 ----
 1
+
+# as does a scan at the snapshot that the server found itself
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+2
 
 statement ok
 CALL disable_logging()

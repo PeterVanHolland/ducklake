@@ -176,6 +176,10 @@ void DuckLakeRESTRequest::VerifyReadSnapshots() {
 		return;
 	}
 	auto &metadata_manager = GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// the reads of a served REST catalog go to its own server, which verifies their snapshots
+		return;
+	}
 	// reads that show concurrent commits can have seen an expiry after the transaction read its own snapshot
 	bool sees_commits = metadata_manager.ShowsConcurrentCommits();
 	for (auto snapshot_id : read_snapshots) {

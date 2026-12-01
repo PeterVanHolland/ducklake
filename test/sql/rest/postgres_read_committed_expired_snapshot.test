@@ -1,0 +1,65 @@
+# name: test/sql/rest/postgres_read_committed_expired_snapshot.test
+# description: A REST server on a READ COMMITTED Postgres catalog verifies the snapshot of a read again after the read
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok server_con
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS served (DATA_PATH '{DATA_PATH}/rest_read_committed', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
+
+set variable rest_server <variable:server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM dl.t
+----
+3
+
+statement ok server_con
+DELETE FROM served.t
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement error con1
+SELECT sum(i) FROM dl.t
+----
+Snapshot 2 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

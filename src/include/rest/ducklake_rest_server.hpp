@@ -96,6 +96,11 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! The snapshot of a request that reads files or rows, which an expired snapshot does not see anymore
+	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
+	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
+	//! Verifies the snapshots again whose reads could see an expiry that committed meanwhile
+	void VerifyReadSnapshots();
 
 	Connection connection;
 	DuckLakeCatalog *catalog;
@@ -112,6 +117,14 @@ public:
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+
+private:
+	//! Fails if the snapshot has been expired
+	void VerifySnapshot(idx_t snapshot_id);
+
+private:
+	//! The snapshots of the reads that can see concurrent commits
+	vector<idx_t> unverified_snapshots;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while

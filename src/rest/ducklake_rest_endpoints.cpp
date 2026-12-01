@@ -581,7 +581,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		page.column_mappings = GetColumnMappings(request, std::move(mapping_ids), plan->known_mappings);
 		return page;
 	}
-	auto snapshot = request.GetSnapshot(parameters);
+	auto snapshot = request.GetReadSnapshot(parameters);
 	auto &table = GetTableEntry(request, snapshot, TableIndex(parameters.table_id));
 	auto &metadata_manager = request.GetMetadataManager();
 	unique_ptr<FilterPushdownInfo> filters;
@@ -656,8 +656,13 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	if (parameters.changes.empty()) {
 		throw InvalidInputException("The request for the changes of a table needs the changes to return");
 	}
-	auto snapshot = request.GetSnapshot(parameters);
-	auto start_snapshot = request.GetSnapshot(parameters.start_snapshot, parameters.start_snapshot_id);
+	auto snapshot = request.GetReadSnapshot(parameters);
+	// a range that starts after its last snapshot is empty, such a start need not exist
+	bool empty_range =
+	    !RESTIsNull(parameters.start_snapshot) && parameters.start_snapshot.snapshot_id > snapshot.snapshot_id;
+	auto start_snapshot = empty_range
+	                          ? parameters.start_snapshot
+	                          : request.GetReadSnapshot(parameters.start_snapshot, parameters.start_snapshot_id);
 	auto &table = GetTableEntry(request, snapshot, TableIndex(parameters.table_id));
 	auto &metadata_manager = request.GetMetadataManager();
 	RESTTableChangesResponse result;

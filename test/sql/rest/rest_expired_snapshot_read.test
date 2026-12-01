@@ -1,0 +1,135 @@
+# name: test/sql/rest/rest_expired_snapshot_read.test
+# description: A REST read at a snapshot that the server expired fails instead of returning the rows that are left
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v INTEGER)
+
+statement ok
+CREATE TABLE dl.log (n INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT i, 0 FROM range(1, 41) r(i)
+
+# a second server serves the catalog as a client of the first one
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+SET VARIABLE count_rows = (SELECT '{"aggregates": [{"function": "count_star"}], "snapshot": ' || (response->'$.snapshot')::VARCHAR || '}' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+query II
+SELECT status, response->>'$.aggregate_results[0].value' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', getvariable('count_rows'))
+----
+200	40
+
+# transactions that read snapshot 3
+statement ok con1
+BEGIN
+
+query III con1
+SELECT count(*), sum(id), sum(v) FROM dl.t
+----
+40	820	0
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.log
+----
+0
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t
+
+# transactions that find snapshot 3 with time travel and as the start of a change feed
+statement ok con4
+BEGIN
+
+query II con4
+SELECT count(*), sum(id) FROM dl.t AT (VERSION => 3)
+----
+40	820
+
+statement ok con5
+BEGIN
+
+query I con5
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 3, 4)
+----
+40
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+# the files of the table are gone from the catalog, so none of them reads the rows that are left
+statement error con1
+SELECT count(*), sum(id), sum(v) FROM dl.t
+----
+Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', getvariable('count_rows'))
+----
+400	Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+statement error con4
+SELECT count(*), sum(id) FROM dl.t AT (VERSION => 3)
+----
+Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+statement error con5
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 3, 4)
+----
+Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+# and none of them writes what it reads
+statement error con1
+CREATE TABLE dl.copy AS SELECT count(*) AS n FROM dl.t
+----
+Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok con4
+ROLLBACK
+
+statement ok con5
+ROLLBACK
+
+# a transaction that read before the expiry still commits
+statement ok con2
+INSERT INTO dl.log VALUES (40)
+
+statement ok con2
+COMMIT
+
+query I
+SELECT n FROM dl.log
+----
+40
+
+# a change feed that starts after the newest snapshot is empty, its start is no snapshot of the catalog
+query I
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', now(), now())
+----
+0
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+include test/template/rest_teardown.test_template

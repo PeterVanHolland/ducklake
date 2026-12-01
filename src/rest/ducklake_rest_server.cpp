@@ -151,6 +151,44 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
+void DuckLakeRESTRequest::VerifySnapshot(idx_t snapshot_id) {
+	auto &metadata_manager = GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// the reads of a served REST catalog go to its own server, which verifies their snapshots
+		return;
+	}
+	BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
+	try {
+		metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
+	} catch (InvalidInputException &) {
+		throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+		                            snapshot_id);
+	}
+}
+
+DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
+	auto result = GetSnapshot(snapshot, snapshot_id);
+	if (!RESTIsNull(snapshot)) {
+		// the catalog has just found the other snapshots
+		VerifySnapshot(result.snapshot_id);
+	}
+	if (GetMetadataManager().ShowsConcurrentCommits()) {
+		// the reads that follow can see an expiry that commits meanwhile
+		unverified_snapshots.push_back(result.snapshot_id);
+	}
+	return result;
+}
+
+DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReference &reference) {
+	return GetReadSnapshot(reference.snapshot, reference.snapshot_id);
+}
+
+void DuckLakeRESTRequest::VerifyReadSnapshots() {
+	for (auto snapshot_id : unverified_snapshots) {
+		VerifySnapshot(snapshot_id);
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -361,6 +399,7 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		request.accepts_arrow = accepts_arrow;
 		try {
 			response = entry->second(request, request_json);
+			request.VerifyReadSnapshots();
 			content_type = request.content_type;
 			if (request.connection.HasActiveTransaction()) {
 				request.connection.Commit();

@@ -1,0 +1,74 @@
+# name: test/sql/data_inlining/postgres_scan_during_expire_read_committed.test
+# description: A scan on a Postgres catalog at READ COMMITTED during an expiry does not return deleted inlined rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/scan_during_expire', DATA_INLINING_ROW_LIMIT 1000000, META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# reading this many inlined rows takes long enough for an expiry to commit before their ends are read
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200000)
+
+statement ok
+CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
+
+statement ok
+CREATE TABLE wrong (reader INTEGER, round INTEGER, snapshot BIGINT, scanned BIGINT)
+
+concurrentloop k 0 4
+
+loop j 0 8
+
+# three connections scan the table, at a snapshot of a delete or of an expiry it has the rows of the first insert
+loop r 0 2
+
+skipif k=3
+statement ok
+INSERT INTO wrong SELECT {k}, {j}, snapshot, scanned
+FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) AS snapshot, (SELECT sum(1) FROM dl.t) AS scanned)
+WHERE (snapshot - (SELECT snapshot FROM first)) % 3 <> 1 AND scanned <> 200000
+
+endloop
+
+# the fourth connection inserts five inlined rows, deletes them and expires the snapshot of the insert
+onlyif k=3
+statement ok
+INSERT INTO dl.t SELECT 1000000 + range FROM range(5)
+
+onlyif k=3
+statement ok
+DELETE FROM dl.t WHERE i >= 1000000
+
+onlyif k=3
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+endloop
+
+endloop
+
+query IIII
+SELECT * FROM wrong ORDER BY ALL LIMIT 10
+----
+
+query II
+SELECT id - (SELECT snapshot FROM first), (SELECT count(*) FROM dl.t) FROM ducklake_current_snapshot('dl')
+----
+24	200000

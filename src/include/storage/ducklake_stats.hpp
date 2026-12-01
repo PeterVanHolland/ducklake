@@ -38,6 +38,8 @@ inline bool FileStatsShowNulls(const LogicalType &type) {
 optional<Value> TryCastStatsBound(const string &bound, const LogicalType &type);
 //! Orders two stats bounds of the same type, TIMETZ by instant as SQL does
 bool StatsBoundLessThan(const Value &left, const Value &right);
+//! Compares two stats bounds of the type, returns false when either bound is unknown
+bool TryCompareBounds(const LogicalType &type, const string &left, const string &right, int32_t &result);
 
 struct DuckLakeColumnStats;
 struct DuckLakeGlobalColumnStatsInfo;

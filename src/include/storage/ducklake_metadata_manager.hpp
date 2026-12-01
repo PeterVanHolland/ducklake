@@ -431,7 +431,9 @@ public:
 	static string GetFileVisibilityTableStatement(bool if_not_exists = false);
 	static string GetDeleteFileVisibilityTableStatement(bool if_not_exists = false);
 	//! A file table with begin_snapshot and end_snapshot, derived from the branch 0 events when the catalog keeps them
-	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
+	//! A list of file ids limits the events that are read to those files
+	static string DataFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx(),
+	                             const string &file_ids = string());
 	static string DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id = optional_idx());
 	bool WritesFileVisibilityEvents() const;
 	//! The file sources of the attached catalog, with the table filter pushed into the events when given
@@ -1149,6 +1151,8 @@ public:
 	//! The delete files of data files of a table at a snapshot, by the id of the data file
 	map<idx_t, DuckLakeOverwrittenDeleteFile> GetDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                                         const set<idx_t> &data_file_ids);
+	//! The ids among the given ones that are data files of a table at a snapshot
+	set<idx_t> GetLiveDataFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const set<idx_t> &data_file_ids);
 	//! Sets the partitioning and the partition values of the files of a table at a snapshot
 	void ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);
 	map<idx_t, set<idx_t>> ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot,

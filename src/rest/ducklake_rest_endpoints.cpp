@@ -803,6 +803,8 @@ private:
 	void RemapPartition(DuckLakeTableEntry &table, DuckLakeDataFile &file);
 
 	DuckLakeSchemaEntry &GetSchema(const vector<string> &schema_path);
+	//! The schema that an id has in the snapshot of the transaction
+	DuckLakeSchemaEntry &GetCommittedSchema(SchemaIndex schema_id);
 	//! The path of a schema of the request: the id of a committed schema, or the placeholder id of a created one
 	vector<string> GetSchemaPath(int64_t schema_id);
 	//! The name of an entry of the request, as it is at this point of the transaction
@@ -895,6 +897,14 @@ static void CheckPlaceholderId(int64_t placeholder_id) {
 	}
 }
 
+DuckLakeSchemaEntry &DuckLakeRESTCommit::GetCommittedSchema(SchemaIndex schema_id) {
+	auto entry = catalog.GetSchemaForSnapshot(transaction, transaction.GetSnapshot()).GetEntryById(schema_id);
+	if (!entry) {
+		throw CatalogException("Schema with id %llu does not exist", schema_id.index);
+	}
+	return entry->Cast<DuckLakeSchemaEntry>();
+}
+
 vector<string> DuckLakeRESTCommit::GetSchemaPath(int64_t schema_id) {
 	if (schema_id < 0) {
 		auto entry = schema_paths.find(schema_id);
@@ -904,12 +914,7 @@ vector<string> DuckLakeRESTCommit::GetSchemaPath(int64_t schema_id) {
 		}
 		return entry->second;
 	}
-	auto entry =
-	    catalog.GetEntryById(transaction, transaction.GetSnapshot(), SchemaIndex(NumericCast<idx_t>(schema_id)));
-	if (!entry || entry->type != CatalogType::SCHEMA_ENTRY) {
-		throw CatalogException("Schema with id %lld does not exist", schema_id);
-	}
-	return GetPathOfSchema(entry->Cast<DuckLakeSchemaEntry>());
+	return GetPathOfSchema(GetCommittedSchema(SchemaIndex(NumericCast<idx_t>(schema_id))));
 }
 
 RESTEntryName &DuckLakeRESTCommit::GetEntryName(int64_t entry_id) {
@@ -1272,7 +1277,7 @@ void DuckLakeRESTCommit::SetOption(RESTSetOptionRequest &parameters) {
 	option.option.key = option_in.key;
 	option.option.value = option_in.value;
 	if (option_in.schema_id.IsValid()) {
-		option.schema_id = SchemaIndex(option_in.schema_id.GetIndex());
+		option.schema_id = GetCommittedSchema(SchemaIndex(option_in.schema_id.GetIndex())).GetSchemaId();
 	}
 	if (option_in.table_id.has_value) {
 		if (option_in.table_id.value < 0) {

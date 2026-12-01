@@ -84,7 +84,7 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	// the first read that returns rows gives the lowest id, the ids of later reads are not below it
 	bool reads_next_file_id = !next_file_id.IsValid();
 	if (reads_next_file_id) {
-		result->columns.push_back("(" + string(DuckLakeMetadataManager::NEXT_FILE_ID_QUERY) + ")");
+		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
 		types.push_back(LogicalType::BIGINT);
 	}
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);

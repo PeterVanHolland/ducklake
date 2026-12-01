@@ -711,7 +711,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		}
 		if (!metadata_manager.CommitsEachStatement()) {
 			// one query can take several statements here, so the id is read before the rows instead of with them
-			next_file_id = metadata_manager.ReadNextFileId();
+			next_file_id = metadata_manager.GetSnapshot()->next_file_id;
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;

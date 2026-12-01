@@ -765,10 +765,6 @@ public:
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table that has columns
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
-	//! Reads the id that the next data or delete file written to the catalog gets
-	static constexpr const char *NEXT_FILE_ID_QUERY =
-	    "SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot";
-	idx_t ReadNextFileId();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,

@@ -73,9 +73,10 @@ private:
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
-	void GetTableInsertions() const;
-	void GetTableDeletions() const;
-	void AddInlinedDataTables(DuckLakeTransaction &transaction) const;
+	//! List the committed files that the scan type reads
+	vector<DuckLakeFileListEntry> ListCommittedFiles(DuckLakeTransaction &transaction) const;
+	void GetTableChanges() const;
+	void AddInlinedDataTables(const identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
 	void AddFilterToPushdownInfo(FilterPushdownInfo &pushdown_info, column_t column_id,
 	                             unique_ptr<TableFilter> filter) const;
 	//! Build the node for a table filter on one column - a leaf, or a conjunction of them when it

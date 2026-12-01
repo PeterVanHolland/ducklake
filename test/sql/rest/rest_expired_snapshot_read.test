@@ -101,6 +101,17 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%d
 ----
 1
 
+# nor does the catalog of a snapshot that the server finds
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=5&include_catalog=true', '')
+----
+200
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 5 AND snapshot_id <= 5%'
+----
+1
+
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 

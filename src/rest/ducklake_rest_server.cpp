@@ -159,10 +159,8 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
 	auto result = GetSnapshot(snapshot, snapshot_id);
-	// the catalog has just found the other snapshots, only reads that show concurrent commits can lose them
-	if (!RESTIsNull(snapshot) || GetMetadataManager().ShowsConcurrentCommits()) {
-		AddReadSnapshot(result.snapshot_id);
-	}
+	// the catalog has just found the snapshot unless the client sent it
+	AddReadSnapshot(result.snapshot_id, RESTIsNull(snapshot));
 	return result;
 }
 
@@ -170,8 +168,10 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReferenc
 	return GetReadSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
-void DuckLakeRESTRequest::AddReadSnapshot(idx_t snapshot_id) {
-	read_snapshots.insert(snapshot_id);
+void DuckLakeRESTRequest::AddReadSnapshot(idx_t snapshot_id, bool found) {
+	if (!found || GetMetadataManager().ShowsConcurrentCommits()) {
+		read_snapshots.insert(snapshot_id);
+	}
 }
 
 void DuckLakeRESTRequest::VerifyReadSnapshots() {

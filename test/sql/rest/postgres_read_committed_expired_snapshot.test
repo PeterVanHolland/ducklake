@@ -8,6 +8,8 @@ require parquet
 
 require postgres_scanner
 
+require icu
+
 require-env DUCKLAKE_CI
 
 require-env DUCKLAKE_CONNECTION
@@ -59,6 +61,23 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
 ----
 2
+
+# and a request for the catalog of the newest snapshot
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+3
+
+# the start of a change feed after the newest snapshot is no snapshot of the catalog, so it is not looked up
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=2&include_catalog=true&value=' || strftime(now() AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ'), '')
+----
+200
 
 statement ok
 CALL disable_logging()

@@ -167,7 +167,7 @@ DuckLakeMetadata DuckLakeRESTEndpoints::GetMetadata(DuckLakeRESTRequest &request
 
 //! Adds the catalog and statistics of the snapshot that the request asks for
 static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncludes &includes,
-                            RESTSnapshotData &result) {
+                            RESTSnapshotData &result, bool verify_snapshot = true) {
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &snapshot = result.snapshot;
 	// clients that pass the versions they have loaded get the catalog and statistics if they changed
@@ -176,6 +176,10 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	                                 includes.cached_metadata_version.GetIndex() != snapshot.schema_version);
 	bool include_stats = includes.include_stats || (includes.cached_data_version.IsValid() &&
 	                                                includes.cached_data_version.GetIndex() != snapshot.next_file_id);
+	if (verify_snapshot && (include_catalog || include_stats)) {
+		// the catalog found the snapshot before these reads
+		request.AddReadSnapshot(snapshot.snapshot_id, true);
+	}
 	if (include_catalog) {
 		result.catalog = make_uniq<DuckLakeCatalogInfo>(metadata_manager.GetCatalogForSnapshot(snapshot));
 		auto next_column_ids = metadata_manager.GetNextColumnIds();
@@ -230,7 +234,8 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		// time travel by timestamp refuses times before expired snapshots
 		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>());
 	}
-	AddSnapshotData(request, parameters, result);
+	// the start of a change feed after the newest snapshot is no snapshot of the catalog
+	AddSnapshotData(request, parameters, result, bound != SnapshotBound::LOWER_BOUND);
 	return result;
 }
 

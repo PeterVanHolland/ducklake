@@ -99,8 +99,9 @@ public:
 	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
 	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
-	//! Lets the request verify a snapshot that it reads at
-	void AddReadSnapshot(idx_t snapshot_id);
+	//! Lets the request verify a snapshot that it reads at, also one that the catalog has just found if the reads
+	//! that follow can see a concurrent expiry
+	void AddReadSnapshot(idx_t snapshot_id, bool found = false);
 	//! Fails if the catalog has lost a snapshot that the request read at
 	void VerifyReadSnapshots();
 

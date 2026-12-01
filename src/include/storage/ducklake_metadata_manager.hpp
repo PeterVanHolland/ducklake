@@ -791,8 +791,14 @@ public:
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
 	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility);
-	//! The column stats of the data files committed before the snapshot's next file id
-	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
+	//! The column stats of the data files committed before the snapshot's next file id, of only_files if given
+	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events,
+	                                             optional_ptr<const set<DataFileIndex>> only_files = nullptr);
+	//! The stats of the fields in those files without the skipped ones, one row per group of files with equal stats
+	static string ReadMergedFileColumnStatsSql(TableIndex table_id, bool include_exactness, bool file_events,
+	                                           const set<DataFileIndex> &skipped_files, const set<FieldIndex> &fields);
+	//! The number, the rows and the bytes of those files without the skipped ones
+	static string ReadDataFileTotalsSql(TableIndex table_id, bool file_events, const set<DataFileIndex> &skipped_files);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
 	void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name);
 	shared_ptr<DuckLakeInlinedData> TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,

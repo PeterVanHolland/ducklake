@@ -1,0 +1,38 @@
+# name: test/sql/stats/whole_file_drop_stats_collation.test
+# description: The stats that a drop of whole data files reads again are told apart byte for byte under nocase
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (k)
+
+# the files of k = 1 and k = 2 have bounds that differ in case alone
+statement ok
+INSERT INTO dl.t VALUES (0, '0'), (1, 'A'), (2, 'a')
+
+# the dropped file has the lower bound of v, so the bounds of the other files are read again
+statement ok
+DELETE FROM dl.t WHERE k = 0
+
+query TT
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 2
+----
+A	a

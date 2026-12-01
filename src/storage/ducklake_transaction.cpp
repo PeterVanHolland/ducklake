@@ -2808,6 +2808,7 @@ void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;
+	stats.file_count++;
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {

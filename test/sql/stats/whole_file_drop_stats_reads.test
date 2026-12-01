@@ -1,0 +1,433 @@
+# name: test/sql/stats/whole_file_drop_stats_reads.test
+# description: A drop of whole data files reads the stats of the files that remain only for the fields it can change
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, k INTEGER, v VARCHAR, d DOUBLE)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (k)
+
+# one file per value of k
+statement ok
+INSERT INTO dl.t VALUES
+	(1, 0, 'a', 1.0), (5, 1, 'c', 3.0), (6, 1, 'd', 4.0), (7, 2, NULL, 5.0), (8, 3, 'e', 6.0), (10, 4, 'z', 9.0)
+
+statement ok
+SET VARIABLE t_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+# the reads of the column stats of the dropped files, and the fields read from the remaining files
+statement ok
+CREATE MACRO stats_reads() AS TABLE
+SELECT count(*) FILTER (WHERE contains(query, 'stats.data_file_id IN (')) AS dropped_file_reads,
+       string_agg(regexp_extract(query, 'stats\.column_id IN \(([0-9, ]+)\)', 1), ';')
+           FILTER (WHERE contains(query, 'stats.column_id IN (')) AS fields_read
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CREATE MACRO table_stats(id) AS TABLE
+SELECT column_id, min_value, max_value, contains_null::BOOLEAN, contains_nan::BOOLEAN
+FROM meta.ducklake_table_column_stats WHERE table_id = id ORDER BY column_id
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# every value of the dropped file lies strictly inside the bounds of the table, so no field can have changed
+statement ok
+DELETE FROM dl.t WHERE k = 1
+
+query IT
+FROM stats_reads()
+----
+1	NULL
+
+query ITTII
+FROM table_stats(getvariable('t_id'))
+----
+1	1	10	false	NULL
+2	0	4	false	NULL
+3	a	z	true	NULL
+4	1.0	9.0	false	false
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('t_id')
+----
+4
+
+# the dropped file has the only NULL of v
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dl.t WHERE k = 2
+
+query IT
+FROM stats_reads()
+----
+1	3
+
+query ITTII
+FROM table_stats(getvariable('t_id'))
+----
+1	1	10	false	NULL
+2	0	4	false	NULL
+3	a	z	false	NULL
+4	1.0	9.0	false	false
+
+# the dropped file has the upper bound of every column
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dl.t WHERE k = 4
+
+query IT
+FROM stats_reads()
+----
+1	1, 2, 3, 4
+
+query ITTII
+FROM table_stats(getvariable('t_id'))
+----
+1	1	8	false	NULL
+2	0	3	false	NULL
+3	a	e	false	NULL
+4	1.0	6.0	false	false
+
+# the dropped file has the only NaN of d
+statement ok
+INSERT INTO dl.t VALUES (9, 5, 'f', 'nan'), (12, 6, 'g', 7.0), (13, 6, 'h', 8.0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dl.t WHERE k = 5
+
+query IT
+FROM stats_reads()
+----
+1	4
+
+query ITTII
+FROM table_stats(getvariable('t_id'))
+----
+1	1	13	false	NULL
+2	0	6	false	NULL
+3	a	h	false	NULL
+4	1.0	8.0	false	false
+
+# the stats of a table with a deleted row can be wider than its rows, so every field is read again
+statement ok
+DELETE FROM dl.t WHERE id = 13
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dl.t WHERE k = 6
+
+query IT
+FROM stats_reads()
+----
+0	1, 2, 3, 4
+
+query ITTII
+FROM table_stats(getvariable('t_id'))
+----
+1	1	8	false	NULL
+2	0	3	false	NULL
+3	a	e	false	NULL
+4	1.0	6.0	false	false
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('t_id')
+----
+2
+
+# an update of every row of a file drops it and writes a new one
+statement ok
+INSERT INTO dl.t VALUES (4, 1, 'c', 3.0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+UPDATE dl.t SET d = 2.0 WHERE k = 1
+
+query IT
+FROM stats_reads()
+----
+1	NULL
+
+query ITTII
+FROM table_stats(getvariable('t_id'))
+----
+1	1	8	false	NULL
+2	0	3	false	NULL
+3	a	e	false	NULL
+4	1.0	6.0	false	false
+
+query IIIRR
+SELECT count(*), min(id), max(id), min(d), max(d) FROM dl.t
+----
+3	1	8	1.0	6.0
+
+# a deleted row that stays in another file leaves no exact stats, which is known before any column stats are read
+statement ok
+INSERT INTO dl.t VALUES (20, 7, 'p', 2.0), (21, 7, 'q', 2.5)
+
+statement ok
+DELETE FROM dl.t WHERE id = 21
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM dl.t WHERE k = 3
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ducklake_file_column_stats stats')
+----
+0
+
+query III
+SELECT count(*), min(id), max(id) FROM dl.t
+----
+3	1	20
+
+statement ok
+CALL disable_logging()
+
+# files with the same stats of a field are read as one row that stands for all of them
+statement ok
+CREATE TABLE dl.same (k INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.same SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.same VALUES (0, 1), (1, 7), (1, 7), (2, 7), (2, NULL), (3, 7)
+
+statement ok
+SET VARIABLE same_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'same')
+
+statement ok
+DELETE FROM dl.same WHERE k = 0
+
+query ITTII
+FROM table_stats(getvariable('same_id'))
+----
+1	1	3	false	NULL
+2	7	7	true	NULL
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('same_id')
+----
+5
+
+query III
+SELECT count(*), count(v), min(v) FROM dl.same
+----
+5	4	7
+
+# a field keeps its stats when a file written before the column was added remains
+statement ok
+CREATE TABLE dl.added (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.added SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.added VALUES (1, 0), (5, 1), (9, 2)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN e INTEGER
+
+statement ok
+INSERT INTO dl.added VALUES (6, 1, 55), (7, 3, 60), (12, 4, 70), (8, 5, 50), (13, 6, 65), (14, 7, 66)
+
+statement ok
+SET VARIABLE added_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'added')
+
+statement ok
+DELETE FROM dl.added WHERE k = 3
+
+query ITTII
+FROM table_stats(getvariable('added_id'))
+----
+1	1	14	false	NULL
+2	0	7	false	NULL
+3	50	70	true	NULL
+
+query IIIII
+SELECT count(*), min(id), max(id), min(e), max(e) FROM dl.added
+----
+8	1	14	50	70
+
+# the files written before the column was added have its only NULL values
+statement ok
+DELETE FROM dl.added WHERE k IN (0, 1, 2)
+
+query ITTII
+FROM table_stats(getvariable('added_id'))
+----
+1	8	14	false	NULL
+2	4	7	false	NULL
+3	50	70	false	NULL
+
+query IIIII
+SELECT count(*), min(id), max(id), min(e), count(e) FROM dl.added
+----
+4	8	14	50	4
+
+# the stats of a field that is not read again hold the inlined rows
+statement ok
+CREATE TABLE dl.inlined (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE dl.inlined SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.inlined SELECT i, i % 3 FROM range(30) t(i)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+statement ok
+INSERT INTO dl.inlined VALUES (100, 5)
+
+statement ok
+SET VARIABLE inlined_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'inlined')
+
+statement ok
+DELETE FROM dl.inlined WHERE k = 1
+
+query ITTII
+FROM table_stats(getvariable('inlined_id'))
+----
+1	0	100	false	NULL
+2	0	5	false	NULL
+
+# and the stats of a field that is read again are merged with the inlined rows
+statement ok
+DELETE FROM dl.inlined WHERE k = 0
+
+query ITTII
+FROM table_stats(getvariable('inlined_id'))
+----
+1	2	100	false	NULL
+2	2	5	false	NULL
+
+query IIIII
+SELECT count(*), min(id), max(id), min(k), max(k) FROM dl.inlined
+----
+11	2	100	2	5
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('inlined_id')
+----
+11
+
+# an expiry removes a deleted inlined row, whose values stay in the stats until every field is read again
+statement ok
+INSERT INTO dl.inlined SELECT i, 3 FROM range(10, 21) t(i)
+
+statement ok
+DELETE FROM dl.inlined WHERE id = 100
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+query ITTII
+FROM table_stats(getvariable('inlined_id'))
+----
+1	2	100	false	NULL
+2	2	5	false	NULL
+
+statement ok
+DELETE FROM dl.inlined WHERE k = 3
+
+query ITTII
+FROM table_stats(getvariable('inlined_id'))
+----
+1	2	29	false	NULL
+2	2	2	false	NULL
+
+query IIIII
+SELECT count(*), min(id), max(id), min(k), max(k) FROM dl.inlined
+----
+10	2	29	2	2
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('inlined_id')
+----
+10
+
+# the files that a transaction drops from another table do not count against the files that remain in this one
+statement ok
+CREATE TABLE dl.one (k INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.one SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.one VALUES (0, 0), (1, 1), (2, 2), (3, 3), (4, 4)
+
+statement ok
+CREATE TABLE dl.other (k INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.other SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO dl.other VALUES (0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)
+
+statement ok
+SET VARIABLE other_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'other')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.one WHERE k = 2
+
+statement ok
+DELETE FROM dl.other WHERE k < 5
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# one reads the stats of its dropped file alone, other drops more files than it keeps and reads both fields again
+query IT
+FROM stats_reads()
+----
+1	1, 2
+
+query ITTII
+FROM table_stats(getvariable('other_id'))
+----
+1	5	5	false	NULL
+2	5	5	false	NULL

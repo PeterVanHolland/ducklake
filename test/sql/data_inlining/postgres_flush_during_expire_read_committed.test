@@ -31,21 +31,23 @@ INSERT INTO dl.t SELECT 1000000 + range FROM range(5)
 statement ok
 DELETE FROM dl.t WHERE i >= 1000000
 
-# the sort keeps the flush busy between its two reads, long enough for an expiry to commit
+# the sort keeps the flush running while an expiry commits
 statement ok
 ALTER TABLE dl.t SET SORTED BY (md5(md5(md5(md5(md5(md5(md5(md5(i::VARCHAR)))))))))
 
 concurrentloop threadid 0 2
 
+# a flush and an expiry that commit at the same time can deadlock, either of them is then refused
 onlyif threadid=0
-statement ok
+statement maybe
 CALL ducklake_flush_inlined_data('dl')
+----
+deadlock detected
 
 onlyif threadid=1
 statement ok
 SELECT sleep_ms(50)
 
-# an expiry that still runs when the flush commits can lose a deadlock against it
 onlyif threadid=1
 statement maybe
 CALL ducklake_expire_snapshots('dl', older_than => now())
@@ -53,6 +55,9 @@ CALL ducklake_expire_snapshots('dl', older_than => now())
 deadlock detected
 
 endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i >= 1000000) FROM dl.t

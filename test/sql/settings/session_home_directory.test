@@ -1,0 +1,151 @@
+# name: test/sql/settings/session_home_directory.test
+# description: A data path below the home directory is resolved at attach, for rollbacks, checkpoints and cleanups too
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# the database has another home directory, so whatever misses the setting of the session shows up there
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/session_home_directory_global'
+
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '~/session_home_directory/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE t (i INTEGER)
+
+statement ok
+INSERT INTO t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/session_home_directory/**')
+----
+1
+
+# a rollback removes the file of its transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/session_home_directory/**')
+----
+2
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/session_home_directory/**')
+----
+1
+
+# the orphan cleanup finds a file that the catalog does not know and keeps the file of the table
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/session_home_directory/main/t/orphan.parquet'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+1
+
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/session_home_directory/**')
+----
+1
+
+# a checkpoint flushes into the same directory
+statement ok
+INSERT INTO t VALUES (1000), (1001)
+
+statement ok
+CHECKPOINT ducklake
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/session_home_directory_global/**')
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM t
+----
+102	6951
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+# the lake stays where it was attached when the session changes its home directory
+statement ok
+SET home_directory = '{TEST_DIR}/session_home_directory_later'
+
+statement ok
+INSERT INTO t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/session_home_directory_later/**')
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM t
+----
+202	11901
+
+# a schema that is created in the transaction of the attach is stored below the data path
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/session_home_directory_second.db' AS second (DATA_PATH '~/session_home_directory_second/')
+
+statement ok
+CREATE SCHEMA second.s
+
+statement ok
+COMMIT
+
+query TT
+SELECT path, path_is_relative FROM __ducklake_metadata_second.ducklake_schema WHERE schema_name = 's'
+----
+s/	true
+
+# the same holds when the data path comes from the catalog
+statement ok
+DETACH second
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/session_home_directory_second.db' AS second
+
+statement ok
+CREATE SCHEMA second.loaded
+
+statement ok
+COMMIT
+
+query TT
+SELECT path, path_is_relative FROM __ducklake_metadata_second.ducklake_schema WHERE schema_name = 'loaded'
+----
+loaded/	true

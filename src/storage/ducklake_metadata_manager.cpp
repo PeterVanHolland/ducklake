@@ -2290,7 +2290,7 @@ WHERE {SNAPSHOT_ID} >= %s)",
 
 optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
-	// reads that show concurrent commits can see a flush or a compaction between the counts, which writes a file
+	// a flush or a compaction that commits between the two counts advances the file id
 	bool sees_commits = ShowsConcurrentCommits();
 	auto next_file_id = snapshot.next_file_id;
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {

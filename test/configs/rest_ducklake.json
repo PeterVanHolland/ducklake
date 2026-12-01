@@ -37,6 +37,7 @@
         "test/sql/compaction/merge_adjacent_inlined_deletion_lookup.test",
         "test/sql/data_inlining/inlined_commit_append.test",
         "test/sql/delete/extended_file_list_metadata_query.test",
+        "test/sql/deletion_inlining/inlined_deletions_read_before_file_list.test",
         "test/sql/issues/issue_1146_column_insert_batches.test",
         "test/sql/issues/issue_1398_bulk_table_stats.test",
         "test/sql/metadata/duckdb_tables_record_counts.test",
@@ -723,6 +724,7 @@
         "test/sql/quack/inlined_superseded_drop_failure.test",
         "test/sql/quack/partial_file_count.test",
         "test/sql/quack/quack_at_timestamp_expired_concurrent.test",
+        "test/sql/quack/scan_during_deletion_flush.test",
         "test/sql/quack/server_default_order.test",
         "test/sql/quack/server_side_commit_cache_clear.test",
         "test/sql/quack/staged_commit_added_files.test",
@@ -737,6 +739,7 @@
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/deletion_inlining/postgres_scan_during_deletion_flush_read_committed.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/data_inlining/data_inlining_variant_sql_rollback.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test"

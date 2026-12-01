@@ -1,0 +1,42 @@
+# name: test/sql/deletion_inlining/inlined_deletions_read_before_file_list.test
+# description: A scan reads the inlined deletions of a table before its file list
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM lake.t WHERE i IN (3, 5)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT sum(i) FROM lake.t
+----
+4942
+
+statement ok
+CALL disable_logging()
+
+# a flush that commits between the two reads moves the deletions to a delete file, which the later read has to see
+query I
+SELECT min(timestamp) FILTER (WHERE query LIKE '%SELECT file_id, row_id FROM%ducklake_inlined_delete_%') <=
+       min(timestamp) FILTER (WHERE query LIKE '%data.data_file_id%ducklake_data_file%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true

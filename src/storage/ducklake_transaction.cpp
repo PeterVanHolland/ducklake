@@ -2390,6 +2390,11 @@ bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	return expired_in_metadata_transaction;
 }
 
+bool DuckLakeTransaction::HasMaintenanceChanges() {
+	lock_guard<mutex> guard(maintenance_lock);
+	return expired_in_metadata_transaction || !cleaned_up_files.empty();
+}
+
 void DuckLakeTransaction::MarkMetadataWritten() {
 	if (!GetMetadataManager().CommitsEachStatement()) {
 		metadata_written = true;

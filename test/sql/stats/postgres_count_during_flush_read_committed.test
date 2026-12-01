@@ -111,6 +111,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 statement ok con1
 COMMIT
 
+# a transaction at a new snapshot that starts before an expiry, which commits without writing a file
 statement ok
 INSERT INTO dl.other VALUES (1)
 
@@ -122,10 +123,10 @@ SELECT id > 0 FROM ducklake_current_snapshot('dl')
 ----
 true
 
-# an expiry writes no file and can remove the deleted inlined rows between the two reads of the inlined rows
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => [1])
 
+# its count reads the files and the inlined rows twice as well
 query I con1
 SELECT count(*) FROM dl.t
 ----

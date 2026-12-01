@@ -2,6 +2,7 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "rest/ducklake_rest_arrow_responses.hpp"
 #include "rest/ducklake_rest_catalog_changes.hpp"
+#include "rest/ducklake_rest_client.hpp"
 #include "rest/ducklake_rest_filters.hpp"
 #include "rest/ducklake_rest_json.hpp"
 
@@ -140,6 +141,24 @@ static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &
 //===--------------------------------------------------------------------===//
 // Read Endpoints
 //===--------------------------------------------------------------------===//
+//! A server whose lake is attached through REST passes its reads on to the server of the lake
+static optional_ptr<DuckLakeRESTClient> GetRelayClient(DuckLakeRESTRequest &request) {
+	if (!request.catalog->IsREST()) {
+		return nullptr;
+	}
+	return &request.catalog->GetRESTClient();
+}
+
+//! A lake that is attached at a snapshot reads it when a request names none, so the request is passed on with it
+static bool ResolvesSnapshots(DuckLakeRESTRequest &request, const string &page_token) {
+	return request.catalog->CatalogSnapshot() && page_token.empty();
+}
+
+template <class T>
+static T CopyRequest(DuckLakeRESTRequest &request, const T &parameters) {
+	return DuckLakeRESTSerializer::ReadRequest<T>(request, DuckLakeRESTSerializer::ToJSON(parameters));
+}
+
 RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters) {
 	RESTConfigResponse result;
 	result.defaults = request.server->ClientDefaults();
@@ -192,6 +211,17 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &request,
                                                           const RESTGetLatestSnapshotRequest &parameters) {
+	auto relay_client = GetRelayClient(request);
+	if (relay_client && request.catalog->CatalogSnapshot()) {
+		RESTGetSnapshotAtRequest resolved;
+		static_cast<RESTSnapshotIncludes &>(resolved) = parameters;
+		resolved.unit = "version";
+		resolved.value = to_string(request.transaction->GetSnapshot().snapshot_id);
+		return relay_client->GetSnapshotAt(resolved);
+	}
+	if (relay_client) {
+		return relay_client->GetLatestSnapshot(parameters);
+	}
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
 	AddSnapshotData(request, parameters, result);
@@ -200,6 +230,10 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
 
 RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &request,
                                                       const RESTGetSnapshotAtRequest &parameters) {
+	auto relay_client = GetRelayClient(request);
+	if (relay_client) {
+		return relay_client->GetSnapshotAt(parameters);
+	}
 	Value value;
 	if (parameters.unit == "version") {
 		idx_t snapshot_id;
@@ -566,6 +600,15 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 }
 
 RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters) {
+	auto relay_client = GetRelayClient(request);
+	if (relay_client && ResolvesSnapshots(request, parameters.page_token)) {
+		auto resolved = CopyRequest(request, parameters);
+		resolved.snapshot = request.GetSnapshot(parameters);
+		return relay_client->Select(resolved);
+	}
+	if (relay_client) {
+		return relay_client->Select(parameters);
+	}
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
 		                     !parameters.extended && !parameters.filters && parameters.aggregates.empty() &&
@@ -637,6 +680,16 @@ RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTReque
 
 RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest &request,
                                                              const RESTTableChangesRequest &parameters) {
+	auto relay_client = GetRelayClient(request);
+	if (relay_client && ResolvesSnapshots(request, parameters.page_token)) {
+		auto resolved = CopyRequest(request, parameters);
+		resolved.snapshot = request.GetSnapshot(parameters);
+		resolved.start_snapshot = request.GetSnapshot(parameters.start_snapshot, parameters.start_snapshot_id);
+		return relay_client->TableChanges(resolved);
+	}
+	if (relay_client) {
+		return relay_client->TableChanges(parameters);
+	}
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
 		                     RESTIsNull(parameters.start_snapshot) && !parameters.start_snapshot_id.IsValid() &&
@@ -1172,6 +1225,15 @@ bool DuckLakeRESTCommit::NextRequestReplaces(const RESTEntryName &name) {
 }
 
 void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids) {
+	if (catalog.IsREST()) {
+		// the server of the catalog finds the rows of a commit that is passed on to it
+		if (!IsTransactionLocal(table.GetTableId())) {
+			auto inlined_table_name = DuckLakeMetadataManager::InlinedTableNameFor(
+			    table.GetTableId().index, transaction.GetSnapshot().schema_version);
+			transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table_name, row_ids);
+		}
+		return;
+	}
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
 	for (auto &inlined_table : table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false)) {
@@ -1220,8 +1282,12 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				data_file_ids.insert(file.data_file_id.index);
 			}
 		}
-		auto existing_delete_files =
-		    transaction.GetMetadataManager().GetDeleteFiles(table, transaction.GetSnapshot(), data_file_ids);
+		map<idx_t, DuckLakeOverwrittenDeleteFile> existing_delete_files;
+		// the server of the catalog finds them for a commit that is passed on to it
+		if (!catalog.IsREST()) {
+			existing_delete_files =
+			    transaction.GetMetadataManager().GetDeleteFiles(table, transaction.GetSnapshot(), data_file_ids);
+		}
 		for (auto &file : parameters.delete_files) {
 			auto existing = existing_delete_files.find(file.data_file_id.index);
 			if (existing != existing_delete_files.end()) {

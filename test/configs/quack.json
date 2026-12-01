@@ -86,6 +86,7 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/deletion_inlining/postgres_scan_during_deletion_flush_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test"
       ]
     },

@@ -1,0 +1,63 @@
+# name: test/sql/quack/scan_during_deletion_flush.test
+# description: A scan on a Quack catalog applies the deletions that a concurrent flush moves to a delete file
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/scan_during_deletion_flush', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(200)
+
+statement ok
+CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
+
+statement ok
+CREATE TABLE wrong (reader INTEGER, round INTEGER, commits BIGINT, scanned BIGINT)
+
+concurrentloop k 0 4
+
+loop j 0 20
+
+# three connections scan the table four times and compare with the rows that the snapshot of their statement has
+statement ok
+INSERT INTO wrong SELECT {k}, {j}, commits, scanned
+FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) - (SELECT snapshot FROM first) AS commits,
+             greatest((SELECT sum(1) FROM dl.t), (SELECT count(DISTINCT i) FROM dl.t),
+                      (SELECT sum(1) FROM dl.t WHERE i >= 0), (SELECT count(DISTINCT i + 1) FROM dl.t)) AS scanned)
+WHERE {k} < 3 AND scanned <> 200 - (2 * (commits // 3) + least(commits % 3, 2))
+
+# the fourth connection deletes a row, which is inlined, and flushes the inlined deletions after every second delete
+statement ok
+DELETE FROM dl.t WHERE i = {j} AND {k} = 3
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => CASE WHEN {k} = 3 AND {j} % 2 = 1 THEN 't' ELSE 'other' END)
+
+endloop
+
+endloop
+
+query IIII
+SELECT * FROM wrong ORDER BY ALL LIMIT 10
+----
+
+query I
+SELECT count(*) FROM dl.t
+----
+180

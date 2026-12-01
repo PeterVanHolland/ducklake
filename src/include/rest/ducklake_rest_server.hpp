@@ -96,10 +96,12 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
-	//! The snapshot of a request that reads files or rows, which an expired snapshot does not see anymore
+	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
 	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
-	//! Verifies the snapshots again whose reads could see an expiry that committed meanwhile
+	//! Takes the answer of a read that tells whether the catalog has its snapshot
+	void ConfirmReadSnapshot(idx_t snapshot_id, bool found);
+	//! Fails if the catalog has lost a snapshot that the request read at
 	void VerifyReadSnapshots();
 
 	Connection connection;
@@ -119,12 +121,8 @@ public:
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 
 private:
-	//! Fails if the snapshot has been expired
-	void VerifySnapshot(idx_t snapshot_id);
-
-private:
-	//! The snapshots of the reads that can see concurrent commits
-	vector<idx_t> unverified_snapshots;
+	//! The snapshots that the request read at and has not found in the catalog since
+	set<idx_t> unverified_snapshots;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while

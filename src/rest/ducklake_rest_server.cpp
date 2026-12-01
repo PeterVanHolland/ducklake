@@ -151,30 +151,17 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
-void DuckLakeRESTRequest::VerifySnapshot(idx_t snapshot_id) {
-	auto &metadata_manager = GetMetadataManager();
-	if (metadata_manager.IsRemote()) {
-		// the reads of a served REST catalog go to its own server, which verifies their snapshots
-		return;
-	}
-	BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
-	try {
-		metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
-	} catch (InvalidInputException &) {
-		throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
-		                            snapshot_id);
-	}
+//! An expiry deletes the files and rows that only the snapshots it expires see
+[[noreturn]] static void ThrowExpiredSnapshot(idx_t snapshot_id) {
+	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+	                            snapshot_id);
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
 	auto result = GetSnapshot(snapshot, snapshot_id);
-	if (!RESTIsNull(snapshot)) {
-		// the catalog has just found the other snapshots
-		VerifySnapshot(result.snapshot_id);
-	}
-	if (GetMetadataManager().ShowsConcurrentCommits()) {
-		// the reads that follow can see an expiry that commits meanwhile
-		unverified_snapshots.push_back(result.snapshot_id);
+	// the catalog has just found the other snapshots, only reads that show concurrent commits can lose them
+	if (!RESTIsNull(snapshot) || GetMetadataManager().ShowsConcurrentCommits()) {
+		unverified_snapshots.insert(result.snapshot_id);
 	}
 	return result;
 }
@@ -183,9 +170,29 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReferenc
 	return GetReadSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
+void DuckLakeRESTRequest::ConfirmReadSnapshot(idx_t snapshot_id, bool found) {
+	if (!found) {
+		ThrowExpiredSnapshot(snapshot_id);
+	}
+	if (!GetMetadataManager().ShowsConcurrentCommits()) {
+		// the other reads of the request see the same catalog
+		unverified_snapshots.erase(snapshot_id);
+	}
+}
+
 void DuckLakeRESTRequest::VerifyReadSnapshots() {
+	if (unverified_snapshots.empty()) {
+		// a request without reads can have ended its transaction
+		return;
+	}
+	auto &metadata_manager = GetMetadataManager();
 	for (auto snapshot_id : unverified_snapshots) {
-		VerifySnapshot(snapshot_id);
+		BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
+		try {
+			metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
+		} catch (InvalidInputException &) {
+			ThrowExpiredSnapshot(snapshot_id);
+		}
 	}
 }
 

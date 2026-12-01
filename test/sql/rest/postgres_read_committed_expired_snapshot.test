@@ -1,5 +1,5 @@
 # name: test/sql/rest/postgres_read_committed_expired_snapshot.test
-# description: A REST server on a READ COMMITTED Postgres catalog verifies the snapshot of a read again after the read
+# description: A REST server on a READ COMMITTED Postgres catalog looks the snapshot of a read up after all its reads
 # group: [rest]
 
 require ducklake
@@ -23,13 +23,34 @@ SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('serv
 set variable rest_server <variable:server_con:rest_listen_uri>
 
 statement ok
-ATTACH 'ducklake:rest:{rest_server}' AS dl
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
 statement ok
 INSERT INTO dl.t VALUES (1), (2)
+
+# its reads can see an expiry that commits after the partition values of a scan were read, so the scan looks its
+# snapshot up when it has read everything
+statement ok
+SET VARIABLE scan = (SELECT '{"snapshot": ' || regexp_extract(response::VARCHAR, '"snapshot":(\{[^}]*\})', 1) || '}' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('scan'))
+----
+200
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 2 AND snapshot_id <= 2%'
+----
+1
+
+statement ok
+CALL disable_logging()
 
 statement ok con1
 BEGIN

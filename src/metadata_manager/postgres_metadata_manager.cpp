@@ -393,7 +393,9 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 			return true;
 		}
 	}
-	return false;
+	// the server cancels a transaction that it cannot serialize, its reason code is not translated
+	return StringUtil::Contains(server_error, "could not serialize access") ||
+	       StringUtil::Contains(server_error, "Reason code: Canceled on");
 }
 
 unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {

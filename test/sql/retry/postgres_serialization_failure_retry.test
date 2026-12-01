@@ -1,0 +1,144 @@
+# name: test/sql/retry/postgres_serialization_failure_retry.test
+# description: a commit that Postgres cancels with a serialization failure is retried
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS serialization_retry CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/serialization_retry', METADATA_SCHEMA 'serialization_retry',
+META_ISOLATION_LEVEL 'SERIALIZABLE')
+
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+statement ok
+CREATE TABLE dl.t (i INT)
+
+# two transactions read the same snapshot, the server cancels the one that writes its snapshot second
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (1)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query I
+SELECT * FROM dl.t ORDER BY ALL
+----
+1
+2
+
+# the server can cancel a transaction at its COMMIT as well, here the next two commits
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE serialization_retry.attempts;
+CREATE TABLE serialization_retry.failures(attempts BIGINT, message TEXT);
+INSERT INTO serialization_retry.failures VALUES
+	(2, ''could not serialize access due to read/write dependencies among transactions'');
+CREATE FUNCTION serialization_retry.cancel() RETURNS trigger AS $$
+DECLARE failure RECORD;
+BEGIN
+	SELECT * INTO failure FROM serialization_retry.failures;
+	IF nextval(''serialization_retry.attempts'') <= failure.attempts THEN
+		RAISE serialization_failure USING MESSAGE = failure.message,
+			DETAIL = ''Reason code: Canceled on identification as a pivot, during commit attempt.'',
+			HINT = ''The transaction might succeed if retried.'';
+	END IF;
+	RETURN NULL;
+END $$ LANGUAGE plpgsql;
+CREATE CONSTRAINT TRIGGER cancel AFTER INSERT ON serialization_retry.ducklake_snapshot
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION serialization_retry.cancel()', prepare = false)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM serialization_retry.attempts')
+----
+3
+
+# a server that reports its errors in another language translates the message, not the reason code
+statement ok
+CALL postgres_execute('pg', 'UPDATE serialization_retry.failures SET attempts = 4, message =
+	''konnte Zugriff nicht serialisieren wegen Lese-/Schreib-Abhängigkeiten zwischen Transaktionen''')
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM serialization_retry.attempts')
+----
+5
+
+query I
+SELECT * FROM dl.t ORDER BY ALL
+----
+1
+2
+3
+4
+
+# a transaction that the server keeps cancelling fails once its retries are used up
+statement ok
+CALL postgres_execute('pg', 'UPDATE serialization_retry.failures SET attempts = 1000')
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement error
+INSERT INTO dl.t VALUES (5)
+----
+Exceeded the maximum retry count of 2
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM serialization_retry.attempts')
+----
+8
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER cancel ON serialization_retry.ducklake_snapshot')
+
+statement ok
+INSERT INTO dl.t VALUES (6)
+
+query I
+SELECT * FROM dl.t ORDER BY ALL
+----
+1
+2
+3
+4
+6
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA serialization_retry CASCADE')

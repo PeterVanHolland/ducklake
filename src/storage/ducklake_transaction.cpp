@@ -28,6 +28,7 @@
 #include "storage/ducklake_macro_entry.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
@@ -2781,11 +2782,23 @@ bool DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const
 	return state->local_changes.TryDropTransactionLocalFile(*context_ref, table_id, path);
 }
 
+static vector<string> GetFileNames(const vector<DuckLakeDataFile> &files) {
+	vector<string> file_names;
+	file_names.reserve(files.size());
+	for (auto &file : files) {
+		file_names.push_back(file.file_name);
+	}
+	return file_names;
+}
+
 void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
 	if (files.empty()) {
 		return;
 	}
+	auto file_names = GetFileNames(files);
 	state->local_changes.AppendFiles(table_id, std::move(files));
+	auto context_ref = context.lock();
+	DuckLakePendingFiles::Release(*context_ref, file_names);
 }
 
 void DuckLakeTransaction::AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data) {
@@ -2844,7 +2857,13 @@ void DuckLakeTransaction::AddDeletes(TableIndex table_id, vector<DuckLakeDeleteF
 }
 
 bool DuckLakeTransaction::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
-	return state->local_changes.AddCompaction(table_id, std::move(entry));
+	auto file_names = GetFileNames(entry.written_files);
+	if (!state->local_changes.AddCompaction(table_id, std::move(entry))) {
+		return false;
+	}
+	auto context_ref = context.lock();
+	DuckLakePendingFiles::Release(*context_ref, file_names);
+	return true;
 }
 
 set<DataFileIndex> DuckLakeTransaction::GetCompactedFiles(TableIndex table_id) const {

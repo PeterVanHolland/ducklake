@@ -194,6 +194,7 @@
         "test/sql/time_travel/time_travel_flushed_snapshot_filter.test",
         "test/sql/time_travel/time_travel_local_changes.test",
         "test/sql/transaction/transaction_inlining.test",
+        "test/sql/transaction/failed_statement_files.test",
         "test/sql/types/blob_binary_as_string.test",
         "test/sql/types/map.test",
         "test/sql/virtualcolumns/ducklake_virtual_columns.test",

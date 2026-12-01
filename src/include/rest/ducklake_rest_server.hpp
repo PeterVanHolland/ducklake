@@ -99,6 +99,8 @@ public:
 	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
 	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
+	//! Lets the request verify a snapshot that it reads at
+	void AddReadSnapshot(idx_t snapshot_id);
 	//! Fails if the catalog has lost a snapshot that the request read at
 	void VerifyReadSnapshots();
 
@@ -132,6 +134,8 @@ struct DuckLakeRESTPlan {
 	idx_t page_size = 1;
 	//! The column mappings that the client of the scan has
 	set<idx_t> known_mappings;
+	//! The snapshots that the scan read at
+	set<idx_t> snapshots;
 	//! The entries that are not in the response of the scan, whichever the scan returns
 	vector<DuckLakeFileListEntry> files;
 	vector<DuckLakeFileListExtendedEntry> extended_files;

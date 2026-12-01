@@ -1189,13 +1189,17 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 		}
 	}
 	catalog.SetEntryOids(entry_oids);
+	vector<DuckLakeConfigOption> table_options;
 	for (auto &setting : response.table_options) {
-		DuckLakeConfigOption option;
+		table_options.emplace_back();
+		auto &option = table_options.back();
 		option.option.key = setting.key;
 		option.option.value = setting.value;
 		option.table_id = TableIndex(setting.table_id.value);
 		catalog.SetConfigOption(option);
 	}
+	// a server that serves this catalog returns them with its own answer
+	flush_transaction.SetServerSideCommitResult(response.snapshot, std::move(entry_oids), std::move(table_options));
 	catalog.SetCommittedSnapshotId(response.snapshot.snapshot_id);
 	flush_transaction.ApplyServerSideCommit(response.snapshot.schema_version, response.snapshot.next_file_id);
 }

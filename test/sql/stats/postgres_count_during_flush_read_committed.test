@@ -1,5 +1,5 @@
 # name: test/sql/stats/postgres_count_during_flush_read_committed.test
-# description: A count from the catalog on a Postgres catalog at READ COMMITTED sees the rows a concurrent flush moves to a file
+# description: A count from the catalog at READ COMMITTED on Postgres counts again after a commit between its reads
 # group: [stats]
 
 require ducklake
@@ -87,7 +87,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 
-# the flush wrote a file after the snapshot of the transaction, so its count reads the files and the inlined rows twice
+# the flush committed after the snapshot of the transaction, so its count reads the files and the inlined rows twice
 query I con1
 SELECT count(*) FROM dl.t
 ----
@@ -99,7 +99,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2
 
-# a count at the newest snapshot reads them once, and then the newest snapshot once more for its next file id
+# a count at the newest snapshot reads them once, and then the newest snapshot once more
 query I
 SELECT count(*) FROM dl.t
 ----
@@ -110,6 +110,34 @@ SELECT count(*) FILTER (WHERE query LIKE '%SUM(record_count)%'), count(*) FILTER
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 3	4
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id > 0 FROM ducklake_current_snapshot('dl')
+----
+true
+
+# an expiry writes no file and can remove the deleted inlined rows between the two reads of the inlined rows
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+502
+
+query I
+SELECT count(*) FILTER (WHERE query LIKE '%SUM(record_count)%') FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+5
 
 statement ok con1
 COMMIT

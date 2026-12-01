@@ -2290,9 +2290,9 @@ WHERE {SNAPSHOT_ID} >= %s)",
 
 optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
-	// a flush or a compaction that commits between the two counts advances the file id
+	// a commit between the reads can move rows from one count to the other or remove what a read joins
 	bool sees_commits = ShowsConcurrentCommits();
-	auto next_file_id = snapshot.next_file_id;
+	auto newest_snapshot_id = snapshot.snapshot_id;
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
 		auto file_count = GetNetDataFileRowCountForStats(table.GetTableId(), snapshot);
 		if (!file_count.IsValid()) {
@@ -2302,13 +2302,13 @@ optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, 
 		if (!sees_commits) {
 			return row_count;
 		}
-		auto newest_file_id = GetSnapshot()->next_file_id;
-		if (newest_file_id == next_file_id) {
+		auto snapshot_id = GetSnapshot()->snapshot_id;
+		if (snapshot_id == newest_snapshot_id) {
 			return row_count;
 		}
-		next_file_id = newest_file_id;
+		newest_snapshot_id = snapshot_id;
 	}
-	// the scan counts the rows of a table whose files keep changing
+	// the scan counts the rows of a table while commits keep coming
 	return optional_idx(); // LCOV_EXCL_LINE
 }
 

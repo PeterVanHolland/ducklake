@@ -43,8 +43,8 @@ loop j 0 60
 statement ok
 INSERT INTO wrong SELECT {k}, {j}, commits, least(a, b, c, d), greatest(a, b, c, d)
 FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) - (SELECT snapshot FROM first) AS commits,
-             (SELECT sum(1) FROM dl.t) AS a, (SELECT count(DISTINCT i) FROM dl.t) AS b,
-             (SELECT sum(1) FROM dl.t WHERE i >= 0) AS c, (SELECT count(DISTINCT i + 1) FROM dl.t) AS d)
+             (SELECT coalesce(sum(1), 0) FROM dl.t) AS a, (SELECT count(DISTINCT i) FROM dl.t) AS b,
+             (SELECT coalesce(sum(1), 0) FROM dl.t WHERE i >= 0) AS c, (SELECT count(DISTINCT i + 1) FROM dl.t) AS d)
 WHERE {k} < 3 AND (least(a, b, c, d) <> 200 - (2 * (commits // 3) + least(commits % 3, 2)) OR
                    greatest(a, b, c, d) <> 200 - (2 * (commits // 3) + least(commits % 3, 2)))
 

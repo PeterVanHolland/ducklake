@@ -13,6 +13,13 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
+	auto transaction = Transaction::TryGet(context, db);
+	if (transaction && transaction->Cast<DuckLakeTransaction>().HasMaintenanceChanges()) {
+		// the steps commit through a connection of their own, which waits for the rows this transaction changed
+		throw InvalidInputException("CHECKPOINT cannot run in a transaction that expired snapshots or cleaned up "
+		                            "files, since its steps commit on their own and wait for that transaction. "
+		                            "Run the expiry or cleanup in a transaction of its own first");
+	}
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest

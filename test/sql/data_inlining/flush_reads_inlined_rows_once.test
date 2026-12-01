@@ -1,0 +1,71 @@
+# name: test/sql/data_inlining/flush_reads_inlined_rows_once.test
+# description: A flush takes the ends of its deleted rows from the read of its rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/flush_reads_once', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE t (i INTEGER)
+
+statement ok
+INSERT INTO t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM t WHERE i = 2
+
+# the inlined data table of this table is empty after its flush
+statement ok
+CREATE TABLE flushed (i INTEGER)
+
+statement ok
+INSERT INTO flushed VALUES (1)
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'flushed')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+BEGIN
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('ducklake')
+----
+main	t	3
+
+statement ok
+CALL disable_logging()
+
+# one read per inlined data table, a second read for the ends could miss what an expiry removed in between
+query II
+SELECT count(*), count(DISTINCT regexp_extract(query, 'ducklake_inlined_data_[0-9]+_[0-9]+'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_inlined_data_[0-9]+_[0-9]+"? inlined_data')
+----
+2	2
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM t
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM t AT (VERSION => 2)), (SELECT count(*) FROM t AT (VERSION => 3))
+----
+3	2

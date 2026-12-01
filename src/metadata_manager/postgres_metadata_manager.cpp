@@ -558,6 +558,17 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+string PostgresMetadataManager::InlinedRowSource(const Identifier &inlined_table_name) const {
+	auto source = DuckLakeMetadataManager::InlinedRowSource(inlined_table_name);
+	auto &catalog = transaction.GetCatalog();
+	if (!ShowsConcurrentCommits() || !catalog.SupportsRowVisibility()) {
+		return source;
+	}
+	// the rows and their ends are two tables, the server joins them so that both come from one snapshot
+	SubstituteCatalogPlaceholders(source, SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()));
+	return "(" + PostgresQuery("SELECT * FROM " + source + " inlined_rows") + ")";
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 	// the server plans both conjuncts from the composite key
 	bool branch_keyed = transaction.GetCatalog().SupportsBranching();

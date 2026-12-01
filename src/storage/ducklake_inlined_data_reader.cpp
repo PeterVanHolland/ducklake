@@ -176,6 +176,7 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 		}
 		if (!data) {
 			unique_ptr<QueryResult> query_result;
+			optional_ptr<DuckLakeDeletedRowVersions> deleted_rows;
 			switch (read_info.scan_type) {
 			case DuckLakeScanType::SCAN_TABLE:
 				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
@@ -191,11 +192,12 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 			case DuckLakeScanType::SCAN_FOR_FLUSH:
 				query_result = metadata_manager.ReadAllInlinedDataForFlush(
 				    read_info.snapshot, table_name, read_info.table, read_info.flush_sort_order_sql, columns_to_read);
+				deleted_rows = read_info.flush_deleted_rows.get();
 				break;
 			default:
 				throw InternalException("Unknown DuckLake scan type");
 			}
-			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name, deleted_rows);
 		}
 		if (!virtual_columns.empty()) {
 			auto scan_types = data->data->Types();

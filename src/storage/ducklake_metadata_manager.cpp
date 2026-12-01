@@ -5974,6 +5974,17 @@ static string GetProjection(const vector<string> &columns_to_read) {
 	return StringUtil::Join(projections, ", ");
 }
 
+idx_t DuckLakeMetadataManager::ReadNextFileId() {
+	auto result = Query(NEXT_FILE_ID_QUERY);
+	result->ThrowIfError("Failed to read the next file id of DuckLake: ");
+	for (auto &row : *result) {
+		if (!row.IsNull(0)) {
+			return row.GetValue<idx_t>(0);
+		}
+	}
+	throw InternalException("No snapshot found in DuckLake");
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                                  const Identifier &inlined_table_name,
                                                                  const vector<string> &columns_to_read) {

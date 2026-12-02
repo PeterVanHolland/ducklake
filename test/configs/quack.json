@@ -20,6 +20,25 @@
   ],
   "skip_tests": [
     {
+      "reason": "The reads of a transaction whose snapshot was expired fail on Quack, which commits each statement, instead of the commit",
+      "paths": [
+        "test/sql/issues/issue_1472_expire_open_transaction.test"
+      ]
+    },
+    {
+      "reason": "An open transaction on Quack, which commits each statement, fails its read of a tag target that another connection expired instead of reading the old target",
+      "paths": [
+        "test/sql/tags/tags_expires_at_conflict.test",
+        "test/sql/tags/tags_replace_conflict.test"
+      ]
+    },
+    {
+      "reason": "Quack commits each statement, so a repeated COUNT(*) reads the row count again to notice an expired snapshot",
+      "paths": [
+        "test/sql/stats/count_star_optimization_cache.test"
+      ]
+    },
+    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
@@ -86,6 +105,8 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/time_travel/postgres_expired_snapshot_reader_read_committed.test",
+        "test/sql/rest/postgres_read_committed_commit_after_expiry.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test"
       ]
     },

@@ -100,7 +100,8 @@ CREATE TABLE dl.differing (u UINTEGER)
 statement ok
 CALL ducklake_add_data_files('dl', 'differing', 'data/parquet/unsigned_differing_stats.parquet')
 
-query II
-SELECT min(u), max(u) FROM dl.differing
+query III
+SELECT (SELECT count(*) FROM dl.differing WHERE u = 1), (SELECT min(u) FROM dl.differing),
+       (SELECT max(u) FROM dl.differing)
 ----
-1	5
+1	1	4000000000

@@ -1,0 +1,98 @@
+# name: test/sql/types/aggregate_state.test
+# description: A column of an aggregate state is refused by the statement that creates it, not by the commit
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/aggregate_state_files')
+
+statement ok
+CREATE TABLE ducklake.keep (i INTEGER)
+
+# the statement fails inside a transaction
+statement ok
+BEGIN
+
+statement error
+CREATE TABLE ducklake.states AS SELECT range % 3 AS g, avg(range) EXPORT_STATE AS st FROM range(100) GROUP BY ALL
+----
+Unsupported user-defined type AGGREGATE_STATE
+
+statement ok
+ROLLBACK
+
+# a state inside a list or a struct
+statement ok
+BEGIN
+
+statement error
+CREATE TABLE ducklake.states AS SELECT [avg(range) EXPORT_STATE] AS st FROM range(100)
+----
+Unsupported user-defined type AGGREGATE_STATE
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement error
+CREATE TABLE ducklake.states AS SELECT {'s': sum(range) EXPORT_STATE} AS st FROM range(100)
+----
+Unsupported user-defined type AGGREGATE_STATE
+
+statement ok
+ROLLBACK
+
+# without a transaction the statement fails the same way
+statement error
+CREATE TABLE ducklake.states AS SELECT max(range) EXPORT_STATE AS st FROM range(100)
+----
+Invalid Input Error: Unsupported user-defined type AGGREGATE_STATE
+
+statement ok
+INSERT INTO ducklake.keep VALUES (1)
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'ducklake'
+----
+keep
+
+# types that the user defined over nested types are stored as these nested types
+statement ok
+CREATE TYPE state_like AS STRUCT(a INTEGER, b VARCHAR)
+
+statement ok
+CREATE TYPE list_like AS INTEGER[]
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.user_types (s state_like, l list_like, n state_like[])
+
+statement ok
+INSERT INTO ducklake.user_types VALUES ({'a': 1, 'b': 'x'}, [1, 2], [{'a': 2, 'b': 'y'}])
+
+statement ok
+CREATE TABLE ducklake.user_types_selected AS SELECT {'a': 1, 'b': 'x'}::state_like AS s
+
+statement ok
+COMMIT
+
+query III
+SELECT typeof(s), typeof(l), typeof(n) FROM ducklake.user_types
+----
+STRUCT(a INTEGER, b VARCHAR)	INTEGER[]	STRUCT(a INTEGER, b VARCHAR)[]
+
+query I
+SELECT s.a FROM ducklake.user_types_selected
+----
+1

@@ -272,8 +272,8 @@ SELECT
         geo_types := x.geo_types,
         min_is_exact := x.min_is_exact AND (x.stats_min IS NULL OR x.stats_min = x.stats_min_value),
         max_is_exact := x.max_is_exact AND (x.stats_max IS NULL OR x.stats_max = x.stats_max_value),
-        min_value := x.stats_min_value,
-        max_value := x.stats_max_value,
+        min_value := CASE WHEN x.stats_min IS NULL OR x.stats_min = x.stats_min_value THEN x.stats_min_value END,
+        max_value := CASE WHEN x.stats_max IS NULL OR x.stats_max = x.stats_max_value THEN x.stats_max_value END,
         physical_type := x."type"
     )) AS parquet_metadata,
     list_transform(parquet_schema, lambda x: struct_pack(

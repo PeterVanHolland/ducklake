@@ -235,20 +235,9 @@ static optional_idx GetOptionalIndex(const VectorIterator<int64_t>::ValueEntry &
 	return entry.IsValid() ? optional_idx(entry.GetValue()) : optional_idx();
 }
 
-//! Whether the deprecated min and max of a column, which writers compared as signed values, bound its values
+// Deprecated statistics use signed comparisons
 static bool DeprecatedStatsAreBounds(const string &physical_type, const LogicalType &type) {
-	if (physical_type == "BYTE_ARRAY" || physical_type == "FIXED_LEN_BYTE_ARRAY") {
-		return false;
-	}
-	switch (type.id()) {
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-		return false;
-	default:
-		return true;
-	}
+	return physical_type != "BYTE_ARRAY" && physical_type != "FIXED_LEN_BYTE_ARRAY" && !type.IsUnsigned();
 }
 
 // Negative counts signal a parquet reader underflow
@@ -274,17 +263,17 @@ SELECT
     )) AS parquet_file_metadata,
     list_transform(parquet_metadata, lambda x: struct_pack(
         column_id := x.column_id,
-        stats_min := x.stats_min_value,
-        stats_max := x.stats_max_value,
+        stats_min := COALESCE(x.stats_min, x.stats_min_value),
+        stats_max := COALESCE(x.stats_max, x.stats_max_value),
         stats_null_count := x.stats_null_count,
 		stats_num_values := x.num_values,
         total_compressed_size := x.total_compressed_size,
         geo_bbox := x.geo_bbox,
         geo_types := x.geo_types,
-        min_is_exact := x.min_is_exact,
-        max_is_exact := x.max_is_exact,
-        deprecated_min := x.stats_min,
-        deprecated_max := x.stats_max,
+        min_is_exact := x.min_is_exact AND (x.stats_min IS NULL OR x.stats_min = x.stats_min_value),
+        max_is_exact := x.max_is_exact AND (x.stats_max IS NULL OR x.stats_max = x.stats_max_value),
+        min_value := x.stats_min_value,
+        max_value := x.stats_max_value,
         physical_type := x."type"
     )) AS parquet_metadata,
     list_transform(parquet_schema, lambda x: struct_pack(
@@ -446,21 +435,19 @@ FROM parquet_full_metadata(%s)
 			auto physical_type = GetStringOrEmpty(stats_entry.GetChildValue<12>());
 			read_bounds = read_bounds && physical_type != "INT96";
 			auto read_deprecated = DeprecatedStatsAreBounds(physical_type, column.duckdb_type);
-			auto stats_min = stats_entry.GetChildValue<1>();
-			auto deprecated_min = stats_entry.GetChildValue<10>();
-			if (read_bounds && (stats_min.IsValid() || (read_deprecated && deprecated_min.IsValid()))) {
+			auto stats_min = read_deprecated ? stats_entry.GetChildValue<1>() : stats_entry.GetChildValue<10>();
+			if (read_bounds && stats_min.IsValid()) {
 				stats.has_min = true;
-				stats.min = (stats_min.IsValid() ? stats_min : deprecated_min).GetValue().GetString();
+				stats.min = stats_min.GetValue().GetString();
 				// files without the footer flag conservatively count as truncated
 				auto min_is_exact = stats_entry.GetChildValue<8>();
 				stats.min_is_exact = min_is_exact.IsValid() && min_is_exact.GetValue();
 			}
 
-			auto stats_max = stats_entry.GetChildValue<2>();
-			auto deprecated_max = stats_entry.GetChildValue<11>();
-			if (read_bounds && (stats_max.IsValid() || (read_deprecated && deprecated_max.IsValid()))) {
+			auto stats_max = read_deprecated ? stats_entry.GetChildValue<2>() : stats_entry.GetChildValue<11>();
+			if (read_bounds && stats_max.IsValid()) {
 				stats.has_max = true;
-				stats.max = (stats_max.IsValid() ? stats_max : deprecated_max).GetValue().GetString();
+				stats.max = stats_max.GetValue().GetString();
 				auto max_is_exact = stats_entry.GetChildValue<9>();
 				stats.max_is_exact = max_is_exact.IsValid() && max_is_exact.GetValue();
 			}

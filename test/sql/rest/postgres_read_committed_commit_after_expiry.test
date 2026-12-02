@@ -123,3 +123,9 @@ of the DuckLake catalog has been expired by another connection
 
 statement ok con1
 ROLLBACK
+
+statement ok
+DETACH dl
+
+statement ok server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

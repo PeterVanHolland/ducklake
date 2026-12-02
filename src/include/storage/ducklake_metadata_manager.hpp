@@ -856,6 +856,8 @@ public:
 	};
 	V2_0FileRanges ProbeV2_0FileRanges();
 	static string V2_0FileRenameSql(const V2_0FileRanges &ranges);
+	//! The name the data file table has until the events step moves it back
+	static string V2_0DataFileTable(const V2_0FileRanges &ranges);
 	//! Creates the event tables a catalog lacks and turns the ranges of the renamed tables into events
 	static string V2_0FileEventsSql(const V2_0FileRanges &ranges);
 	//! The branch 0 events of the ranges a file table holds inline

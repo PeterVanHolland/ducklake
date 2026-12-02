@@ -61,6 +61,10 @@ public:
 public:
 	//! The database that every transaction of the connection finds under the name of the metadata database
 	shared_ptr<AttachedDatabase> metadata_database;
+	//! The name the DuckLake attached it under, which the statements of the connection use
+	Identifier metadata_database_name;
+	//! Whether the last transaction of the connection began after the database got another name
+	bool metadata_database_renamed = false;
 };
 
 struct FlushedInlinedTableInfo {
@@ -224,6 +228,8 @@ public:
 	void ReleaseMetadataTransaction();
 	//! Binds the metadata connection and the catalog to the metadata database that the connection attached
 	void BindMetadataDatabase(const unique_lock<mutex> &metadata_database_lock);
+	//! The error of a statement that would name a renamed metadata database, nullptr when it can run
+	unique_ptr<QueryResult> MetadataDatabaseRenamedResult();
 
 	//! Keep a schema cache entry alive for as long as this transaction lives. Transaction-local catalog entries hold
 	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry

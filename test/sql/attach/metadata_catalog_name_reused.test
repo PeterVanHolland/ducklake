@@ -1,0 +1,76 @@
+# name: test/sql/attach/metadata_catalog_name_reused.test
+# description: a DuckLake does not use another database that is attached under the name of its metadata catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# another DuckLake with a table that has the same id
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_name_reused_b.ducklake' AS other
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_name_reused_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 10 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_name_reused_a.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_name_reused_a/', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the metadata catalog is detached by hand and the metadata of the other DuckLake gets its name
+statement ok
+DETACH meta
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_catalog_name_reused_b.ducklake' AS meta
+
+statement error
+INSERT INTO lake.t VALUES (2)
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement error
+SELECT * FROM lake.t
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+# the other DuckLake has no new snapshot
+query I
+SELECT max(snapshot_id) FROM meta.ducklake_snapshot
+----
+1
+
+statement ok
+DETACH meta
+
+# the DuckLake is attached again
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_name_reused_a.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_name_reused_a/', METADATA_CATALOG 'meta')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+3
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_name_reused_b.ducklake' AS other
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_name_reused_b/')
+
+query I
+SELECT sum(i) FROM other.t
+----
+10

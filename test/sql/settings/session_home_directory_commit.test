@@ -1,0 +1,72 @@
+# name: test/sql/settings/session_home_directory_commit.test
+# description: A commit that fails removes its files from a data path below the home directory of the session
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# the database has another home directory, so whatever misses the setting of the session shows up there
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/home_commit_global'
+
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '~/home_commit/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE t (i INTEGER)
+
+statement ok
+INSERT INTO t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/home_commit/**')
+----
+1
+
+# a commit that loses against another one removes its files
+statement ok
+BEGIN
+
+statement ok
+UPDATE t SET i = i + 10000 WHERE i < 50
+
+statement ok con2
+SET home_directory = '{TEST_DIR}'
+
+statement ok con2
+BEGIN
+
+statement ok con2
+UPDATE ducklake.t SET i = i + 20000 WHERE i < 50
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/home_commit/**')
+----
+5
+
+statement error con2
+COMMIT
+----
+Transaction conflict
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/home_commit/**')
+----
+3
+
+query II
+SELECT count(*), sum(i) FROM t
+----
+100	504950

@@ -292,9 +292,14 @@ const ColumnDefinition &DuckLakeTableEntry::GetColumnByFieldId(FieldIndex field_
 	return GetColumn(field_id->Name());
 }
 
-unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id, const DuckLakeTableStats &table_stats) {
+unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id, const DuckLakeTableStats &table_stats,
+                                          bool geometry_ranges_reliable) {
 	auto &field_children = field_id.Children();
 	if (field_children.empty()) {
+		if (!geometry_ranges_reliable && field_id.Type().id() == LogicalTypeId::GEOMETRY) {
+			// older releases left files out of the ranges of a catalog below 2.0 and can still write to it
+			return nullptr;
+		}
 		// non-nested type - lookup the field id in the stats map
 		auto entry = table_stats.column_stats.find(field_id.GetFieldIndex());
 		if (entry == table_stats.column_stats.end()) {
@@ -311,20 +316,20 @@ unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id, const
 	case LogicalTypeId::STRUCT: {
 		auto struct_stats = StructStats::CreateUnknown(field_id.Type());
 		for (idx_t child_idx = 0; child_idx < field_children.size(); ++child_idx) {
-			auto child_stats = GetColumnStats(*field_children[child_idx], table_stats);
+			auto child_stats = GetColumnStats(*field_children[child_idx], table_stats, geometry_ranges_reliable);
 			StructStats::SetChildStats(struct_stats, child_idx, std::move(child_stats));
 		}
 		return struct_stats.ToUnique();
 	}
 	case LogicalTypeId::LIST: {
 		auto list_stats = ListStats::CreateUnknown(field_id.Type());
-		auto child_stats = GetColumnStats(*field_children[0], table_stats);
+		auto child_stats = GetColumnStats(*field_children[0], table_stats, geometry_ranges_reliable);
 		ListStats::SetChildStats(list_stats, std::move(child_stats));
 		return list_stats.ToUnique();
 	}
 	case LogicalTypeId::MAP: {
-		auto key_stats = GetColumnStats(*field_children[0], table_stats);
-		auto value_stats = GetColumnStats(*field_children[1], table_stats);
+		auto key_stats = GetColumnStats(*field_children[0], table_stats, geometry_ranges_reliable);
+		auto value_stats = GetColumnStats(*field_children[1], table_stats, geometry_ranges_reliable);
 		auto map_stats = ListStats::CreateUnknown(field_id.Type());
 		auto &entry_stats = ListStats::GetChildStats(map_stats);
 		StructStats::SetChildStats(entry_stats, 0, std::move(key_stats));
@@ -368,7 +373,8 @@ unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &cont
 		return nullptr;
 	}
 	auto &field_id = field_data->GetByRootIndex(PhysicalIndex(column_id));
-	return GetColumnStats(field_id, *table_stats);
+	auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
+	return GetColumnStats(field_id, *table_stats, ducklake_catalog.HasReliableGeometryRanges());
 }
 
 // LCOV_EXCL_START

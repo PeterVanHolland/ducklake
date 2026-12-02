@@ -402,6 +402,7 @@
         "test/sql/geo/ducklake_geometry_nested_list.test",
         "test/sql/geo/ducklake_geometry_nested_map.test",
         "test/sql/geo/ducklake_geometry_nested_struct.test",
+        "test/sql/geo/ducklake_geometry_ranges_before_v20.test",
         "test/sql/geo/ducklake_geometry_stats_emptied_table.test",
         "test/sql/geo/null_to_geometry_promotion_stats.test",
         "test/sql/issues/issue_1032_remote_data_path_separator.test",

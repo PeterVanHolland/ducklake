@@ -1355,10 +1355,14 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto &field_id = GetFieldId(col.Physical());
 	col.SetDefaultValue(std::move(info.expression));
+	// an INSERT or UPDATE binds the default of every column, so a default that does not bind is refused here
+	auto context = transaction.context.lock();
+	vector<unique_ptr<Expression>> bound_default;
+	Binder::CreateBinder(*context)->BindDefaultValue(col, bound_default, ParentCatalog().GetName().GetIdentifierName(),
+	                                                 ParentSchema().name.GetIdentifierName());
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_id.GetFieldIndex());
 
-	auto context = transaction.context.lock();
 	return make_uniq<DuckLakeTableEntry>(
 	    *this, table_info, SetDefaultLocalChange::SetDefault(field_id.GetFieldIndex(), new_column), *context);
 }

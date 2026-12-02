@@ -192,6 +192,15 @@
       ]
     },
     {
+      "reason": "The geometry ranges of the table statistics are used from DuckLake 2.0 on, not on a catalog pinned to 1.0",
+      "paths": [
+        "test/sql/geo/ducklake_geometry_integer_bbox.test",
+        "test/sql/geo/ducklake_geometry_nested_stats.test",
+        "test/sql/geo/ducklake_geometry_range_kept.test",
+        "test/sql/geo/ducklake_geometry_stats.test"
+      ]
+    },
+    {
       "reason": "Queries the 2.0 visibility tables, which a 1.0 catalog does not have",
       "paths": [
         "test/sql/add_files/add_files_after_reset_partitioned_by.test",

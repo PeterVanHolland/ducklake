@@ -1397,6 +1397,16 @@ bool DuckLakeCatalog::TryGetTableConfigOption(const string &option, string &resu
 	return TryGetOptionInScope(options.table_options, table_id, option, result);
 }
 
+map<string, string> DuckLakeCatalog::GetTableConfigOptions(TableIndex table_id) const {
+	lock_guard<mutex> guard(config_lock);
+	map<string, string> result;
+	auto entry = options.table_options.find(table_id);
+	if (entry != options.table_options.end()) {
+		result.insert(entry->second.begin(), entry->second.end());
+	}
+	return result;
+}
+
 bool DuckLakeCatalog::TryGetScopedConfigOption(const string &option, string &result, SchemaIndex schema_id,
                                                TableIndex table_id,
                                                optional_ptr<const map<string, string>> table_options) const {

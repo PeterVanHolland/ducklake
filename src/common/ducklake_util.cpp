@@ -788,6 +788,25 @@ static const unordered_map<string, config_option_parser_t> &ConfigOptionParsers(
 	return parsers;
 }
 
+bool DuckLakeUtil::TryFormatConfigOptionValue(const string &option, const string &stored_value, string &result) {
+	auto &parsers = ConfigOptionParsers();
+	auto entry = parsers.find(option);
+	if (entry == parsers.end()) {
+		return false;
+	}
+	auto parser = entry->second;
+	result = stored_value;
+	if (parser == ParseParquetVersion && StringUtil::StartsWith(stored_value, "V")) {
+		// stored as V1 or V2
+		result = stored_value.substr(1);
+	} else if (parser == ParseMemorySize || parser == ParseRowGroupSizeBytes) {
+		// stored as a number of bytes, and read with a unit
+		bool unlimited = stored_value == to_string(NumericLimits<idx_t>::Maximum());
+		result = unlimited ? "none" : stored_value + " bytes";
+	}
+	return true;
+}
+
 void DuckLakeUtil::ValidateConfigOptionName(const string &option) {
 	if (!ConfigOptionParsers().count(option)) {
 		throw NotImplementedException("Unsupported option %s", option);

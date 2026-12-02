@@ -137,6 +137,8 @@ public:
 		return table_options;
 	}
 	void SetTableOptions(map<string, string> options);
+	//! The create info with the partition key, the sort key and the options of the table
+	unique_ptr<CreateInfo> GetInfo() const override;
 	shared_ptr<DuckLakeTableStats> GetTableStats(ClientContext &context);
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction);
 	idx_t GetNetDataFileRowCount(DuckLakeTransaction &transaction);
@@ -240,6 +242,8 @@ private:
 	                                          ColumnChangeInfo &result, optional_idx parent_idx);
 
 	void CheckSupportedType(const LogicalType &type);
+	//! The columns that a stored value of skip_stats_columns names
+	vector<reference<const DuckLakeFieldId>> ReadSkippedStatsColumns(const string &option_value) const;
 
 public:
 	// ! Create a DuckLakeTableEntry from an ALTER

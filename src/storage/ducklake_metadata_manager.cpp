@@ -5940,6 +5940,8 @@ Identifier DuckLakeMetadataManager::GetInlinedDeletionTableName(TableIndex table
 		catalog.CacheInlinedDeletionTableResult(table_id, snapshot, true);
 		return table_name;
 	}
+	// an expiry that dropped the table of inlined deletions took the snapshot of the read with it
+	VerifySnapshotData(snapshot);
 	catalog.CacheInlinedDeletionTableResult(table_id, snapshot, false);
 	return Identifier();
 }

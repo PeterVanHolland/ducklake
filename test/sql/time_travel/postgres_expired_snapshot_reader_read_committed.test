@@ -287,7 +287,8 @@ SELECT count(*) FROM lake.files
 ----
 20
 
-# a scan looks its snapshot up after each data read, a catalog at the default isolation level has no such lookup
+# a scan looks its snapshot up after the file list, after it found no table of inlined deletions and after the
+# inlined rows, a catalog at the default isolation level has no such lookup
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS repeatable (
 	DATA_PATH '{DATA_PATH}/expired_snapshot_reader_default', METADATA_SCHEMA 'metadata_s1', DATA_INLINING_ROW_LIMIT 10
@@ -311,7 +312,7 @@ query II
 SELECT count(*) FILTER (WHERE query LIKE '%metadata_s1%'), count(*) FILTER (WHERE query NOT LIKE '%metadata_s1%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
 ----
-0	2
+0	3
 
 # a table with two inlined data tables lists them before it reads them, which is one more lookup
 statement ok
@@ -343,4 +344,4 @@ CALL disable_logging()
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
 ----
-4
+5

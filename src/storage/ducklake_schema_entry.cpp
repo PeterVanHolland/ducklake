@@ -453,6 +453,18 @@ optional_ptr<CatalogEntry> GetAlterTarget(DuckLakeSchemaEntry &schema, CatalogTr
 } // namespace
 
 void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
+	auto &transaction = DuckLakeTransaction::Get(catalog_transaction.GetContext(), catalog);
+	auto &metadata_manager = transaction.GetMetadataManager();
+	auto pending_changes = metadata_manager.PendingChangeCount();
+	try {
+		ApplyAlter(catalog_transaction, info);
+	} catch (...) {
+		metadata_manager.DiscardPendingChanges(pending_changes);
+		throw;
+	}
+}
+
+void DuckLakeSchemaEntry::ApplyAlter(CatalogTransaction catalog_transaction, AlterInfo &info) {
 	auto &context = catalog_transaction.GetContext();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	// recorded before the alter is applied, applying it can move expressions out of the info

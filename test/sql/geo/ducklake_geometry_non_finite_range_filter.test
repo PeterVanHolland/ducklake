@@ -54,10 +54,11 @@ SELECT (SELECT list(id ORDER BY id) FROM ducklake.y WHERE vertex_extract(g, 'y')
 ----
 [2]	[1, 2, 3]	[10, 11]
 
+# rows of the file with the NaN match this DELETE too
 statement ok
-DELETE FROM ducklake.y WHERE vertex_extract(g, 'y') >= 100
+DELETE FROM ducklake.y WHERE vertex_extract(g, 'y') >= 2
 
 query I
 SELECT list(id ORDER BY id) FROM ducklake.y
 ----
-[1, 2, 3]
+[2]

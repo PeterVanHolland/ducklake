@@ -345,3 +345,59 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
 ----
 5
+
+# a second attach keeps its catalog when the first one drops a table and expires, so that a scan, a flush and an ALTER
+# of the dropped table get as far as the rows of the table, which went with the snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+statement ok scan_con
+BEGIN
+
+statement ok scan_con
+SELECT count(*) FROM reader.copy
+
+statement ok flush_con
+BEGIN
+
+statement ok flush_con
+SELECT count(*) FROM reader.copy
+
+statement ok alter_con
+BEGIN
+
+statement ok alter_con
+SELECT count(*) FROM reader.copy
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error scan_con
+SELECT sum(i) FROM reader.dropped
+----
+has been expired by another connection
+
+statement error flush_con
+CALL ducklake_flush_inlined_data('reader', table_name => 'dropped')
+----
+has been expired by another connection
+
+statement error alter_con
+ALTER TABLE reader.dropped ADD COLUMN j INTEGER
+----
+has been expired by another connection
+
+statement ok scan_con
+ROLLBACK
+
+statement ok flush_con
+ROLLBACK
+
+statement ok alter_con
+ROLLBACK

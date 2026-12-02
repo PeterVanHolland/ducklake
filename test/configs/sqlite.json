@@ -142,6 +142,9 @@
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
+        "test/sql/catalog/postgres_expired_catalog_read_committed.test",
+        "test/sql/time_travel/postgres_expired_snapshot_reader_read_committed.test",
+        "test/sql/rest/postgres_read_committed_commit_after_expiry.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test"
       ]
     },

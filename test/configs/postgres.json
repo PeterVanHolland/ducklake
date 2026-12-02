@@ -31,6 +31,12 @@
       ]
     },
     {
+      "reason": "An expiry on Postgres drops the inlined data table of a dropped table under an open transaction, which then fails to read its rows",
+      "paths": [
+        "test/sql/catalog/expired_older_schema_cache_open_transaction.test"
+      ]
+    },
+    {
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",

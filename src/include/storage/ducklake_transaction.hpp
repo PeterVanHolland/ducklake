@@ -220,6 +220,9 @@ public:
 	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry
 	//! must not be evicted from the ObjectCache in between.
 	void PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	shared_ptr<DuckLakeSchemaCacheEntry> KeepLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read,
+	                                                               unique_ptr<DuckLakeCatalogSet> catalog_set);
+	shared_ptr<DuckLakeSchemaCacheEntry> GetLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -304,6 +307,8 @@ public:
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
+	//! Whether the metadata transaction expired this snapshot
+	bool ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id);
 	void MarkMetadataWritten();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files);
@@ -316,6 +321,9 @@ public:
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
+	//! The reads of a commit use the snapshot the transaction started from, which another connection can expire
+	void SetAppliesCommit();
+	bool AppliesCommit() const;
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome GetCommitOutcome() const {
 		return commit_outcome;
@@ -517,6 +525,7 @@ private:
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
+	atomic<bool> applies_commit {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;

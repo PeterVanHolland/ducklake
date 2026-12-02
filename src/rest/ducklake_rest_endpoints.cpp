@@ -177,6 +177,7 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	                                                includes.cached_data_version.GetIndex() != snapshot.next_file_id);
 	if (include_catalog) {
 		result.catalog = make_uniq<DuckLakeCatalogInfo>(metadata_manager.GetCatalogForSnapshot(snapshot));
+		metadata_manager.VerifyCatalogData(snapshot, true);
 		auto next_column_ids = metadata_manager.GetNextColumnIds();
 		for (auto &table : result.catalog->tables) {
 			auto entry = next_column_ids.find(table.id.index);
@@ -773,6 +774,7 @@ public:
 	      context(*request.connection.context) {
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
+		transaction.SetAppliesCommit();
 	}
 
 	RESTCommitTransactionResponse Run(const RESTCommitTransactionRequest &parameters);

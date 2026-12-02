@@ -457,6 +457,15 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Reads the files or rows a snapshot sees, which an expired snapshot cannot supply (a change feed has two)
+	virtual unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                                  optional_idx start_snapshot = optional_idx());
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &&query,
+	                                          optional_idx start_snapshot = optional_idx());
+	//! Fails if a catalog whose reads show concurrent commits no longer has the snapshots of a data read
+	virtual void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx());
+	//! Whether the catalog loaded for the snapshot is whole. Fails if another connection expired an expirable read
+	bool VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1011,6 +1020,12 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	//! Whether another connection can expire the snapshot of a read
+	bool SnapshotCanExpire(idx_t snapshot_id);
+	//! The snapshots of a data read that another connection can expire
+	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Throws if another connection has expired one of those snapshots
+	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The branch conjunct of a lookup on snapshot_id, preceded by AND, empty where the engine would not use it
 	string MainSnapshotFilter() const;
 	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite

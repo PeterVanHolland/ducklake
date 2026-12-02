@@ -50,12 +50,15 @@ CALL ducklake_flush_inlined_data('lake')
 statement ok
 DELETE FROM lake.t WHERE i IN (2, 200)
 
-# snapshots 9 and 10 delete the rest of a file with a delete file and of a file with an inlined deletion
+# snapshot 9 deletes the rest of a file with a delete file, snapshot 10 removes a file with an inlined deletion
 statement ok
 DELETE FROM lake.t WHERE i >= 100 AND i < 120
 
 statement ok
-DELETE FROM lake.t WHERE i >= 200
+SET VARIABLE removed_file = (SELECT filename FROM lake.t WHERE i = 201)
+
+statement ok
+CALL ducklake_remove_data_files('lake', 't', getvariable('removed_file'))
 
 query I
 SELECT id FROM ducklake_current_snapshot('lake')
@@ -91,7 +94,7 @@ SELECT count(*), count(DISTINCT i) FROM ducklake_table_deletions('lake', 'main',
 ----
 43	43
 
-# the rest of the last file without the row that an earlier inlined deletion removed
+# the rows of the removed file without the row that an earlier inlined deletion deleted
 query II
 SELECT count(*), min(i) FROM ducklake_table_deletions('lake', 'main', 't', 10, 10)
 ----

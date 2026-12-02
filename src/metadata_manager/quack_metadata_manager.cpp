@@ -58,14 +58,7 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
                                                                 optional_idx start_snapshot) {
 	// the server commits each statement on its own, so another connection can expire a snapshot between the
 	// statements of this transaction, and the server transaction of the read checks that its snapshots remain
-	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
-	vector<idx_t> snapshot_ids;
-	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
-		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
-		if (snapshot_id > 0 && snapshot_id <= newest_snapshot_id) {
-			snapshot_ids.push_back(snapshot_id);
-		}
-	}
+	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
 	if (snapshot_ids.empty()) {
 		return DuckLakeMetadataManager::Query(snapshot, query);
 	}

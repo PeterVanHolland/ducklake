@@ -4783,6 +4783,21 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnaps
 	return QuerySnapshotData(snapshot, query, start_snapshot);
 }
 
+vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
+	vector<idx_t> snapshot_ids;
+	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
+		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
+		if (snapshot_id > 0 && snapshot_id <= newest_snapshot_id) {
+			snapshot_ids.push_back(snapshot_id);
+		}
+	}
+	return snapshot_ids;
+}
+
+void DuckLakeMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &&query) {
 	return Query(query);
 }

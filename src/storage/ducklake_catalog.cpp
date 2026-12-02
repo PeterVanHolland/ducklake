@@ -1197,6 +1197,7 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 	// a catalog that commits each statement can lose the snapshot to another connection, so the count is read again
 	if (cached && cached->snapshot_id == snapshot.snapshot_id &&
 	    !transaction.GetMetadataManager().CommitsEachStatement()) {
+		transaction.GetMetadataManager().VerifySnapshotData(snapshot);
 		return cached->row_count;
 	}
 	auto row_count = transaction.GetMetadataManager().GetNetRowCount(table, snapshot);

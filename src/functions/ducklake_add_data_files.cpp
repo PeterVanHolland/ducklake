@@ -234,7 +234,6 @@ private:
 static constexpr idx_t RELIABLE_GEOMETRY_BOUNDS_MAJOR_VERSION = 2;
 static constexpr idx_t RELIABLE_GEOMETRY_BOUNDS_DEV_ITERATION = 87073;
 
-//! Whether the writer of a Parquet file stores geometry bounding boxes that cover all values, older DuckDB does not
 static bool HasReliableGeometryBounds(const string &created_by) {
 	// DuckDB names itself as in "DuckDB version v1.5.6 (build 069cc9f9b5)"
 	auto words = StringUtil::Split(created_by, ' ');

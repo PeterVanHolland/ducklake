@@ -72,9 +72,7 @@ SourceResultType DuckLakeFlushData::GetDataInternal(ExecutionContext &context, D
                                                     OperatorSourceInput &input) const {
 	auto &gstate = this->sink_state->Cast<DuckLakeInsertGlobalState>();
 	// the table can have been renamed since its rows were inlined
-	auto &catalog = table.ParentCatalog().Cast<DuckLakeCatalog>();
-	auto &transaction = DuckLakeTransaction::Get(context.client, catalog);
-	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(context.client, table);
 	chunk.data[0].Append(Value(latest_table.schema.GetSchemaName()));
 	chunk.data[1].Append(Value(latest_table.name));
 	chunk.data[2].Append(Value::BIGINT(static_cast<int64_t>(gstate.rows_flushed)));

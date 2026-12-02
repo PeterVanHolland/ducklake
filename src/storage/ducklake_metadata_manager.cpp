@@ -2150,7 +2150,7 @@ WHERE t.table_id = {TABLE_ID} AND t.branch_id = 0)";
 			return row.GetValue<idx_t>(0);
 		}
 	}
-	// an expiry that removed a dropped table took the snapshot of the transaction with it
+	// an expiry removes a dropped table together with the snapshots that saw it
 	VerifySnapshotData(transaction.GetSnapshot());
 	throw InternalException("Table %llu does not exist", table_id.index);
 }
@@ -7959,7 +7959,7 @@ idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
 		}
 		return row.GetValue<idx_t>(00) + 1;
 	}
-	// an expiry that removed a dropped table took the snapshot of the transaction with it
+	// an expiry removes a dropped table together with the snapshots that saw it
 	VerifySnapshotData(transaction.GetSnapshot());
 	throw InternalException("Invalid result for GetNextColumnId");
 }

@@ -59,14 +59,8 @@ SELECT list(id) FROM ${lake}.three WHERE g && 'POINT(3 1)'::GEOMETRY
 ----
 [3]
 
-# and give the box back once that file is gone
 statement ok
 DELETE FROM ${lake}.two WHERE id < 100
-
-query II
-EXPLAIN SELECT id FROM ${lake}.two WHERE g && 'POINT(3 1)'::GEOMETRY
-----
-physical_plan	<REGEX>:.*Empty Result.*
 
 query I
 SELECT list(id) FROM ${lake}.two WHERE g && 'POINT(103 1)'::GEOMETRY
@@ -74,3 +68,15 @@ SELECT list(id) FROM ${lake}.two WHERE g && 'POINT(103 1)'::GEOMETRY
 [103]
 
 endloop
+
+# and give the box back once that file is gone, when the file that is left has a box that DuckDB 2.0 wrote
+query II
+EXPLAIN SELECT id FROM v201.two WHERE g && 'POINT(3 1)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# the migration trusts no box in the text of 1.5
+query II
+EXPLAIN SELECT id FROM v156.two WHERE g && 'POINT(3 1)'::GEOMETRY
+----
+physical_plan	<!REGEX>:.*Empty Result.*

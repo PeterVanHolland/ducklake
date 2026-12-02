@@ -1,5 +1,5 @@
 # name: test/sql/rest/postgres_read_committed_commit_after_expiry.test
-# description: A REST transaction on a Postgres catalog at READ COMMITTED whose snapshot expired commits but does not read
+# description: A REST transaction on Postgres at READ COMMITTED whose snapshot expired commits but cannot read
 # group: [rest]
 
 require ducklake

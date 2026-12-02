@@ -1,0 +1,183 @@
+# name: test/sql/quack/expired_snapshot_lookups.test
+# description: A Quack transaction on a table that another client dropped and expired gets an error, not an INTERNAL error
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_snapshot_lookups', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+# the other client is a database of its own, so that it does not share the catalog cache of the reader
+statement ok other:con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_snapshot_lookups', DATA_INLINING_ROW_LIMIT 10)
+
+# the table has a file and an inlined row, the transaction of con1 starts before the other client drops it
+statement ok
+CREATE TABLE lake.t (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(1, 41) r(i)
+
+statement ok
+INSERT INTO lake.t VALUES (41, 0)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+0
+
+statement ok other:con2
+DROP TABLE lake.t
+
+statement ok other:con2
+INSERT INTO lake.keep VALUES (1)
+
+statement ok other:con2
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok other:con2
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+# the expiry removed the table with the snapshot of the transaction, a read of its columns says so
+statement error con1
+SELECT sum(id) FROM lake.t
+----
+has been expired by another connection
+
+# the error ends the transaction like any other error, the database stays usable
+statement error con1
+SELECT 1
+----
+Current transaction is aborted
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+1
+
+# a delete
+statement ok
+CREATE TABLE lake.t (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(1, 41) r(i)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+1
+
+statement ok other:con2
+DROP TABLE lake.t
+
+statement ok other:con2
+INSERT INTO lake.keep VALUES (2)
+
+statement ok other:con2
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok other:con2
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+statement error con1
+DELETE FROM lake.t WHERE id = 1
+----
+has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# an update
+statement ok
+CREATE TABLE lake.t (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(1, 41) r(i)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+2
+
+statement ok other:con2
+DROP TABLE lake.t
+
+statement ok other:con2
+INSERT INTO lake.keep VALUES (3)
+
+statement ok other:con2
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok other:con2
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+statement error con1
+UPDATE lake.t SET v = 1 WHERE id = 1
+----
+has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a new column
+statement ok
+CREATE TABLE lake.t (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT i, 0 FROM range(1, 41) r(i)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+3
+
+statement ok other:con2
+DROP TABLE lake.t
+
+statement ok other:con2
+INSERT INTO lake.keep VALUES (4)
+
+statement ok other:con2
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok other:con2
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+statement error con1
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+----
+has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+4

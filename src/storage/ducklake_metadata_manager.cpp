@@ -2249,7 +2249,8 @@ SELECT
 idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot) {
 	auto query = GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                                       WritesFileVisibilityEvents(), false, true);
-	auto result = QuerySnapshotData(snapshot, query);
+	// read by a commit, which another connection can precede with an expiry of the snapshot it started from
+	auto result = Query(snapshot, query);
 	for (auto &row : *result) {
 		return row.GetValue<idx_t>(0);
 	}

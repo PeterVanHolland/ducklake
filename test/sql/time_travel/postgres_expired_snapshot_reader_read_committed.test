@@ -260,6 +260,33 @@ SELECT (SELECT sum(i) FROM lake.inlined), (SELECT count(*) FROM lake.copy)
 ----
 18	2
 
+# a transaction that deleted a whole file before the expiry of its snapshot commits as well
+statement ok
+CREATE TABLE lake.files AS SELECT range AS i FROM range(20)
+
+statement ok
+INSERT INTO lake.files SELECT range FROM range(100, 120)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.files WHERE i < 100
+
+statement ok con2
+INSERT INTO lake.copy VALUES (2)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM lake.files
+----
+20
+
 # a scan looks its snapshot up after each data read, a catalog at the default isolation level has no such lookup
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS repeatable (

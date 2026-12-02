@@ -23,6 +23,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
@@ -1424,6 +1425,77 @@ void DuckLakeTableEntry::SetTableOptions(map<string, string> options) {
 	table_options = std::move(options);
 }
 
+//! The partition key as CREATE TABLE writes it
+static unique_ptr<ParsedExpression> GetPartitionKey(const DuckLakeFieldData &field_data,
+                                                    const DuckLakePartitionField &field) {
+	auto field_id = field_data.GetByFieldIndex(field.field_id);
+	if (!field_id) {
+		throw InternalException("DuckLake partition field id not found");
+	}
+	auto column = make_uniq<ColumnRefExpression>(field_id->Name());
+	if (field.transform.type == DuckLakeTransformType::IDENTITY) {
+		return std::move(column);
+	}
+	vector<unique_ptr<ParsedExpression>> arguments;
+	if (field.transform.type == DuckLakeTransformType::BUCKET) {
+		auto bucket_count = NumericCast<int32_t>(field.transform.bucket_count);
+		arguments.push_back(ConstantExpression::FromValue(Value::INTEGER(bucket_count)));
+	}
+	arguments.push_back(std::move(column));
+	return make_uniq<FunctionExpression>(Identifier(DuckLakePartitionUtils::GetTransformName(field.transform.type)),
+	                                     std::move(arguments));
+}
+
+unique_ptr<CreateInfo> DuckLakeTableEntry::GetInfo() const {
+	auto result = TableCatalogEntry::GetInfo();
+	auto &info = result->Cast<CreateTableInfo>();
+	if (partition_data) {
+		for (auto &field : partition_data->fields) {
+			info.partition_keys.push_back(GetPartitionKey(*field_data, field));
+		}
+	}
+	if (sort_data) {
+		auto orders = DuckLakeCompactor::ParseSortOrders(*sort_data);
+		// SORTED BY of CREATE TABLE has no direction and no null order
+		bool has_create_form = orders.size() == sort_data->fields.size();
+		for (auto &order : orders) {
+			if (order.type != OrderType::ASCENDING || order.null_order != OrderByNullType::NULLS_LAST) {
+				has_create_form = false;
+			}
+		}
+		if (has_create_form) {
+			for (auto &order : orders) {
+				info.sort_keys.push_back(std::move(order.expression));
+			}
+		}
+	}
+	auto options = ParentCatalog().Cast<DuckLakeCatalog>().GetTableConfigOptions(GetTableId());
+	for (auto &option : table_options) {
+		options[option.first] = option.second;
+	}
+	for (auto &option : options) {
+		string value;
+		// an option that this version cannot set is left out
+		if (!DuckLakeUtil::TryFormatConfigOptionValue(option.first, option.second, value)) {
+			continue;
+		}
+		if (option.first != "skip_stats_columns") {
+			info.options[option.first] = ConstantExpression::FromValue(Value(value));
+			continue;
+		}
+		// stored as field ids, and set as a list of column names
+		vector<Value> column_names;
+		for (auto &column : ReadSkippedStatsColumns(option.second)) {
+			column_names.emplace_back(column.get().Name().GetIdentifierName());
+		}
+		if (!column_names.empty()) {
+			auto columns_value = Value::LIST(LogicalType::VARCHAR, std::move(column_names));
+			info.options[option.first] = ConstantExpression::FromValue(columns_value);
+		}
+	}
+	return result;
+}
+
 map<string, string>
 DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
                                       const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
@@ -1767,20 +1839,25 @@ unordered_set<idx_t> DuckLakeTableEntry::GetSkippedStatsFields() const {
 	} else if (!catalog.TryGetTableConfigOption("skip_stats_columns", option_value, GetTableId())) {
 		return result;
 	}
-	// re-read on every write to this table - unusable entries are ignored, never raised
-	auto entries = StringUtil::Split(option_value, ',');
-	result.reserve(entries.size());
-	for (auto &entry : entries) {
+	for (auto &column : ReadSkippedStatsColumns(option_value)) {
+		// skipping a field skips everything underneath it
+		AddFieldAndChildren(column.get(), result);
+	}
+	return result;
+}
+
+vector<reference<const DuckLakeFieldId>> DuckLakeTableEntry::ReadSkippedStatsColumns(const string &option_value) const {
+	vector<reference<const DuckLakeFieldId>> result;
+	// read again on every write to this table, so unusable entries are ignored and never raised
+	for (auto &entry : StringUtil::Split(option_value, ',')) {
 		idx_t field_index;
 		if (!TryCast::Operation<string_t, idx_t>(string_t(entry), field_index)) {
 			continue;
 		}
 		auto field_id = field_data->GetByFieldIndex(FieldIndex(field_index));
-		if (!field_id) {
-			continue;
+		if (field_id) {
+			result.push_back(*field_id);
 		}
-		// skipping a field skips everything underneath it
-		AddFieldAndChildren(*field_id, result);
 	}
 	return result;
 }

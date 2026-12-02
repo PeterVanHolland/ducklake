@@ -4014,8 +4014,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// Check if we have an inlined deletion table for this table (usually cached, no DB hit)
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes);
 	bool has_inlined_table = !inlined_table_name.empty();
-	// a flush only moves inlined deletions to a delete file, so where reads show concurrent commits they are read
-	// before the files
+	// a flush moves inlined deletions to a delete file, a catalog that shows concurrent commits reads them first
 	bool inlined_read_first = has_inlined_table && ShowsConcurrentCommits();
 	map<idx_t, unordered_map<idx_t, idx_t>> inlined_deletions;
 	string inlined_files;

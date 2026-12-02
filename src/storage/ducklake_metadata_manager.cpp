@@ -2249,8 +2249,7 @@ SELECT
 idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot) {
 	auto query = GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                                       WritesFileVisibilityEvents(), false, true);
-	// read by a commit, which another connection can precede with an expiry of the snapshot it started from
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	for (auto &row : *result) {
 		return row.GetValue<idx_t>(0);
 	}
@@ -4785,8 +4784,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnaps
 }
 
 vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
-	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	vector<idx_t> snapshot_ids;
+	if (transaction.AppliesCommit()) {
+		// a commit builds on the latest snapshot whether or not the snapshot it started from is still there
+		return snapshot_ids;
+	}
+	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
 		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
 		if (snapshot_id > 0 && snapshot_id <= newest_snapshot_id) {
@@ -5775,8 +5778,7 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
   AND ({SNAPSHOT_ID} < del.end_snapshot OR del.end_snapshot IS NULL))",
 	                                GetDeleteFileSelectList("del"), DeleteFiles(table.GetTableId()),
 	                                table.GetTableId().index, StringUtil::Join(ids, ", "));
-	// read by the commit of a REST client, which another connection can precede with an expiry of its snapshot
-	auto query_result = Query(snapshot, query);
+	auto query_result = QuerySnapshotData(snapshot, query);
 	query_result->ThrowIfError("Failed to get the delete files of the data files from DuckLake: ");
 	for (auto &row : *query_result) {
 		idx_t col_idx = 2;

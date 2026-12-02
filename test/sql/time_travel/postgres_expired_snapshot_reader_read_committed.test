@@ -52,7 +52,7 @@ SELECT sum(i) FROM lake.t AT (VERSION => 1)
 ----
 Snapshot 1 of the DuckLake catalog has been expired by another connection
 
-# the error ends the transaction like any other error
+# the error aborts the transaction
 statement error con1
 SELECT sum(i) FROM lake.t
 ----

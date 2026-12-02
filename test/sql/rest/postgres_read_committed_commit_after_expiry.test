@@ -55,3 +55,27 @@ query I
 SELECT count(*) FROM dl.t
 ----
 39
+
+# the commit of a constraint scans the table on the server
+statement ok
+CREATE TABLE dl.empty (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.empty ALTER COLUMN i SET NOT NULL
+
+statement ok server_con
+INSERT INTO served.other VALUES (2)
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement ok con1
+COMMIT
+
+statement error
+INSERT INTO dl.empty VALUES (NULL)
+----
+NOT NULL constraint failed

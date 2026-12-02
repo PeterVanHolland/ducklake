@@ -5775,7 +5775,8 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
   AND ({SNAPSHOT_ID} < del.end_snapshot OR del.end_snapshot IS NULL))",
 	                                GetDeleteFileSelectList("del"), DeleteFiles(table.GetTableId()),
 	                                table.GetTableId().index, StringUtil::Join(ids, ", "));
-	auto query_result = QuerySnapshotData(snapshot, query);
+	// read by the commit of a REST client, which another connection can precede with an expiry of its snapshot
+	auto query_result = Query(snapshot, query);
 	query_result->ThrowIfError("Failed to get the delete files of the data files from DuckLake: ");
 	for (auto &row : *query_result) {
 		idx_t col_idx = 2;

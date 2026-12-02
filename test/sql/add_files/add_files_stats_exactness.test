@@ -99,3 +99,22 @@ WHERE t.table_name = 'newer_writer' ORDER BY c.column_name
 ----
 stringval	49	49	false	false
 timestampval	NULL	NULL	NULL	NULL
+
+# unsigned integers get no bounds from a deprecated min and max, or from a min_value and max_value that differ from them
+statement ok
+CREATE TABLE ducklake.unsigned (u UINTEGER)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'unsigned', 'data/parquet/unsigned_deprecated_stats.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'unsigned', 'data/parquet/unsigned_differing_stats.parquet')
+
+query IIII
+SELECT s.min_value, s.max_value, s.min_is_exact::BOOLEAN, s.max_is_exact::BOOLEAN
+FROM metadata.ducklake_file_column_stats s
+JOIN metadata.ducklake_table t USING (table_id)
+WHERE t.table_name = 'unsigned'
+----
+NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL

@@ -1,5 +1,5 @@
 # name: test/sql/rest/postgres_read_committed_commit_after_expiry.test
-# description: A REST commit on a Postgres catalog at READ COMMITTED goes through after its snapshot expired
+# description: A REST transaction on a Postgres catalog at READ COMMITTED whose snapshot expired commits but does not read
 # group: [rest]
 
 require ducklake
@@ -79,3 +79,47 @@ statement error
 INSERT INTO dl.empty VALUES (NULL)
 ----
 NOT NULL constraint failed
+
+# a commit that conflicts with what the server committed meanwhile is still refused
+statement ok
+CREATE TABLE dl.nulls (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.nulls ALTER COLUMN i SET NOT NULL
+
+statement ok server_con
+INSERT INTO served.nulls VALUES (NULL)
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement error con1
+COMMIT
+----
+attempting to set not null on table
+
+# a read of the transaction after the expiry of its snapshot fails on the server
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM dl.t
+----
+780
+
+statement ok server_con
+UPDATE served.t SET i = i + 1
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement error con1
+SELECT sum(i) FROM dl.t
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK

@@ -4577,6 +4577,12 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 				file.delete_ratio = static_cast<double>(total_delete_count) / static_cast<double>(file.file.row_count);
 			}
 			if (total_delete_count > 0 && file.delete_ratio >= deletion_threshold) {
+				if (total_delete_count > file.file.row_count) {
+					// the two reads saw the same deletions, once inlined and once in the delete file of a flush
+					throw TransactionException("Transaction conflict - attempting to compact file with index \"%d\""
+					                           " - but another transaction has flushed its inlined deletions",
+					                           file.file.id.index);
+				}
 				rewrite_candidates.push_back(std::move(file));
 			}
 		}

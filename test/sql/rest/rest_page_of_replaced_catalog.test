@@ -1,0 +1,111 @@
+# name: test/sql/rest/rest_page_of_replaced_catalog.test
+# description: A page of a scan is not served after another catalog took the prefix of its catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.ducklake' AS lake_a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake_a.t (i INTEGER)
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake_a.t VALUES ({i})
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.ducklake' AS lake_b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake_b.t (i INTEGER)
+
+statement ok
+INSERT INTO lake_b.t VALUES (100)
+
+statement ok con1
+SET VARIABLE served_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_a', prefix := 'srv', files_per_page := 1))
+
+statement ok con1
+SET VARIABLE address = regexp_extract(getvariable('served_uri'), '^(.*://[^/]+)', 1)
+
+set variable address <variable:con1:address>
+
+statement ok
+SET VARIABLE page = (SELECT response->>'$.page_tokens[0]' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/tables/1/scan', '{}'))
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/tables/1/scan', '{"page_token": "' || getvariable('page') || '"}')
+----
+200	1
+
+# the page stays when its catalog is served again under the prefix
+statement ok
+SELECT * FROM ducklake_rest_serve('lake_a', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'srv', files_per_page := 1)
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/tables/1/scan', '{"page_token": "' || getvariable('page') || '"}')
+----
+200	1
+
+# another catalog takes the prefix, it has a table with the same id
+statement ok
+SELECT * FROM ducklake_rest_serve('lake_b', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'srv', files_per_page := 1)
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/tables/1/scan', '{}')
+----
+200	1
+
+query IT
+SELECT status, response->>'$.error.message' LIKE 'The page % does not exist%' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/tables/1/scan', '{"page_token": "' || getvariable('page') || '"}')
+----
+404	true
+
+# a catalog that is served by its path is in a database of the server, a new serve of the path opens a new one
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_c.ducklake' AS lake_c (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_c_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake_c.t (i INTEGER)
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake_c.t VALUES ({i})
+
+endloop
+
+statement ok
+DETACH lake_c
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_c.ducklake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'path', files_per_page := 1, attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_c_files/''')
+
+statement ok
+SET VARIABLE page = (SELECT response->>'$.page_tokens[0]' FROM ducklake_rest_request('{address}', 'POST', '/v1/path/tables/1/scan', '{}'))
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{address}', 'POST', '/v1/path/tables/1/scan', '{"page_token": "' || getvariable('page') || '"}')
+----
+200	1
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_c.ducklake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'path', files_per_page := 1, attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_c_files/''')
+
+query IT
+SELECT status, response->>'$.error.message' LIKE 'The page % does not exist%' FROM ducklake_rest_request('{address}', 'POST', '/v1/path/tables/1/scan', '{"page_token": "' || getvariable('page') || '"}')
+----
+404	true
+
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+true

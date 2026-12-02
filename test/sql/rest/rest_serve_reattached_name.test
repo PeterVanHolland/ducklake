@@ -1,0 +1,203 @@
+# name: test/sql/rest/rest_serve_reattached_name.test
+# description: A catalog served by name is the attachment of the serve, not the DuckLake that takes its name later
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# two DuckLakes with a table of the same id and columns
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.ducklake' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files/')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, who VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (0, 'lake b')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.ducklake' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files/')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, who VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (0, 'lake a')
+
+statement ok con1
+SET VARIABLE served_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', prefix := 'srv'))
+
+statement ok con1
+SET VARIABLE address = regexp_extract(getvariable('served_uri'), '^(.*://[^/]+)', 1)
+
+set variable served_uri <variable:con1:served_uri>
+
+set variable address <variable:con1:address>
+
+statement ok
+ATTACH 'ducklake:rest:{served_uri}' AS client
+
+statement ok
+INSERT INTO client.t VALUES (1, 'through the server')
+
+statement ok
+CREATE TABLE outcomes (k INTEGER, name VARCHAR, status INTEGER, message VARCHAR)
+
+statement ok
+CREATE TABLE served_again (i INTEGER)
+
+loop k 0 5
+
+statement ok
+COPY (SELECT 7 AS i, 'appended' AS who) TO '{TEST_DIR}/{BASE_TEST_NAME}_append_{k}.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1, who: 2})
+
+endloop
+
+# the server holds the commits of a catalog back until three of them wait
+statement ok
+SET GLOBAL ducklake_debug_rest_commit_hold = 3
+
+concurrentloop k 0 5
+
+# two connections append to the table of the served catalog, the appends can share a snapshot and wait
+statement ok
+SET VARIABLE append = json_object('requests', [json_object('insert_files', json_object('table_id', 1, 'files', [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_append_{k}.parquet', 'record_count', 1, 'file_size_bytes', (SELECT size FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_append_{k}.parquet')))]))])::VARCHAR
+
+onlyif k=0
+statement ok
+INSERT INTO outcomes SELECT {k}, 'append', status, response->>'$.error.message' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/transactions/group-commit', getvariable('append'))
+
+onlyif k=3
+statement ok
+INSERT INTO outcomes SELECT {k}, 'append', status, response->>'$.error.message' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/transactions/group-commit', getvariable('append'))
+
+# another DuckLake takes the name of the served catalog, in most runs while the appends wait, and is served as well
+onlyif k=1
+statement ok
+SELECT sleep_ms(300)
+
+onlyif k=1
+statement ok
+DETACH lake
+
+onlyif k=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.ducklake' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files/')
+
+onlyif k=1
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'srv2')
+
+onlyif k=1
+statement ok
+INSERT INTO served_again VALUES (1)
+
+# three connections commit to the DuckLake that has the name now, their commits do not run the waiting appends
+loop attempt 0 100
+
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*) FROM served_again) > 0 THEN 0 ELSE 100 END)
+
+endloop
+
+statement ok
+SET VARIABLE create_schema = '{"requests":[{"create_schema":{"placeholder_id":-1,"schema_name":"s{k}","schema_uuid":"1111111{k}-1111-4111-8111-111111111111","path":' || to_json('{TEST_DIR}/{BASE_TEST_NAME}_s{k}/') || '}}]}'
+
+# a commit can be sent before the other DuckLake is served, with fewer threads than connections or a slow serve
+statement ok
+SET VARIABLE sent = CASE WHEN (SELECT count(*) FROM served_again) > 0 THEN 'schema' ELSE 'early schema' END
+
+onlyif k=1
+statement ok
+INSERT INTO outcomes SELECT {k}, getvariable('sent'), status, response->>'$.error.message' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv2/transactions/commit', getvariable('create_schema'))
+
+onlyif k=2
+statement ok
+INSERT INTO outcomes SELECT {k}, getvariable('sent'), status, response->>'$.error.message' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv2/transactions/commit', getvariable('create_schema'))
+
+onlyif k=4
+statement ok
+INSERT INTO outcomes SELECT {k}, getvariable('sent'), status, response->>'$.error.message' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv2/transactions/commit', getvariable('create_schema'))
+
+# a third commit for the first catalog lets its queue run
+onlyif k=1
+statement ok
+INSERT INTO outcomes SELECT {k}, 'stale', status, response->>'$.error.message' FROM ducklake_rest_request('{address}', 'POST', '/v1/srv/transactions/commit', replace(getvariable('create_schema'), 's{k}', 'stale'))
+
+endloop
+
+statement ok
+SET GLOBAL ducklake_debug_rest_commit_hold = 0
+
+# the commits for the DuckLake that has the name now are published there
+query II
+SELECT count(*) > 0, count(*) = count(*) FILTER (WHERE status = 200) FROM outcomes WHERE name = 'schema'
+----
+true	true
+
+# a commit for the first catalog after its name changed hands is refused
+query IT
+SELECT status, message FROM outcomes WHERE name = 'stale'
+----
+404	The catalog "lake" that the server serves was detached
+
+# the client of the first catalog is refused
+statement error
+INSERT INTO client.t VALUES (2, 'through the server')
+----
+was detached
+
+statement ok
+DETACH client
+
+# no append and no stale commit reached the DuckLake that has the name now, it has the schemas of its own commits
+query IT
+SELECT * FROM lake.t ORDER BY i
+----
+0	lake b
+
+query I
+SELECT (SELECT list(schema_name ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake' AND schema_name <> 'main') IS NOT DISTINCT FROM (SELECT list('s' || k ORDER BY k) FROM outcomes WHERE name LIKE '%schema' AND status = 200)
+----
+true
+
+# the DuckLake that has the name now is served under the first prefix once it is served there
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'srv')
+
+statement ok
+ATTACH 'ducklake:rest:{served_uri}' AS client
+
+query IT
+SELECT * FROM client.t ORDER BY i
+----
+0	lake b
+
+statement ok
+DETACH client
+
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+true
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.ducklake' AS lake_a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files/')
+
+query IT
+SELECT * FROM lake_a.t WHERE who <> 'appended' ORDER BY i
+----
+0	lake a
+1	through the server
+
+# the first DuckLake has the appends that were acknowledged, none in the usual order, and none of the other commits
+query II
+SELECT (SELECT count(*) FROM lake_a.t WHERE who = 'appended') = (SELECT count(*) FROM outcomes WHERE name = 'append' AND status = 200), (SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'lake_a' AND schema_name <> 'main')
+----
+true	0

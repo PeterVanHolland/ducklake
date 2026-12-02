@@ -114,6 +114,7 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
                                          string table_data_path, unique_ptr<DuckLakePartition> prebuilt_partition_data,
                                          unique_ptr<DuckLakeSort> prebuilt_sort_data,
                                          map<string, string> prebuilt_table_options, vector<Value> initial_defaults) {
+	DuckLakeTableEntry::StripCatalogFromSortKeys(transaction.GetContext(), catalog, info.Base());
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto &base_info = info.Base();
 	// check if we have an existing entry with this name
@@ -455,6 +456,7 @@ optional_ptr<CatalogEntry> GetAlterTarget(DuckLakeSchemaEntry &schema, CatalogTr
 void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
 	auto &context = catalog_transaction.GetContext();
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	DuckLakeTableEntry::StripCatalogFromSortKeys(context, catalog, info);
 	// recorded before the alter is applied, applying it can move expressions out of the info
 	auto alter_target = GetAlterTarget(*this, catalog_transaction, info);
 	if (alter_target) {

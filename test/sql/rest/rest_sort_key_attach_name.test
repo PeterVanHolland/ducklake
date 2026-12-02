@@ -1,0 +1,85 @@
+# name: test/sql/rest/rest_sort_key_attach_name.test
+# description: A REST client leaves the name it attached the lake with out of the sort keys it sends
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE MACRO dl.main.sort_key(x) AS -x
+
+statement ok
+CREATE TABLE dl.created (i INTEGER) SORTED BY (dl.main.sort_key(i))
+
+statement ok
+CREATE TABLE dl.altered (i INTEGER)
+
+statement ok
+ALTER TABLE dl.altered SET SORTED BY (dl.sort_key(i))
+
+statement ok
+CREATE TABLE dl.selected SORTED BY (dl.main.sort_key(i)) AS SELECT range::INTEGER AS i FROM range(20)
+
+# the server has the lake under another name
+query I rest_db:rest_server_con
+SELECT expression FROM __ducklake_metadata_rest_lake.ducklake_sort_expression ORDER BY ALL
+----
+main.sort_key(i)
+main.sort_key(i)
+sort_key(i)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.created SELECT range FROM range(20)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.altered SELECT range FROM range(20)
+
+query II rest_db:rest_server_con
+SELECT (SELECT i FROM rest_lake.created LIMIT 1), (SELECT i FROM rest_lake.altered LIMIT 1)
+----
+19	19
+
+# a schema with the name that the server has the lake under
+statement ok
+CREATE SCHEMA dl.rest_lake
+
+statement ok
+CREATE MACRO dl.rest_lake.in_schema(x) AS -x
+
+statement ok
+CREATE MACRO dl.main.in_schema(x) AS x
+
+statement ok
+CREATE TABLE dl.server_name (i INTEGER) SORTED BY (dl.rest_lake.in_schema(i))
+
+query I rest_db:rest_server_con
+SELECT expression FROM __ducklake_metadata_rest_lake.ducklake_sort_expression WHERE expression LIKE '%in_schema%'
+----
+rest_lake.in_schema(i)
+
+# a client that attaches the lake with another name
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS other
+
+statement ok
+INSERT INTO other.selected SELECT range FROM range(20, 40)
+
+query I
+SELECT count(*) FROM other.selected
+----
+40
+
+statement ok
+INSERT INTO other.server_name SELECT range FROM range(20)
+
+query I
+SELECT i FROM other.server_name LIMIT 1
+----
+19
+
+include test/template/rest_teardown.test_template

@@ -205,6 +205,9 @@ public:
 	//! Build a DuckLakeSort from bare SORTED BY expressions (wraps each ASC/ORDER_DEFAULT).
 	static unique_ptr<DuckLakeSort> BuildSortData(DuckLakeTransaction &transaction, const ColumnList &columns,
 	                                              const vector<unique_ptr<ParsedExpression>> &sort_keys);
+	//! Drops the name that the lake is attached with from the sort key, which is stored as text
+	static void StripCatalogFromSortKeys(ClientContext &context, Catalog &catalog, CreateTableInfo &info);
+	static void StripCatalogFromSortKeys(ClientContext &context, Catalog &catalog, AlterInfo &info);
 
 private:
 	unique_ptr<CatalogEntry> AlterEntry(ClientContext &context, DuckLakeTransaction &transaction, AlterTableInfo &info);

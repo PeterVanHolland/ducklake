@@ -29,6 +29,7 @@
 #include "duckdb/planner/expression_binder/order_binder.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -55,6 +56,25 @@ vector<OrderByNode> DuckLakeCompactor::ParseSortOrders(const DuckLakeSort &sort_
 	return pre_bound_orders;
 }
 
+//! Calls the functions that the lake has by their full name, so that no other database is searched for them
+static void QualifyLakeFunctions(Binder &binder, Catalog &catalog, ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name = function.GetQualifiedName();
+		// a qualifier that is the name of the lake is read as DuckDB reads it
+		bool lake_qualifier = name.Path().size() == 2 && name.Path()[0] == catalog.GetName();
+		if (!function.IsOperator() && name.Path().size() <= 2 && !lake_qualifier) {
+			EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name.WithCatalog(catalog.GetName()));
+			auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+			if (entry) {
+				function.SetQualifiedName(entry->ParentSchema().GetQualifiedName(entry->name));
+			}
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { QualifyLakeFunctions(binder, catalog, child); });
+}
+
 vector<BoundOrderByNode> DuckLakeCompactor::BindSortOrders(Binder &binder, SchemaCatalogEntry &schema,
                                                            const ColumnList &columns, const Identifier &table_name,
                                                            TableIndex table_index,
@@ -69,6 +89,9 @@ vector<BoundOrderByNode> DuckLakeCompactor::BindSortOrders(Binder &binder, Schem
 	if (!schema.GetParentSchema()) {
 		// names in the sort expressions resolve in the schema of the table first, as in a view
 		sort_binder->SetSearchPath(schema.ParentCatalog(), schema.name);
+	}
+	for (auto &order : orders) {
+		QualifyLakeFunctions(*sort_binder, schema.ParentCatalog(), *order.expression);
 	}
 	return BindOrderByNodes(*sort_binder, table_index, table_name, StringsToIdentifiers(columns.GetColumnNames()),
 	                        columns.GetColumnTypes(), orders);

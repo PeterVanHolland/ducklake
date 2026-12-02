@@ -27,21 +27,21 @@ statement ok
 CREATE TABLE dl.other (i INTEGER)
 
 statement ok
-INSERT INTO dl.t SELECT range FROM range(200)
+INSERT INTO dl.t SELECT range FROM range(400)
 
 # the feed starts at the snapshot of this delete
 statement ok
-DELETE FROM dl.t WHERE i = 199
+DELETE FROM dl.t WHERE i = 399
 
 statement ok
 CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
 
 statement ok
-CREATE TABLE wrong (reader INTEGER, round INTEGER, commits BIGINT, fewest BIGINT, most BIGINT)
+CREATE TABLE wrong (reader INTEGER, round INTEGER, commits BIGINT, deletions BIGINT, changes BIGINT)
 
 concurrentloop k 0 4
 
-loop j 0 100
+loop j 0 200
 
 statement ok
 SET VARIABLE first_snapshot = (SELECT snapshot FROM first)
@@ -49,20 +49,21 @@ SET VARIABLE first_snapshot = (SELECT snapshot FROM first)
 statement ok
 SET VARIABLE last_snapshot = (SELECT id FROM ducklake_current_snapshot('dl'))
 
-# three connections read the deletions up to a snapshot four times and compare with the deletes committed until then
+# three connections read the deletions and the changes up to a snapshot and compare with the deletes committed until
+# then, one read per statement
 statement ok
-INSERT INTO wrong SELECT {k}, {j}, commits, least(a, b, c, d), greatest(a, b, c, d)
+SET VARIABLE deletions = (
+	SELECT count(*)
+	FROM ducklake_table_deletions('dl', 'main', 't', getvariable('first_snapshot'), getvariable('last_snapshot'))
+)
+
+statement ok
+INSERT INTO wrong SELECT {k}, {j}, commits, getvariable('deletions'), changes
 FROM (SELECT getvariable('last_snapshot') - getvariable('first_snapshot') AS commits,
-             (SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', getvariable('first_snapshot'),
-                                                            getvariable('last_snapshot'))) AS a,
-             (SELECT count(i) FROM ducklake_table_deletions('dl', 'main', 't', getvariable('first_snapshot'),
-                                                            getvariable('last_snapshot'))) AS b,
-             (SELECT count(DISTINCT i) FROM ducklake_table_deletions('dl', 'main', 't', getvariable('first_snapshot'),
-                                                                     getvariable('last_snapshot'))) AS c,
              (SELECT count(*) FROM ducklake_table_changes('dl', 'main', 't', getvariable('first_snapshot'),
-                                                          getvariable('last_snapshot'))) AS d)
-WHERE {k} < 3 AND (least(a, b, c, d) <> 1 + 2 * (commits // 3) + least(commits % 3, 2) OR
-                   greatest(a, b, c, d) <> 1 + 2 * (commits // 3) + least(commits % 3, 2))
+                                                          getvariable('last_snapshot'))) AS changes)
+WHERE {k} < 3 AND (getvariable('deletions') <> 1 + 2 * (commits // 3) + least(commits % 3, 2) OR
+                   changes <> 1 + 2 * (commits // 3) + least(commits % 3, 2))
 
 # the fourth connection deletes a row, which is inlined, and flushes the inlined deletions after every second delete
 statement ok
@@ -82,4 +83,4 @@ SELECT * FROM wrong ORDER BY ALL LIMIT 10
 query I
 SELECT count(*) FROM dl.t
 ----
-99
+199

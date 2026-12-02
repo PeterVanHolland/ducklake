@@ -4034,7 +4034,6 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 			}
 		}
 	}
-	// whether the query has the inlined deletions of the range
 	bool has_inlined_dels = inlined_read_first ? !inlined_files.empty() : has_inlined_table;
 
 	// a rewrite ends data files without deleting their rows
@@ -4058,7 +4057,6 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 
 	// Add CTE for aggregated inlined deletions if the table exists
 	if (inlined_read_first && has_inlined_dels) {
-		// the deletions that were read before are added to the entries below
 		query = StringUtil::Format(R"(
 WITH inlined_dels AS (
 	SELECT file_id, NULL AS deletions, min_snapshot
@@ -4096,7 +4094,7 @@ main_results AS (
 SELECT %s, current_delete.begin_snapshot, false AS file_deleted FROM (
 	SELECT data_file_id, begin_snapshot, path, path_is_relative, file_size_bytes, footer_size, encryption_key, format,
 		partial_max{FILE_COUNTS}
-	FROM {DELETE_FILES}
+	FROM {DELETE_FILES} del_src
 	WHERE table_id = %d AND begin_snapshot <= {SNAPSHOT_ID}
 ) AS current_delete
 LEFT JOIN LATERAL (
@@ -4108,7 +4106,7 @@ LEFT JOIN LATERAL (
 		footer_size,
 		encryption_key,
 		format{FILE_COUNTS}
-	FROM {DELETE_FILES}
+	FROM {DELETE_FILES} del_src
 	WHERE table_id = %d AND begin_snapshot < %d
 	ORDER BY data_file_id ASC, begin_snapshot DESC
 ) AS previous_delete
@@ -4125,7 +4123,7 @@ UNION ALL
 
 SELECT %s, data.end_snapshot, true FROM (
 	SELECT *
-	FROM {DATA_FILES}
+	FROM {DATA_FILES} data_src
 	WHERE table_id = %d AND end_snapshot >= %d AND end_snapshot <= {SNAPSHOT_ID}%s
 ) AS data
 LEFT JOIN LATERAL (
@@ -4137,7 +4135,7 @@ LEFT JOIN LATERAL (
 		footer_size,
 		encryption_key,
 		format{FILE_COUNTS}
-	FROM {DELETE_FILES}
+	FROM {DELETE_FILES} del_src
 	WHERE table_id = %d AND begin_snapshot <= data.end_snapshot
 	ORDER BY data_file_id ASC, begin_snapshot DESC
 ) AS previous_delete
@@ -4183,7 +4181,7 @@ FROM {DATA_FILES} data
 JOIN inlined_dels ON data.data_file_id = inlined_dels.file_id
 WHERE data.table_id = %d
   AND data.data_file_id NOT IN (
-      SELECT data_file_id FROM {DELETE_FILES}
+      SELECT data_file_id FROM {DELETE_FILES} del_src
       WHERE table_id = %d AND begin_snapshot <= {SNAPSHOT_ID}
   )
   AND (data.end_snapshot IS NULL OR data.end_snapshot < %d OR data.end_snapshot > {SNAPSHOT_ID}%s)

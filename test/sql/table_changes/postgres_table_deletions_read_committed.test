@@ -1,5 +1,5 @@
 # name: test/sql/table_changes/postgres_table_deletions_read_committed.test
-# description: The deletions of a change feed at READ COMMITTED on Postgres are read in an order that a flush cannot break
+# description: A change feed at READ COMMITTED on Postgres reads its deletions in an order that a flush cannot break
 # group: [table_changes]
 
 require ducklake
@@ -69,22 +69,22 @@ loop first 5 11
 
 query III
 SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', {first}, 10)
-EXCEPT SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', {first}, 10)
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', {first}, 10)
 ----
 
 query III
 SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', {first}, 10)
-EXCEPT SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', {first}, 10)
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', {first}, 10)
 ----
 
 query III
 SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 5, {first})
-EXCEPT SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', 5, {first})
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', 5, {first})
 ----
 
 query III
 SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('plain', 'main', 't', 5, {first})
-EXCEPT SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 5, {first})
+EXCEPT ALL SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('lake', 'main', 't', 5, {first})
 ----
 
 endloop
@@ -120,3 +120,12 @@ SELECT count(*) FILTER (WHERE query LIKE '%postgres_query(%main_results%'),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0	true
+
+# PostgreSQL 15 wants a name for every file source of that statement
+query II
+SELECT len(regexp_extract_all(query, 'f\.\w+_file_id\)')) > 0,
+       len(regexp_extract_all(query, 'f\.\w+_file_id\)')) =
+       len(regexp_extract_all(query, 'f\.\w+_file_id\) (del_src|data_src|data)\b'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%postgres_query(%main_results%'
+----
+true	true

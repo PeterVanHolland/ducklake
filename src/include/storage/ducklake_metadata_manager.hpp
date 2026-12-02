@@ -1155,7 +1155,7 @@ public:
 	void ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);
 	map<idx_t, set<idx_t>> ReadInlinedFileDeletions(TableIndex table_id, DuckLakeSnapshot snapshot,
 	                                                bool include_local_changes = true);
-	//! The inlined file deletions of a table up to a snapshot as {file_id -> {row_id -> snapshot_id}}
+	//! The snapshots of the inlined file deletions of a table by file and row
 	map<idx_t, unordered_map<idx_t, idx_t>> ReadInlinedFileDeletionSnapshots(const Identifier &inlined_table_name,
 	                                                                         DuckLakeSnapshot snapshot);
 	//! Clear inlined table caches (needed after rollback so retry re-creates the tables)

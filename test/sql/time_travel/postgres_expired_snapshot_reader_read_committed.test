@@ -312,3 +312,35 @@ SELECT count(*) FILTER (WHERE query LIKE '%metadata_s1%'), count(*) FILTER (WHER
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
 ----
 0	2
+
+# a table with two inlined data tables lists them before it reads them, which is one more lookup
+statement ok
+CREATE TABLE lake.altered (i INTEGER)
+
+statement ok
+INSERT INTO lake.altered VALUES (1)
+
+statement ok
+ALTER TABLE lake.altered ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO lake.altered VALUES (2, 2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT sum(i) FROM lake.altered
+----
+3
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
+----
+4

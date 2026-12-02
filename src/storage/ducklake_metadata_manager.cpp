@@ -2412,6 +2412,8 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 		return inlined_data_tables;
 	}
 	auto registered_tables = GetInlinedTableNames(table.GetTableId());
+	// an expiry that removed the inlined tables of a dropped table took the snapshot of the read with it
+	VerifySnapshotData(snapshot);
 	vector<DuckLakeInlinedTableInfo> result;
 	for (auto &inlined_table : inlined_data_tables) {
 		if (registered_tables.find(inlined_table.table_name) != registered_tables.end()) {

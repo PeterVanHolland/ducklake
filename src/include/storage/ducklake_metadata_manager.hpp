@@ -1020,6 +1020,8 @@ protected:
 	virtual string GetLatestSnapshotQuery() const;
 	//! The snapshots of a data read that another connection can expire
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Throws if another connection has expired one of those snapshots
+	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The branch conjunct of a lookup on snapshot_id, preceded by AND, empty where the engine would not use it
 	string MainSnapshotFilter() const;
 	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite

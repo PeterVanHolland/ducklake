@@ -4806,6 +4806,29 @@ vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot sn
 void DuckLakeMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
 }
 
+void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
+	if (snapshot_ids.empty()) {
+		return;
+	}
+	// an expiry is one commit, so a snapshot that is still there after a read was there while the read ran
+	auto id_list = StringUtil::Join(snapshot_ids, ", ", [](idx_t id) { return to_string(id); });
+	auto result = Query(
+	    StringUtil::Format("SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s",
+	                       id_list, MainSnapshotFilter()));
+	result->ThrowIfError("Failed to look up the snapshots of a read in DuckLake: ");
+	set<idx_t> remaining;
+	for (auto &row : *result) {
+		remaining.insert(row.GetValue<idx_t>(0));
+	}
+	for (auto snapshot_id : snapshot_ids) {
+		if (remaining.find(snapshot_id) == remaining.end()) {
+			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+			                            snapshot_id);
+		}
+	}
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &&query) {
 	return Query(query);
 }

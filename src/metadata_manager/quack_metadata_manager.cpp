@@ -78,6 +78,11 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 	return ExecuteInTransaction(query);
 }
 
+void QuackMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	// the server commits each statement on its own, so an expiry can remove a snapshot between two lookups
+	VerifySnapshotsRemain(snapshot, start_snapshot);
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	// the server commits each statement on its own, so the statements run in a server transaction
 	SubstituteTransactionPlaceholders(snapshot, query);

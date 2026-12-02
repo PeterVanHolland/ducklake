@@ -67,6 +67,20 @@ SELECT min(value), max(value) FROM dl.decimals
 ----
 1.00	24.00
 
+# a filter at the min of the footer is not true for every row, so a DELETE with it keeps the smaller value
+query I
+SELECT count(*) FROM dl.decimals WHERE value >= 2
+----
+23
+
+statement ok
+DELETE FROM dl.decimals WHERE value >= 2
+
+query I
+SELECT value FROM dl.decimals
+----
+1.00
+
 # unsigned integers in a file whose footer was rewritten to the min and max that a signed comparison gives
 statement ok
 CREATE TABLE dl.unsigned (u UINTEGER)

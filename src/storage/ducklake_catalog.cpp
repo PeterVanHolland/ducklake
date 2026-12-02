@@ -1823,21 +1823,42 @@ void DuckLakeCatalog::RegisterCatalog() {
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
+		bool shares_metadata_catalog = OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		                               other.MetadataDatabaseName() == MetadataDatabaseName();
+		bool same_metadata_database = other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath();
 		if (other_name == name) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
-			continue;
-		}
-		// only DuckLakes with the same metadata database share their metadata catalog
-		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
-		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
+		} else if (shares_metadata_catalog && !same_metadata_database) {
+			// only DuckLakes with the same metadata database share their metadata catalog
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
 		}
+		if (shares_metadata_catalog && same_metadata_database) {
+			metadata_database = other.metadata_database;
+		}
+	}
+	if (OwnsMetadataDatabase() && !metadata_database) {
+		metadata_database = make_shared_ptr<DuckLakeMetadataDatabase>();
 	}
 	attached_catalogs->catalogs.push_back(*this);
+}
+
+shared_ptr<AttachedDatabase> DuckLakeCatalog::GetMetadataDatabase() const {
+	if (!metadata_database) {
+		return nullptr;
+	}
+	lock_guard<mutex> guard(metadata_database->lock);
+	return AttachedDatabase::TryGetReference(metadata_database->database);
+}
+
+unique_lock<mutex> DuckLakeCatalog::LockMetadataDatabase() const {
+	return unique_lock<mutex>(metadata_database->lock);
+}
+
+void DuckLakeCatalog::SetMetadataDatabase(const unique_lock<mutex> &, AttachedDatabase &database) {
+	metadata_database->database = database.shared_from_this();
 }
 
 bool DuckLakeCatalog::UnregisterCatalog() {

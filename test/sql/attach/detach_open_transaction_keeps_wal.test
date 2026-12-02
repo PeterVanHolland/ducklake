@@ -1,0 +1,109 @@
+# name: test/sql/attach/detach_open_transaction_keeps_wal.test
+# description: the metadata database of a detached DuckLake is closed as the detach asked when its last transaction ends
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+SET GLOBAL checkpoint_on_detach = 'disabled'
+
+# the test runner checkpoints at every commit otherwise
+statement ok
+SET GLOBAL checkpoint_threshold = '1GB'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_open_transaction_keeps_wal/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the transaction of a reader ends after the detach
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+DETACH lake
+
+# the transaction keeps the metadata database open
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok con1
+COMMIT
+
+# no checkpoint removed the write ahead log when the database was closed
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake.wal')
+----
+1
+
+# a transaction is rolled back after the detach
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_open_transaction_keeps_wal/')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+DETACH lake
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake.wal')
+----
+1
+
+# the commit of a transaction fails after the detach
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_open_transaction_keeps_wal/')
+
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+DETACH lake
+
+statement error con1
+COMMIT
+----
+Commit Information for the snapshot is required
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake.wal')
+----
+1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_open_transaction_keeps_wal.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_open_transaction_keeps_wal/')
+
+query I
+SELECT sum(i) FROM lake.t
+----
+3

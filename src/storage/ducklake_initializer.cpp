@@ -190,9 +190,13 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	}
 	const string attach_query =
 	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+	// the DuckLakes that share the metadata catalog find the database of the last ATTACH, also when it replaces one
+	auto metadata_database_lock = catalog.LockMetadataDatabase();
 	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
 	                     catalog.MetadataPath() + "\"");
+	transaction.BindMetadataDatabase(metadata_database_lock);
+	metadata_database_lock.unlock();
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);

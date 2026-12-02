@@ -43,6 +43,9 @@ struct DuckLakeRESTPendingCommit {
 	vector<RESTMultipartPart> request_parts;
 	optional_ptr<DuckLakeRESTServer> server;
 	string prefix;
+	//! The name and the oid of the attached catalog that the commit was accepted for
+	string catalog_name;
+	idx_t catalog_oid = 0;
 	bool accepts_arrow = false;
 	//! Whether the commit can share its snapshot with other commits: a group commit that only appends data
 	bool shares_snapshot = false;
@@ -89,7 +92,8 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest {
 public:
-	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name);
+	//! Throws if the catalog with the name is no longer the attached catalog with the oid
+	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name, idx_t catalog_oid);
 
 	DuckLakeMetadataManager &GetMetadataManager();
 	//! The snapshot of a request: the snapshot, the snapshot with the id, or the latest snapshot if both are absent
@@ -98,6 +102,8 @@ public:
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
 
 	Connection connection;
+	//! The oid of the attached catalog
+	idx_t catalog_oid;
 	DuckLakeCatalog *catalog;
 	DuckLakeTransaction *transaction;
 	//! The server and the prefix of the catalog that the request is for
@@ -118,6 +124,8 @@ public:
 struct DuckLakeRESTPlan {
 	//! The catalog and the table of the scan
 	string prefix;
+	weak_ptr<DatabaseInstance> db;
+	idx_t catalog_oid = 0;
 	idx_t table_id = 0;
 	//! The number of entries of a page
 	idx_t page_size = 1;
@@ -151,8 +159,8 @@ public:
 	DuckLakeRESTServer();
 	~DuckLakeRESTServer();
 
-	//! Serves a catalog under the prefix, replacing the catalog that was served under it
-	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name);
+	//! Serves the attached catalog with the oid under the prefix, replacing the catalog that was served under it
+	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t catalog_oid);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -208,15 +216,17 @@ private:
 		string prefix;
 		shared_ptr<DatabaseInstance> db;
 		string catalog_name;
+		//! The oid of the attached catalog, another catalog can have the name by now
+		idx_t catalog_oid;
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;
 	};
 	//! The catalog of a request, throws if there is none
 	ServedCatalog GetCatalog(optional_ptr<const string> prefix);
 	//! Runs a commit, or the commits that share a snapshot
-	static void RunCommits(const ServedCatalog &served, vector<reference<DuckLakeRESTPendingCommit>> &commits);
-	static void RunCommit(const ServedCatalog &served, DuckLakeRESTPendingCommit &commit);
+	static void RunCommits(DatabaseInstance &db, vector<reference<DuckLakeRESTPendingCommit>> &commits);
+	static void RunCommit(DatabaseInstance &db, DuckLakeRESTPendingCommit &commit);
 	//! Returns false if the group published nothing, its commits then run one by one
-	static bool RunCommitGroup(const ServedCatalog &served, vector<reference<DuckLakeRESTPendingCommit>> &group);
+	static bool RunCommitGroup(DatabaseInstance &db, vector<reference<DuckLakeRESTPendingCommit>> &group);
 
 private:
 	mutex catalog_lock;
@@ -244,12 +254,12 @@ public:
 	//! The server that listens on the address of a URI, which can have a prefix
 	optional_ptr<DuckLakeRESTServer> GetServer(const string &listen_uri);
 	//! All prefixes and listeners serving the same attached catalog share its publication queue
-	shared_ptr<DuckLakeRESTCommitQueue> GetCommitQueue(DatabaseInstance &db, const string &catalog_name);
+	shared_ptr<DuckLakeRESTCommitQueue> GetCommitQueue(DatabaseInstance &db, idx_t catalog_oid);
 
 private:
 	mutex lock;
 	unordered_map<string, unique_ptr<DuckLakeRESTServer>> servers;
-	map<pair<DatabaseInstance *, string>, weak_ptr<DuckLakeRESTCommitQueue>> commit_queues;
+	map<pair<DatabaseInstance *, idx_t>, weak_ptr<DuckLakeRESTCommitQueue>> commit_queues;
 };
 
 struct DuckLakeRESTServeFunction : public TableFunction {

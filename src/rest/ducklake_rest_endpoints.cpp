@@ -104,6 +104,8 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 	auto plan = make_shared_ptr<DuckLakeRESTPlan>();
 	plan->prefix = request.prefix;
+	plan->db = request.connection.context->db;
+	plan->catalog_oid = request.catalog_oid;
 	plan->table_id = table_id.index;
 	plan->page_size = page_size;
 	plan->known_mappings = known_mappings;
@@ -444,7 +446,10 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	    TryCast::Operation<string_t, idx_t>(string_t(page_token.substr(separator + 1)), page_index)) {
 		plan = request.server->Plans().Get(page_token.substr(0, separator));
 	}
-	if (!plan || plan->prefix != request.prefix || plan->table_id != table_id) {
+	// a page is for the attached catalog of its scan, the prefix can be that of another catalog by now
+	bool same_catalog = plan && plan->prefix == request.prefix && plan->catalog_oid == request.catalog_oid &&
+	                    plan->db.lock() == request.connection.context->db;
+	if (!same_catalog || plan->table_id != table_id) {
 		throw CatalogException("The page \"%s\" does not exist: it expired or it belongs to another table", page_token);
 	}
 	return plan;

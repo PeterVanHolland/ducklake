@@ -46,7 +46,8 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		result->dry_run = BooleanValue::Get(dry_run);
 	}
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
+		DuckLakeBaseMetadataFunction::RegisterModification(context, input, ducklake_catalog,
+		                                                   DatabaseModificationType::DELETE_DATA);
 	}
 	bool cleanup_all = false;
 	Value cleanup_all_value;

@@ -44,7 +44,8 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 		result->dry_run = BooleanValue::Get(dry_run);
 	}
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
+		DuckLakeBaseMetadataFunction::RegisterModification(context, input, ducklake_catalog,
+		                                                   DatabaseModificationType::DELETE_DATA);
 	}
 	auto &filter = result->filter;
 	auto versions_entry = input.named_parameters.find("versions");

@@ -1,0 +1,63 @@
+# name: test/sql/geo/ducklake_geometry_non_finite_range_filter.test
+# description: A filter on a coordinate returns its rows only, also when another file has a NaN in that dimension
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/geometry_non_finite_range_filter')
+
+# the Z range of the second file alone would decide a filter for every row
+statement ok
+CREATE TABLE ducklake.z (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.z VALUES (1, 'POINT Z(1 1 10)'), (2, 'POINT Z(2 2 20)'), (3, 'POINT Z(3 3 nan)')
+
+statement ok
+INSERT INTO ducklake.z VALUES (10, 'POINT Z(1 1 100)'), (11, 'POINT Z(2 2 200)')
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM ducklake.z WHERE vertex_extract(g, 'z') >= 100),
+	(SELECT list(id ORDER BY id) FROM ducklake.z WHERE vertex_extract(g, 'z') <= 50)
+----
+[10, 11]	[1, 2]
+
+statement ok
+DELETE FROM ducklake.z WHERE vertex_extract(g, 'z') >= 100
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake.z
+----
+[1, 2, 3]
+
+# a NaN x leaves the box of the file out, which also holds its y range
+statement ok
+CREATE TABLE ducklake.y (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.y VALUES (1, 'POINT(nan 5)'), (2, 'POINT(1 1)'), (3, 'POINT Z(2 2 7)')
+
+statement ok
+INSERT INTO ducklake.y VALUES (10, 'POINT(100 100)'), (11, 'POINT(101 101)')
+
+query III
+SELECT (SELECT list(id ORDER BY id) FROM ducklake.y WHERE vertex_extract(g, 'y') = 1),
+	(SELECT list(id ORDER BY id) FROM ducklake.y WHERE vertex_extract(g, 'y') < 50),
+	(SELECT list(id ORDER BY id) FROM ducklake.y WHERE vertex_extract(g, 'y') >= 100)
+----
+[2]	[1, 2, 3]	[10, 11]
+
+statement ok
+DELETE FROM ducklake.y WHERE vertex_extract(g, 'y') >= 100
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake.y
+----
+[1, 2, 3]

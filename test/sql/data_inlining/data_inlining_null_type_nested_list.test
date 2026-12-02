@@ -1,0 +1,75 @@
+# name: test/sql/data_inlining/data_inlining_null_type_nested_list.test
+# description: Flush and checkpoint inlined rows with a list of the type NULL below the root of a remapped column
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/data_inlining_null_type_nested_list', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS i, MAP {'a': []} AS m, MAP {'a': {'x': []}} AS s, {'a': []} AS p
+
+statement ok
+ALTER TABLE t ALTER p TYPE STRUCT(a INTEGER[])
+
+statement ok
+INSERT INTO t VALUES (2, MAP {'b': [NULL]}, MAP {'b': NULL}, {'a': [1]})
+
+query I
+SELECT COUNT(*) FROM ducklake_list_files('ducklake', 't')
+----
+0
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query I
+SELECT COUNT(*) > 0 FROM ducklake_list_files('ducklake', 't')
+----
+true
+
+query IIII
+SELECT * FROM t ORDER BY i
+----
+1	{a=[]}	{a={'x': []}}	{'a': []}
+2	{b=[NULL]}	{b=NULL}	{'a': [1]}
+
+# the inlined rows of a dropped column are still read by the flush
+statement ok
+CREATE TABLE d AS SELECT 1 AS i, MAP {'a': []} AS m
+
+statement ok
+ALTER TABLE d DROP COLUMN m
+
+statement ok
+INSERT INTO t VALUES (3, MAP {}, MAP {'c': {'x': [NULL]}}, {'a': NULL})
+
+statement ok
+CHECKPOINT ducklake
+
+query I
+SELECT COUNT(*) FROM ducklake_list_files('ducklake', 'd')
+----
+1
+
+query IIII
+SELECT * FROM t ORDER BY i
+----
+1	{a=[]}	{a={'x': []}}	{'a': []}
+2	{b=[NULL]}	{b=NULL}	{'a': [1]}
+3	{}	{c={'x': [NULL]}}	{'a': NULL}
+
+query I
+SELECT * FROM d
+----
+1

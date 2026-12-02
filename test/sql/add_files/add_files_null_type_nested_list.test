@@ -1,0 +1,89 @@
+# name: test/sql/add_files/add_files_null_type_nested_list.test
+# description: Add a parquet file with a list of the type NULL below the root of a remapped column
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_null_type_nested_list')
+
+statement ok
+COPY (SELECT 1 AS i, MAP {'a': [], 'b': NULL} AS m, {'a': [NULL], 'b': 1} AS s) TO '{DATA_PATH}/null_type_nested_list.parquet';
+
+# the field c is not in the file
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, m MAP(VARCHAR, "NULL"[]), s STRUCT(a "NULL"[], b INTEGER, c "NULL"[]));
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/null_type_nested_list.parquet', allow_missing => true)
+
+query III
+SELECT * FROM ducklake.t
+----
+1	{a=[], b=NULL}	{'a': [NULL], 'b': 1, 'c': NULL}
+
+# the added file keeps serving after the lists get a type
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(a INTEGER[], b BIGINT, c VARCHAR[])
+
+statement ok
+ALTER TABLE ducklake.t ALTER m TYPE MAP(VARCHAR, VARCHAR[])
+
+statement ok
+INSERT INTO ducklake.t VALUES (2, MAP {'a': ['x']}, {'a': [7], 'b': 2, 'c': ['y']})
+
+query III
+SELECT * FROM ducklake.t ORDER BY i
+----
+1	{a=[], b=NULL}	{'a': [NULL], 'b': 1, 'c': NULL}
+2	{a=[x]}	{'a': [7], 'b': 2, 'c': [y]}
+
+query II
+SELECT s.a, m['a'] FROM ducklake.t ORDER BY i
+----
+[NULL]	[]
+[7]	[x]
+
+# a column whose name is the identifier that stands for a field the file does not have
+statement ok
+COPY (SELECT MAP {'a': []} AS "__ducklake_unknown_identifier") TO '{DATA_PATH}/null_type_nested_list_name.parquet';
+
+statement ok
+CREATE TABLE ducklake.u("__ducklake_unknown_identifier" MAP(VARCHAR, "NULL"[]));
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'u', '{DATA_PATH}/null_type_nested_list_name.parquet')
+
+query I
+SELECT * FROM ducklake.u
+----
+{a=[]}
+
+# the list below another list, in a struct that is the value of a MAP
+statement ok
+COPY (SELECT MAP {'k': {'l': [[], NULL, [NULL]], 'n': 7}} AS m) TO '{DATA_PATH}/null_type_nested_list_deep.parquet';
+
+statement ok
+CREATE TABLE ducklake.d(m MAP(VARCHAR, STRUCT(l "NULL"[][], n INTEGER)));
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'd', '{DATA_PATH}/null_type_nested_list_deep.parquet')
+
+query I
+SELECT * FROM ducklake.d
+----
+{k={'l': [[], NULL, [NULL]], 'n': 7}}
+
+statement ok
+ALTER TABLE ducklake.d ALTER m TYPE MAP(VARCHAR, STRUCT(l INTEGER[][], n INTEGER))
+
+query I
+SELECT * FROM ducklake.d
+----
+{k={'l': [[], NULL, [NULL]], 'n': 7}}

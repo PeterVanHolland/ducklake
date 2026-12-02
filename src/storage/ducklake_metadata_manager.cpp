@@ -4014,6 +4014,29 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// Check if we have an inlined deletion table for this table (usually cached, no DB hit)
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes);
 	bool has_inlined_table = !inlined_table_name.empty();
+	// a flush only moves inlined deletions to a delete file, so where reads show concurrent commits they are read
+	// before the files
+	bool inlined_read_first = has_inlined_table && ShowsConcurrentCommits();
+	map<idx_t, unordered_map<idx_t, idx_t>> inlined_deletions;
+	string inlined_files;
+	if (inlined_read_first) {
+		inlined_deletions = ReadInlinedFileDeletionSnapshots(inlined_table_name, end_snapshot);
+		for (auto &file : inlined_deletions) {
+			optional_idx min_snapshot;
+			for (auto &deletion : file.second) {
+				if (deletion.second >= start_snapshot.snapshot_id &&
+				    (!min_snapshot.IsValid() || deletion.second < min_snapshot.GetIndex())) {
+					min_snapshot = deletion.second;
+				}
+			}
+			if (min_snapshot.IsValid()) {
+				inlined_files += StringUtil::Format("%s(%d, %d)", inlined_files.empty() ? "" : ", ", file.first,
+				                                    min_snapshot.GetIndex());
+			}
+		}
+	}
+	// whether the query has the inlined deletions of the range
+	bool has_inlined_dels = inlined_read_first ? !inlined_files.empty() : has_inlined_table;
 
 	// a rewrite ends data files without deleting their rows
 	string rewrite_end_filter;
@@ -4035,7 +4058,17 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	string query;
 
 	// Add CTE for aggregated inlined deletions if the table exists
-	if (has_inlined_table) {
+	if (inlined_read_first && has_inlined_dels) {
+		// the deletions that were read before are added to the entries below
+		query = StringUtil::Format(R"(
+WITH inlined_dels AS (
+	SELECT file_id, NULL AS deletions, min_snapshot
+	FROM (VALUES %s) AS inlined_files(file_id, min_snapshot)
+),
+main_results AS (
+)",
+		                           inlined_files);
+	} else if (has_inlined_dels) {
 		query = StringUtil::Format(R"(
 WITH inlined_dels AS (
 	SELECT file_id,
@@ -4057,7 +4090,7 @@ main_results AS (
 	    "current_delete.begin_snapshot >= %d OR current_delete.partial_max >= %d OR (current_delete.partial_max IS "
 	    "NULL AND data.partial_max IS NOT NULL)%s",
 	    start_snapshot.snapshot_id, start_snapshot.snapshot_id,
-	    has_inlined_table ? " OR data.data_file_id IN (SELECT file_id FROM inlined_dels)" : "");
+	    has_inlined_dels ? " OR data.data_file_id IN (SELECT file_id FROM inlined_dels)" : "");
 
 	// Main query: partial deletes from delete_file table and full file deletes
 	query += StringUtil::Format(R"(
@@ -4130,7 +4163,7 @@ USING (data_file_id), (
 	    query, "{NULL_FILE_COUNTS}",
 	    read_file_counts ? ", CAST(NULL AS BIGINT) AS delete_count, CAST(NULL AS BIGINT) AS row_group_count" : "");
 
-	if (has_inlined_table) {
+	if (has_inlined_dels) {
 		string null_file_cols = "CAST(NULL AS VARCHAR) AS path, CAST(NULL AS BOOLEAN) AS path_is_relative, CAST(NULL "
 		                        "AS BIGINT) AS file_size_bytes, CAST(NULL AS BIGINT) AS footer_size";
 		if (IsEncrypted()) {
@@ -4164,7 +4197,7 @@ WHERE data.table_id = %d
 	query = StringUtil::Replace(query, "{DELETE_FILES}", DeleteFiles(table_id));
 
 	// Close the main_results CTE and do the final SELECT with LEFT JOIN on inlined_dels
-	if (has_inlined_table) {
+	if (has_inlined_dels) {
 		query += R"(
 )
 SELECT main_results.*, inlined_dels.deletions
@@ -4179,7 +4212,7 @@ FROM main_results
 )";
 	}
 
-	auto result = Query(end_snapshot, query);
+	auto result = QueryInOneStatement(end_snapshot, query);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
 	// Build entries from the unified query result
@@ -4205,6 +4238,14 @@ FROM main_results
 		entry.start_snapshot = start_snapshot.snapshot_id;
 		entry.end_snapshot = end_snapshot.snapshot_id;
 
+		auto read_deletions = inlined_deletions.find(file_id);
+		if (read_deletions != inlined_deletions.end()) {
+			for (auto &deletion : read_deletions->second) {
+				if (deletion.second >= start_snapshot.snapshot_id) {
+					entry.inlined_file_deletions.insert(deletion);
+				}
+			}
+		}
 		// Parse inlined file deletions from the LIST column (last column)
 		if (!row.IsNull(col_idx)) {
 			auto deletions_list = row.GetValue<Value>(col_idx);
@@ -4238,6 +4279,20 @@ FROM main_results
 		}
 	}
 	// the rows of earlier inlined deletions are not part of the file delete
+	if (inlined_read_first) {
+		for (auto &entry : deleted_files) {
+			auto read_deletions = inlined_deletions.find(entry.first);
+			if (read_deletions == inlined_deletions.end()) {
+				continue;
+			}
+			for (auto &deletion : read_deletions->second) {
+				if (deletion.second < start_snapshot.snapshot_id) {
+					entry.second.get().inlined_file_deletions.insert(deletion);
+				}
+			}
+		}
+		return files;
+	}
 	vector<DataFileIndex> deleted_file_ids;
 	for (auto &entry : deleted_files) {
 		deleted_file_ids.emplace_back(entry.first);
@@ -4760,6 +4815,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Query(DuckLakeSnapshot snapshot
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &query) {
 	SubstituteCatalogPlaceholders(query);
 	return transaction.ExecuteRaw(query);
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryInOneStatement(DuckLakeSnapshot snapshot, string &query) {
+	return Query(snapshot, query);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &&query) {
@@ -5810,6 +5869,21 @@ map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(TableIn
 		auto file_id = row.GetValue<idx_t>(0);
 		auto row_id = row.GetValue<idx_t>(1);
 		result[file_id].insert(row_id);
+	}
+	return result;
+}
+
+map<idx_t, unordered_map<idx_t, idx_t>>
+DuckLakeMetadataManager::ReadInlinedFileDeletionSnapshots(const Identifier &inlined_table_name,
+                                                          DuckLakeSnapshot snapshot) {
+	map<idx_t, unordered_map<idx_t, idx_t>> result;
+	auto query_result =
+	    Query(snapshot, StringUtil::Format("SELECT file_id, row_id, begin_snapshot FROM "
+	                                       "{METADATA_CATALOG}.%s WHERE begin_snapshot <= {SNAPSHOT_ID}",
+	                                       inlined_table_name));
+	query_result->ThrowIfError("Failed to read inlined file deletions from DuckLake: ");
+	for (auto &row : *query_result) {
+		result[row.GetValue<idx_t>(0)][row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
 	}
 	return result;
 }

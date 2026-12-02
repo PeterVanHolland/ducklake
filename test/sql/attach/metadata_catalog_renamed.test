@@ -1,0 +1,124 @@
+# name: test/sql/attach/metadata_catalog_renamed.test
+# description: a DuckLake does not use another database that got the name of its renamed metadata catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# another DuckLake with a table that has the same id
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_renamed_b.ducklake' AS other
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_renamed_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 10 AS i
+
+statement ok
+DETACH other
+
+# every insert writes a file
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_renamed_a.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_renamed_a/', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# two transactions that began before the rename
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT i FROM lake.t
+----
+1
+
+# the metadata catalog is renamed and the metadata of the other DuckLake gets its name
+statement ok
+ALTER DATABASE meta SET ALIAS TO renamed_meta
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_catalog_renamed_b.ducklake' AS meta
+
+statement error
+INSERT INTO lake.t VALUES (2)
+----
+The metadata database "meta" of the DuckLake was renamed
+
+statement error
+SELECT * FROM lake.t
+----
+The metadata database "meta" of the DuckLake was renamed
+
+# an open transaction goes on with the database it began on
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+statement ok con1
+COMMIT
+
+# the commit of the second one has to retry, which needs a new metadata transaction
+statement ok con2
+INSERT INTO lake.t VALUES (5)
+
+statement error con2
+COMMIT
+----
+The metadata database "meta" of the DuckLake was renamed
+
+# the file of the refused commit is removed
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/metadata_catalog_renamed_a/**/*.parquet')
+----
+2
+
+# the other DuckLake has no new snapshot, the DuckLake has the one of the first open transaction
+query II
+SELECT (SELECT max(snapshot_id) FROM meta.ducklake_snapshot),
+    (SELECT max(snapshot_id) FROM renamed_meta.ducklake_snapshot)
+----
+1	2
+
+statement ok
+DETACH meta
+
+# without a database under the old name the DuckLake reports the rename as well
+statement error
+SELECT * FROM lake.t
+----
+The metadata database "meta" of the DuckLake was renamed
+
+statement error
+SELECT * FROM ducklake_metadata_table('lake', 'ducklake_snapshot')
+----
+The metadata database "meta" of the DuckLake was renamed
+
+# the DuckLake works again under the name it was attached with
+statement ok
+ALTER DATABASE renamed_meta SET ALIAS TO meta
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+8
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_renamed_b.ducklake' AS other
+    (DATA_PATH '{TEST_DIR}/metadata_catalog_renamed_b/')
+
+query I
+SELECT sum(i) FROM other.t
+----
+10

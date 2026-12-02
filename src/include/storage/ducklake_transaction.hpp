@@ -220,6 +220,9 @@ public:
 	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry
 	//! must not be evicted from the ObjectCache in between.
 	void PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	shared_ptr<DuckLakeSchemaCacheEntry> KeepLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read,
+	                                                               unique_ptr<DuckLakeCatalogSet> catalog_set);
+	shared_ptr<DuckLakeSchemaCacheEntry> GetLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -304,6 +307,8 @@ public:
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
+	//! Whether the metadata transaction expired this snapshot
+	bool ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id);
 	void MarkMetadataWritten();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files);

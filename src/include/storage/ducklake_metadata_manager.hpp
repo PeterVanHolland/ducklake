@@ -464,6 +464,8 @@ public:
 	                                          optional_idx start_snapshot = optional_idx());
 	//! Fails if a catalog whose reads show concurrent commits no longer has the snapshots of a data read
 	virtual void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx());
+	//! Whether the catalog loaded for the snapshot is whole. Fails if another connection expired an expirable read
+	bool VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1018,6 +1020,8 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	//! Whether another connection can expire the snapshot of a read
+	bool SnapshotCanExpire(idx_t snapshot_id);
 	//! The snapshots of a data read that another connection can expire
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! Throws if another connection has expired one of those snapshots

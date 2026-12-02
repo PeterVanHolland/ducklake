@@ -875,6 +875,17 @@ void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntr
 	schema_pins->Pin(std::move(entry));
 }
 
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeTransaction::KeepLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read,
+                                               unique_ptr<DuckLakeCatalogSet> catalog_set) {
+	return schema_pins->KeepLocal(schema_version, expirable_read, std::move(catalog_set));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetLocalSchemaCacheEntry(idx_t schema_version,
+                                                                                   bool expirable_read) {
+	return schema_pins->GetLocal(schema_version, expirable_read);
+}
+
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
 }
@@ -2335,8 +2346,14 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	if (!expired.empty()) {
 		if (!metadata_manager.CommitsEachStatement()) {
 			// set first, a failure part way leaves some of the snapshots deleted
-			lock_guard<mutex> guard(maintenance_lock);
-			expired_in_metadata_transaction = true;
+			{
+				lock_guard<mutex> guard(maintenance_lock);
+				expired_in_metadata_transaction = true;
+			}
+			lock_guard<mutex> guard(snapshot_lock);
+			for (auto &snapshot : expired) {
+				expired_snapshot_ids.insert(snapshot.id);
+			}
 		}
 		metadata_manager.DeleteSnapshots(expired);
 		if (!metadata_manager.CommitsEachStatement()) {
@@ -2364,10 +2381,6 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	if (!expired_ids.empty()) {
 		// the transaction resolved versions it has expired since, and the gap changes what a timestamp reaches
 		lock_guard<mutex> guard(snapshot_lock);
-		if (!metadata_manager.CommitsEachStatement()) {
-			// a catalog that commits each statement deletes them when the transaction commits
-			expired_snapshot_ids.insert(expired_ids.begin(), expired_ids.end());
-		}
 		for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
 			auto &unit = StructType::GetChildName(entry->first.type(), 0);
 			if (expired_ids.find(entry->second.snapshot_id) != expired_ids.end() || unit == "timestamp") {
@@ -2397,6 +2410,11 @@ void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return expired_in_metadata_transaction;
+}
+
+bool DuckLakeTransaction::ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_lock);
+	return expired_snapshot_ids.find(snapshot_id) != expired_snapshot_ids.end();
 }
 
 void DuckLakeTransaction::MarkMetadataWritten() {

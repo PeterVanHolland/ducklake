@@ -4787,16 +4787,21 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnaps
 	return QuerySnapshotData(snapshot, query, start_snapshot);
 }
 
+[[noreturn]] static void ThrowExpiredSnapshot(idx_t snapshot_id) {
+	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+	                            snapshot_id);
+}
+
+bool DuckLakeMetadataManager::SnapshotCanExpire(idx_t snapshot_id) {
+	// a commit builds on the latest snapshot whether or not the snapshot it started from is still there
+	// a snapshot beyond the newest visible one is being committed or starts an empty change feed
+	return !transaction.AppliesCommit() && snapshot_id <= transaction.GetNewestVisibleSnapshotId();
+}
+
 vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
 	vector<idx_t> snapshot_ids;
-	if (transaction.AppliesCommit()) {
-		// a commit builds on the latest snapshot whether or not the snapshot it started from is still there
-		return snapshot_ids;
-	}
-	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
-		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
-		if (snapshot_id > 0 && snapshot_id <= newest_snapshot_id) {
+		if (snapshot_id > 0 && SnapshotCanExpire(snapshot_id)) {
 			snapshot_ids.push_back(snapshot_id);
 		}
 	}
@@ -4804,6 +4809,32 @@ vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot sn
 }
 
 void DuckLakeMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+}
+
+bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read) {
+	if (IsRemote()) {
+		// a REST client gets its catalog from the server
+		return true;
+	}
+	bool concurrent = ShowsConcurrentCommits();
+	if (expirable_read && !concurrent && !transaction.AppliesCommit() &&
+	    !transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// the transaction reads the catalog of its snapshot as it was
+		return true;
+	}
+	// the rows of a schema version are removed after its last snapshot
+	auto result = Query(StringUtil::Format(
+	    "SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version = %llu LIMIT 1",
+	    snapshot.schema_version));
+	result->ThrowIfError("Failed to look up the snapshots of a schema version in DuckLake: ");
+	if (result->RowCount() > 0) {
+		return true;
+	}
+	if (expirable_read && concurrent && SnapshotCanExpire(snapshot.snapshot_id) &&
+	    !transaction.ExpiredSnapshotInMetadataTransaction(snapshot.snapshot_id)) {
+		ThrowExpiredSnapshot(snapshot.snapshot_id);
+	}
+	return false;
 }
 
 void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
@@ -4823,8 +4854,7 @@ void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, o
 	}
 	for (auto snapshot_id : snapshot_ids) {
 		if (remaining.find(snapshot_id) == remaining.end()) {
-			throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
-			                            snapshot_id);
+			ThrowExpiredSnapshot(snapshot_id);
 		}
 	}
 }

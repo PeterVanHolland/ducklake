@@ -60,6 +60,14 @@ struct DuckLakePartition {
 	vector<DuckLakePartitionField> fields;
 };
 
+//! The files of a partition spec whose buckets hash the current types of its columns
+struct DuckLakeBucketFiles {
+	//! The first snapshot that wrote them
+	idx_t begin_snapshot = 0;
+	//! Whether they all have a row id start, a rewrite keeps the buckets of an older file and writes none
+	bool requires_row_id_start = false;
+};
+
 struct DuckLakePartitionUtils {
 	static string GetTransformName(DuckLakeTransformType transform_type);
 	static bool TryGetTransformType(const string &name, DuckLakeTransformType &result);

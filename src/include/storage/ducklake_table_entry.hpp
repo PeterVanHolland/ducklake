@@ -183,8 +183,9 @@ public:
 	virtual_column_map_t GetVirtualColumns() const override;
 	vector<column_t> GetRowIdColumns() const override;
 
-	//! Throws if a default or a sort key of a new table uses a type of another database, which other sessions lack
-	static void VerifyTypesInLake(ClientContext &context, SchemaCatalogEntry &schema, const CreateTableInfo &info);
+	//! Throws if a default or a sort key of a new table uses a type or a sequence that other sessions lack
+	static void VerifyExpressionsInLake(ClientContext &context, SchemaCatalogEntry &schema,
+	                                    const CreateTableInfo &info);
 	//! Binds the defaults and the sort key and returns what they call
 	DuckLakeExpressionCalls GetExpressionCalls(ClientContext &context);
 	//! Validate that every sort-expression column reference exists in the column list.

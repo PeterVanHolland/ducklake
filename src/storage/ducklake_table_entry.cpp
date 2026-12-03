@@ -1363,6 +1363,8 @@ static void FindExpressionCalls(ClientContext &context, Catalog &lake, const str
 		if (entry.type == CatalogType::TYPE_ENTRY) {
 			// every database generates the system types and a plain name finds those of the temporary one
 			is_outside = !entry.internal || !(entry_catalog.IsSystemCatalog() || entry_catalog.IsTemporaryCatalog());
+		} else if (entry.type == CatalogType::SEQUENCE_ENTRY) {
+			is_outside = true;
 		} else {
 			bool is_macro = entry.type == CatalogType::MACRO_ENTRY || entry.type == CatalogType::TABLE_MACRO_ENTRY;
 			is_outside = check_macros && is_macro && !entry_catalog.IsSystemCatalog();
@@ -1387,6 +1389,10 @@ static void FindExpressionCalls(ClientContext &context, Catalog &lake, const str
 		if (outside_entry->type == CatalogType::TYPE_ENTRY) {
 			result.error = StringUtil::Format("The %s uses type %s of database %s, which only a session with that "
 			                                  "database can resolve",
+			                                  usage, entry_name, database);
+		} else if (outside_entry->type == CatalogType::SEQUENCE_ENTRY) {
+			result.error = StringUtil::Format("The %s uses sequence %s of database %s, which only a session with "
+			                                  "that database can resolve. A DuckLake catalog holds no sequences",
 			                                  usage, entry_name, database);
 		} else {
 			result.error = StringUtil::Format("The %s calls macro %s of database %s, which only a session with that "
@@ -1447,8 +1453,8 @@ static void ThrowOutsideEntry(const DuckLakeExpressionCalls &calls) {
 	}
 }
 
-void DuckLakeTableEntry::VerifyTypesInLake(ClientContext &context, SchemaCatalogEntry &schema,
-                                           const CreateTableInfo &info) {
+void DuckLakeTableEntry::VerifyExpressionsInLake(ClientContext &context, SchemaCatalogEntry &schema,
+                                                 const CreateTableInfo &info) {
 	DuckLakeExpressionCalls calls;
 	for (auto &col : info.columns.Logical()) {
 		FindDefaultCalls(context, schema, info.GetTableName(), col, false, calls);

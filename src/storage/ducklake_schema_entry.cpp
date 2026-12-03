@@ -174,7 +174,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateTable(CatalogTransaction t
 		return nullptr;
 	}
 	// verified before the table it replaces is dropped
-	DuckLakeTableEntry::VerifyTypesInLake(transaction.GetContext(), *this, base_info);
+	DuckLakeTableEntry::VerifyExpressionsInLake(transaction.GetContext(), *this, base_info);
 	auto table_uuid = duck_transaction.GenerateUUID();
 	auto table_data_path = GenerateTableDataPath(table_uuid, table_name.GetIdentifierName());
 	return CreateTableExtended(transaction, info, std::move(table_uuid), std::move(table_data_path));

@@ -129,10 +129,21 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 	optional_idx GetEstimatedCacheMemory() const override;
 };
 
+//! Pins the DuckLake that the maintenance functions of a connection run for
+class DuckLakeMaintenanceTarget : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_maintenance_target";
+
+public:
+	shared_ptr<AttachedDatabase> database;
+};
+
 //! The DuckLakes of a database instance, including those that are still attaching
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
 	vector<reference<DuckLakeCatalog>> catalogs;
+	//! Held while a DuckLake detaches its metadata database, a DuckLake that attaches registers after that
+	std::recursive_mutex detach_lock;
 
 	static string ObjectType() {
 		return "ducklake_attached_catalogs";
@@ -397,6 +408,8 @@ public:
 	}
 
 	void OnDetach(ClientContext &context) override;
+	//! Pins this DuckLake for the maintenance functions of the connection
+	void TargetMaintenance(ClientContext &maintenance_context);
 
 	optional_idx GetCatalogVersion(ClientContext &context) override;
 

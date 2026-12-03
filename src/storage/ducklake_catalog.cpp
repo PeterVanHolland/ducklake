@@ -1302,14 +1302,32 @@ optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
 	return options.at_clause.get();
 }
 
+static bool IsDuckLake(const shared_ptr<AttachedDatabase> &database) {
+	return database && database->GetCatalog().GetCatalogType() == "ducklake";
+}
+
 void DuckLakeCatalog::OnDetach(ClientContext &context) {
 	EvictCacheEntries();
+	unique_lock<std::recursive_mutex> detach_guard;
+	if (attached_catalogs) {
+		// a DuckLake that attaches registers after this, its metadata database cannot take the name before the detach
+		detach_guard = unique_lock<std::recursive_mutex>(attached_catalogs->detach_lock);
+	}
 	// the metadata database stays attached while another DuckLake uses it
 	if (!UnregisterCatalog() || !OwnsMetadataDatabase()) {
 		return;
 	}
 	auto &db_manager = DatabaseManager::Get(context);
+	if (IsDuckLake(db_manager.GetDatabase(MetadataDatabaseName()))) {
+		return;
+	}
 	db_manager.DetachDatabase(context, MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
+}
+
+void DuckLakeCatalog::TargetMaintenance(ClientContext &maintenance_context) {
+	auto target =
+	    maintenance_context.registered_state->GetOrCreate<DuckLakeMaintenanceTarget>(DuckLakeMaintenanceTarget::KEY);
+	target->database = GetAttached().shared_from_this();
 }
 
 optional_idx DuckLakeCatalog::GetCatalogVersion(ClientContext &context) {
@@ -1819,6 +1837,7 @@ void DuckLakeCatalog::RegisterCatalog() {
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	lock_guard<std::recursive_mutex> detach_guard(attached_catalogs->detach_lock);
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();

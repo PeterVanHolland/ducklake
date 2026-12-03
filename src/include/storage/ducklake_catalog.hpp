@@ -495,6 +495,9 @@ public:
 	//! Cache the begin snapshot of a committed (table, schema version) pair. The row that backs it is written
 	//! once when the schema version is created and never updated, so the mapping is permanent.
 	void CacheSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version, idx_t begin_snapshot);
+	//! The cached files that hold buckets of the column types of a (table, schema version) pair
+	bool TryGetBucketFiles(TableIndex table_id, idx_t schema_version, DuckLakeBucketFiles &result);
+	void CacheBucketFiles(TableIndex table_id, idx_t schema_version, DuckLakeBucketFiles files);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -607,6 +610,8 @@ private:
 	//! version is created and is never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, idx_t> schema_version_begin_snapshots;
+	//! The column types of a schema version are final as well, guarded by the same lock
+	map<pair<idx_t, idx_t>, DuckLakeBucketFiles> bucket_files;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

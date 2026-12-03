@@ -1637,6 +1637,21 @@ void DuckLakeCatalog::CacheSchemaVersionBeginSnapshot(TableIndex table_id, idx_t
 	schema_version_begin_snapshots[make_pair(table_id.index, schema_version)] = begin_snapshot;
 }
 
+bool DuckLakeCatalog::TryGetBucketFiles(TableIndex table_id, idx_t schema_version, DuckLakeBucketFiles &result) {
+	lock_guard<mutex> guard(schema_version_snapshot_lock);
+	auto entry = bucket_files.find(make_pair(table_id.index, schema_version));
+	if (entry == bucket_files.end()) {
+		return false;
+	}
+	result = entry->second;
+	return true;
+}
+
+void DuckLakeCatalog::CacheBucketFiles(TableIndex table_id, idx_t schema_version, DuckLakeBucketFiles files) {
+	lock_guard<mutex> guard(schema_version_snapshot_lock);
+	bucket_files[make_pair(table_id.index, schema_version)] = files;
+}
+
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 	lock_guard<mutex> guard(columns_with_values_lock);
 	if (!columns_with_values_snapshot.IsValid() || columns_with_values_snapshot.GetIndex() != snapshot_id) {

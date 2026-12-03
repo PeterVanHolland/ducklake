@@ -1,0 +1,65 @@
+# name: benchmark/micro/read/bucket_pruning_many_files.benchmark
+# description: Run 26 point lookups that each read one of 512 files of a bucket partitioned table
+# group: [read]
+
+name Bucket Pruning Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file bucket_files_ready.marker
+
+# 8 inserts into 64 buckets, the bounds of the files of an insert overlap so that only their buckets tell them apart
+load
+@create bucket_files
+@attach bucket_files AS lake (DATA_PATH '${BENCHMARK_DIR}/bucket_files_data', DATA_INLINING_ROW_LIMIT 0)
+CREATE TABLE lake.b (c BIGINT, v BIGINT);
+ALTER TABLE lake.b SET PARTITIONED BY (bucket(64, c));
+@for k in range(8)
+INSERT INTO lake.b SELECT i, i FROM range(@{k} * 4096, (@{k} + 1) * 4096) t(i);
+@end
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'b')) <> 512
+THEN error('b must consist of 512 files') END;
+DETACH lake;
+@seal bucket_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/bucket_files_ready.marker' (FORMAT CSV);
+@attach bucket_files AS lake (READ_ONLY)
+
+reload
+@attach bucket_files AS lake (READ_ONLY)
+
+run
+SELECT sum(v) AS v FROM (
+SELECT v FROM lake.b WHERE c = 100
+UNION ALL SELECT v FROM lake.b WHERE c = 1300
+UNION ALL SELECT v FROM lake.b WHERE c = 2500
+UNION ALL SELECT v FROM lake.b WHERE c = 3700
+UNION ALL SELECT v FROM lake.b WHERE c = 4900
+UNION ALL SELECT v FROM lake.b WHERE c = 6100
+UNION ALL SELECT v FROM lake.b WHERE c = 7300
+UNION ALL SELECT v FROM lake.b WHERE c = 8500
+UNION ALL SELECT v FROM lake.b WHERE c = 9700
+UNION ALL SELECT v FROM lake.b WHERE c = 10900
+UNION ALL SELECT v FROM lake.b WHERE c = 12100
+UNION ALL SELECT v FROM lake.b WHERE c = 13300
+UNION ALL SELECT v FROM lake.b WHERE c = 14500
+UNION ALL SELECT v FROM lake.b WHERE c = 15700
+UNION ALL SELECT v FROM lake.b WHERE c = 16900
+UNION ALL SELECT v FROM lake.b WHERE c = 18100
+UNION ALL SELECT v FROM lake.b WHERE c = 19300
+UNION ALL SELECT v FROM lake.b WHERE c = 20500
+UNION ALL SELECT v FROM lake.b WHERE c = 21700
+UNION ALL SELECT v FROM lake.b WHERE c = 22900
+UNION ALL SELECT v FROM lake.b WHERE c = 24100
+UNION ALL SELECT v FROM lake.b WHERE c = 25300
+UNION ALL SELECT v FROM lake.b WHERE c = 26500
+UNION ALL SELECT v FROM lake.b WHERE c = 27700
+UNION ALL SELECT v FROM lake.b WHERE c = 28900
+UNION ALL SELECT v FROM lake.b WHERE c = 30100
+)
+
+result I
+392600

@@ -577,6 +577,29 @@ string DuckLakeMetadataManager::RowVisibility(const string &alias, const RowVisi
 	                          kind.branch_column, alias, kind.begin_column, end_cap);
 }
 
+//! The columns of the rows of a kind on main with the end that a 1.x row holds, the earliest end of main.
+//! A table id limits a kind that is keyed by its table to the rows of that table
+static string RowsWithEnd(const DuckLakeMetadataManager::RowVisibilityKind &kind, const string &columns,
+                          optional_idx table_id = optional_idx()) {
+	string row_filter;
+	string end_filter;
+	if (table_id.IsValid()) {
+		row_filter = StringUtil::Format(" AND r.table_id = %d", table_id.GetIndex());
+		end_filter = StringUtil::Format(" AND e.table_id = %d", table_id.GetIndex());
+	}
+	return StringUtil::Format(R"((
+	SELECT %s, (
+		SELECT MIN(e.end_snapshot)
+		FROM {METADATA_CATALOG}.ducklake_%s_visibility e
+		WHERE %s AND e.row_branch_id = r.%s AND e.row_snapshot = r.%s AND e.branch_id = 0%s
+	) AS end_snapshot
+	FROM {METADATA_CATALOG}.%s r
+	WHERE r.%s = 0%s
+))",
+	                          columns, kind.kind, KeyMatches(kind, "e", "r"), kind.branch_column, kind.begin_column,
+	                          end_filter, DuckLakeMetadataManager::RowTableName(kind), kind.branch_column, row_filter);
+}
+
 //! The key columns as the row alias reads them, the literals of the constant keys
 static string KeyValues(const DuckLakeMetadataManager::RowVisibilityKind &kind, const string &row_alias) {
 	vector<string> keys;
@@ -3615,7 +3638,115 @@ static bool CollectBucketEqualityValues(ClientContext &context, const Expression
 	}
 }
 
-string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableEntry &table,
+DuckLakeBucketFiles DuckLakeMetadataManager::GetBucketFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	auto &catalog = transaction.GetCatalog();
+	auto table_id = table.GetTableId();
+	DuckLakeBucketFiles bucket_files;
+	if (catalog.TryGetBucketFiles(table_id, snapshot.schema_version, bucket_files)) {
+		return bucket_files;
+	}
+	auto &partition = *table.GetPartitionData();
+	// the type of every bucket column, and the bucket column of every field of a nested one
+	map<idx_t, LogicalType> bucket_types;
+	map<idx_t, idx_t> nested_fields;
+	vector<string> bucket_columns;
+	vector<string> parent_columns;
+	for (auto &field : partition.fields) {
+		if (field.transform.type != DuckLakeTransformType::BUCKET) {
+			continue;
+		}
+		auto &bucket_field = *table.GetFieldId(field.field_id);
+		if (!bucket_field.HasChildren()) {
+			bucket_types.emplace(field.field_id.index, bucket_field.Type());
+			bucket_columns.push_back(to_string(field.field_id.index));
+			continue;
+		}
+		vector<const_reference<DuckLakeFieldId>> fields {bucket_field};
+		for (idx_t i = 0; i < fields.size(); i++) {
+			auto field_index = fields[i].get().GetFieldIndex().index;
+			nested_fields.emplace(field_index, field.field_id.index);
+			parent_columns.push_back(to_string(field_index));
+			for (auto &child : fields[i].get().Children()) {
+				fields.push_back(*child);
+			}
+		}
+	}
+	// the versions of the bucket columns, a nested one is stored as the rows of its fields
+	vector<string> version_filters;
+	if (!bucket_columns.empty()) {
+		version_filters.push_back(StringUtil::Format("col.column_id IN (%s)", StringUtil::Join(bucket_columns, ", ")));
+	}
+	if (!parent_columns.empty()) {
+		version_filters.push_back(
+		    StringUtil::Format("col.parent_column IN (%s)", StringUtil::Join(parent_columns, ", ")));
+	}
+	string column_versions = "{METADATA_CATALOG}.ducklake_column";
+	if (catalog.SupportsRowVisibility()) {
+		column_versions = RowsWithEnd(
+		    RowKind("column"),
+		    "r.table_id, r.column_id, r.parent_column, r.column_name, r.column_type, r.begin_snapshot", table_id.index);
+	}
+	auto result = Query(snapshot, StringUtil::Format(R"(
+SELECT col.column_id, col.parent_column, col.column_name, col.column_type, col.begin_snapshot, col.end_snapshot, (
+	SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_partition_info WHERE partition_id = %d)
+FROM %s col
+WHERE col.table_id = %d AND col.begin_snapshot <= {SNAPSHOT_ID} AND (%s))",
+	                                                 partition.partition_id, column_versions, table_id.index,
+	                                                 StringUtil::Join(version_filters, " OR ")));
+	result->ThrowIfError("Failed to get the versions of the bucket columns of a table from DuckLake: ");
+	// the transaction of a change can hold files of both types
+	auto add_change = [&](idx_t change_snapshot) {
+		bucket_files.begin_snapshot = MaxValue<idx_t>(bucket_files.begin_snapshot, change_snapshot + 1);
+	};
+	idx_t spec_begin_snapshot = 0;
+	// per nested bucket column its first snapshot, and per snapshot its fields that began less those that ended
+	map<idx_t, idx_t> created_snapshots;
+	map<pair<idx_t, idx_t>, map<string, int64_t>> field_changes;
+	for (auto &row : *result) {
+		auto begin_snapshot = row.GetValue<idx_t>(4);
+		bool ended = !row.IsNull(5) && row.GetValue<idx_t>(5) <= snapshot.snapshot_id;
+		spec_begin_snapshot = row.GetValue<idx_t>(6);
+		auto column_type = row.GetValue<string>(3);
+		auto bucket_type = bucket_types.find(row.GetValue<idx_t>(0));
+		if (bucket_type != bucket_types.end()) {
+			if (ended && DuckLakePartitionUtils::BucketChangesWithType(DuckLakeTypes::FromString(column_type),
+			                                                           bucket_type->second)) {
+				add_change(row.GetValue<idx_t>(5));
+			}
+			continue;
+		}
+		// a field of a nested bucket column, which hashes the names and the values of its fields as text
+		auto bucket_column = nested_fields.at(row.GetValue<idx_t>(1));
+		auto field = StringUtil::Format("%d %s %s", row.GetValue<idx_t>(0),
+		                                SQLString::ToString(row.GetValue<string>(2)), column_type);
+		auto &created_snapshot = created_snapshots.emplace(bucket_column, begin_snapshot).first->second;
+		created_snapshot = MinValue<idx_t>(created_snapshot, begin_snapshot);
+		field_changes[make_pair(bucket_column, begin_snapshot)][field]++;
+		if (ended) {
+			field_changes[make_pair(bucket_column, row.GetValue<idx_t>(5))][field]--;
+		}
+	}
+	for (auto &entry : field_changes) {
+		// the fields that the column began with are no change, a field that ended with them is one
+		bool created = entry.first.second == created_snapshots.at(entry.first.first);
+		for (auto &field : entry.second) {
+			// later a field counts unless it ended and began alike
+			if ((field.second == 0) == created) {
+				add_change(entry.first.second);
+				break;
+			}
+		}
+	}
+	// a release that kept the spec across the change also kept the buckets of the files it rewrote
+	bucket_files.requires_row_id_start = bucket_files.begin_snapshot > spec_begin_snapshot + 1;
+	// the columns of a table that the transaction changed are not final
+	if (!table.IsTransactionLocal()) {
+		catalog.CacheBucketFiles(table_id, snapshot.schema_version, bucket_files);
+	}
+	return bucket_files;
+}
+
+string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                                   const FilterPushdownInfo &filter_info,
                                                                   const string &partition_value_table) {
 	auto partition_data = table.GetPartitionData();
@@ -3673,8 +3804,14 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 	if (result.empty()) {
 		return result;
 	}
-	// partition values are only comparable for files written with the current partition spec
-	return StringUtil::Format("(data.partition_id IS DISTINCT FROM %d OR (%s))", partition_data->partition_id, result);
+	// partition values are only comparable for files written with the current partition spec and column types
+	auto bucket_files = GetBucketFiles(table, snapshot);
+	auto older_files = StringUtil::Format("data.begin_snapshot < %d", bucket_files.begin_snapshot);
+	if (bucket_files.requires_row_id_start) {
+		older_files += " OR data.row_id_start IS NULL";
+	}
+	return StringUtil::Format("(data.partition_id IS DISTINCT FROM %d OR %s OR (%s))", partition_data->partition_id,
+	                          older_files, result);
 }
 
 //! Every statistics CTE adds a join to the file list query, whose planning grows fast with their number
@@ -3725,7 +3862,7 @@ static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	files = std::move(ordered);
 }
 
-string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot,
+string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,
                                                       vector<idx_t> &runtime_filter_stats_columns,
@@ -3738,7 +3875,8 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		filter_result = ConvertFilterPushdownToSQL(*filter_info);
 		if (table.GetPartitionData()) {
 			auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
-			auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
+			auto bucket_clause =
+			    BuildBucketPartitionPruningClause(table, snapshot, *filter_info, partition_value_table);
 			if (!bucket_clause.empty()) {
 				if (!filter_result.where_conditions.empty()) {
 					filter_result.where_conditions += " AND ";
@@ -4340,16 +4478,7 @@ void DuckLakeMetadataManager::SetPartitionSchemaVersions(DuckLakeTableEntry &tab
 	// from 2.0 on a spec ends in its companion, the earliest end of main closes its range
 	string partition_specs = "{METADATA_CATALOG}.ducklake_partition_info";
 	if (transaction.GetCatalog().SupportsRowVisibility()) {
-		partition_specs = R"((
-	SELECT p.partition_id, p.table_id, p.begin_snapshot, (
-		SELECT MIN(e.end_snapshot)
-		FROM {METADATA_CATALOG}.ducklake_partition_visibility e
-		WHERE e.partition_id = p.partition_id AND e.row_branch_id = p.branch_id AND e.row_snapshot = p.begin_snapshot
-		  AND e.branch_id = 0
-	) AS end_snapshot
-	FROM {METADATA_CATALOG}.ducklake_partition_info p
-	WHERE p.branch_id = 0
-))";
+		partition_specs = RowsWithEnd(RowKind("partition"), "r.partition_id, r.table_id, r.begin_snapshot");
 	}
 	auto result = Query(StringUtil::Format(R"(
 WITH snapshot_ranges AS (

@@ -1103,12 +1103,15 @@ protected:
 	void ReadFileCounts(const QueryResultRow &row, idx_t &col_idx, DuckLakeFileData &data);
 	string GetDataFileSelectList(const string &prefix);
 	string GetDeleteFileSelectList(const string &prefix);
+	//! The files of the partition spec of the table that hold buckets of its current column types, older versions
+	//! kept the spec when the type of a bucket column changed
+	DuckLakeBucketFiles GetBucketFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot);
 	//! Build an additional WHERE fragment that prunes files by bucket() partition value.
 	//! Returns "" when no foldable equality / IN-list predicate exists on a bucket-partitioned column.
 	//! The fragment uses only string equality against ducklake_file_partition_value, so it works against
 	//! any metadata backend (DuckDB / Postgres / SQLite). Bucket hashes are pre-computed in C++.
 	string BuildBucketPartitionPruningClause(
-	    DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
+	    DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo &filter_info,
 	    const string &partition_value_table = "{METADATA_CATALOG}.ducklake_file_partition_value");
 	//! Emit the condition for a single-column filter, registering the stats its CTE must project
 	string GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter, FilterSQLResult &result,

@@ -1099,6 +1099,7 @@ private:
 
 protected:
 	string GetFileSelectList(const string &prefix);
+	string GetRowGroupCountColumn(const string &prefix);
 	string GetFileCountsSelectList(const string &prefix, const string &row_count_column);
 	void ReadFileCounts(const QueryResultRow &row, idx_t &col_idx, DuckLakeFileData &data);
 	string GetDataFileSelectList(const string &prefix);

@@ -1,0 +1,26 @@
+# name: benchmark/micro/fixtures/bucket_text_hash.benchmark.in
+# description: Read-only lake with four files in each of 256 buckets of a UUID column
+# group: [fixtures]
+
+cache_file bucket_text_hash_ready.marker
+
+# Every key has one row in each of the four files of its bucket
+load
+@create bucket_text_hash
+@attach bucket_text_hash AS lake (DATA_PATH '${BENCHMARK_DIR}/bucket_text_hash_data')
+CREATE TABLE lake.b (k UUID, id BIGINT);
+ALTER TABLE lake.b SET PARTITIONED BY (bucket(256, k));
+INSERT INTO lake.b SELECT md5(i::VARCHAR)::UUID, i FROM range(16384) t(i);
+INSERT INTO lake.b SELECT md5(i::VARCHAR)::UUID, 16384 + i FROM range(16384) t(i);
+INSERT INTO lake.b SELECT md5(i::VARCHAR)::UUID, 32768 + i FROM range(16384) t(i);
+INSERT INTO lake.b SELECT md5(i::VARCHAR)::UUID, 49152 + i FROM range(16384) t(i);
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'b')) <> 1024
+THEN error('b must consist of four files in each of 256 buckets') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal bucket_text_hash
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/bucket_text_hash_ready.marker' (FORMAT CSV);
+@attach bucket_text_hash AS lake (READ_ONLY)
+
+reload
+@attach bucket_text_hash AS lake (READ_ONLY)

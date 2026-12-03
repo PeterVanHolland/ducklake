@@ -79,6 +79,20 @@ vector<string> DuckLakePartitionUtils::GetPartitionKeyNames(const DuckLakePartit
 	return result;
 }
 
+bool DuckLakePartitionUtils::HashesBucketAsText(const DuckLakePartition &partition,
+                                                const DuckLakeFieldData &field_data) {
+	for (auto &field : partition.fields) {
+		if (field.transform.type != DuckLakeTransformType::BUCKET) {
+			continue;
+		}
+		auto field_id = field_data.GetByFieldIndex(field.field_id);
+		if (field_id && DuckLakeMurmur3::HashesAsText(field_id->Type())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool DuckLakePartitionUtils::IsEpochTransform(DuckLakeTransformType transform_type) {
 	switch (transform_type) {
 	case DuckLakeTransformType::EPOCH_YEAR:

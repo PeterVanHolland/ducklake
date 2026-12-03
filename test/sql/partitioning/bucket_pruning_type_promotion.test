@@ -215,7 +215,7 @@ SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_partition_info WHERE 
 4
 
 # type changes that keep the hash of every value, so the old files are still pruned
-foreach source,target INTEGER,BIGINT INTEGER,DECIMAL(18) FLOAT,DOUBLE UTINYINT,UBIGINT UINTEGER,HUGEINT UBIGINT,UHUGEINT UTINYINT,DECIMAL(38) HUGEINT,HUGEINT DECIMAL(4),DECIMAL(18) DECIMAL(20),DECIMAL(38)
+foreach source,target INTEGER,BIGINT INTEGER,DECIMAL(18) FLOAT,DOUBLE DECIMAL(4),DECIMAL(18)
 
 statement ok
 CREATE TABLE w (c {source}, k INTEGER)

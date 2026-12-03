@@ -263,6 +263,13 @@
         "test/sql/deletion_inlining/inlined_deletion_table_branch.test",
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test"
       ]
+    },
+    {
+      "reason": "Bucket pruning of a column whose values are hashed as text needs the row group count of a data file, which a catalog pinned to 1.0 does not have",
+      "paths": [
+        "test/sql/partitioning/bucket_pruning_text_hash.test",
+        "test/sql/partitioning/bucket_pruning_text_hash_older_files.test"
+      ]
     }
   ]
 }

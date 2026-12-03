@@ -314,7 +314,8 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot
 ----
 0	3
 
-# a table with two inlined data tables lists them before it reads them, which is one more lookup
+# a table with two inlined data tables lists them before it reads them, which is one more lookup, and the first
+# read of its statistics is another
 statement ok
 CREATE TABLE lake.altered (i INTEGER)
 
@@ -344,7 +345,7 @@ CALL disable_logging()
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
 ----
-5
+6
 
 # a second attach keeps its catalog when the first one drops a table and expires, so that a scan, a flush and an ALTER
 # of the dropped table get as far as the rows of the table, which went with the snapshot

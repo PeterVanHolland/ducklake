@@ -309,6 +309,8 @@ public:
 	bool ExpiredSnapshotsInMetadataTransaction();
 	//! Whether the metadata transaction expired this snapshot
 	bool ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id);
+	//! The number of snapshots from first_snapshot to last_snapshot that the metadata transaction expired
+	idx_t ExpiredSnapshotCountInMetadataTransaction(idx_t first_snapshot, idx_t last_snapshot);
 	void MarkMetadataWritten();
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files);

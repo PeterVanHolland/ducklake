@@ -2928,7 +2928,8 @@ GROUP BY table_id;)",
 
 vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(DuckLakeSnapshot snapshot,
                                                                              const vector<TableIndex> &table_ids) {
-	auto result = Query(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
+	auto result =
+	    QuerySnapshotData(snapshot, GlobalTableStatsQuery(transaction.GetCatalog().SupportsV1_1Metadata(), table_ids));
 	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, WritesFileVisibilityEvents());
@@ -2936,7 +2937,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 }
 
 map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {
-	auto result = Query(snapshot, TableStatsQuery("table_id, record_count", false));
+	auto result = QuerySnapshotData(snapshot, TableStatsQuery("table_id, record_count", false));
 	result->ThrowIfError("Failed to get table record counts from DuckLake: ");
 	map<TableIndex, idx_t> record_counts;
 	for (auto &row : *result) {
@@ -4857,6 +4858,50 @@ void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, o
 			ThrowExpiredSnapshot(snapshot_id);
 		}
 	}
+	if (!ChangeFeedCanShrink(snapshot, start_snapshot)) {
+		return;
+	}
+	auto start_id = start_snapshot.GetIndex();
+	auto first_count = GetFirstChangeFeedSnapshotCount(start_id, snapshot.snapshot_id);
+	if (CountChangeFeedSnapshots(start_id, snapshot.snapshot_id) < first_count) {
+		throw InvalidInputException(ExpiredChangeFeedSnapshotMessage(start_id, snapshot.snapshot_id));
+	}
+}
+
+bool DuckLakeMetadataManager::ChangeFeedCanShrink(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	return start_snapshot.IsValid() && start_snapshot.GetIndex() <= snapshot.snapshot_id &&
+	       SnapshotCanExpire(snapshot.snapshot_id);
+}
+
+string DuckLakeMetadataManager::ExpiredChangeFeedSnapshotMessage(idx_t start_snapshot, idx_t end_snapshot) {
+	return StringUtil::Format("A snapshot between %llu and %llu of the DuckLake catalog has been expired by another "
+	                          "connection",
+	                          start_snapshot, end_snapshot);
+}
+
+string DuckLakeMetadataManager::ChangeFeedSnapshotCountQuery(idx_t start_snapshot, idx_t end_snapshot) const {
+	return StringUtil::Format(
+	    "SELECT count(*) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id BETWEEN %llu AND %llu%s",
+	    start_snapshot, end_snapshot, MainSnapshotFilter());
+}
+
+idx_t DuckLakeMetadataManager::CountChangeFeedSnapshots(idx_t start_snapshot, idx_t end_snapshot) {
+	auto result = Query(ChangeFeedSnapshotCountQuery(start_snapshot, end_snapshot));
+	result->ThrowIfError("Failed to count the snapshots of a change feed in DuckLake: ");
+	auto count = transaction.ExpiredSnapshotCountInMetadataTransaction(start_snapshot, end_snapshot);
+	for (auto &row : *result) {
+		count += row.GetValue<idx_t>(0);
+	}
+	return count;
+}
+
+idx_t DuckLakeMetadataManager::GetFirstChangeFeedSnapshotCount(idx_t start_snapshot, idx_t end_snapshot) {
+	auto key = make_pair(start_snapshot, end_snapshot);
+	auto entry = change_feed_snapshot_counts.find(key);
+	if (entry == change_feed_snapshot_counts.end()) {
+		entry = change_feed_snapshot_counts.emplace(key, CountChangeFeedSnapshots(start_snapshot, end_snapshot)).first;
+	}
+	return entry->second;
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &&query) {

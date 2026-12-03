@@ -69,6 +69,13 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 		    "\n\t\tTHEN error('Snapshot %llu of the DuckLake catalog has been expired by another connection')",
 		    snapshot_id, snapshot_id);
 	}
+	if (ChangeFeedCanShrink(snapshot, start_snapshot)) {
+		auto start_id = start_snapshot.GetIndex();
+		expired_cases += StringUtil::Format("\n\tWHEN (%s) < %llu\n\t\tTHEN error('%s')",
+		                                    ChangeFeedSnapshotCountQuery(start_id, snapshot.snapshot_id),
+		                                    GetFirstChangeFeedSnapshotCount(start_id, snapshot.snapshot_id),
+		                                    ExpiredChangeFeedSnapshotMessage(start_id, snapshot.snapshot_id));
+	}
 	SubstituteTransactionPlaceholders(snapshot, query);
 	query = StringUtil::Format(R"(SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END
 	FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s));

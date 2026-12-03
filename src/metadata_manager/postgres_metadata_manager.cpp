@@ -496,6 +496,10 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 
 unique_ptr<QueryResult> PostgresMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
                                                                    optional_idx start_snapshot) {
+	if (ShowsConcurrentCommits() && ChangeFeedCanShrink(snapshot, start_snapshot)) {
+		// counted before the read, so the count holds every snapshot that the read sees
+		GetFirstChangeFeedSnapshotCount(start_snapshot.GetIndex(), snapshot.snapshot_id);
+	}
 	auto result = DuckLakeMetadataManager::QuerySnapshotData(snapshot, query, start_snapshot);
 	if (!result->HasError()) {
 		VerifySnapshotData(snapshot, start_snapshot);

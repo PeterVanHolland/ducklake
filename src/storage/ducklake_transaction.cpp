@@ -2417,6 +2417,13 @@ bool DuckLakeTransaction::ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id
 	return expired_snapshot_ids.find(snapshot_id) != expired_snapshot_ids.end();
 }
 
+idx_t DuckLakeTransaction::ExpiredSnapshotCountInMetadataTransaction(idx_t first_snapshot, idx_t last_snapshot) {
+	D_ASSERT(first_snapshot <= last_snapshot);
+	lock_guard<mutex> guard(snapshot_lock);
+	return NumericCast<idx_t>(std::distance(expired_snapshot_ids.lower_bound(first_snapshot),
+	                                        expired_snapshot_ids.upper_bound(last_snapshot)));
+}
+
 void DuckLakeTransaction::MarkMetadataWritten() {
 	if (!GetMetadataManager().CommitsEachStatement()) {
 		metadata_written = true;

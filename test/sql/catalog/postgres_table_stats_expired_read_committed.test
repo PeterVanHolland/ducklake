@@ -1,0 +1,65 @@
+# name: test/sql/catalog/postgres_table_stats_expired_read_committed.test
+# description: The estimated size of a table at READ COMMITTED on Postgres fails once its snapshot is expired
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/table_stats_expired_read_committed', DATA_INLINING_ROW_LIMIT 0,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+INSERT INTO lake.keep VALUES (1)
+
+statement ok
+CREATE TABLE lake.est AS SELECT range AS id FROM range(40)
+
+# a second attach keeps its catalog when the first one drops the table and expires
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM reader.keep
+----
+1
+
+statement ok
+DROP TABLE lake.est
+
+statement ok
+INSERT INTO lake.keep VALUES (2)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+# the table is gone from the statistics that the catalog holds now
+statement error con1
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'reader' AND table_name = 'est'
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM reader.keep
+----
+2

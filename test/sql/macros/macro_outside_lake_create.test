@@ -1,0 +1,346 @@
+# name: test/sql/macros/macro_outside_lake_create.test
+# description: A new table whose default or sort key calls a macro of another database is refused at the commit
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_outside_lake_create')
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE MACRO session_m(x) AS x + 100
+
+statement ok
+CREATE MACRO other.other_m(x) AS x + 100
+
+statement ok
+CREATE TEMP MACRO temp_m(x) AS x + 100
+
+statement ok
+CREATE MACRO lake.lake_m(x) AS x + 100
+
+# a statement that is its own transaction
+statement error
+CREATE TABLE lake.t (i INTEGER DEFAULT session_m(1))
+----
+The default of column i of table t calls macro session_m of database memory
+
+statement error
+CREATE TABLE lake.t (i INTEGER) SORTED BY (other.other_m(i))
+----
+The sort key of table t calls macro other_m of database other
+
+statement error
+CREATE TABLE lake.t SORTED BY (temp_m(i)) AS SELECT 1 AS i
+----
+The sort key of table t calls macro temp_m of database "temp"
+
+statement error
+CREATE TABLE lake.t (i INTEGER DEFAULT lake_m(session_m(1)))
+----
+The default of column i of table t calls macro session_m of database memory
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+0
+
+# a macro that the transaction creates in the lake resolves the calls
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.t (i INTEGER DEFAULT session_m(1), j INTEGER) SORTED BY (session_m(j))
+
+statement ok
+CREATE MACRO lake.session_m(x) AS x + 200
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.t (j) VALUES (1)
+
+query II
+SELECT i, j FROM lake.t
+----
+201	1
+
+# without that macro the commit is refused
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.refused (i INTEGER DEFAULT other.other_m(1))
+
+statement ok
+INSERT INTO lake.t (j) VALUES (2)
+
+statement error
+COMMIT
+----
+The default of column i of table refused calls macro other_m of database other
+
+query I
+SELECT j FROM lake.t
+----
+1
+
+# a table that the transaction repairs or drops is committed
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.repaired (i INTEGER DEFAULT other.other_m(1), j INTEGER) SORTED BY (other.other_m(j))
+
+statement ok
+ALTER TABLE lake.repaired ALTER COLUMN i DROP DEFAULT
+
+statement ok
+ALTER TABLE lake.repaired RESET SORTED BY
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER DEFAULT other.other_m(1))
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.repaired VALUES (1, 1)
+
+# one repair of two leaves the table refused, under the name it has at the commit
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.half (i INTEGER DEFAULT other.other_m(1), j INTEGER) SORTED BY (other.other_m(j))
+
+statement ok
+ALTER TABLE lake.half ALTER COLUMN i DROP DEFAULT
+
+statement ok
+ALTER TABLE lake.half RENAME TO renamed
+
+statement error
+COMMIT
+----
+The sort key of table renamed calls macro other_m of database other
+
+# a macro of the lake that the transaction replaces is bound again
+statement ok
+CREATE MACRO lake.wrapper_m(x) AS other.other_m(x)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.wrapped (i INTEGER DEFAULT wrapper_m(1), j INTEGER)
+
+statement ok
+CREATE OR REPLACE MACRO lake.wrapper_m(x) AS x + 300
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.wrapped (j) VALUES (1)
+
+query II
+SELECT i, j FROM lake.wrapped
+----
+301	1
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.broken (i INTEGER DEFAULT lake_m(1), j INTEGER) SORTED BY (j)
+
+statement ok
+ALTER TABLE lake.broken SET SORTED BY (lake_m(j))
+
+statement ok
+CREATE OR REPLACE MACRO lake.lake_m(x) AS other.other_m(x)
+
+statement error
+COMMIT
+----
+The default of column i of table broken calls macro other_m of database other
+
+# a macro of the lake that takes the name of a function of the system
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.shadowed (i INTEGER DEFAULT abs(-1), j INTEGER)
+
+statement ok
+CREATE MACRO lake.abs(x) AS other.other_m(x)
+
+statement error
+COMMIT
+----
+The default of column i of table shadowed calls macro other_m of database other
+
+# a dropped macro of the lake that another macro of the lake calls
+statement ok
+CREATE MACRO lake.inner_m(x) AS x + 1
+
+statement ok
+CREATE MACRO inner_m(x) AS x + 1000
+
+statement ok
+CREATE MACRO lake.outer_m(x) AS inner_m(x)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.indirect (i INTEGER DEFAULT outer_m(1), j INTEGER)
+
+statement ok
+DROP MACRO lake.inner_m
+
+statement error
+COMMIT
+----
+The default of column i of table indirect calls macro inner_m of database memory
+
+# a sort key whose function the transaction creates later
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.later (i INTEGER) SORTED BY (abs(later_m(i)))
+
+statement ok
+CREATE MACRO lake.later_m(x) AS other.other_m(x)
+
+statement error
+COMMIT
+----
+The sort key of table later calls macro other_m of database other
+
+# a macro of the lake whose body does not bind until the transaction creates what it calls
+statement ok
+CREATE MACRO missing_m(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.calls_missing_m(x) AS missing_m(x)
+
+statement ok
+DROP MACRO missing_m
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.unbound (i INTEGER) SORTED BY (calls_missing_m(i))
+
+statement ok
+CREATE MACRO lake.missing_m(x) AS other.other_m(x)
+
+statement error
+COMMIT
+----
+The sort key of table unbound calls macro other_m of database other
+
+# a table of an earlier transaction is not bound again
+statement ok
+CREATE TABLE lake.earlier (i INTEGER DEFAULT outer_m(1), j INTEGER)
+
+statement ok
+CREATE OR REPLACE MACRO lake.outer_m(x) AS other.other_m(x)
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE lake.earlier IS 'first'
+
+statement ok
+COMMENT ON TABLE lake.earlier IS 'second'
+
+statement ok
+COMMIT
+
+# the copy of a database creates the tables before the macros
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+USE src
+
+statement ok
+CREATE MACRO copied_m(x) AS x + 100
+
+statement ok
+CREATE MACRO copied_twice_m(x) AS copied_m(x) + 10
+
+statement ok
+CREATE SCHEMA s2
+
+statement ok
+CREATE TABLE copied (i INTEGER DEFAULT copied_m(1), j INTEGER)
+
+statement ok
+CREATE TABLE s2.copied_s2 (i INTEGER DEFAULT copied_twice_m(1), j INTEGER)
+
+statement ok
+CREATE TABLE copied_temp (i INTEGER DEFAULT temp_m(1), j INTEGER)
+
+# a temporary macro is not copied
+statement error
+COPY FROM DATABASE src TO lake
+----
+The default of column i of table copied_temp calls macro temp_m of database "temp"
+
+statement ok
+DROP TABLE copied_temp
+
+statement ok
+COPY FROM DATABASE src TO lake
+
+statement ok
+USE memory
+
+statement ok
+DETACH src
+
+statement ok
+INSERT INTO lake.copied (j) VALUES (1)
+
+statement ok
+INSERT INTO lake.s2.copied_s2 (j) VALUES (1)
+
+query II
+SELECT i, j FROM lake.copied
+----
+101	1
+
+query II
+SELECT i, j FROM lake.s2.copied_s2
+----
+111	1
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY table_name
+----
+copied
+copied_s2
+earlier
+repaired
+t
+wrapped

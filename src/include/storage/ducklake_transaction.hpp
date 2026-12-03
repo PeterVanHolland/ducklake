@@ -184,6 +184,14 @@ struct DuckLakeRetryConfig {
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
 };
 
+//! The names that the defaults and the sort key of a table resolve, with the error for an entry outside the lake
+struct DuckLakeExpressionCalls {
+	identifier_set_t names;
+	//! Whether one of them does not bind, any macro can change what it resolves then
+	bool unbound = false;
+	string error;
+};
+
 class DuckLakeTransaction : public Transaction, public enable_shared_from_this<DuckLakeTransaction> {
 	friend class DuckLakeTransactionState;
 	friend class DuckLakeInitializer;
@@ -245,6 +253,10 @@ public:
 	optional_ptr<CatalogEntry> GetLocalEntryById(TableIndex table_id);
 
 	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	//! Tracks what a created table calls, the commit refuses a macro of another database
+	void TrackExpressionCalls(DuckLakeTableEntry &table);
+	//! Tracks the created tables again that call this name or have an expression that does not bind
+	void RetrackExpressionCalls(const Identifier &name);
 
 	DuckLakeCatalogSet &GetOrCreateTransactionLocalEntries(CatalogEntry &entry);
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalSchemas();
@@ -495,6 +507,7 @@ private:
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
 	mutex snapshot_tag_lock;
+	map<TableIndex, DuckLakeExpressionCalls> created_table_calls;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw

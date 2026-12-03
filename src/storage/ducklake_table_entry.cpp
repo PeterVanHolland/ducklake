@@ -1346,6 +1346,133 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	return AlterColumnType(transaction, table_info, std::move(change_info), std::move(new_field_ids));
 }
 
+//! Collects what binding the expression resolves and the error for an entry outside the lake
+static void FindExpressionCalls(ClientContext &context, Catalog &lake, const string &usage,
+                                const ParsedExpression &expr, bool check_macros,
+                                const std::function<void(Binder &binder, const ParsedExpression &expr)> &bind,
+                                DuckLakeExpressionCalls &result) {
+	auto binder = Binder::CreateBinder(context);
+	optional_ptr<CatalogEntry> outside_entry;
+	binder->SetCatalogLookupCallback([&](CatalogEntry &entry) {
+		result.names.insert(entry.name);
+		auto &entry_catalog = entry.ParentCatalog();
+		if (outside_entry || &entry_catalog == &lake) {
+			return;
+		}
+		bool is_outside;
+		if (entry.type == CatalogType::TYPE_ENTRY) {
+			// every database generates the system types and a plain name finds those of the temporary one
+			is_outside = !entry.internal || !(entry_catalog.IsSystemCatalog() || entry_catalog.IsTemporaryCatalog());
+		} else {
+			bool is_macro = entry.type == CatalogType::MACRO_ENTRY || entry.type == CatalogType::TABLE_MACRO_ENTRY;
+			is_outside = check_macros && is_macro && !entry_catalog.IsSystemCatalog();
+		}
+		if (is_outside) {
+			outside_entry = entry;
+		}
+	});
+	bool bound = true;
+	try {
+		bind(*binder, expr);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (Exception::InvalidatesTransaction(error.Type()) && !Exception::IsExecutionError(error.Type())) {
+			throw;
+		}
+		bound = false;
+	}
+	if (outside_entry && result.error.empty()) {
+		auto entry_name = SQLIdentifier(outside_entry->name);
+		auto database = SQLIdentifier(outside_entry->ParentCatalog().GetName());
+		if (outside_entry->type == CatalogType::TYPE_ENTRY) {
+			result.error = StringUtil::Format("The %s uses type %s of database %s, which only a session with that "
+			                                  "database can resolve",
+			                                  usage, entry_name, database);
+		} else {
+			result.error = StringUtil::Format("The %s calls macro %s of database %s, which only a session with that "
+			                                  "database can resolve. Create the macro in database %s instead",
+			                                  usage, entry_name, database, SQLIdentifier(lake.GetName()));
+		}
+	}
+	if (!bound) {
+		result.unbound = true;
+		// the parts of an expression that does not bind are bound on their own
+		auto find_in_part = [&](const ParsedExpression &part) {
+			FindExpressionCalls(context, lake, usage, part, check_macros, bind, result);
+		};
+		ParsedExpressionIterator::EnumerateChildren(expr, find_in_part);
+		if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+			find_in_part(expr.Cast<CastExpression>().TargetType());
+		}
+	}
+}
+
+static void FindDefaultCalls(ClientContext &context, SchemaCatalogEntry &schema, const Identifier &table_name,
+                             const ColumnDefinition &col, bool check_macros, DuckLakeExpressionCalls &result) {
+	if (!col.HasDefaultValue()) {
+		return;
+	}
+	auto &lake = schema.ParentCatalog();
+	auto usage =
+	    StringUtil::Format("default of column %s of table %s", SQLIdentifier(col.Name()), SQLIdentifier(table_name));
+	FindExpressionCalls(
+	    context, lake, usage, col.DefaultValue(), check_macros,
+	    [&](Binder &binder, const ParsedExpression &expr) {
+		    auto column = col.Copy();
+		    column.SetDefaultValue(expr.Copy());
+		    vector<unique_ptr<Expression>> bound_default;
+		    binder.BindDefaultValue(column, bound_default, lake.GetName().GetIdentifierName(),
+		                            schema.name.GetIdentifierName());
+	    },
+	    result);
+}
+
+static void FindSortKeyCalls(ClientContext &context, SchemaCatalogEntry &schema, const ColumnList &columns,
+                             const Identifier &table_name, const ParsedExpression &sort_key, bool check_macros,
+                             DuckLakeExpressionCalls &result) {
+	auto usage = StringUtil::Format("sort key of table %s", SQLIdentifier(table_name));
+	FindExpressionCalls(
+	    context, schema.ParentCatalog(), usage, sort_key, check_macros,
+	    [&](Binder &binder, const ParsedExpression &expr) {
+		    vector<OrderByNode> orders;
+		    orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, expr.Copy());
+		    DuckLakeCompactor::BindSortOrders(binder, schema, columns, table_name, TableIndex(0), orders);
+	    },
+	    result);
+}
+
+static void ThrowOutsideEntry(const DuckLakeExpressionCalls &calls) {
+	if (!calls.error.empty()) {
+		throw BinderException("%s", calls.error);
+	}
+}
+
+void DuckLakeTableEntry::VerifyTypesInLake(ClientContext &context, SchemaCatalogEntry &schema,
+                                           const CreateTableInfo &info) {
+	DuckLakeExpressionCalls calls;
+	for (auto &col : info.columns.Logical()) {
+		FindDefaultCalls(context, schema, info.GetTableName(), col, false, calls);
+	}
+	for (auto &sort_key : info.sort_keys) {
+		FindSortKeyCalls(context, schema, info.columns, info.GetTableName(), *sort_key, false, calls);
+	}
+	ThrowOutsideEntry(calls);
+}
+
+DuckLakeExpressionCalls DuckLakeTableEntry::GetExpressionCalls(ClientContext &context) {
+	DuckLakeExpressionCalls calls;
+	for (auto &col : GetColumns().Logical()) {
+		FindDefaultCalls(context, ParentSchema(), name, col, true, calls);
+	}
+	auto sort_data = GetSortData();
+	if (sort_data) {
+		for (auto &order : DuckLakeCompactor::ParseSortOrders(*sort_data)) {
+			FindSortKeyCalls(context, ParentSchema(), GetColumns(), name, *order.expression, true, calls);
+		}
+	}
+	return calls;
+}
+
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info) {
 	if (info.column_path.size() > 1) {
 		throw NotImplementedException("Setting a default value on a nested field is not yet supported");
@@ -1355,10 +1482,13 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto &field_id = GetFieldId(col.Physical());
 	col.SetDefaultValue(std::move(info.expression));
+	auto context = transaction.context.lock();
+	DuckLakeExpressionCalls calls;
+	FindDefaultCalls(*context, ParentSchema(), name, col, true, calls);
+	ThrowOutsideEntry(calls);
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_id.GetFieldIndex());
 
-	auto context = transaction.context.lock();
 	return make_uniq<DuckLakeTableEntry>(
 	    *this, table_info, SetDefaultLocalChange::SetDefault(field_id.GetFieldIndex(), new_column), *context);
 }
@@ -1417,6 +1547,12 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	if (sort_data && SortFieldsMatch(GetSortData(), *sort_data)) {
 		return nullptr;
 	}
+	auto context = transaction.context.lock();
+	DuckLakeExpressionCalls calls;
+	for (auto &order : info.orders) {
+		FindSortKeyCalls(*context, ParentSchema(), GetColumns(), name, *order.expression, true, calls);
+	}
+	ThrowOutsideEntry(calls);
 	return make_uniq<DuckLakeTableEntry>(*this, table_info, std::move(sort_data));
 }
 

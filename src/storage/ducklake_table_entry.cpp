@@ -1484,7 +1484,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	for (auto &entry : info.table_options) {
 		auto option = StringUtil::Lower(entry.GetIdentifierName());
 		DuckLakeUtil::ValidateConfigOptionName(option);
-		DuckLakeUtil::ValidateConfigOptionScope(option, false, true);
+		string table_value;
+		// the scope of a value that is stored for the table is not checked, so it can be removed
+		if (!ducklake_catalog.TryGetTableConfigOption(option, table_value, GetTableId())) {
+			DuckLakeUtil::ValidateConfigOptionScope(option, false, true);
+		}
 		if (option == "data_inlining_row_limit" &&
 		    ducklake_catalog.DataInliningRowLimit(context, schema_id, TableIndex()) > 0) {
 			DuckLakeUtil::ValidateCanEnableInlining(GetColumns(), ducklake_catalog, name);

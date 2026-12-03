@@ -140,6 +140,46 @@ analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 statement ok
 ROLLBACK
 
+# a MERGE and an INSERT with NOT EXISTS find the row of a key under the name that the transaction gave its column
+statement ok
+CREATE TABLE dl.m (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.m SELECT i, 100 + i FROM range(1, 11) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.m RENAME a TO tmp
+
+statement ok
+ALTER TABLE dl.m RENAME b TO a
+
+statement ok
+ALTER TABLE dl.m RENAME tmp TO b
+
+statement ok
+MERGE INTO dl.m USING (SELECT 105 AS k) s ON (dl.m.a = s.k)
+WHEN MATCHED THEN UPDATE SET b = -1 WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.k, -2)
+
+statement ok
+INSERT INTO dl.m (a, b) SELECT 106, -3 WHERE NOT EXISTS (SELECT 1 FROM dl.m WHERE a = 106)
+
+statement ok
+COMMIT
+
+query II
+SELECT a, b FROM dl.m WHERE a IN (105, 106) ORDER BY ALL
+----
+105	-1
+106	6
+
+query II
+SELECT count(*), count(DISTINCT a) FROM dl.m
+----
+10	10
+
 statement ok
 DETACH dl
 

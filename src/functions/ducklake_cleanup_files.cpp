@@ -1,6 +1,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/path.hpp"
 
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/timestamp.hpp"
@@ -81,10 +82,20 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            "the expiry first",
 			                            result->GetFunctionName());
 		}
+		if (type == CleanupType::ORPHANED_FILES && !result->dry_run) {
+			// orphans are listed below the data path through the database
+			ducklake_catalog.VerifyDataPath(transaction, FileSystem::GetFileSystem(ducklake_catalog.GetDatabase()));
+		}
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
+		bool has_relative_file = false;
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
+			has_relative_file = has_relative_file || !Path::FromString(file.path).IsAbsolute();
+		}
+		if (type == CleanupType::OLD_FILES && !result->dry_run && has_relative_file) {
+			// only an old file with a relative path is deleted where the data path leads, through this connection
+			ducklake_catalog.VerifyDataPath(transaction, FileSystem::GetFileSystem(context));
 		}
 	}
 

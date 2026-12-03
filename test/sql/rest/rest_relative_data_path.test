@@ -1,0 +1,90 @@
+# name: test/sql/rest/rest_relative_data_path.test
+# description: A REST server with a relative data path does not flush next to files of clients that it cannot find
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+# the test directory as a path relative to the working directory
+statement ok rest_db:rest_server_con
+SET VARIABLE relative_test_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH getvariable('relative_test_dir') || '/{BASE_TEST_NAME}_rest_files/')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+# the data path of this client is another directory, so the server does not see the files that the client writes
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_client_files')
+
+# the server does not look for the files of a client
+statement ok
+CREATE TABLE dl.t AS SELECT range AS id FROM range(100)
+
+statement ok
+INSERT INTO dl.t SELECT range AS id FROM range(100, 200)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_client_files/**/*.parquet')
+----
+2
+
+# inlined rows, which the server flushes to a file itself
+statement ok
+CREATE TABLE dl.small WITH (data_inlining_row_limit = 10) AS SELECT 1 AS id
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+is relative and does not lead to its data file
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM dl.t), (SELECT sum(id) FROM dl.t), (SELECT id FROM dl.small)
+----
+200	19900	1
+
+# an old file with an absolute path is not below the data path, the server deletes it
+statement ok
+SET VARIABLE external_file = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END || '/{BASE_TEST_NAME}_external.parquet'
+
+statement ok
+COPY (SELECT 1::BIGINT AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_external.parquet'
+
+statement ok
+CREATE TABLE dl.external_file(id BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'external_file', getvariable('external_file'))
+
+statement ok
+DROP TABLE dl.external_file
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+statement ok rest_db:rest_server_con
+CALL ducklake_cleanup_old_files('rest_lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_external.parquet')
+----
+0
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

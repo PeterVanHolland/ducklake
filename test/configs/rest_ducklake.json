@@ -151,6 +151,7 @@
         "test/sql/issues/issue_1572_flushed_update_changes.test",
         "test/sql/issues/issue_1603_merged_file_delete_snapshot.test",
         "test/sql/issues/issue_1606_inlined_insert_after_schema_change.test",
+        "test/sql/list_files/ducklake_list_files.test",
         "test/sql/merge/merge_partition.test",
         "test/sql/merge/merge_partition_update.test",
         "test/sql/migration/v10_inlined_nested_types.test",
@@ -620,6 +621,7 @@
     {
       "reason": "Attaches the DuckLake again without the DATA_PATH that it was created with: the data path of the client is not stored in the server",
       "paths": [
+        "test/sql/attach/relative_data_path_other_directory.test",
         "test/sql/compaction/merge_adjacent_cross_schema_rewrite.test",
         "test/sql/stats/count_not_null_optimization_time_travel.test",
         "test/sql/sorted_table/data_inlining_flush_sorted_parallel.test_slow"

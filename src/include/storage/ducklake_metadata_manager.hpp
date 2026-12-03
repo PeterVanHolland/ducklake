@@ -479,6 +479,7 @@ public:
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
 	//! keyed_lookups puts branch_id = 0 beside the predicates on snapshot_id, keyed_scans on a MAX over the table
 	static string LatestSnapshotQuery(bool keyed_lookups, bool keyed_scans);
+	static string RelativeDataFilesQuery();
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! Pure parsers for the results of the above queries.
@@ -572,6 +573,8 @@ public:
 	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type);
 	//! The paths of all files the metadata refers to
 	virtual vector<string> GetKnownFilePaths();
+	//! A few data files of the catalog whose path depends on the working or home directory
+	vector<string> GetRelativeDataFiles();
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
 	//! The contents of a table of the metadata catalog
@@ -1011,6 +1014,7 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	virtual string GetRelativeDataFilesQuery() const;
 	//! The branch conjunct of a lookup on snapshot_id, preceded by AND, empty where the engine would not use it
 	string MainSnapshotFilter() const;
 	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite

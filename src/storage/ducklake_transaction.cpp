@@ -909,6 +909,14 @@ void DuckLakeTransaction::Commit() {
 			throw;
 		}
 	}
+	pair<string, string> written_directories;
+	try {
+		written_directories = ducklake_catalog.VerifyWrittenDataPath(*this);
+	} catch (...) {
+		// the rollback removes the files of the transaction
+		Rollback();
+		throw;
+	}
 	try {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges();
@@ -946,6 +954,7 @@ void DuckLakeTransaction::Commit() {
 	}
 	FlushNameMapCacheInvalidations();
 	connection.reset();
+	ducklake_catalog.ConfirmDataPath(written_directories);
 	state->local_changes.Clear();
 	config_option_undo.clear();
 	SetRequiresNewInlinedTable(false);

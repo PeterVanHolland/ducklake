@@ -353,6 +353,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	// releases before 2.0 hashed the bucket of such a column past a selection, their files have no row group count
 	unordered_map<idx_t, bool> hashes_bucket_as_text;
 	auto has_unreliable_bucket = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		if (!catalog.SupportsV1_1Metadata()) {
+			// the new file gets no count there, and DuckLake 1.0 skips a file without a bucket for a bucket filter
+			return false;
+		}
 		if (!candidate.file.partition_id.IsValid() || candidate.file.data.row_group_count.IsValid()) {
 			return false;
 		}

@@ -32,20 +32,25 @@ EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 8\s.*
 
-# a merge writes their rows into one file without a partition
+# a merge keeps the buckets, DuckLake 1.0 skips a file without a bucket for a bucket filter
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'u')
 
 query I
 SELECT count(*) FROM ducklake_list_files('ducklake', 'u')
 ----
-1
+4
 
 query I
 SELECT k FROM ducklake.u WHERE c = 30 ORDER BY k
 ----
 30
 130
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4\s.*
 
 # a column that is hashed as an integer keeps its pruning and its partition
 statement ok
@@ -93,7 +98,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
 query II
 EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 5\s.*
+analyzed_plan	<REGEX>:.*Total Files Read: 8\s.*
 
 # of the four files that are written with a count, the one of the bucket is read
 statement ok
@@ -102,9 +107,9 @@ INSERT INTO ducklake.u SELECT x, 300 + x FROM range(64) t(x)
 query II
 EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 6\s.*
+analyzed_plan	<REGEX>:.*Total Files Read: 9\s.*
 
-# a merge leaves them their partition and writes the others into one file
+# a merge leaves them their partition and writes the others into one file without a partition
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'u')
 

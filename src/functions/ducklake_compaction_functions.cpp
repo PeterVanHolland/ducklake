@@ -163,8 +163,14 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 			throw InternalException("DuckLakeCompaction - expected output files for %llu rows", rows_to_write);
 		}
 	}
+	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
+	bool has_row_group_counts = transaction.GetCatalog().SupportsV1_1Metadata();
 	// set the partition values correctly
 	for (auto &file : global_state.written_files) {
+		if (!has_row_group_counts) {
+			// the file keeps the bucket of its sources, so a migration before the commit must not give it a count
+			file.row_group_count = optional_idx();
+		}
 		for (idx_t col_idx = 0; col_idx < partition_values.size(); col_idx++) {
 			DuckLakeFilePartition file_partition_info;
 			file_partition_info.partition_column_idx = col_idx;
@@ -179,7 +185,6 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 	compaction_entry.written_files = global_state.written_files;
 	compaction_entry.type = type;
 
-	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
 	if (!transaction.AddCompaction(global_state.table.GetTableId(), std::move(compaction_entry))) {
 		auto &fs = FileSystem::GetFileSystem(context);
 		for (auto &file : global_state.written_files) {
@@ -354,7 +359,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	unordered_map<idx_t, bool> hashes_bucket_as_text;
 	auto has_unreliable_bucket = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
 		if (!catalog.SupportsV1_1Metadata()) {
-			// the new file gets no count there, and DuckLake 1.0 skips a file without a bucket for a bucket filter
+			// DuckLake 1.0 skips a file without a bucket for a bucket filter, and a 1.0 catalog stores no count
 			return false;
 		}
 		if (!candidate.file.partition_id.IsValid() || candidate.file.data.row_group_count.IsValid()) {

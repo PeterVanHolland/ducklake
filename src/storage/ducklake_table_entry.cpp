@@ -410,6 +410,7 @@ TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique
 			throw BinderException("Table with name %s does not exist", name);
 		}
 	}
+	transaction.RegisterStatementScan(GetTableId());
 	return GetScanFunctionById(context, bind_data, lookup_info);
 }
 

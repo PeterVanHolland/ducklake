@@ -6794,6 +6794,22 @@ static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path) {
 	                          DuckLakeUtil::BoolLiteral(path.path_is_relative));
 }
 
+static string DeleteDeleteFilesSql(const string &delete_file_ids, bool file_events) {
+	auto query = StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_delete_file
+WHERE delete_file_id IN (%s);
+)",
+	                                delete_file_ids);
+	if (file_events) {
+		query += StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_delete_file_visibility
+WHERE delete_file_id IN (%s);
+)",
+		                            delete_file_ids);
+	}
+	return query;
+}
+
 string
 DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &overwritten_files,
                                                       const vector<DuckLakePath> &resolved_paths, bool file_events) {
@@ -6810,19 +6826,7 @@ DuckLakeMetadataManager::DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverw
 		deleted_file_ids.push_back(file.delete_file_id);
 		scheduled_deletions.push_back(ScheduledDeletionTuple(file.delete_file_id.index, resolved_paths[i]));
 	}
-	auto id_list = GenerateIDList(deleted_file_ids);
-	auto batch_query = StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_delete_file
-WHERE delete_file_id IN (%s);
-)",
-	                                      id_list);
-	if (file_events) {
-		batch_query += StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_delete_file_visibility
-WHERE delete_file_id IN (%s);
-)",
-		                                  id_list);
-	}
+	auto batch_query = DeleteDeleteFilesSql(GenerateIDList(deleted_file_ids), file_events);
 	return batch_query + InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions);
 }
 
@@ -7899,6 +7903,19 @@ WHERE data_file_id IN (%s);
 	result->ThrowIfError("Failed to delete scheduled cleanup files in DuckLake: ");
 }
 
+void DuckLakeMetadataManager::DeleteDeleteFiles(const string &delete_file_ids) {
+	auto result = Execute(DeleteDeleteFilesSql(delete_file_ids, WritesFileVisibilityEvents()));
+	result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
+}
+
+void DuckLakeMetadataManager::DeleteKeptDeleteFiles() {
+	if (kept_delete_files.empty()) {
+		return;
+	}
+	DeleteDeleteFiles(GenerateIDList(kept_delete_files));
+	kept_delete_files.clear();
+}
+
 idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
 	// before 1.1, a column added and dropped in one transaction left no column row, only its id in the data files
 	auto result = Query(StringUtil::Format(R"(
@@ -8199,10 +8216,10 @@ string DuckLakeMetadataManager::DeleteSnapshotsSql(const vector<DuckLakeSnapshot
 	                          snapshot_ids, branch_keyed ? " AND branch_id = 0" : "");
 }
 
-void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
+void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_flush_rows) {
 	auto result = Execute(DeleteSnapshotsSql(snapshots, BranchKeyedLookups()));
 	result->ThrowIfError("Failed to delete snapshots in DuckLake: ");
-	CleanupExpiredSnapshots(snapshots, keep_inlined_rows);
+	CleanupExpiredSnapshots(snapshots, keep_flush_rows);
 }
 
 //! The version rows of main ended on main with no snapshot of main left between birth and end
@@ -8289,7 +8306,7 @@ WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
 }
 
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,
-                                                      bool keep_inlined_rows) {
+                                                      bool keep_flush_rows) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto main_filter = MainSnapshotFilter();
@@ -8397,21 +8414,21 @@ WHERE data_file_id IN (%s);
 	auto cleanup_deletes = read_cleanup_files(*result);
 	if (!cleanup_deletes.empty()) {
 		// delete the delete files
-		auto deleted_delete_file_ids = CleanupFileIdList(cleanup_deletes);
-		string delete_query = StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_delete_file
-WHERE delete_file_id IN (%s);
-)",
-		                                         deleted_delete_file_ids);
-		if (file_events) {
-			delete_query += StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_delete_file_visibility
-WHERE delete_file_id IN (%s);
-)",
-			                                   deleted_delete_file_ids);
+		if (keep_flush_rows && transaction.ExpiresSnapshotsOnCommit()) {
+			// the commit deletes these after its snapshot, as the commit of a flush does
+			vector<DuckLakeFileForCleanup> kept;
+			for (auto &file : cleanup_deletes) {
+				// an earlier expiry of the transaction has scheduled the ones it kept
+				if (kept_delete_files.insert(file.id).second) {
+					kept.push_back(std::move(file));
+				}
+			}
+			cleanup_deletes = std::move(kept);
+		} else {
+			DeleteDeleteFiles(CleanupFileIdList(cleanup_deletes));
 		}
-		result = Execute(delete_query);
-		result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
+	}
+	if (!cleanup_deletes.empty()) {
 		schedule_for_cleanup(cleanup_deletes);
 	}
 
@@ -8535,7 +8552,7 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	}
 
 	// after the drop block, so the inlined tables of dropped tables are unregistered and need no table_id filter
-	if (!keep_inlined_rows) {
+	if (!keep_flush_rows) {
 		DeleteUnreachableInlinedRows();
 	}
 

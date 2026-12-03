@@ -264,6 +264,13 @@
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/data_inlining/expire_deletes_inlined_rows_at_commit.test"
       ]
+    },
+    {
+      "reason": "The commit of an expiry writes a snapshot and finishes the expiry from DuckLake 2.0 on, a catalog pinned to 1.0 expires in the statement alone",
+      "paths": [
+        "test/sql/cleanup/expire_deletes_delete_files_at_commit.test",
+        "test/sql/cleanup/expire_transaction_overlaps_delete_file_flush.test"
+      ]
     }
   ]
 }

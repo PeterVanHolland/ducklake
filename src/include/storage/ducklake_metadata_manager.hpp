@@ -869,8 +869,8 @@ public:
 	static string GetMainBranchRowStatement();
 	//! Whether the catalog already has every metadata table and column of v1.1
 	bool HasV1_1Additions();
-	//! Whether an added file or a table that took one has a string bound, which the migration to 2.0 makes unknown
-	bool HasAddedStringBounds(const string &file_table);
+	//! Whether an added file or a table that took one has a footer bound that the migration to 2.0 makes unknown
+	bool HasAddedFooterBounds(const string &file_table);
 	//! Whether the catalog has the tables of 1.1 under their names in their shape, false once a migration to 2.0 began
 	bool HasV1_1Layout();
 	//! The snapshot additions of 2.0 a catalog is missing, probed so an interrupted migration resumes

@@ -1,0 +1,148 @@
+# name: test/sql/migration/added_file_footer_bounds_kept.test
+# description: the migration drops the bounds of added files for the types that old footer statistics order wrong
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/added_file_footer_bounds_kept.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_file_footer_bounds_kept',
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+# an INT96 timestamp of an old writer, its deprecated statistics have a min above the max
+statement ok
+CREATE TABLE lake.users AS
+SELECT registration_dttm, id FROM 'duckdb/data/parquet-testing/userdata1.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('lake', 'users', 'duckdb/data/parquet-testing/userdata1.parquet',
+                             ignore_extra_columns => true)
+
+# an added file with a column of every type that goes and of types that stay, and a written file
+statement ok
+COPY (SELECT '00000000-0000-0000-0000-000000000001'::UUID AS u, 5::UINTEGER AS ui, 7::UBIGINT AS ub,
+	1.5::DECIMAL(9,2) AS d, TIMESTAMP '2020-01-01 00:00:01' AS ts, TIMESTAMP_S '2020-01-01 00:00:01' AS ts_s,
+	TIMESTAMP_MS '2020-01-01 00:00:01' AS ts_ms, TIMESTAMP_NS '2020-01-01 00:00:01' AS ts_ns, 9::USMALLINT AS us,
+	TIMESTAMPTZ '2020-01-01 00:00:01+00' AS tz, DATE '2020-01-01' AS dt, TIME '01:02:03' AS tm, 2.5::DOUBLE AS f,
+	3 AS i)
+TO '{TEST_DIR}/added_file_footer_bounds_kinds.parquet'
+
+statement ok
+CREATE TABLE lake.kinds (u UUID, ui UINTEGER, ub UBIGINT, d DECIMAL(9,2), ts TIMESTAMP, ts_s TIMESTAMP_S,
+	ts_ms TIMESTAMP_MS, ts_ns TIMESTAMP_NS, us USMALLINT, tz TIMESTAMPTZ, dt DATE, tm TIME, f DOUBLE, i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'kinds', '{TEST_DIR}/added_file_footer_bounds_kinds.parquet')
+
+statement ok
+INSERT INTO lake.kinds VALUES ('00000000-0000-0000-0000-000000000002', 6, 8, 2.5, TIMESTAMP '2020-01-01 00:00:02',
+	TIMESTAMP_S '2020-01-01 00:00:02', TIMESTAMP_MS '2020-01-01 00:00:02', TIMESTAMP_NS '2020-01-01 00:00:02', 10,
+	TIMESTAMPTZ '2020-01-01 00:00:02+00', DATE '2020-01-02', TIME '01:02:04', 3.5, 4)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_file_footer_bounds_kept',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT column_name, column_type FROM meta.ducklake_column
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'kinds') ORDER BY ALL
+----
+d	decimal(9,2)
+dt	date
+f	float64
+i	int32
+tm	time
+ts	timestamp
+ts_ms	timestamp_ms
+ts_ns	timestamp_ns
+ts_s	timestamp_s
+tz	timestamptz
+u	uuid
+ub	uint64
+ui	uint32
+us	uint16
+
+query III
+SELECT (SELECT count(*) FROM lake.users WHERE registration_dttm < TIMESTAMP '2016-02-03 12:00:00'),
+	(SELECT count(*) FROM lake.users WHERE registration_dttm = TIMESTAMP '2016-02-03 00:01:00'),
+	(SELECT count(*) FROM lake.users WHERE registration_dttm >= TIMESTAMP '2016-02-03 21:00:00')
+----
+532	1	125
+
+# the added files lose the bounds of byte arrays, unsigned integers of 32 and 64 bits and timestamps without a time zone
+query IIIII
+SELECT table_name, file.mapping_id IS NOT NULL, col.column_name, stats.min_value, stats.max_value
+FROM meta.ducklake_file_column_stats AS stats
+JOIN meta.ducklake_data_file AS file ON file.data_file_id = stats.data_file_id
+JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+ORDER BY ALL
+----
+kinds	false	d	2.50	2.50
+kinds	false	dt	2020-01-02	2020-01-02
+kinds	false	f	3.5	3.5
+kinds	false	i	4	4
+kinds	false	tm	01:02:04	01:02:04
+kinds	false	ts	2020-01-01 00:00:02	2020-01-01 00:00:02
+kinds	false	ts_ms	2020-01-01 00:00:02	2020-01-01 00:00:02
+kinds	false	ts_ns	2020-01-01 00:00:02	2020-01-01 00:00:02
+kinds	false	ts_s	2020-01-01 00:00:02	2020-01-01 00:00:02
+kinds	false	tz	2020-01-01 00:00:02+00	2020-01-01 00:00:02+00
+kinds	false	u	00000000-0000-0000-0000-000000000002	00000000-0000-0000-0000-000000000002
+kinds	false	ub	8	8
+kinds	false	ui	6	6
+kinds	false	us	10	10
+kinds	true	d	NULL	NULL
+kinds	true	dt	2020-01-01	2020-01-01
+kinds	true	f	2.5	2.5
+kinds	true	i	3	3
+kinds	true	tm	01:02:03	01:02:03
+kinds	true	ts	NULL	NULL
+kinds	true	ts_ms	NULL	NULL
+kinds	true	ts_ns	NULL	NULL
+kinds	true	ts_s	NULL	NULL
+kinds	true	tz	2020-01-01 00:00:01+00	2020-01-01 00:00:01+00
+kinds	true	u	NULL	NULL
+kinds	true	ub	NULL	NULL
+kinds	true	ui	NULL	NULL
+kinds	true	us	9	9
+users	true	id	1	1000
+users	true	registration_dttm	NULL	NULL
+
+# and so do their tables
+query IIII
+SELECT table_name, col.column_name, stats.min_value, stats.max_value
+FROM meta.ducklake_table_column_stats AS stats
+JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+ORDER BY ALL
+----
+kinds	d	NULL	NULL
+kinds	dt	2020-01-01	2020-01-02
+kinds	f	2.5	3.5
+kinds	i	3	4
+kinds	tm	01:02:03	01:02:04
+kinds	ts	NULL	NULL
+kinds	ts_ms	NULL	NULL
+kinds	ts_ns	NULL	NULL
+kinds	ts_s	NULL	NULL
+kinds	tz	2020-01-01 00:00:01+00	2020-01-01 00:00:02+00
+kinds	u	NULL	NULL
+kinds	ub	NULL	NULL
+kinds	ui	NULL	NULL
+kinds	us	9	10
+users	id	1	1000
+users	registration_dttm	NULL	NULL

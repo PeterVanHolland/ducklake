@@ -1,5 +1,5 @@
 # name: benchmark/micro/read/bucket_text_hash_pruning_many_files.benchmark
-# description: Run 26 lookups by a UUID key that each read the 4 of 1024 files in the bucket of a key
+# description: Run 24 lookups and 2 IN lists of 3 keys on a UUID key, each key is in the 4 of 1024 files of its bucket
 # group: [read]
 
 name Bucket Text Hash Pruning Many Files

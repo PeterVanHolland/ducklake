@@ -28,13 +28,16 @@ statement ok
 INSERT INTO ducklake.o VALUES (255, 1)
 
 statement ok
+INSERT INTO ducklake.o VALUES (255, 2)
+
+statement ok
 SET VARIABLE o_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'o')
 
-# both files claim the bucket of 0
+# the three files claim the bucket of 0
 statement ok
 UPDATE meta.ducklake_file_partition_value SET partition_value = '3' WHERE table_id = getvariable('o_id')
 
-# with a row group count the file is skipped for 255
+# with a row group count the files are skipped for 255
 query I
 SELECT k FROM ducklake.o WHERE c = 255
 ----
@@ -43,13 +46,25 @@ statement ok
 UPDATE meta.ducklake_data_file SET row_group_count = NULL WHERE table_id = getvariable('o_id')
 
 query I
-SELECT k FROM ducklake.o WHERE c = 255
+SELECT k FROM ducklake.o WHERE c = 255 ORDER BY k
 ----
 1
+2
 
 query I
-SELECT k FROM ducklake.o WHERE c IN (255, 7)
+SELECT k FROM ducklake.o WHERE c IN (255, 7) ORDER BY k
 ----
+1
+2
+
+# a DELETE with the filter finds the row
+statement ok
+DELETE FROM ducklake.o WHERE c = 255 AND k = 2
+
+query I
+SELECT k FROM ducklake.o ORDER BY k
+----
+0
 1
 
 # a column that is hashed as an integer keeps its pruning without the count
@@ -137,15 +152,6 @@ query I
 SELECT k FROM ducklake.o WHERE c = 255
 ----
 1
-
-# a DELETE with the filter finds the row
-statement ok
-DELETE FROM ducklake.o WHERE c = 255
-
-query I
-SELECT k FROM ducklake.o
-----
-0
 
 # so does a rewrite
 statement ok

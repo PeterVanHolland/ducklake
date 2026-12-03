@@ -379,7 +379,7 @@ unique_ptr<RESTScanFilters> RESTMetadataManager::WriteFilters(const FilterPushdo
 	// the server reads the names in the table of the snapshot, which the transaction can have given to other columns
 	auto committed_table = transaction.GetCatalog().GetEntryById(transaction, snapshot, table.GetTableId());
 	if (!committed_table) {
-		return nullptr; // LCOV_EXCL_LINE: a table that is not created by the transaction is in the snapshot
+		return nullptr; // LCOV_EXCL_LINE
 	}
 	return make_uniq<RESTScanFilters>(
 	    DuckLakeRESTFilters::Write(filter_info, committed_table->Cast<DuckLakeTableEntry>()));

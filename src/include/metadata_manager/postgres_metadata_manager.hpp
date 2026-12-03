@@ -53,6 +53,9 @@ public:
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                          optional_idx start_snapshot = optional_idx()) override;
+	void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx()) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 

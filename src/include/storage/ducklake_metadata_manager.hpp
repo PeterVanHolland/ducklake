@@ -457,6 +457,15 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Reads the files or rows a snapshot sees, which an expired snapshot cannot supply (a change feed has two)
+	virtual unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                                  optional_idx start_snapshot = optional_idx());
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &&query,
+	                                          optional_idx start_snapshot = optional_idx());
+	//! Fails if a catalog whose reads show concurrent commits no longer has the snapshots of a data read
+	virtual void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx());
+	//! Whether the catalog loaded for the snapshot is whole. Fails if another connection expired an expirable read
+	bool VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1011,6 +1020,19 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	//! Whether another connection can expire the snapshot of a read
+	bool SnapshotCanExpire(idx_t snapshot_id);
+	//! The snapshots of a data read that another connection can expire
+	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Throws if another connection has expired one of those snapshots
+	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Whether another connection can expire a snapshot inside the range of a change feed
+	bool ChangeFeedCanShrink(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	static string ExpiredChangeFeedSnapshotMessage(idx_t start_snapshot, idx_t end_snapshot);
+	string ChangeFeedSnapshotCountQuery(idx_t start_snapshot, idx_t end_snapshot) const;
+	idx_t CountChangeFeedSnapshots(idx_t start_snapshot, idx_t end_snapshot);
+	//! The number of snapshots that the first read of a change feed range in this transaction found
+	idx_t GetFirstChangeFeedSnapshotCount(idx_t start_snapshot, idx_t end_snapshot);
 	//! The branch conjunct of a lookup on snapshot_id, preceded by AND, empty where the engine would not use it
 	string MainSnapshotFilter() const;
 	//! The changes of the snapshots from first_snapshot to last_snapshot that recorded a rewrite
@@ -1183,6 +1205,8 @@ protected:
 	//! Whether the pass read the columns of every metadata table at once
 	bool probed_all_columns = false;
 	bool read_file_counts = false;
+	//! The snapshots in the range of each change feed at its first read in this transaction
+	map<pair<idx_t, idx_t>, idx_t> change_feed_snapshot_counts;
 };
 
 } // namespace duckdb

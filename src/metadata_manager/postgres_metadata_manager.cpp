@@ -494,6 +494,25 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+                                                                   optional_idx start_snapshot) {
+	if (ShowsConcurrentCommits() && ChangeFeedCanShrink(snapshot, start_snapshot)) {
+		// counted before the read, so the count holds every snapshot that the read sees
+		GetFirstChangeFeedSnapshotCount(start_snapshot.GetIndex(), snapshot.snapshot_id);
+	}
+	auto result = DuckLakeMetadataManager::QuerySnapshotData(snapshot, query, start_snapshot);
+	if (!result->HasError()) {
+		VerifySnapshotData(snapshot, start_snapshot);
+	}
+	return result;
+}
+
+void PostgresMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	if (ShowsConcurrentCommits()) {
+		VerifySnapshotsRemain(snapshot, start_snapshot);
+	}
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();

@@ -2731,17 +2731,23 @@ void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
 }
 
 void DuckLakeTransaction::TrackExpressionCalls(DuckLakeTableEntry &table) {
-	auto calls = table.GetExpressionCalls(*context.lock());
 	auto &tracked = created_table_calls[table.GetTableId()];
 	// a name that no longer resolves can resolve again
-	calls.names.insert(tracked.names.begin(), tracked.names.end());
-	tracked = std::move(calls);
+	tracked.unbound = false;
+	tracked.error.clear();
+	for (auto &calls : table.GetExpressionCalls(*context.lock())) {
+		tracked.names.insert(calls.names.begin(), calls.names.end());
+		tracked.unbound = tracked.unbound || calls.unbound;
+		if (tracked.error.empty()) {
+			tracked.error = calls.error;
+		}
+	}
 }
 
 void DuckLakeTransaction::RetrackExpressionCalls(const Identifier &name) {
 	vector<TableIndex> tables;
 	for (auto &entry : created_table_calls) {
-		if (entry.second.unbound || entry.second.names.find(name) != entry.second.names.end()) {
+		if (entry.second.CanResolve(name)) {
 			tables.push_back(entry.first);
 		}
 	}

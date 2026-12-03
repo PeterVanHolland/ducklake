@@ -184,12 +184,19 @@ struct DuckLakeRetryConfig {
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
 };
 
-//! The names that the defaults and the sort key of a table resolve, with the error for an entry outside the lake
+//! The names that a default or a sort key of a table resolves, with the error for an entry outside the lake
 struct DuckLakeExpressionCalls {
 	identifier_set_t names;
 	//! Whether one of them does not bind, any macro can change what it resolves then
 	bool unbound = false;
 	string error;
+	//! The macro of the error, which hides a macro of its name in the lake
+	Identifier outside_macro;
+
+	//! Whether a macro of this name can change what the expression resolves
+	bool CanResolve(const Identifier &name) const {
+		return unbound || names.find(name) != names.end();
+	}
 };
 
 class DuckLakeTransaction : public Transaction, public enable_shared_from_this<DuckLakeTransaction> {

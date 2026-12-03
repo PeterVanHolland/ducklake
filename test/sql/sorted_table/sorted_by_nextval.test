@@ -71,9 +71,15 @@ ALTER TABLE ducklake.t SET SORTED BY (next_id(id))
 ----
 The sort key of table t uses sequence seq of database memory
 
-# a macro of the lake that is replaced brings a sequence into a sort key that is set
+# a dropped macro of the lake leaves a sort key that reaches a sequence through a macro of the session
 statement ok
-CREATE MACRO ducklake.sort_m(i) AS i
+CREATE MACRO inner_m(i) AS list_transform([i], lambda id: nextval('seq'))
+
+statement ok
+CREATE MACRO ducklake.inner_m(i) AS i
+
+statement ok
+CREATE MACRO ducklake.sort_m(i) AS inner_m(i)
 
 statement ok
 ALTER TABLE ducklake.t SET SORTED BY (sort_m(id))
@@ -82,7 +88,7 @@ statement ok
 PREPARE insert_t AS INSERT INTO ducklake.t VALUES ($1)
 
 statement ok
-CREATE OR REPLACE MACRO ducklake.sort_m(i) AS list_transform([i], lambda id: nextval('seq'))
+DROP MACRO ducklake.inner_m
 
 statement error
 INSERT INTO ducklake.t VALUES (2)
@@ -100,7 +106,7 @@ statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 
 statement ok
-CREATE OR REPLACE MACRO ducklake.sort_m(i) AS list_transform([i], lambda id: nextval('temp.temp_seq'))
+CREATE OR REPLACE MACRO inner_m(i) AS list_transform([i], lambda id: nextval('temp.temp_seq'))
 
 statement error
 INSERT INTO ducklake.t VALUES (2)

@@ -1398,6 +1398,7 @@ static void FindExpressionCalls(ClientContext &context, Catalog &lake, const str
 			result.error = StringUtil::Format("The %s calls macro %s of database %s, which only a session with that "
 			                                  "database can resolve. Create the macro in database %s instead",
 			                                  usage, entry_name, database, SQLIdentifier(lake.GetName()));
+			result.outside_macro = outside_entry->name;
 		}
 	}
 	if (!bound) {
@@ -1465,18 +1466,33 @@ void DuckLakeTableEntry::VerifyExpressionsInLake(ClientContext &context, SchemaC
 	ThrowOutsideEntry(calls);
 }
 
-DuckLakeExpressionCalls DuckLakeTableEntry::GetExpressionCalls(ClientContext &context) {
-	DuckLakeExpressionCalls calls;
+void DuckLakeTableEntry::ScanExpressions(
+    const std::function<void(optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr)> &callback) {
 	for (auto &col : GetColumns().Logical()) {
-		FindDefaultCalls(context, ParentSchema(), name, col, true, calls);
-	}
-	auto sort_data = GetSortData();
-	if (sort_data) {
-		for (auto &order : DuckLakeCompactor::ParseSortOrders(*sort_data)) {
-			FindSortKeyCalls(context, ParentSchema(), GetColumns(), name, *order.expression, true, calls);
+		if (col.HasDefaultValue()) {
+			callback(&col, col.DefaultValue());
 		}
 	}
-	return calls;
+	auto sort_data = GetSortData();
+	if (!sort_data) {
+		return;
+	}
+	for (auto &order : DuckLakeCompactor::ParseSortOrders(*sort_data)) {
+		callback(nullptr, *order.expression);
+	}
+}
+
+vector<DuckLakeExpressionCalls> DuckLakeTableEntry::GetExpressionCalls(ClientContext &context) {
+	vector<DuckLakeExpressionCalls> result;
+	ScanExpressions([&](optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
+		result.emplace_back();
+		if (column) {
+			FindDefaultCalls(context, ParentSchema(), name, *column, true, result.back());
+		} else {
+			FindSortKeyCalls(context, ParentSchema(), GetColumns(), name, expr, true, result.back());
+		}
+	});
+	return result;
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info) {

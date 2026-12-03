@@ -186,8 +186,11 @@ public:
 	//! Throws if a default or a sort key of a new table uses a type or a sequence that other sessions lack
 	static void VerifyExpressionsInLake(ClientContext &context, SchemaCatalogEntry &schema,
 	                                    const CreateTableInfo &info);
-	//! Binds the defaults and the sort key and returns what they call
-	DuckLakeExpressionCalls GetExpressionCalls(ClientContext &context);
+	//! Calls the callback with every default and every sort key, without a column for a sort key
+	void ScanExpressions(
+	    const std::function<void(optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr)> &callback);
+	//! Binds the defaults and the sort keys and returns what each of them calls
+	vector<DuckLakeExpressionCalls> GetExpressionCalls(ClientContext &context);
 	//! Validate that every sort-expression column reference exists in the column list.
 	static void ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
 	//! Resolves skip_stats_columns names to the stored field ids

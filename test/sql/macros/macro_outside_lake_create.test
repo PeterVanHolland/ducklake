@@ -262,7 +262,7 @@ statement ok
 CREATE TABLE lake.earlier (i INTEGER DEFAULT outer_m(1), j INTEGER)
 
 statement ok
-CREATE OR REPLACE MACRO lake.outer_m(x) AS other.other_m(x)
+DROP MACRO lake.inner_m
 
 statement ok
 BEGIN

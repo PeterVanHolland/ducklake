@@ -131,6 +131,9 @@ private:
 	};
 	InlinedRowsPlan PlanInlinedRows(const RESTInlinedRowsKey &key,
 	                                optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
+	//! The filters of a scan, with the columns named as the table of the snapshot names them
+	unique_ptr<RESTScanFilters> WriteFilters(const FilterPushdownInfo &filter_info, const DuckLakeTableEntry &table,
+	                                         DuckLakeSnapshot snapshot);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have
 	shared_ptr<RESTInlinedRowsResponse> FetchInlinedRows(const RESTInlinedRowsKey &key, DuckLakeSnapshot start_snapshot,
 	                                                     DuckLakeSnapshot snapshot);

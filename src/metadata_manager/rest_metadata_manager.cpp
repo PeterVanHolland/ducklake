@@ -370,6 +370,21 @@ RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
 	return {true, wanted};
 }
 
+unique_ptr<RESTScanFilters> RESTMetadataManager::WriteFilters(const FilterPushdownInfo &filter_info,
+                                                              const DuckLakeTableEntry &table,
+                                                              DuckLakeSnapshot snapshot) {
+	if (!table.IsTransactionLocal()) {
+		return make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(filter_info, table));
+	}
+	// the server reads the names in the table of the snapshot, which the transaction can have given to other columns
+	auto committed_table = transaction.GetCatalog().GetEntryById(transaction, snapshot, table.GetTableId());
+	if (!committed_table) {
+		return nullptr; // LCOV_EXCL_LINE: a table that is not created by the transaction is in the snapshot
+	}
+	return make_uniq<RESTScanFilters>(
+	    DuckLakeRESTFilters::Write(filter_info, committed_table->Cast<DuckLakeTableEntry>()));
+}
+
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                       const FilterPushdownInfo *filter_info, bool include_local_changes,
@@ -385,7 +400,7 @@ RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapsho
 	auto plan = PlanInlinedRows(inlined_key, projection);
 	SetProjection(request, plan);
 	if (filter_info) {
-		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
+		request.filters = WriteFilters(*filter_info, table, snapshot);
 	}
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
 	auto response = GetClient().Select(request);
@@ -418,7 +433,7 @@ RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLak
 	auto plan = PlanInlinedRows(inlined_key, projection);
 	SetProjection(request, plan);
 	if (filter_info) {
-		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
+		request.filters = WriteFilters(*filter_info, table, snapshot);
 	}
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
 	auto response = GetClient().Select(request);

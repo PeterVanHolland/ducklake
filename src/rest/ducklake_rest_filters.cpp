@@ -55,7 +55,7 @@ static string ColumnSQL(const DuckLakeTableEntry &table, idx_t field_index) {
 			return StringUtil::Join(quoted, ".");
 		}
 	}
-	return string(); // LCOV_EXCL_LINE: pushed down filters are on fields of the table
+	return string();
 }
 
 static string ComparisonOperator(ExpressionType type) {
@@ -156,7 +156,8 @@ static string ColumnFilterSQL(const ColumnFilterInfo &filter, const DuckLakeTabl
 	}
 	auto column = ColumnSQL(table, filter.column_field_index);
 	if (column.empty()) {
-		return string(); // LCOV_EXCL_LINE
+		// a column that the transaction added is not in the table of the request
+		return string();
 	}
 	try {
 		return FilterExpressionSQL(*filter.table_filter->expr, column);

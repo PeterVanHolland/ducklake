@@ -44,6 +44,8 @@ struct ColumnChangeInfo {
 //! Returns the first GEOMETRY or VARIANT field at or below this one, whose bounds cannot be skipped
 optional_ptr<const DuckLakeFieldId> FindStatsUnsupportedField(const DuckLakeFieldId &field_id);
 
+struct DuckLakeExpressionCalls;
+
 class DuckLakeTableEntry : public TableCatalogEntry {
 public:
 	DuckLakeTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info, TableIndex table_id,
@@ -181,6 +183,11 @@ public:
 	virtual_column_map_t GetVirtualColumns() const override;
 	vector<column_t> GetRowIdColumns() const override;
 
+	//! Throws if a default or a sort key of a new table uses a type or a sequence that other sessions lack
+	static void VerifyExpressionsInLake(ClientContext &context, SchemaCatalogEntry &schema,
+	                                    const CreateTableInfo &info);
+	//! Binds the defaults and the sort key and returns what they call
+	DuckLakeExpressionCalls GetExpressionCalls(ClientContext &context);
 	//! Validate that every sort-expression column reference exists in the column list.
 	static void ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
 	//! Resolves skip_stats_columns names to the stored field ids

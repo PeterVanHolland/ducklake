@@ -1,0 +1,110 @@
+# name: test/sql/default/sequence_default.test
+# description: A default that takes a value of a sequence is refused, a lake holds no sequences
+# group: [default]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/sequence_default')
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement error
+CREATE SEQUENCE lake.lake_seq
+----
+DuckLake does not support sequences
+
+# a sequence of the database of the session, of another attached database and of the temporary database
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+CREATE SEQUENCE other.other_seq
+
+statement ok
+CREATE TEMP SEQUENCE temp_seq
+
+statement ok
+SELECT nextval('seq') + nextval('temp_seq')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, j INTEGER)
+
+foreach call nextval('seq') currval('seq') nextval('other.other_seq') nextval('temp_seq') 1+setval('seq',5)
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT {call}
+----
+A DuckLake catalog holds no sequences
+
+endloop
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT nextval('seq')
+----
+The default of column i of table t uses sequence seq of database memory
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT nextval('other.other_seq')
+----
+The default of column i of table t uses sequence other_seq of database other
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT currval('temp_seq')
+----
+The default of column i of table t uses sequence temp_seq of database "temp"
+
+# a macro of the lake that takes the value
+statement ok
+CREATE MACRO lake.next_m(i) AS list_transform([i], lambda x: nextval('seq'))[1]
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT next_m(1)
+----
+The default of column i of table t uses sequence seq of database memory
+
+# a sequence next to a call that does not bind
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT no_function(nextval('seq'))
+----
+The default of column i of table t uses sequence seq of database memory
+
+# a new table
+statement error
+CREATE TABLE lake.created (i INTEGER DEFAULT currval('temp_seq'), j INTEGER)
+----
+The default of column i of table created uses sequence temp_seq of database "temp"
+
+statement error
+CREATE OR REPLACE TABLE lake.t (i INTEGER DEFAULT nextval('temp_seq'), j INTEGER)
+----
+The default of column i of table t uses sequence temp_seq of database "temp"
+
+# the refused statements stored nothing
+statement ok
+INSERT INTO lake.t (j) VALUES (1)
+
+query II
+SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY column_index
+----
+i	NULL
+j	NULL
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT 5
+
+statement ok
+INSERT INTO lake.t (j) VALUES (2)
+
+query II
+SELECT i, j FROM lake.t ORDER BY j
+----
+NULL	1
+5	2

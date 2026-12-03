@@ -1,5 +1,5 @@
 # name: test/sql/sorted_table/sorted_by_nextval.test
-# description: sort keys that use another database are rejected when inserting, without invalidating the database
+# description: a sort key that uses a sequence is refused, one that reaches it later is rejected when inserting
 # group: [sorted_table]
 
 require ducklake
@@ -25,81 +25,85 @@ CREATE TABLE ducklake.t (id INTEGER)
 statement ok
 INSERT INTO ducklake.t VALUES (1)
 
-statement ok
+statement error
 ALTER TABLE ducklake.t SET SORTED BY (nextval('seq'))
+----
+The sort key of table t uses sequence seq of database memory
+
+statement error
+CREATE TABLE ducklake.t2 SORTED BY (nextval('seq')) AS SELECT 1 AS id
+----
+The sort key of table t2 uses sequence seq of database memory
+
+statement error
+CREATE TABLE ducklake.t2 (id INTEGER) SORTED BY (nextval('seq'))
+----
+The sort key of table t2 uses sequence seq of database memory
+
+statement error
+ALTER TABLE ducklake.t SET SORTED BY (nextval('temp.temp_seq'))
+----
+The sort key of table t uses sequence temp_seq of database "temp"
+
+statement ok
+SELECT nextval('seq')
+
+statement error
+ALTER TABLE ducklake.t SET SORTED BY (currval('seq'))
+----
+A DuckLake catalog holds no sequences
+
+statement error
+ALTER TABLE ducklake.t SET SORTED BY (id + setval('seq', 5))
+----
+A DuckLake catalog holds no sequences
+
+statement error
+ALTER TABLE ducklake.t SET SORTED BY (list_transform([id], lambda id: nextval('seq')))
+----
+A DuckLake catalog holds no sequences
+
+statement ok
+CREATE MACRO ducklake.next_id(i) AS list_transform([i], lambda id: nextval('seq'))
+
+statement error
+ALTER TABLE ducklake.t SET SORTED BY (next_id(id))
+----
+The sort key of table t uses sequence seq of database memory
+
+# a macro of the lake that is replaced brings a sequence into a sort key that is set
+statement ok
+CREATE MACRO ducklake.sort_m(i) AS i
+
+statement ok
+ALTER TABLE ducklake.t SET SORTED BY (sort_m(id))
+
+statement ok
+PREPARE insert_t AS INSERT INTO ducklake.t VALUES ($1)
+
+statement ok
+CREATE OR REPLACE MACRO ducklake.sort_m(i) AS list_transform([i], lambda id: nextval('seq'))
 
 statement error
 INSERT INTO ducklake.t VALUES (2)
 ----
 The sort keys of table t use database
 
+# a prepared insert is bound again when the macro changes
 statement error
-CREATE TABLE ducklake.t2 SORTED BY (nextval('seq')) AS SELECT 1 AS id
+EXECUTE insert_t(2)
 ----
-The sort keys of table t2 use database
+The sort keys of table t use database
 
 # the flush registers the sequence of its sort keys with its statement and works
 statement ok
 CALL ducklake_flush_inlined_data('ducklake')
 
 statement ok
-ALTER TABLE ducklake.t SET SORTED BY (nextval('temp.temp_seq'))
+CREATE OR REPLACE MACRO ducklake.sort_m(i) AS list_transform([i], lambda id: nextval('temp.temp_seq'))
 
 statement error
 INSERT INTO ducklake.t VALUES (2)
-----
-The sort keys of table t use database
-
-statement ok
-SELECT nextval('seq')
-
-statement ok
-ALTER TABLE ducklake.t SET SORTED BY (currval('seq'))
-
-statement error
-INSERT INTO ducklake.t VALUES (2)
-----
-The sort keys of table t use database
-
-statement ok
-ALTER TABLE ducklake.t SET SORTED BY (id + setval('seq', 5))
-
-statement error
-INSERT INTO ducklake.t VALUES (2)
-----
-The sort keys of table t use database
-
-statement ok
-ALTER TABLE ducklake.t SET SORTED BY (list_transform([id], lambda id: nextval('seq')))
-
-statement error
-INSERT INTO ducklake.t VALUES (2)
-----
-The sort keys of table t use database
-
-statement ok
-CREATE MACRO next_id(i) AS list_transform([i], lambda id: nextval('seq'))
-
-statement ok
-ALTER TABLE ducklake.t SET SORTED BY (next_id(id))
-
-statement error
-INSERT INTO ducklake.t VALUES (2)
-----
-The sort keys of table t use database
-
-# a prepared insert is bound again when the sort changes
-statement ok
-ALTER TABLE ducklake.t RESET SORTED BY
-
-statement ok
-PREPARE insert_t AS INSERT INTO ducklake.t VALUES ($1)
-
-statement ok
-ALTER TABLE ducklake.t SET SORTED BY (nextval('seq'))
-
-statement error
-EXECUTE insert_t(2)
 ----
 The sort keys of table t use database
 

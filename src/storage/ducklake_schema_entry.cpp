@@ -155,6 +155,7 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	duck_transaction.GetMetadataManager().OnCreateTable(*this, base_info, *table_entry);
 	auto result = table_entry.get();
 	duck_transaction.CreateEntry(std::move(table_entry));
+	duck_transaction.TrackExpressionCalls(*result);
 	return result;
 }
 
@@ -230,6 +231,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	auto result = macro_entry.get();
 	duck_transaction.CreateEntry(std::move(macro_entry));
 	duck_transaction.GetMetadataManager().OnCreateMacro(result->Cast<MacroCatalogEntry>());
+	duck_transaction.RetrackExpressionCalls(result->name);
 	return result;
 }
 

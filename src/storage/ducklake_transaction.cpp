@@ -2407,6 +2407,22 @@ bool DuckLakeTransaction::InlinedTableFlushed(const Identifier &table_name) {
 	return state->InlinedTableFlushed(table_name);
 }
 
+void DuckLakeTransaction::RegisterStatementScan(TableIndex table_id) {
+	auto query = context.lock()->transaction.GetActiveQuery();
+	lock_guard<mutex> guard(statement_scans_lock);
+	if (statement_scans_query != query) {
+		statement_scans.clear();
+		statement_scans_query = query;
+	}
+	statement_scans.insert(table_id.index);
+}
+
+bool DuckLakeTransaction::StatementScans(TableIndex table_id) {
+	auto query = context.lock()->transaction.GetActiveQuery();
+	lock_guard<mutex> guard(statement_scans_lock);
+	return statement_scans_query == query && statement_scans.count(table_id.index) > 0;
+}
+
 void DuckLakeTransaction::MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
 	state->flushed_inlined_file_deletions[table_id] = flush_snapshot_id;

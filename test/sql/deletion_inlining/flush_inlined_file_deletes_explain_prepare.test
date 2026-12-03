@@ -1,0 +1,238 @@
+# name: test/sql/deletion_inlining/flush_inlined_file_deletes_explain_prepare.test
+# description: EXPLAIN and PREPARE of a flush leave the inlined file deletes, the execution of the flush writes them
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/flush_deletes_explain_prepare.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_deletes_explain_prepare',
+	METADATA_CATALOG 'lake_meta')
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM lake.t WHERE i < 3
+
+# snapshots, data files with a delete file, rows
+statement ok
+CREATE MACRO lake_state() AS TABLE SELECT
+	(SELECT count(*) FROM ducklake_snapshots('lake')),
+	(SELECT count(*) FROM ducklake_list_files('lake', 't') WHERE delete_file IS NOT NULL),
+	(SELECT count(*) FROM lake.t)
+
+query III
+FROM lake_state()
+----
+4	0	97
+
+statement ok
+EXPLAIN CALL ducklake_flush_inlined_data('lake')
+
+query III
+FROM lake_state()
+----
+4	0	97
+
+statement ok
+PREPARE flush AS SELECT * FROM ducklake_flush_inlined_data('lake')
+
+query III
+FROM lake_state()
+----
+4	0	97
+
+# the execution writes the delete file
+query III
+EXECUTE flush
+----
+
+query III
+FROM lake_state()
+----
+5	1	97
+
+query I
+SELECT changes FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_deleted_from=[1]}
+
+# an EXPLAIN in a transaction leaves nothing to commit
+statement ok
+DELETE FROM lake.t WHERE i < 6
+
+statement ok
+BEGIN
+
+statement ok
+EXPLAIN CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+COMMIT
+
+query III
+FROM lake_state()
+----
+6	1	94
+
+# two flushes in one statement write one delete file
+statement ok
+SET threads = 4
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('lake') UNION ALL SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+
+query III
+FROM lake_state()
+----
+7	1	94
+
+query I
+SELECT delete_file_count FROM ducklake_table_info('lake') WHERE table_name = 't'
+----
+1
+
+# inlined rows and inlined file deletes of one table
+statement ok
+INSERT INTO lake.t VALUES (1000)
+
+statement ok
+DELETE FROM lake.t WHERE i = 50
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+main	t	1
+
+query III
+FROM lake_state()
+----
+10	1	94
+
+query I
+SELECT changes FROM ducklake_snapshots('lake') ORDER BY snapshot_id DESC LIMIT 1
+----
+{tables_deleted_from=[1], flushed_inlined=[1]}
+
+# a statement that also scans the table keeps its inlined file deletes, the next flush writes them
+statement ok
+DELETE FROM lake.t WHERE i = 51
+
+query III
+SELECT count(*), sum(i), any_value(flushed) FROM lake.t,
+	(SELECT count(*) AS flushed FROM ducklake_flush_inlined_data('lake'))
+----
+93	5834	0
+
+query III
+FROM lake_state()
+----
+11	1	93
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query III
+FROM lake_state()
+----
+12	1	93
+
+# a delete that flushes in its own statement
+statement ok
+DELETE FROM lake.t WHERE i = 52
+
+query I
+DELETE FROM lake.t USING (SELECT count(*) AS flushed FROM ducklake_flush_inlined_data('lake')) f
+WHERE i >= 85 + f.flushed
+----
+16
+
+query IIII
+SELECT count(*), sum(i), min(i), (SELECT delete_file_count FROM ducklake_table_info('lake') WHERE table_name = 't')
+FROM lake.t
+----
+76	3402	6	1
+
+# a flush after a delete file of the same transaction replaces that file
+statement ok
+SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/flush_deletes_explain_prepare/**'))
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 60 AND 80
+
+query III
+SELECT count(*), sum(i), any_value(flushed) FROM lake.t,
+	(SELECT count(*) AS flushed FROM ducklake_flush_inlined_data('lake'))
+----
+55	1932	0
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/flush_deletes_explain_prepare/**')
+----
+1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), sum(i), min(i), (SELECT delete_file_count FROM ducklake_table_info('lake') WHERE table_name = 't')
+FROM lake.t
+----
+55	1932	6	1
+
+# every delete keeps its snapshot
+query IIIII
+SELECT (SELECT count(*) FROM lake.t AT (VERSION => 2)), (SELECT count(*) FROM lake.t AT (VERSION => 3)),
+	(SELECT count(*) FROM lake.t AT (VERSION => 5)), (SELECT count(*) FROM lake.t AT (VERSION => 7)),
+	(SELECT count(*) FROM lake.t AT (VERSION => 8))
+----
+100	97	94	95	94
+
+# without a row count the scan of a statement lists its files before the flush would run
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.u SELECT range FROM range(100)
+
+statement ok
+DELETE FROM lake.u WHERE i < 3
+
+statement ok
+UPDATE lake_meta.ducklake_table_stats SET record_count = NULL
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_deletes_explain_prepare',
+	METADATA_CATALOG 'lake_meta')
+
+query I
+DELETE FROM lake.u WHERE (SELECT count(*) FROM ducklake_flush_inlined_data('lake', table_name => 'u')) = 0
+----
+97
+
+query I
+SELECT count(*) FROM lake.u
+----
+0

@@ -3126,43 +3126,55 @@ string DuckLakeMetadataManager::GenerateConstantFilter(ExpressionType comparison
 	if (constant_str.empty() || min_value.empty() || max_value.empty() || constant_str.find('\0') != string::npos) {
 		return string();
 	}
+	string filter;
 	switch (comparison_type) {
 	case ExpressionType::COMPARE_EQUAL:
 		// x = constant
 		// this can only be true if "constant BETWEEN min AND max"
 		referenced_stats.insert("min_value");
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s BETWEEN %s AND %s", constant_str, min_value, max_value);
+		filter = StringUtil::Format("%s BETWEEN %s AND %s", constant_str, min_value, max_value);
+		break;
 	case ExpressionType::COMPARE_NOTEQUAL:
 		// x <> constant
 		// this can only be false if "constant = min AND constant = max" (i.e. min = max = constant)
 		referenced_stats.insert("min_value");
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("NOT (%s = %s AND %s = %s)", min_value, constant_str, max_value, constant_str);
+		filter = StringUtil::Format("NOT (%s = %s AND %s = %s)", min_value, constant_str, max_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// x >= constant
 		// this can only be true if "max >= C"
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s >= %s", max_value, constant_str);
+		filter = StringUtil::Format("%s >= %s", max_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_GREATERTHAN:
 		// x > constant
 		// this can only be true if "max > C"
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s > %s", max_value, constant_str);
+		filter = StringUtil::Format("%s > %s", max_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		// x <= constant
 		// this can only be true if "min <= C"
 		referenced_stats.insert("min_value");
-		return StringUtil::Format("%s <= %s", min_value, constant_str);
+		filter = StringUtil::Format("%s <= %s", min_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_LESSTHAN:
 		// x < constant
 		// this can only be true if "min < C"
 		referenced_stats.insert("min_value");
-		return StringUtil::Format("%s < %s", min_value, constant_str);
+		filter = StringUtil::Format("%s < %s", min_value, constant_str);
+		break;
 	default:
 		// unsupported
 		return string();
 	}
+	if (!RequiresValueComparison(type)) {
+		return filter;
+	}
+	// a stored bound that does not cast to the type is unknown, so its file is kept
+	return "COALESCE(" + filter + ", true)";
 }
 
 string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,

@@ -1,0 +1,253 @@
+# name: test/sql/macros/macro_replace_outside_lake.test
+# description: A macro of the lake that a default or a sort key reaches cannot be replaced by one that leaves the lake
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_replace_outside_lake')
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE MACRO session_m(x) AS x + 100
+
+statement ok
+CREATE MACRO other.other_m(x) AS x + 100
+
+statement ok
+CREATE TYPE session_int AS INTEGER
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+CREATE MACRO lake.f(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.inner_f(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer_f(x) AS lake.inner_f(x)
+
+statement ok
+CREATE MACRO lake.unused(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t (i INTEGER DEFAULT f(1), j INTEGER) SORTED BY (f(j))
+
+statement ok
+CREATE TABLE lake.indirect (i INTEGER DEFAULT outer_f(1), j INTEGER)
+
+statement ok
+CREATE TABLE lake.sys_fn (i INTEGER DEFAULT abs(-1), j INTEGER)
+
+statement ok
+CREATE MACRO lake.g(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.sorted_only (i INTEGER) SORTED BY (g(i))
+
+statement ok
+CREATE TABLE lake.expanded (i INTEGER DEFAULT fdiv(4, 2), j INTEGER)
+
+statement ok
+CREATE MACRO session_name() AS 'someone'
+
+statement ok
+CREATE TABLE lake.valued (u VARCHAR DEFAULT CURRENT_USER, j INTEGER)
+
+# a macro of the session, of another database, a type and a sequence of the session
+statement error
+CREATE OR REPLACE MACRO lake.f(x) AS session_m(x)
+----
+Cannot create macro f. The default of column i of table t calls macro session_m of database memory
+
+statement error
+CREATE OR REPLACE MACRO lake.f(x) AS other.other_m(x)
+----
+Cannot create macro f. The default of column i of table t calls macro other_m of database other
+
+statement error
+CREATE OR REPLACE MACRO lake.f(x) AS x::session_int
+----
+Cannot create macro f. The default of column i of table t uses type session_int of database memory
+
+statement error
+CREATE OR REPLACE MACRO lake.f(x) AS list_transform([x], lambda y: nextval('seq'))[1]
+----
+Cannot create macro f. The default of column i of table t uses sequence seq of database memory
+
+# a macro that another macro of the lake calls
+statement error
+CREATE OR REPLACE MACRO lake.inner_f(x) AS session_m(x)
+----
+Cannot create macro inner_f. The default of column i of table indirect calls macro session_m of database memory
+
+# a new macro of the lake that takes the name of a function of the system
+statement error
+CREATE MACRO lake.abs(x) AS session_m(x)
+----
+Cannot create macro abs. The default of column i of table sys_fn calls macro session_m of database memory
+
+# a macro that only a sort key calls
+statement error
+CREATE OR REPLACE MACRO lake.g(x) AS session_m(x)
+----
+Cannot create macro g. The sort key of table sorted_only calls macro session_m of database memory
+
+# a function that a macro of the system calls for the default
+statement error
+CREATE MACRO lake.floor(x) AS session_m(x)
+----
+Cannot create macro floor. The default of column i of table expanded calls macro session_m of database memory
+
+# a value function that is written without a call
+statement error
+CREATE MACRO lake."current_user"() AS session_name()
+----
+The default of column u of table valued calls macro session_name of database memory
+
+# a table macro that a typed parameter of a macro of the lake binds
+statement ok
+CREATE MACRO lake.lake_rows() AS TABLE SELECT 1 AS a
+
+statement ok
+CREATE MACRO lake.typed_m(x INTEGER) AS 42
+
+statement ok
+CREATE MACRO lake.calls_rows() AS lake.typed_m((SELECT a FROM lake.lake_rows()))
+
+statement ok
+CREATE TABLE lake.through_rows (i INTEGER DEFAULT calls_rows(), j INTEGER)
+
+statement error
+CREATE OR REPLACE MACRO lake.lake_rows() AS TABLE SELECT session_m(1) AS a
+----
+Cannot create macro lake_rows. The default of column i of table through_rows calls macro session_m of database memory
+
+# a macro that exists is not created again
+statement ok
+CREATE MACRO IF NOT EXISTS lake.f(x) AS session_m(x)
+
+# a temporary macro that hides the macro of the lake keeps the new body from the check
+statement ok
+CREATE TEMP MACRO f(x) AS x + 5
+
+statement error
+CREATE OR REPLACE MACRO lake.f(x) AS session_m(x)
+----
+Cannot create macro f. The default of column i of table t calls macro f of database "temp"
+
+statement ok
+DROP MACRO temp.main.f
+
+# a table whose default already resolves outside the lake keeps its sort key checked
+statement ok
+CREATE MACRO inner_g(x) AS x + 1000
+
+statement ok
+CREATE MACRO lake.inner_g(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer_g(x) AS inner_g(x)
+
+statement ok
+CREATE MACRO lake.h(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.partly (i INTEGER DEFAULT outer_g(1), j INTEGER) SORTED BY (h(j))
+
+statement ok
+DROP MACRO lake.inner_g
+
+statement error
+CREATE OR REPLACE MACRO lake.h(x) AS session_m(x)
+----
+Cannot create macro h. The sort key of table partly calls macro session_m of database memory
+
+# a refused replacement ends its transaction
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CREATE OR REPLACE MACRO lake.f(x) AS session_m(x)
+----
+Cannot create macro f
+
+statement error
+INSERT INTO lake.t (j) VALUES (9)
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# the refused statements changed nothing
+statement ok
+INSERT INTO lake.t (j) VALUES (1)
+
+statement ok
+INSERT INTO lake.indirect (j) VALUES (1)
+
+statement ok
+INSERT INTO lake.sys_fn (j) VALUES (1)
+
+query III
+SELECT (SELECT i FROM lake.t), (SELECT i FROM lake.indirect), (SELECT i FROM lake.sys_fn)
+----
+2	2	1
+
+# a body that the lake resolves and a macro that no table reaches are replaced
+statement ok
+CREATE OR REPLACE MACRO lake.f(x) AS x + 2
+
+statement ok
+CREATE OR REPLACE MACRO lake.inner_f(x) AS x + 3
+
+statement ok
+CREATE OR REPLACE MACRO lake.unused(x) AS session_m(x)
+
+statement ok
+CREATE MACRO lake.abs(x) AS x + 4
+
+# a table macro does not take the name of a scalar macro
+statement ok
+CREATE MACRO lake.f(x) AS TABLE SELECT session_m(x) AS v
+
+statement ok
+INSERT INTO lake.t (j) VALUES (2)
+
+statement ok
+INSERT INTO lake.indirect (j) VALUES (2)
+
+statement ok
+INSERT INTO lake.sys_fn (j) VALUES (2)
+
+query I
+SELECT i FROM lake.t WHERE j = 2
+----
+3
+
+query I
+SELECT i FROM lake.indirect WHERE j = 2
+----
+4
+
+query I
+SELECT i FROM lake.sys_fn WHERE j = 2
+----
+3

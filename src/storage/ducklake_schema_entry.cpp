@@ -23,6 +23,7 @@
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "functions/ducklake_compaction_functions.hpp"
 #include "duckdb/common/identifier.hpp"
@@ -155,6 +156,7 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	duck_transaction.GetMetadataManager().OnCreateTable(*this, base_info, *table_entry);
 	auto result = table_entry.get();
 	duck_transaction.CreateEntry(std::move(table_entry));
+	duck_transaction.TrackExpressionCalls(*result);
 	return result;
 }
 
@@ -167,8 +169,15 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateTable(CatalogTransaction t
                                                             BoundCreateTableInfo &info) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto &base_info = info.Base();
+	auto &table_name = base_info.GetTableName();
+	if (base_info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	    GetEntry(transaction, CatalogType::TABLE_ENTRY, table_name)) {
+		return nullptr;
+	}
+	// verified before the table it replaces is dropped
+	DuckLakeTableEntry::VerifyExpressionsInLake(transaction.GetContext(), *this, base_info);
 	auto table_uuid = duck_transaction.GenerateUUID();
-	auto table_data_path = GenerateTableDataPath(table_uuid, base_info.GetTableName().GetIdentifierName());
+	auto table_data_path = GenerateTableDataPath(table_uuid, table_name.GetIdentifierName());
 	return CreateTableExtended(transaction, info, std::move(table_uuid), std::move(table_data_path));
 }
 
@@ -186,6 +195,15 @@ bool DuckLakeSchemaEntry::CatalogTypeIsSupported(CatalogType type) {
 		return false;
 	}
 }
+
+struct DuckLakeTableCalls {
+	reference<DuckLakeTableEntry> table;
+	//! One entry for each default and sort key
+	vector<DuckLakeExpressionCalls> calls;
+};
+
+//! The tables of earlier transactions whose defaults or sort keys can call a macro
+static vector<DuckLakeTableCalls> GetTableCalls(ClientContext &context, Catalog &catalog);
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransaction transaction,
                                                                CreateFunctionInfo &info) {
@@ -215,6 +233,13 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 		throw NotImplementedException("DuckLake does not support %s functions", CatalogTypeToString(info.type));
 	}
 	auto macro_entry = MacroCatalogEntry::Create(ParentCatalog(), *this, create_macro_info);
+	auto &context = transaction.GetContext();
+	vector<DuckLakeTableCalls> calls_before;
+	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT ||
+	    !GetEntry(transaction, info.type, info.GetFunctionName())) {
+		// read before a replacement drops the macro
+		calls_before = GetTableCalls(context, ParentCatalog());
+	}
 	// We check if there is a conflict, as multi-macro implementations are only supported if they do not exist yet
 	if (!HandleCreateConflict(transaction, info.type, info.GetFunctionName(), info)) {
 		return nullptr;
@@ -223,6 +248,25 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	auto result = macro_entry.get();
 	duck_transaction.CreateEntry(std::move(macro_entry));
 	duck_transaction.GetMetadataManager().OnCreateMacro(result->Cast<MacroCatalogEntry>());
+	duck_transaction.RetrackExpressionCalls(result->name);
+	for (auto &before : calls_before) {
+		bool can_resolve = false;
+		for (auto &expr_calls : before.calls) {
+			can_resolve = can_resolve || expr_calls.CanResolve(result->name);
+		}
+		if (!can_resolve) {
+			continue;
+		}
+		auto calls = before.table.get().GetExpressionCalls(context);
+		for (idx_t i = 0; i < calls.size(); i++) {
+			// behind a macro of the session with its name the new body is not bound
+			bool hidden = calls[i].outside_macro == result->name;
+			if (!calls[i].error.empty() && (before.calls[i].error.empty() || hidden)) {
+				// this error ends the transaction, which undoes the macro
+				throw DependencyException("Cannot create macro %s. %s", SQLIdentifier(result->name), calls[i].error);
+			}
+		}
+	}
 	return result;
 }
 
@@ -599,21 +643,14 @@ static Identifier CalledFunctionIn(const ParsedExpression &expr, const identifie
 	return called;
 }
 
-static Identifier SortKeyCallsFunctionIn(const DuckLakeSort &sort_data, const identifier_set_t &names) {
-	for (auto &order : DuckLakeCompactor::ParseSortOrders(sort_data)) {
-		auto called = CalledFunctionIn(*order.expression, names);
-		if (!called.empty()) {
-			return called;
-		}
-	}
-	return Identifier();
-}
-
-//! A table can no longer be written or flushed once a macro that its defaults or sort key call is dropped
-static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names,
-                                   const reference_set_t<SchemaCatalogEntry> &dropped_schemas = {}) {
+//! Calls the callback with every default and every sort key of the tables, without a column for a sort key
+static void
+ScanTableExpressions(ClientContext &context, Catalog &catalog,
+                     const reference_set_t<SchemaCatalogEntry> &skipped_schemas,
+                     const std::function<void(DuckLakeTableEntry &table, optional_ptr<const ColumnDefinition> column,
+                                              const ParsedExpression &expr)> &callback) {
 	catalog.ScanSchemas(context, [&](SchemaCatalogEntry &schema) {
-		if (dropped_schemas.find(schema) != dropped_schemas.end()) {
+		if (skipped_schemas.find(schema) != skipped_schemas.end()) {
 			return;
 		}
 		schema.Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
@@ -621,28 +658,53 @@ static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, con
 				return;
 			}
 			auto &table = entry.Cast<DuckLakeTableEntry>();
-			for (auto &column : table.GetColumns().Logical()) {
-				if (!column.HasDefaultValue()) {
-					continue;
-				}
-				auto called = CalledFunctionIn(column.DefaultValue(), macro_names);
-				if (!called.empty()) {
-					throw DependencyException(
-					    "Cannot drop macro %s because the default of column %s of table %s calls it", called,
-					    column.Name(), entry.name);
-				}
-			}
-			auto sort_data = table.GetSortData();
-			if (!sort_data) {
-				return;
-			}
-			auto called = SortKeyCallsFunctionIn(*sort_data, macro_names);
-			if (!called.empty()) {
-				throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it", called,
-				                          entry.name);
-			}
+			table.ScanExpressions([&](optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
+				callback(table, column, expr);
+			});
 		});
 	});
+}
+
+//! A table can no longer be written or flushed once a macro that its defaults or sort key call is dropped
+static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names,
+                                   const reference_set_t<SchemaCatalogEntry> &dropped_schemas = {}) {
+	ScanTableExpressions(
+	    context, catalog, dropped_schemas,
+	    [&](DuckLakeTableEntry &table, optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
+		    auto called = CalledFunctionIn(expr, macro_names);
+		    if (called.empty()) {
+			    return;
+		    }
+		    if (column) {
+			    throw DependencyException("Cannot drop macro %s because the default of column %s of table %s calls it",
+			                              called, column->Name(), table.name);
+		    }
+		    throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it", called,
+		                              table.name);
+	    });
+}
+
+static vector<DuckLakeTableCalls> GetTableCalls(ClientContext &context, Catalog &catalog) {
+	vector<reference<DuckLakeTableEntry>> tables;
+	ScanTableExpressions(
+	    context, catalog, {},
+	    [&](DuckLakeTableEntry &table, optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
+		    // the commit checks the tables that the transaction created
+		    if (duckdb::IsTransactionLocal(table.GetTableId()) || (!tables.empty() && &tables.back().get() == &table)) {
+			    return;
+		    }
+		    // a macro of the lake can take any other name that an expression resolves
+		    bool is_column = !column && expr.GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+		                     table.ColumnExists(expr.Cast<ColumnRefExpression>().GetColumnName());
+		    if (!is_column && expr.GetExpressionClass() != ExpressionClass::CONSTANT) {
+			    tables.push_back(table);
+		    }
+	    });
+	vector<DuckLakeTableCalls> result;
+	for (auto &table : tables) {
+		result.push_back({table, table.get().GetExpressionCalls(context)});
+	}
+	return result;
 }
 
 void DuckLakeSchemaEntry::ThrowIfTablesCallMacros(ClientContext &context, Catalog &catalog,

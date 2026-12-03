@@ -1,0 +1,127 @@
+# name: test/sql/migration/added_file_string_bounds_kept.test
+# description: the migration drops the string bounds of added files and of their tables and keeps every other bound
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/added_file_string_bounds_kept.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_file_string_bounds_kept',
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+# an added file with a string, a json column, a string in a struct, a number and a blob, and a file that is written
+statement ok
+COPY (SELECT 'apple' AS s, 1 AS n, '"pear"'::JSON AS doc, {'a': 'fig', 'i': 7} AS nested, '\xE6'::BLOB AS b)
+TO '{TEST_DIR}/added_file_string_bounds_kept.parquet'
+
+statement ok
+CREATE TABLE lake.mixed (s VARCHAR, n INTEGER, doc JSON, nested STRUCT(a VARCHAR, i INTEGER), b BLOB)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'mixed', '{TEST_DIR}/added_file_string_bounds_kept.parquet')
+
+statement ok
+INSERT INTO lake.mixed VALUES ('zebra', 2, '"quince"', {'a': 'kiwi', 'i': 9}, '\xE7'::BLOB)
+
+# a table that never took an added file
+statement ok
+CREATE TABLE lake.written (s VARCHAR)
+
+statement ok
+INSERT INTO lake.written VALUES ('apple'), ('zebra')
+
+# the value of a hive partition column comes from the path of the added file
+statement ok
+COPY (SELECT 'plum' AS s, 'nl' AS country) TO '{TEST_DIR}/added_file_string_bounds_hive'
+(FORMAT PARQUET, PARTITION_BY (country))
+
+statement ok
+CREATE TABLE lake.partitioned (s VARCHAR, country VARCHAR)
+
+statement ok
+ALTER TABLE lake.partitioned SET PARTITIONED BY (country)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'partitioned', '{TEST_DIR}/added_file_string_bounds_hive/*/*.parquet')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_file_string_bounds_kept',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM lake.mixed WHERE s > 'b'), (SELECT count(*) FROM lake.partitioned WHERE country = 'nl')
+----
+1	1
+
+# the added file has no bounds for its string columns, the written file and the other columns keep theirs
+query IIIII
+SELECT table_name, file.mapping_id IS NOT NULL, col.column_name, stats.min_value, stats.max_value
+FROM meta.ducklake_file_column_stats AS stats
+JOIN meta.ducklake_data_file AS file ON file.data_file_id = stats.data_file_id
+JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+ORDER BY ALL
+----
+mixed	false	a	kiwi	kiwi
+mixed	false	b	E7	E7
+mixed	false	doc	"quince"	"quince"
+mixed	false	i	9	9
+mixed	false	n	2	2
+mixed	false	s	zebra	zebra
+mixed	true	a	NULL	NULL
+mixed	true	b	\xE6	\xE6
+mixed	true	doc	NULL	NULL
+mixed	true	i	7	7
+mixed	true	n	1	1
+mixed	true	s	NULL	NULL
+partitioned	true	country	nl	nl
+partitioned	true	s	NULL	NULL
+written	false	s	apple	zebra
+
+# a table that took an added file has no string bounds
+query IIII
+SELECT table_name, col.column_name, stats.min_value, stats.max_value
+FROM meta.ducklake_table_column_stats AS stats
+JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+WHERE col.column_type <> 'blob' ORDER BY ALL
+----
+mixed	a	NULL	NULL
+mixed	doc	NULL	NULL
+mixed	i	7	9
+mixed	n	1	2
+mixed	s	NULL	NULL
+partitioned	country	NULL	NULL
+partitioned	s	NULL	NULL
+written	s	apple	zebra
+
+# an insert leaves them unknown, without the added file they are known again
+statement ok
+INSERT INTO lake.mixed VALUES ('yak', 3, '"lime"', {'a': 'date', 'i': 8}, '\xE8'::BLOB)
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats AS stats
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+WHERE col.column_name = 's' AND stats.table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'mixed')
+----
+NULL	NULL
+
+statement ok
+DELETE FROM lake.mixed WHERE n = 1
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats AS stats
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+WHERE col.column_name = 's' AND stats.table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'mixed')
+----
+yak	zebra

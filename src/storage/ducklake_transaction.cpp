@@ -2512,8 +2512,9 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	}
 	auto &version = at_clause->GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(version);
-	if (at_clause->Unit() == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
-	    !DuckLakeUtil::TryParseSnapshotId(version)) {
+	bool is_tag = at_clause->Unit() == "version" && version.type().id() == LogicalTypeId::VARCHAR &&
+	              !DuckLakeUtil::TryParseSnapshotId(version);
+	if (is_tag) {
 		// the tags of this transaction are not in the metadata yet
 		auto &name = StringValue::Get(version);
 		lock_guard<mutex> tag_guard(snapshot_tag_lock);
@@ -2536,6 +2537,10 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	if (at_clause->Unit() != "version") {
 		// a version is the same snapshot for both bounds
 		values.push_back(make_pair(Identifier("bound"), Value::UTINYINT(static_cast<uint8_t>(bound))));
+	}
+	if (is_tag) {
+		// tag names compare without case
+		values[0].second = Value(StringUtil::Lower(StringValue::Get(version)));
 	}
 	auto snapshot_value = Value::STRUCT(std::move(values));
 

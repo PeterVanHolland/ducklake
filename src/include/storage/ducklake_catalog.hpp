@@ -181,8 +181,15 @@ public:
 		return "ducklake";
 	}
 	const Identifier &MetadataDatabaseName() const {
-		return options.metadata_database;
+		return temporary_metadata_database.empty() ? options.metadata_database : temporary_metadata_database;
 	}
+	//! Sets the name of the metadata database while the DuckLake loads, an empty name ends that
+	void SetTemporaryMetadataName(Identifier name);
+	bool HasTemporaryMetadataName() const {
+		return !temporary_metadata_database.empty();
+	}
+	//! Whether the other DuckLake was given the same name for another metadata database
+	bool MetadataNameTakenBy(const DuckLakeCatalog &other) const;
 	const Identifier &MetadataSchemaName() const {
 		return options.metadata_schema;
 	}
@@ -568,6 +575,8 @@ private:
 	//! The metadata server type
 	string metadata_type;
 	string metadata_catalog_type;
+	//! The name of the metadata database while this DuckLake loads as a replacement, else empty
+	Identifier temporary_metadata_database;
 	//! The profile of the metadata database, nullptr if it has none
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;
 	//! The client of the REST server that serves the metadata, for REST catalogs

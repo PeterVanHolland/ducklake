@@ -60,16 +60,10 @@ statement ok
 ALTER TABLE ducklake.i SET PARTITIONED BY (bucket(4, c))
 
 statement ok
-INSERT INTO ducklake.i VALUES (0, 0)
+INSERT INTO ducklake.i SELECT x, x FROM range(64) t(x)
 
 statement ok
-INSERT INTO ducklake.i VALUES (255, 1)
-
-statement ok
-INSERT INTO ducklake.i VALUES (0, 10)
-
-statement ok
-INSERT INTO ducklake.i VALUES (255, 11)
+INSERT INTO ducklake.i SELECT x, 100 + x FROM range(64) t(x)
 
 statement ok
 SET VARIABLE i_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'i')
@@ -77,8 +71,9 @@ SET VARIABLE i_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name =
 statement ok
 UPDATE meta.ducklake_data_file SET row_group_count = NULL WHERE table_id = getvariable('i_id')
 
+# the eight files span 30
 query II
-EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 255
+EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 30
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
 
@@ -88,13 +83,15 @@ CALL ducklake_merge_adjacent_files('ducklake', 'i')
 
 query I
 SELECT partition_id IS NOT NULL FROM meta.ducklake_data_file WHERE table_id = getvariable('i_id')
-ORDER BY data_file_id DESC LIMIT 2
+ORDER BY data_file_id DESC LIMIT 4
 ----
+true
+true
 true
 true
 
 query II
-EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 255
+EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 30
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
 

@@ -11,7 +11,7 @@ unzip data/old_ducklake/bucket_text_hash_v156.db.gz {TEST_DIR}/bucket_text_hash_
 
 unzip data/old_ducklake/bucket_text_hash_v156.db.gz {TEST_DIR}/bucket_text_hash_migrated.db
 
-# the same catalog after the duckdb==2.0.1 pip release migrated it to 1.1 and inserted (7, 255) into t
+# the same catalog after the duckdb==2.0.1 pip release migrated it to 1.1 and inserted the values 0 to 63 into t
 unzip data/old_ducklake/bucket_text_hash_v156_v201.db.gz {TEST_DIR}/bucket_text_hash_v11.db
 
 statement ok
@@ -55,7 +55,7 @@ SELECT id FROM {lake}.t WHERE c IN (255, 7) AND id < 7
 1
 
 query I
-SELECT id FROM {lake}.t WHERE c = 0
+SELECT id FROM {lake}.t WHERE c = 0 AND id < 7
 ----
 0
 
@@ -65,27 +65,26 @@ SELECT id FROM {lake}.merged WHERE c = 255 ORDER BY id
 1
 11
 
-# the release hashed an INTEGER by its value, the files of such a column are still pruned
+# the release hashed an INTEGER by its value, of the four files that span 60 the one of its bucket is read
 query I
-SELECT id FROM {lake}.signed_key WHERE c = 255
+SELECT id FROM {lake}.signed_key WHERE c = 60
 ----
-1
+60
 
 query II
-EXPLAIN ANALYZE SELECT id FROM {lake}.signed_key WHERE c = 255
+EXPLAIN ANALYZE SELECT id FROM {lake}.signed_key WHERE c = 60
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
 
 endloop
 
-# the file that 2.0.1 wrote has a row group count and is skipped for 0
+# the four files that 2.0.1 wrote span 30 and have a row group count, so one of them is read next to the file of 1.5.6
 query I
-SELECT id FROM v11.t WHERE c = 255 ORDER BY id
+SELECT id FROM v11.t WHERE c = 30
 ----
-1
-7
+130
 
 query II
-EXPLAIN ANALYZE SELECT id FROM v11.t WHERE c = 0
+EXPLAIN ANALYZE SELECT id FROM v11.t WHERE c = 30
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*

@@ -70,27 +70,44 @@ statement ok
 ALTER TABLE u SET PARTITIONED BY (bucket(4, c))
 
 statement ok
-INSERT INTO u VALUES (0, 0)
+INSERT INTO u SELECT i, i FROM range(64) t(i)
 
 statement ok
-INSERT INTO u VALUES (255, 1)
-
-statement ok
-INSERT INTO u VALUES (0, 10)
-
-statement ok
-INSERT INTO u VALUES (255, 11)
+INSERT INTO u SELECT i, 100 + i FROM range(64) t(i)
 
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'u')
 
 query I
-SELECT k FROM u WHERE c = 255 ORDER BY k
+SELECT count(*) FROM ducklake_list_files('ducklake', 'u')
 ----
-1
-11
+4
+
+query I
+SELECT k FROM u WHERE c = 30 ORDER BY k
+----
+30
+130
+
+# the four files span 30
+query II
+EXPLAIN ANALYZE SELECT k FROM u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# so does a rewrite, whose file spans 31
+statement ok
+DELETE FROM u WHERE k = 130
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'u', delete_threshold => 0)
+
+query I
+SELECT k FROM u WHERE c = 30
+----
+30
 
 query II
-EXPLAIN ANALYZE SELECT k FROM u WHERE c = 255
+EXPLAIN ANALYZE SELECT k FROM u WHERE c = 31
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*

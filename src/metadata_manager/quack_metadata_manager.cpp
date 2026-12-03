@@ -1,8 +1,11 @@
 #include "metadata_manager/quack_metadata_manager.hpp"
 #include "common/ducklake_row_helpers.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -14,23 +17,63 @@ namespace duckdb {
 QuackMetadataManager::QuackMetadataManager(DuckLakeTransaction &transaction) : DuckLakeMetadataManager(transaction) {
 }
 
+static string QuackQueryByName(const Identifier &database_name, const string &query) {
+	return StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)",
+	                          SQLString::ToString(database_name.GetIdentifierName()), SQLString(query));
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	lock_guard<std::recursive_mutex> guard(ducklake_catalog.GetMetadataQueryLock());
 	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
 	SubstituteCatalogPlaceholders(query, schema_identifier);
 
-	auto metadata_catalog_name_literal =
-	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
-	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
-	                                  SQLString(query));
-	auto result = transaction.ExecuteRaw(std::move(wrapper));
+	auto result = transaction.ExecuteRaw(QuackQueryByName(ducklake_catalog.MetadataDatabaseName(), query));
 	if (result->HasError()) {
+		failed_query_database.reset();
+		auto &metadata_context = *transaction.GetConnection().context;
+		if (metadata_context.transaction.HasActiveTransaction()) {
+			// the cleanup ends the transaction that knows which database it found under the name
+			auto &meta_transaction = MetaTransaction::Get(metadata_context);
+			auto used_database = meta_transaction.GetReferencedDatabase(ducklake_catalog.MetadataDatabaseName());
+			if (used_database) {
+				failed_query_database = used_database->shared_from_this();
+			}
+		}
 		// cleanup
 		string reset = "ROLLBACK; BEGIN TRANSACTION;";
 		transaction.ExecuteRaw(reset);
 	}
 	return result;
+}
+
+void QuackMetadataManager::RollbackFailedTransaction() {
+	auto metadata_database = failed_query_database.lock();
+	failed_query_database.reset();
+	if (!metadata_database) {
+		// a statement after the commit has no transaction that outlives it, its rollback goes by the name again
+		DuckLakeMetadataManager::RollbackFailedTransaction();
+		return;
+	}
+	try {
+		Connection rollback_connection(transaction.GetCatalog().GetDatabase());
+		auto &rollback_context = *rollback_connection.context;
+		// a global SET immediate_transaction_mode would begin a transaction in every attached database
+		Settings::Set<ImmediateTransactionModeSetting>(rollback_context, SetScope::SESSION, Value::BOOLEAN(false));
+		auto &db_manager = DatabaseManager::Get(rollback_context);
+		bool found = false;
+		for (idx_t attempt = 0; attempt < ROLLBACK_LOOKUP_ATTEMPTS && !found; attempt++) {
+			rollback_connection.BeginTransaction();
+			// the name the database has now, another rename before the lookup means another attempt
+			auto name = metadata_database->GetName();
+			found = db_manager.GetDatabase(rollback_context, name).get() == metadata_database.get();
+			if (found) {
+				rollback_connection.Query(QuackQueryByName(name, "ROLLBACK;"));
+			}
+			rollback_connection.Rollback();
+		}
+	} catch (std::exception &) { // NOLINT
+	}
 }
 
 unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attach_query) {

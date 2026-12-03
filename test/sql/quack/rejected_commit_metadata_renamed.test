@@ -1,0 +1,81 @@
+# name: test/sql/quack/rejected_commit_metadata_renamed.test
+# description: A commit that the server rejects after the metadata catalog was renamed leaves no transaction open there
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach immediate false true
+
+statement ok
+SET GLOBAL immediate_transaction_mode = {immediate}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'quack_meta',
+    METADATA_SCHEMA 'rejected_commit_renamed_{immediate}', DATA_PATH '{DATA_PATH}/rejected_commit_renamed_{immediate}')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+100
+
+statement ok con1
+CREATE TABLE lake.u AS SELECT 1 AS j
+
+# the commit of con1 conflicts with this one
+statement ok
+INSERT INTO lake.t VALUES (1000)
+
+statement ok
+ALTER DATABASE quack_meta SET ALIAS TO renamed_quack_meta
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*(Failed to find attached database|was renamed).*
+
+# the connection to the server is not left in the transaction of the rejected commit
+query I
+SELECT * FROM quack_query_by_name('renamed_quack_meta', 'SELECT 42')
+----
+42
+
+statement ok
+ALTER DATABASE renamed_quack_meta SET ALIAS TO quack_meta
+
+query I
+SELECT count(*) FROM lake.t
+----
+101
+
+statement ok
+INSERT INTO lake.t VALUES (1001)
+
+query II
+SELECT count(*), max(i) FROM lake.t
+----
+102	1001
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'u'
+----
+0
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+SET GLOBAL immediate_transaction_mode = false

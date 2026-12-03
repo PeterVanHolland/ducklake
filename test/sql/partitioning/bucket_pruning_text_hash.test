@@ -1,0 +1,96 @@
+# name: test/sql/partitioning/bucket_pruning_text_hash.test
+# description: bucket pruning of a column whose values are hashed as text applies to the files that this build writes
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/bucket_pruning_text_hash', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE ducklake
+
+# a list is hashed as text
+statement ok
+CREATE TABLE q (l DOUBLE[], k INTEGER)
+
+statement ok
+ALTER TABLE q SET PARTITIONED BY (bucket(16, l))
+
+statement ok
+INSERT INTO q SELECT [i + 0.5], i FROM range(64) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT k FROM q WHERE l = [5.5]
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# type changes between types that are hashed as text keep the hash of every value, so the old files are still pruned
+foreach source,target UTINYINT,UBIGINT UINTEGER,HUGEINT UBIGINT,UHUGEINT UTINYINT,DECIMAL(38) HUGEINT,HUGEINT DECIMAL(20),DECIMAL(38)
+
+statement ok
+CREATE TABLE w (c {source}, k INTEGER)
+
+statement ok
+ALTER TABLE w SET PARTITIONED BY (bucket(16, c))
+
+statement ok
+INSERT INTO w SELECT i, i FROM range(64) t(i)
+
+statement ok
+ALTER TABLE w ALTER c TYPE {target}
+
+query I
+SELECT k FROM w WHERE c = 5
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT k FROM w WHERE c = 5
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+statement ok
+DROP TABLE w
+
+endloop
+
+# a merge keeps the bucket of the files, which have a row group count
+statement ok
+CREATE TABLE u (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE u SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO u VALUES (0, 0)
+
+statement ok
+INSERT INTO u VALUES (255, 1)
+
+statement ok
+INSERT INTO u VALUES (0, 10)
+
+statement ok
+INSERT INTO u VALUES (255, 11)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'u')
+
+query I
+SELECT k FROM u WHERE c = 255 ORDER BY k
+----
+1
+11
+
+query II
+EXPLAIN ANALYZE SELECT k FROM u WHERE c = 255
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*

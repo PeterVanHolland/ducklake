@@ -350,6 +350,24 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		return result;
 	};
 
+	// releases before 2.0 hashed the bucket of such a column past a selection, their files have no row group count
+	unordered_map<idx_t, bool> hashes_bucket_as_text;
+	auto has_unreliable_bucket = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		if (!candidate.file.partition_id.IsValid() || candidate.file.data.row_group_count.IsValid()) {
+			return false;
+		}
+		auto partition_id = candidate.file.partition_id.GetIndex();
+		auto cached = hashes_bucket_as_text.find(partition_id);
+		if (cached != hashes_bucket_as_text.end()) {
+			return cached->second;
+		}
+		auto partition_table = ResolvePartitionSpecTable(table, candidate, partition_id);
+		bool result = partition_table && DuckLakePartitionUtils::HashesBucketAsText(
+		                                     *partition_table->GetPartitionData(), partition_table->GetFieldData());
+		hashes_bucket_as_text[partition_id] = result;
+		return result;
+	};
+
 	// iterate over the files and split into separate compaction groups
 	compaction_map_t<DuckLakeCompactionCandidates> candidates;
 	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
@@ -377,6 +395,11 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (!can_merge_into_latest(candidate.schema_version)) {
 			// incompatible with the latest schema - keep this file isolated in its own schema_version group
 			group.schema_version = candidate.schema_version;
+		}
+		if (has_unreliable_bucket(candidate)) {
+			// the file can hold rows of other buckets, so its rows are rewritten into a file without a partition
+			candidate.file.partition_id = optional_idx();
+			candidate.file.partition_values.clear();
 		}
 		group.partition_id = candidate.file.partition_id;
 		group.partition_values = candidate.file.partition_values;

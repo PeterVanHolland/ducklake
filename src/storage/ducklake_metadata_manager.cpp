@@ -10,6 +10,7 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "common/ducklake_murmur3.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/common/types/blob.hpp"
@@ -3664,6 +3665,13 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
 		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s))",
 		                       partition_value_table, table_id.index, field.partition_key_index, in_list);
+		if (DuckLakeMurmur3::HashesAsText(col_filter.column_type)) {
+			// releases before 2.0 hashed such a value past a selection, their files have no row group count
+			if (!transaction.GetCatalog().SupportsV1_1Metadata()) {
+				continue;
+			}
+			clause = "(data.row_group_count IS NULL OR " + clause + ")";
+		}
 
 		if (!result.empty()) {
 			result += " AND ";

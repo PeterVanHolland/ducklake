@@ -1,0 +1,91 @@
+# name: test/sql/partitioning/bucket_pruning_older_release_text_hash.test
+# description: bucket pruning keeps the files of DuckLake on DuckDB 1.5.6, which wrote rows into files of other buckets
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+# written by the duckdb==1.5.6 pip release, whose INSERT SELECT with a filter put 0 and 255 into one file of bucket 3
+unzip data/old_ducklake/bucket_text_hash_v156.db.gz {TEST_DIR}/bucket_text_hash_v10.db
+
+unzip data/old_ducklake/bucket_text_hash_v156.db.gz {TEST_DIR}/bucket_text_hash_migrated.db
+
+# the same catalog after the duckdb==2.0.1 pip release migrated it to 1.1 and inserted (7, 255) into t
+unzip data/old_ducklake/bucket_text_hash_v156_v201.db.gz {TEST_DIR}/bucket_text_hash_v11.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/bucket_text_hash_v10.db' AS v10
+(DATA_PATH 'data/old_ducklake/bucket_text_hash_v156/', OVERRIDE_DATA_PATH TRUE, READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/bucket_text_hash_v11.db' AS v11
+(DATA_PATH 'data/old_ducklake/bucket_text_hash_v156/', OVERRIDE_DATA_PATH TRUE, READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/bucket_text_hash_migrated.db' AS migrated
+(DATA_PATH 'data/old_ducklake/bucket_text_hash_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query III
+SELECT (SELECT value FROM __ducklake_metadata_v10.ducklake_metadata WHERE key = 'version'),
+       (SELECT value FROM __ducklake_metadata_v11.ducklake_metadata WHERE key = 'version'),
+       (SELECT value FROM __ducklake_metadata_migrated.ducklake_metadata WHERE key = 'version')
+----
+1.0	1.1	2.0-dev1
+
+# the file of t has the bucket of 0 and the bounds of both values
+query IIII
+SELECT record_count, partition_value, min_value, max_value
+FROM __ducklake_metadata_v10.ducklake_data_file JOIN __ducklake_metadata_v10.ducklake_file_partition_value
+USING (data_file_id) JOIN __ducklake_metadata_v10.ducklake_file_column_stats USING (data_file_id)
+WHERE column_id = 2 AND data_file_id = 0
+----
+2	3	0	255
+
+foreach lake v10 v11 migrated
+
+query I
+SELECT id FROM {lake}.t WHERE c = 255 AND id < 7
+----
+1
+
+query I
+SELECT id FROM {lake}.t WHERE c IN (255, 7) AND id < 7
+----
+1
+
+query I
+SELECT id FROM {lake}.t WHERE c = 0
+----
+0
+
+query I
+SELECT id FROM {lake}.merged WHERE c = 255 ORDER BY id
+----
+1
+11
+
+# the release hashed an INTEGER by its value, the files of such a column are still pruned
+query I
+SELECT id FROM {lake}.signed_key WHERE c = 255
+----
+1
+
+query II
+EXPLAIN ANALYZE SELECT id FROM {lake}.signed_key WHERE c = 255
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+endloop
+
+# the file that 2.0.1 wrote has a row group count and is skipped for 0
+query I
+SELECT id FROM v11.t WHERE c = 255 ORDER BY id
+----
+1
+7
+
+query II
+EXPLAIN ANALYZE SELECT id FROM v11.t WHERE c = 0
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*

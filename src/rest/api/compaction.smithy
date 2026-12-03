@@ -45,6 +45,10 @@ operation Compact {
 
         /// For `rewrite_delete`: the fraction of deleted rows above which files are rewritten.
         delete_threshold: Double
+
+        /// The commit information of the snapshots that the compaction commits.
+        @cppType("RESTOptional<DuckLakeSnapshotCommit>")
+        commit_info: CommitInfo
     }
 
     output := {

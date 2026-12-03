@@ -17,6 +17,13 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));
+	auto transaction = Transaction::TryGet(context, db);
+	if (transaction && transaction->Cast<DuckLakeTransaction>().GetCommitInfo().is_commit_info_set) {
+		// the steps commit on their own connection, with the commit message of the transaction of the CHECKPOINT
+		auto &commit_info = transaction->Cast<DuckLakeTransaction>().GetCommitInfo();
+		conn->context->registered_state->Insert(DuckLakeConnectionCommitInfo::KEY,
+		                                        make_shared_ptr<DuckLakeConnectionCommitInfo>(commit_info));
+	}
 	// 1. We first flush inlined data, since these can generate many files, which would be important for compaction
 	// 2. We expire snapshots since these can create more compaction opportunities.
 	// 3. We call the compaction functions, merge_adjacent and rewrite, unclear what is the best order here.

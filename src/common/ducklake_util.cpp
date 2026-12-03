@@ -804,7 +804,9 @@ string DuckLakeUtil::ParseConfigOptionValue(ClientContext &context, const string
 }
 
 void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table) {
-	if ((has_schema || has_table) && (option == "expire_older_than" || option == "delete_older_than")) {
+	bool global_only =
+	    option == "expire_older_than" || option == "delete_older_than" || option == "require_commit_message";
+	if ((has_schema || has_table) && global_only) {
 		throw InvalidInputException("The '%s' option can only be set globally, not for a specific schema or table",
 		                            option);
 	}

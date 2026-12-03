@@ -1346,18 +1346,27 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	return AlterColumnType(transaction, table_info, std::move(change_info), std::move(new_field_ids));
 }
 
-//! Throws if binding the expression resolves a macro of another database, which other sessions lack
-static void VerifyMacrosInLake(ClientContext &context, Catalog &lake, const string &usage, const ParsedExpression &expr,
-                               const std::function<void(Binder &binder, const ParsedExpression &expr)> &bind) {
+//! Throws if binding the expression resolves a type or a checked macro of another database, which other sessions lack
+static void VerifyEntriesInLake(ClientContext &context, Catalog &lake, const string &usage,
+                                const ParsedExpression &expr, bool check_macros,
+                                const std::function<void(Binder &binder, const ParsedExpression &expr)> &bind) {
 	auto binder = Binder::CreateBinder(context);
-	optional_ptr<CatalogEntry> outside_macro;
+	optional_ptr<CatalogEntry> outside_entry;
 	binder->SetCatalogLookupCallback([&](CatalogEntry &entry) {
-		if (outside_macro || (entry.type != CatalogType::MACRO_ENTRY && entry.type != CatalogType::TABLE_MACRO_ENTRY)) {
+		auto &entry_catalog = entry.ParentCatalog();
+		if (outside_entry || &entry_catalog == &lake) {
 			return;
 		}
-		auto &macro_catalog = entry.ParentCatalog();
-		if (&macro_catalog != &lake && !macro_catalog.IsSystemCatalog()) {
-			outside_macro = entry;
+		bool is_outside;
+		if (entry.type == CatalogType::TYPE_ENTRY) {
+			// every database generates the system types and a plain name finds those of the temporary one
+			is_outside = !entry.internal || !(entry_catalog.IsSystemCatalog() || entry_catalog.IsTemporaryCatalog());
+		} else {
+			bool is_macro = entry.type == CatalogType::MACRO_ENTRY || entry.type == CatalogType::TABLE_MACRO_ENTRY;
+			is_outside = check_macros && is_macro && !entry_catalog.IsSystemCatalog();
+		}
+		if (is_outside) {
+			outside_entry = entry;
 		}
 	});
 	bool bound = true;
@@ -1370,16 +1379,67 @@ static void VerifyMacrosInLake(ClientContext &context, Catalog &lake, const stri
 		}
 		bound = false;
 	}
-	if (outside_macro) {
+	if (outside_entry) {
+		auto entry_name = SQLIdentifier(outside_entry->name);
+		auto database = SQLIdentifier(outside_entry->ParentCatalog().GetName());
+		if (outside_entry->type == CatalogType::TYPE_ENTRY) {
+			throw BinderException("The %s uses type %s of database %s, which only a session with that database can "
+			                      "resolve",
+			                      usage, entry_name, database);
+		}
 		throw BinderException("The %s calls macro %s of database %s, which only a session with that database can "
 		                      "resolve. Create the macro in database %s instead",
-		                      usage, SQLIdentifier(outside_macro->name),
-		                      SQLIdentifier(outside_macro->ParentCatalog().GetName()), SQLIdentifier(lake.GetName()));
+		                      usage, entry_name, database, SQLIdentifier(lake.GetName()));
 	}
 	if (!bound) {
 		// the parts of an expression that does not bind are bound on their own
-		ParsedExpressionIterator::EnumerateChildren(
-		    expr, [&](const ParsedExpression &child) { VerifyMacrosInLake(context, lake, usage, child, bind); });
+		auto verify_part = [&](const ParsedExpression &part) {
+			VerifyEntriesInLake(context, lake, usage, part, check_macros, bind);
+		};
+		ParsedExpressionIterator::EnumerateChildren(expr, verify_part);
+		if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+			verify_part(expr.Cast<CastExpression>().TargetType());
+		}
+	}
+}
+
+static void VerifyDefaultInLake(ClientContext &context, SchemaCatalogEntry &schema, const Identifier &table_name,
+                                const ColumnDefinition &col, bool check_macros) {
+	if (!col.HasDefaultValue()) {
+		return;
+	}
+	auto &lake = schema.ParentCatalog();
+	auto usage =
+	    StringUtil::Format("default of column %s of table %s", SQLIdentifier(col.Name()), SQLIdentifier(table_name));
+	VerifyEntriesInLake(context, lake, usage, col.DefaultValue(), check_macros,
+	                    [&](Binder &binder, const ParsedExpression &expr) {
+		                    auto column = col.Copy();
+		                    column.SetDefaultValue(expr.Copy());
+		                    vector<unique_ptr<Expression>> bound_default;
+		                    binder.BindDefaultValue(column, bound_default, lake.GetName().GetIdentifierName(),
+		                                            schema.name.GetIdentifierName());
+	                    });
+}
+
+static void VerifySortKeyInLake(ClientContext &context, SchemaCatalogEntry &schema, const ColumnList &columns,
+                                const Identifier &table_name, const ParsedExpression &sort_key, bool check_macros) {
+	auto usage = StringUtil::Format("sort key of table %s", SQLIdentifier(table_name));
+	VerifyEntriesInLake(context, schema.ParentCatalog(), usage, sort_key, check_macros,
+	                    [&](Binder &binder, const ParsedExpression &expr) {
+		                    vector<OrderByNode> orders;
+		                    orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, expr.Copy());
+		                    DuckLakeCompactor::BindSortOrders(binder, schema, columns, table_name, TableIndex(0),
+		                                                      orders);
+	                    });
+}
+
+void DuckLakeTableEntry::VerifyTypesInLake(ClientContext &context, SchemaCatalogEntry &schema,
+                                           const CreateTableInfo &info) {
+	for (auto &col : info.columns.Logical()) {
+		VerifyDefaultInLake(context, schema, info.GetTableName(), col, false);
+	}
+	for (auto &sort_key : info.sort_keys) {
+		VerifySortKeyInLake(context, schema, info.columns, info.GetTableName(), *sort_key, false);
 	}
 }
 
@@ -1393,18 +1453,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto &field_id = GetFieldId(col.Physical());
 	col.SetDefaultValue(std::move(info.expression));
 	auto context = transaction.context.lock();
-	if (col.HasDefaultValue()) {
-		VerifyMacrosInLake(
-		    *context, ParentCatalog(),
-		    StringUtil::Format("default of column %s of table %s", SQLIdentifier(col.Name()), SQLIdentifier(name)),
-		    col.DefaultValue(), [&](Binder &binder, const ParsedExpression &expr) {
-			    auto column = col.Copy();
-			    column.SetDefaultValue(expr.Copy());
-			    vector<unique_ptr<Expression>> bound_default;
-			    binder.BindDefaultValue(column, bound_default, ParentCatalog().GetName().GetIdentifierName(),
-			                            ParentSchema().name.GetIdentifierName());
-		    });
-	}
+	VerifyDefaultInLake(*context, ParentSchema(), name, col, true);
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_id.GetFieldIndex());
 
@@ -1468,13 +1517,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	}
 	auto context = transaction.context.lock();
 	for (auto &order : info.orders) {
-		VerifyMacrosInLake(*context, ParentCatalog(), StringUtil::Format("sort key of table %s", SQLIdentifier(name)),
-		                   *order.expression, [&](Binder &binder, const ParsedExpression &expr) {
-			                   vector<OrderByNode> orders;
-			                   orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, expr.Copy());
-			                   DuckLakeCompactor::BindSortOrders(binder, ParentSchema(), GetColumns(), name,
-			                                                     TableIndex(0), orders);
-		                   });
+		VerifySortKeyInLake(*context, ParentSchema(), GetColumns(), name, *order.expression, true);
 	}
 	return make_uniq<DuckLakeTableEntry>(*this, table_info, std::move(sort_data));
 }

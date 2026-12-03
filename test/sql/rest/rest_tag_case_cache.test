@@ -1,0 +1,57 @@
+# name: test/sql/rest/rest_tag_case_cache.test
+# description: A tag name read again in another letter case inside one transaction reads the snapshot of the first read
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE client.t (i INTEGER)
+
+statement ok
+INSERT INTO client.t VALUES (2)
+
+statement ok
+INSERT INTO client.t VALUES (3)
+
+# snapshot tags are managed on the server
+statement ok rest_db:rest_server_con
+CALL ducklake_create_tag('rest_lake', 'dev', version => 2)
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev')
+----
+[2]
+
+# the server moves the tag to snapshot 3
+statement ok rest_db:rest_server_con
+CALL ducklake_replace_tag('rest_lake', 'dev', version => 3)
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'dev')
+----
+[2]
+
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'DEV')
+----
+[2]
+
+statement ok
+ROLLBACK
+
+# a new transaction reads the tag where it is now
+query I
+SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'Dev')
+----
+[2, 3]
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

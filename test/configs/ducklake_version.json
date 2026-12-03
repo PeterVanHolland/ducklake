@@ -188,7 +188,8 @@
         "test/sql/rest/rest_entry_ids.test",
         "test/sql/rest/rest_file_counts.test",
         "test/sql/rest/rest_snapshot_tags.test",
-        "test/sql/rest/rest_struct_projection.test"
+        "test/sql/rest/rest_struct_projection.test",
+        "test/sql/rest/rest_tag_case_cache.test"
       ]
     },
     {

@@ -1200,6 +1200,8 @@ struct RESTCompactRequest {
 	string older_than;
 	//! For `rewrite_delete`: the fraction of deleted rows above which files are rewritten.
 	RESTOptional<double> delete_threshold;
+	//! The commit information of the snapshots that the compaction commits.
+	RESTOptional<DuckLakeSnapshotCommit> commit_info;
 };
 
 struct RESTCompactResponse {

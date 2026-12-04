@@ -35,10 +35,11 @@ SET wal_autocheckpoint_entries = 1
 statement ok rest_db:rest_server_con
 PRAGMA debug_checkpoint_abort = 'before_header_non_fatal'
 
+# the client reports the answer of the server as it is
 statement error
 COMMIT
 ----
-It is unknown whether the transaction was committed
+<REGEX>:.*Failed to commit: It is unknown whether the transaction was committed, its commit was sent.*
 
 statement ok rest_db:rest_server_con
 PRAGMA debug_checkpoint_abort = 'none'

@@ -3082,15 +3082,31 @@ bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error
 	return error.Type() == ExceptionType::IO || IsDurableCommitError(error);
 }
 
+static constexpr const char *PUBLISHED_WITHOUT_RESPONSE =
+    "The transaction was committed, but the server failed to respond: ";
+static constexpr const char *UNKNOWN_PUBLICATION = "It is unknown whether the transaction was committed, ";
+
 ErrorData ErrorAfterPublication(const ErrorData &error) {
-	return ErrorData(ExceptionType::IO,
-	                 "The transaction was committed, but the server failed to respond: " + error.RawMessage());
+	return ErrorData(ExceptionType::IO, PUBLISHED_WITHOUT_RESPONSE + error.RawMessage());
 }
 
 ErrorData ErrorOfUnknownPublication(const ErrorData &error) {
-	return ErrorData(ExceptionType::IO, "It is unknown whether the transaction was committed, its commit was sent "
-	                                    "and failed without a rejection: " +
-	                                        error.RawMessage());
+	auto &message = error.RawMessage();
+	if (StringUtil::Contains(message, UNKNOWN_PUBLICATION)) {
+		return ErrorData(ExceptionType::IO, message);
+	}
+	return ErrorData(ExceptionType::IO,
+	                 string(UNKNOWN_PUBLICATION) + "its commit was sent and failed without a rejection: " + message);
+}
+
+ErrorData ErrorOfUnconfirmedCommit(const ErrorData &error) {
+	auto &message = error.RawMessage();
+	if (StringUtil::Contains(message, PUBLISHED_WITHOUT_RESPONSE) ||
+	    StringUtil::Contains(message, UNKNOWN_PUBLICATION) || DuckLakeTransactionState::IsDurableCommitError(error)) {
+		return error;
+	}
+	return ErrorData(ExceptionType::IO,
+	                 string(UNKNOWN_PUBLICATION) + "the server did not confirm or reject its commit: " + message);
 }
 
 //! Commits the metadata connection. A commit that is durable although it reports an error is published: the error

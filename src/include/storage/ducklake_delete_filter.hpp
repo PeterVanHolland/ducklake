@@ -45,7 +45,8 @@ public:
 	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) override;
 	void Initialize(ClientContext &context, const DuckLakeFileData &delete_file);
 	void Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes);
-	void Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan);
+	//! With repeated_deletes an inlined deletion can repeat a delete that the file dates before the range
+	void Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan, bool repeated_deletes);
 	void SetSnapshotFilter(idx_t snapshot_filter);
 
 	static DeleteFileScanResult ScanDeleteFile(ClientContext &context, const DuckLakeFileData &delete_file,

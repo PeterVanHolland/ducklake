@@ -387,6 +387,10 @@ public:
 	bool SupportsFileVisibilityEvents() const {
 		return ducklake_version >= DuckLakeVersion::V2_0_DEV1;
 	}
+	//! Whether a delete file and an inlined deletion can hold the same row, which DuckLake 1.0 let both commit
+	bool AllowsRepeatedDeletes() const {
+		return ducklake_version < DuckLakeVersion::V2_0_DEV1;
+	}
 	//! Whether the catalog rows keep their birth and end in companion tables, the layout of 2.0
 	bool SupportsRowVisibility() const {
 		return ducklake_version >= DuckLakeVersion::V2_0_DEV1;

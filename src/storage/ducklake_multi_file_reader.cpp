@@ -411,7 +411,8 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 		if (file_entry.data_type == DuckLakeDataType::DATA_FILE) {
 			auto &delete_entry = file_list.GetDeleteScanEntry(file_idx);
 			auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
-			delete_filter->Initialize(context, delete_entry);
+			auto &catalog = read_info.table.ParentCatalog().Cast<DuckLakeCatalog>();
+			delete_filter->Initialize(context, delete_entry, catalog.AllowsRepeatedDeletes());
 			reader.deletion_filter = std::move(delete_filter);
 		}
 	}

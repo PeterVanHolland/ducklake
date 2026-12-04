@@ -24,6 +24,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
@@ -192,6 +193,46 @@ DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableIn
 	                                           local_change.is_column_new);
 }
 
+using ColumnReferenceCallback = std::function<void(ColumnRefExpression &, const vector<identifier_set_t> &)>;
+
+//! Visits the column references of an expression with the lambda parameters in scope, which are no columns
+static void VisitColumnReferences(ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
+                                  const ColumnReferenceCallback &callback) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF: {
+		auto &colref = expr.Cast<ColumnRefExpression>();
+		if (colref.IsQualified() || !LambdaExpression::IsLambdaParameter(lambda_params, colref.GetColumnName())) {
+			callback(colref, lambda_params);
+		}
+		return;
+	}
+	case ExpressionClass::LAMBDA: {
+		auto &lambda = expr.Cast<LambdaExpression>();
+		if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
+			// an arrow can be the JSON operator, whose left side is a column
+			break;
+		}
+		string error;
+		lambda_params.emplace_back();
+		for (auto &parameter : lambda.ExtractColumnRefExpressions(error)) {
+			lambda_params.back().insert(parameter.get().Cast<ColumnRefExpression>().GetColumnName());
+		}
+		VisitColumnReferences(*lambda.RightMutable(), lambda_params, callback);
+		lambda_params.pop_back();
+		return;
+	}
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](unique_ptr<ParsedExpression> &child) { VisitColumnReferences(*child, lambda_params, callback); });
+}
+
+static void VisitColumnReferences(ParsedExpression &expr, const ColumnReferenceCallback &callback) {
+	vector<identifier_set_t> lambda_params;
+	VisitColumnReferences(expr, lambda_params, callback);
+}
+
 // ALTER TABLE RENAME COLUMN
 DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
                                        const Identifier &new_name)
@@ -206,11 +247,19 @@ DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableIn
 		for (auto &sort_field : sort_data->fields) {
 			auto parsed = Parser::GetBuiltinParser().ParseExpressionList(sort_field.expression);
 			if (!parsed.empty()) {
-				ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
-				    *parsed[0], [&](ColumnRefExpression &colref) {
-					    if (!colref.IsQualified() && colref.GetColumnName() == old_col_name) {
-						    colref.ColumnNamesMutable().back() = new_name;
+				VisitColumnReferences(
+				    *parsed[0], [&](ColumnRefExpression &colref, const vector<identifier_set_t> &lambda_params) {
+					    if (colref.IsQualified() || colref.GetColumnName() != old_col_name) {
+						    return;
 					    }
+					    if (LambdaExpression::IsLambdaParameter(lambda_params, new_name)) {
+						    throw CatalogException(
+						        "Cannot rename column %s to %s - the sort order of the table has a lambda parameter "
+						        "of that name. Reset or change the sort order on this table in order to rename "
+						        "this column",
+						        old_col_name, new_name);
+					    }
+					    colref.ColumnNamesMutable().back() = new_name;
 				    });
 				sort_field.expression = parsed[0]->ToString();
 			}
@@ -557,16 +606,15 @@ static const Identifier &GetUnqualifiedColumnName(const ColumnRefExpression &col
 void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders) {
 	vector<Identifier> missing_columns;
 	for (auto &order : orders) {
-		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
-		    *order.expression, [&](const ColumnRefExpression &colref) {
-			    auto &column_name = GetUnqualifiedColumnName(colref);
-			    if (columns.ColumnExists(column_name)) {
-				    return;
-			    }
-			    if (std::find(missing_columns.begin(), missing_columns.end(), column_name) == missing_columns.end()) {
-				    missing_columns.push_back(column_name);
-			    }
-		    });
+		VisitColumnReferences(*order.expression, [&](ColumnRefExpression &colref, const vector<identifier_set_t> &) {
+			auto &column_name = GetUnqualifiedColumnName(colref);
+			if (columns.ColumnExists(column_name)) {
+				return;
+			}
+			if (std::find(missing_columns.begin(), missing_columns.end(), column_name) == missing_columns.end()) {
+				missing_columns.push_back(column_name);
+			}
+		});
 	}
 	if (!missing_columns.empty()) {
 		throw BinderException("Columns in the SET SORTED BY statement were not found in the DuckLake table. "
@@ -926,8 +974,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	if (sort_data) {
 		auto orders = DuckLakeCompactor::ParseSortOrders(*sort_data);
 		for (auto &order : orders) {
-			ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
-			    *order.expression, [&](const ColumnRefExpression &colref) {
+			VisitColumnReferences(
+			    *order.expression, [&](ColumnRefExpression &colref, const vector<identifier_set_t> &) {
 				    if (colref.GetColumnName() == col.Name()) {
 					    throw CatalogException("Cannot drop column %s - the table is sorted by this column. Reset or "
 					                           "change the sort order on this table in order to drop this column",

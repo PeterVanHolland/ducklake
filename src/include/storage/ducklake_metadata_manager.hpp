@@ -861,6 +861,8 @@ public:
 	//! The branch 0 events of the ranges a file table holds inline
 	static string VisibilityEventBackfillSql(const string &visibility_table, const string &file_table,
 	                                         const string &file_id_column);
+	//! Clears the temporal table bounds that a live file exceeds, DuckLake up to 0.3 ordered them as text
+	static string V2_0TextOrderedBoundsSql(const V2_0FileRanges &ranges);
 	static string GetSnapshotTagTableStatement();
 	static string GetBranchTableStatement();
 	//! Inserts the row of the main branch unless the table has it

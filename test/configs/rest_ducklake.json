@@ -535,6 +535,7 @@
         "test/sql/migration/v10_renamed_field_defaults.test",
         "test/sql/migration/v10_retyped_bounds.test",
         "test/sql/migration/v11_dev1_to_v11.test",
+        "test/sql/migration/v20_text_ordered_table_bounds.test",
         "test/sql/partitioning/bucket_long_values.test",
         "test/sql/partitioning/bucket_pruning_reset_retype_set.test",
         "test/sql/partitioning/calendar_timestamptz.test",

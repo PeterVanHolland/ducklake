@@ -203,9 +203,12 @@ bool FloatHoldsValuesBetween(const LogicalType &source, const Value &min, const 
 	return true;
 }
 
-//! Whether every value between two bounds converts, which holds when the bounds do
+//! Whether bounds prove that every value converts
 bool ValuesBetweenConvert(ClientContext &context, const LogicalType &source, const Value &min, const Value &max,
                           const LogicalType &target) {
+	if (source.id() == LogicalTypeId::VARCHAR && target.IsJSONType()) {
+		return false;
+	}
 	if (IsInfinite(min) || IsInfinite(max) || !min.TryCastAs(context, target) || !max.TryCastAs(context, target)) {
 		return false;
 	}
@@ -236,6 +239,11 @@ void CollectCheckedFields(ClientContext &context, const DuckLakeFieldId &source,
 	if (source.Children().empty()) {
 		auto &source_type = source.Type();
 		auto &target_type = target.Type();
+		if (source_type.id() == LogicalTypeId::VARCHAR && !source_type.IsJSONType() && target_type.IsJSONType()) {
+			// JSON validity requires checking every value
+			result.emplace(source.GetFieldIndex(), CheckedField(source, target_type, false));
+			return;
+		}
 		if (source_type == target_type || (!source_type.IsNumeric() && !source_type.IsTemporal())) {
 			return;
 		}
@@ -300,6 +308,11 @@ void CheckLeafValues(ClientContext &context, const CheckedField &field, Vector &
 		auto value = values.GetValue(i);
 		if (value.IsNull() || ValueConverts(context, value, target)) {
 			continue;
+		}
+		if (target.IsJSONType()) {
+			throw CatalogException("Cannot change type of column %s from %s to %s - the column holds the value %s, "
+			                       "which is not valid JSON",
+			                       source.Name(), source.Type(), target, value.ToString());
 		}
 		if (!value.TryCastAs(context, target)) {
 			ThrowOutOfRange(field, value.ToString(), "the column");

@@ -1,0 +1,115 @@
+# name: test/sql/attach/attach_metadata_catalog_same_type.test
+# description: the metadata catalog name belongs to another attached database of the catalog type of the metadata
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# another SQLite database is not replaced
+statement ok
+ATTACH '{TEST_DIR}/same_type_audit.sqlite' AS meta (TYPE sqlite)
+
+statement ok
+CREATE TABLE meta.orders AS SELECT 1 AS id
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_metadata.sqlite' AS lake (
+	DATA_PATH '{TEST_DIR}/same_type_data/', METADATA_CATALOG 'meta')
+----
+is the name of another attached database
+
+query I
+SELECT id FROM meta.orders
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'lake'
+----
+0
+
+# the lake attaches under another name of the metadata catalog
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_metadata.sqlite' AS lake (
+	DATA_PATH '{TEST_DIR}/same_type_data/', METADATA_CATALOG 'lake_meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 2 AS id
+
+statement ok
+DETACH lake
+
+# and under the name once the other database is detached
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_metadata.sqlite' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT id FROM lake.t
+----
+2
+
+# an attach that replaces the lake finds the metadata database that the lake attached
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/same_type_metadata.sqlite' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT id FROM lake.t
+----
+2
+
+# the metadata database of a lake is not replaced by the one of another lake
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_other.sqlite' AS other_lake (
+	DATA_PATH '{TEST_DIR}/same_type_other_data/', METADATA_CATALOG 'meta')
+----
+metadata catalog "meta" is already used by database "lake"
+
+statement ok
+DETACH lake
+
+# a SQLite database that the user attaches at the place of the metadata is the metadata database
+statement ok
+ATTACH '{TEST_DIR}/./same_type_metadata.sqlite' AS meta (TYPE sqlite)
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_metadata.sqlite' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT id FROM lake.t
+----
+2
+
+# a database that was attached with other options is not the attachment of the DuckLake
+statement ok
+ATTACH '{TEST_DIR}/same_type_options.sqlite' AS options_meta (TYPE sqlite, BUSY_TIMEOUT 1000)
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_options.sqlite' AS options_lake (
+	DATA_PATH '{TEST_DIR}/same_type_options/', METADATA_CATALOG 'options_meta')
+----
+is the name of another attached database
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_options.sqlite' AS options_lake (
+	DATA_PATH '{TEST_DIR}/same_type_options/', METADATA_CATALOG 'options_meta',
+	METADATA_PARAMETERS MAP {'busy_timeout': NULL})
+----
+is the name of another attached database
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_options.sqlite' AS options_lake (
+	DATA_PATH '{TEST_DIR}/same_type_options/', METADATA_CATALOG 'options_meta',
+	METADATA_PARAMETERS MAP {'busy_timeout': 1000.0})
+----
+is the name of another attached database
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/same_type_options.sqlite' AS options_lake (
+	DATA_PATH '{TEST_DIR}/same_type_options/', METADATA_CATALOG 'options_meta',
+	METADATA_PARAMETERS MAP {'busy_timeout': 1000})

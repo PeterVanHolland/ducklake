@@ -33,6 +33,9 @@ private:
 	void CheckMetadataCatalogName(DuckLakeTransaction &transaction);
 	//! Whether this database, which has the name of the metadata catalog, can be the metadata database
 	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);
+	void PrepareMetadataAttach();
+	//! Empty unless the attach of a Postgres metadata database is scoped to a schema
+	string GetScopedMetadataSchema();
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
@@ -44,6 +47,9 @@ private:
 	ClientContext &context;
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
+	//! Options from the first metadata attach
+	string metadata_attach_sql;
+	unique_ptr<AttachOptions> metadata_attach_options;
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;

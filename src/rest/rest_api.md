@@ -169,6 +169,11 @@ with the Arrow types of their DuckLake types. Types that Arrow does not have are
 DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
 inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
 
+The server and the client check a stream before they read its rows: an array fits its buffers and its children,
+offsets ascend, strings and names are UTF-8, decimals fit their precision, an extension type has its storage type, and
+a schema nests at most 1000 levels. A request with another stream is answered with the status 400 and the message
+`Failed to read the Arrow IPC stream: ...`.
+
 ## Specification
 
 The API is specified as a [Smithy](https://smithy.io) model in `src/rest/api/*.smithy`: the `DuckLake` service, an

@@ -1,0 +1,79 @@
+# name: test/sql/metadata/postgres_meta_type_case.test
+# description: A META_TYPE in upper case selects the Postgres metadata manager, like the prefix of the path
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS meta_type_case CASCADE')
+
+# the connection without its prefix, the type as an option
+statement ok
+ATTACH 'ducklake:' || replace('{DUCKLAKE_CONNECTION}', 'postgres:', '') AS by_option
+(META_TYPE 'POSTGRES', DATA_PATH '{DATA_PATH}/meta_type_case', METADATA_SCHEMA 'meta_type_case')
+
+statement ok
+CREATE TABLE by_option.t(id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO by_option.t VALUES (1, 'a'), (2, '\x4142'), (3, 'c:\dir')
+
+# Postgres has no unnamed composite types, its metadata manager stores a struct as text
+statement ok
+CREATE TABLE by_option.n(id INTEGER, st STRUCT(x INTEGER))
+
+statement ok
+INSERT INTO by_option.n VALUES (1, {'x': 2})
+
+# and a string as bytes
+query I
+SELECT * FROM postgres_query('pg', 'SELECT data_type FROM information_schema.columns
+WHERE table_schema = ''meta_type_case'' AND table_name LIKE ''ducklake_inlined_data_%'' AND column_name = ''s''')
+----
+bytea
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS by_prefix
+(DATA_PATH '{DATA_PATH}/meta_type_case', METADATA_SCHEMA 'meta_type_case')
+
+query II
+SELECT * FROM by_prefix.t ORDER BY id
+----
+1	a
+2	\x4142
+3	c:\dir
+
+statement ok
+INSERT INTO by_prefix.t VALUES (4, 'b')
+
+query I
+SELECT id FROM by_option.t WHERE s = 'b'
+----
+4
+
+query II
+SELECT * FROM by_prefix.n
+----
+1	{'x': 2}
+
+statement ok
+DETACH by_option
+
+statement ok
+DETACH by_prefix
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA meta_type_case CASCADE')

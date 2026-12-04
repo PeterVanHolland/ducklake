@@ -1,0 +1,53 @@
+# name: test/sql/quack/quack_meta_type_case.test
+# description: A META_TYPE in upper case selects the Quack metadata manager, like the prefix of the path
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the connection without its prefix, the type as an option
+statement ok
+ATTACH 'ducklake:' || replace('{DUCKLAKE_CONNECTION}', 'quack:', '') AS by_option
+(META_TYPE 'QUACK', DATA_PATH '{DATA_PATH}/quack_meta_type_case', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE by_option.t(i INTEGER)
+
+statement ok
+CALL enable_logging('QueryLog')
+
+statement ok
+INSERT INTO by_option.t VALUES (1)
+
+statement ok
+CALL disable_logging()
+
+# the Quack metadata manager stages the commit for the server
+query I
+SELECT count(*) > 0 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%ducklake_staged_commit%'
+----
+true
+
+statement ok
+DETACH by_option
+
+# and it does not pass the access mode of a read-only DuckLake on to Quack
+statement ok
+ATTACH 'ducklake:' || replace('{DUCKLAKE_CONNECTION}', 'quack:', '') AS by_option (META_TYPE 'QUACK', READ_ONLY)
+
+query I
+SELECT i FROM by_option.t
+----
+1
+
+statement error
+INSERT INTO by_option.t VALUES (2)
+----
+read-only

@@ -1,0 +1,96 @@
+# name: test/sql/alter/promote_varchar_to_json.test
+# description: A VARCHAR column only becomes JSON when its stored text is valid JSON
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/promote_varchar_to_json', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE dl.v (id INTEGER, c VARCHAR)
+
+# the smallest and the largest text of the column are JSON, a text between them is not
+statement ok
+INSERT INTO dl.v VALUES (1, 'abc'), (2, '{"a": 1}'), (3, NULL), (4, '[]')
+
+statement error
+ALTER TABLE dl.v ALTER COLUMN c SET DATA TYPE JSON
+----
+the column holds the value abc, which is not valid JSON
+
+query IT
+SELECT * FROM dl.v ORDER BY id
+----
+1	abc
+2	{"a": 1}
+3	NULL
+4	[]
+
+# without the row the text of the column is JSON
+statement ok
+DELETE FROM dl.v WHERE id = 1
+
+statement ok
+ALTER TABLE dl.v ALTER COLUMN c SET DATA TYPE JSON
+
+query ITT
+SELECT id, c, c->>'a' FROM dl.v ORDER BY id
+----
+2	{"a": 1}	1
+3	NULL	NULL
+4	[]	NULL
+
+statement ok
+UPDATE dl.v SET id = id + 10
+
+statement ok
+CHECKPOINT dl
+
+# inlined rows are checked as well
+statement ok
+CREATE TABLE dl.i (id INTEGER, c VARCHAR)
+
+statement ok
+ALTER TABLE dl.i SET (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.i VALUES (1, '[1, 2')
+
+statement error
+ALTER TABLE dl.i ALTER COLUMN c SET DATA TYPE JSON
+----
+the column holds the value [1, 2, which is not valid JSON
+
+statement ok
+UPDATE dl.i SET c = '[1, 2]'
+
+statement ok
+ALTER TABLE dl.i ALTER COLUMN c SET DATA TYPE JSON
+
+query IT
+SELECT * FROM dl.i
+----
+1	[1, 2]
+
+# and the fields of a struct
+statement ok
+CREATE TABLE dl.n (id INTEGER, s STRUCT(a VARCHAR, b INTEGER))
+
+statement ok
+INSERT INTO dl.n VALUES (1, {'a': 'true', 'b': 1}), (2, {'a': 'maybe', 'b': 2})
+
+statement error
+ALTER TABLE dl.n ALTER COLUMN s SET DATA TYPE STRUCT(a JSON, b INTEGER)
+----
+the column holds the value maybe, which is not valid JSON

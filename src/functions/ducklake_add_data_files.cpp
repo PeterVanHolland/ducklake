@@ -13,6 +13,7 @@
 #include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "storage/ducklake_geo_stats.hpp"
@@ -251,7 +252,6 @@ void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<D
 SELECT
     list_transform(parquet_file_metadata, lambda x: struct_pack(
         file_name := x.file_name,
-        num_rows := x.num_rows,
         file_size_bytes := x.file_size_bytes,
         footer_size := x.footer_size,
         num_row_groups := x.num_row_groups
@@ -266,7 +266,8 @@ SELECT
         geo_bbox := x.geo_bbox,
         geo_types := x.geo_types,
         min_is_exact := x.min_is_exact AND (x.stats_min IS NULL OR x.stats_min = x.stats_min_value),
-        max_is_exact := x.max_is_exact AND (x.stats_max IS NULL OR x.stats_max = x.stats_max_value)
+        max_is_exact := x.max_is_exact AND (x.stats_max IS NULL OR x.stats_max = x.stats_max_value),
+        row_group_num_rows := x.row_group_num_rows
     )) AS parquet_metadata,
     list_transform(parquet_schema, lambda x: struct_pack(
         "name" := x."name",
@@ -282,10 +283,10 @@ FROM parquet_full_metadata(%s)
 	                                                        SQLString(glob)));
 	result->ThrowIfError("Failed to add data files to DuckLake: ");
 
-	using ParquetFileRow = VectorStructType<string_t, int64_t, uint64_t, uint64_t, int64_t>;
+	using ParquetFileRow = VectorStructType<string_t, uint64_t, uint64_t, int64_t>;
 	using ParquetBBoxRow = VectorStructType<double, double, double, double, double, double, double, double>;
 	using ParquetStatsRow = VectorStructType<int64_t, string_t, string_t, int64_t, int64_t, int64_t, ParquetBBoxRow,
-	                                         VectorListType<string_t>, bool, bool>;
+	                                         VectorListType<string_t>, bool, bool, int64_t>;
 	using ParquetSchemaRow = VectorStructType<string_t, int64_t, string_t, int64_t, string_t, string_t, string_t>;
 	for (auto &row : *result) {
 		auto &chunk = row.GetChunk();
@@ -325,10 +326,24 @@ FROM parquet_full_metadata(%s)
 
 		ParquetFileMetadata file;
 		file.filepath = std::move(persisted_filepath);
-		file.row_count = file_entry.GetChildValue<1>().GetValue();
-		file.file_size_bytes = file_entry.GetChildValue<2>().GetValue();
-		file.footer_size = file_entry.GetChildValue<3>().GetValue();
-		file.row_group_count = NumericCast<idx_t>(file_entry.GetChildValue<4>().GetValue());
+		// the rows of the row groups are what a scan reads, the footer can state another count
+		int64_t row_count = 0;
+		for (auto stats_entry : stats_iter[row_idx].GetChildValues()) {
+			auto column_id = stats_entry.GetChildValue<0>();
+			if (!column_id.IsValid() || column_id.GetValue() != 0) {
+				continue;
+			}
+			auto row_group_rows = stats_entry.GetChildValue<10>();
+			if (!row_group_rows.IsValid() || row_group_rows.GetValue() < 0 ||
+			    !TryAddOperator::Operation(row_count, row_group_rows.GetValue(), row_count)) {
+				throw InvalidInputException("File \"%s\" has a row group with an invalid number of rows",
+				                            file.filepath);
+			}
+		}
+		file.row_count = NumericCast<idx_t>(row_count);
+		file.file_size_bytes = file_entry.GetChildValue<1>().GetValue();
+		file.footer_size = file_entry.GetChildValue<2>().GetValue();
+		file.row_group_count = NumericCast<idx_t>(file_entry.GetChildValue<3>().GetValue());
 
 		bool saw_root = false;
 		vector<idx_t> child_counts;

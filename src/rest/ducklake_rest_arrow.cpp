@@ -3,10 +3,13 @@
 #include "rest/ducklake_rest_arrow_ipc.hpp"
 
 #include "duckdb/common/arrow/arrow_converter.hpp"
+#include "duckdb/common/arrow/arrow_type_extension.hpp"
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
+#include "duckdb/common/arrow/schema_metadata.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/table/arrow.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 
 namespace duckdb {
 
@@ -27,11 +30,35 @@ string RESTArrow::Write(ClientContext &context, const vector<string> &names, con
 	return RESTArrowIPC::Write(schema.arrow_schema, batches);
 }
 
+//! DuckDB converts a registered extension type with the layout of its own storage format
+static void CheckExtensionStorage(const DBConfig &config, const ArrowSchema &schema) {
+	ArrowSchemaMetadata metadata(schema.metadata);
+	if (metadata.HasExtension()) {
+		auto info = metadata.GetExtensionInfo(schema.format);
+		if (config.HasArrowExtension(info)) {
+			auto format = config.GetArrowExtension(info).GetInfo().GetArrowFormat();
+			if (!format.empty() && format != schema.format) {
+				throw InvalidInputException(
+				    "Failed to read the Arrow IPC stream: an extension type does not have its storage format %s",
+				    format);
+			}
+		}
+	}
+	for (idx_t child_idx = 0; child_idx < NumericCast<idx_t>(schema.n_children); child_idx++) {
+		CheckExtensionStorage(config, *schema.children[child_idx]);
+	}
+}
+
 unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset,
                                                  idx_t size, const vector<LogicalType> &types, vector<string> &names) {
 	auto stream = RESTArrowIPC::Read(std::move(data), offset, size);
 	ArrowTableSchema arrow_table;
-	ArrowTableFunction::PopulateArrowTableSchema(context, arrow_table, stream->schema);
+	try {
+		CheckExtensionStorage(DBConfig::GetConfig(context), stream->schema);
+		ArrowTableFunction::PopulateArrowTableSchema(context, arrow_table, stream->schema);
+	} catch (SerializationException &) {
+		throw InvalidInputException("Failed to read the Arrow IPC stream: invalid metadata of an extension type");
+	}
 	vector<LogicalType> arrow_types;
 	names.clear();
 	for (idx_t col_idx = 0; col_idx < NumericCast<idx_t>(stream->schema.n_children); col_idx++) {

@@ -22,6 +22,7 @@
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "functions/ducklake_compaction_functions.hpp"
@@ -599,16 +600,6 @@ static Identifier CalledFunctionIn(const ParsedExpression &expr, const identifie
 	return called;
 }
 
-static Identifier SortKeyCallsFunctionIn(const DuckLakeSort &sort_data, const identifier_set_t &names) {
-	for (auto &order : DuckLakeCompactor::ParseSortOrders(sort_data)) {
-		auto called = CalledFunctionIn(*order.expression, names);
-		if (!called.empty()) {
-			return called;
-		}
-	}
-	return Identifier();
-}
-
 //! A table can no longer be written or flushed once a macro that its defaults or sort key call is dropped
 static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names,
                                    const reference_set_t<SchemaCatalogEntry> &dropped_schemas = {}) {
@@ -621,26 +612,19 @@ static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, con
 				return;
 			}
 			auto &table = entry.Cast<DuckLakeTableEntry>();
-			for (auto &column : table.GetColumns().Logical()) {
-				if (!column.HasDefaultValue()) {
-					continue;
+			table.ScanExpressions([&](optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
+				auto called = CalledFunctionIn(expr, macro_names);
+				if (called.empty()) {
+					return;
 				}
-				auto called = CalledFunctionIn(column.DefaultValue(), macro_names);
-				if (!called.empty()) {
+				if (column) {
 					throw DependencyException(
 					    "Cannot drop macro %s because the default of column %s of table %s calls it", called,
-					    column.Name(), entry.name);
+					    column->Name(), table.name);
 				}
-			}
-			auto sort_data = table.GetSortData();
-			if (!sort_data) {
-				return;
-			}
-			auto called = SortKeyCallsFunctionIn(*sort_data, macro_names);
-			if (!called.empty()) {
 				throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it", called,
-				                          entry.name);
-			}
+				                          table.name);
+			});
 		});
 	});
 }
@@ -648,6 +632,20 @@ static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, con
 void DuckLakeSchemaEntry::ThrowIfTablesCallMacros(ClientContext &context, Catalog &catalog,
                                                   const identifier_set_t &macro_names) {
 	ThrowIfTableCallsMacro(context, catalog, macro_names);
+}
+
+Identifier DuckLakeSchemaEntry::CalledMacroIn(DuckLakeTableEntry &table, const identifier_set_t &macro_names) {
+	Identifier called;
+	table.ScanExpressions([&](optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
+		if (called.empty()) {
+			called = CalledFunctionIn(expr, macro_names);
+		}
+	});
+	return called;
+}
+
+Identifier DuckLakeSchemaEntry::CalledMacroIn(const string &expression, const identifier_set_t &macro_names) {
+	return CalledFunctionIn(*Parser::GetBuiltinParser().ParseSingleExpression(expression), macro_names);
 }
 
 void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {

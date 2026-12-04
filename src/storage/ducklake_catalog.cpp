@@ -301,6 +301,17 @@ void DuckLakeSchemaPinState::Clear() {
 	pins.clear();
 }
 
+optional_ptr<CatalogEntry> DuckLakeSchemaPinState::GetMacro(MacroIndex macro_id) {
+	lock_guard<mutex> guard(lock);
+	for (auto &pin : pins) {
+		auto macro = pin.second->catalog_set.GetEntryById(macro_id);
+		if (macro) {
+			return macro;
+		}
+	}
+	return nullptr;
+}
+
 void DuckLakeSchemaPinState::Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	D_ASSERT(entry);
 	lock_guard<mutex> guard(lock);

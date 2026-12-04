@@ -3,7 +3,7 @@
 if (NOT MINGW AND NOT ${WASM_ENABLED})
     duckdb_extension_load(postgres_scanner
             GIT_URL https://github.com/duckdb/duckdb-postgres
-            GIT_TAG 02bf7fb212915e9f09a2ade759fbbfba4ec77c71
+            GIT_TAG d991bb15ae96ca17a8df9d54fdb12d514f18fa97
             SUBMODULES database-connector
             )
  endif()

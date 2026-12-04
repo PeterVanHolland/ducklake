@@ -3,7 +3,11 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/list.hpp"
+#include "duckdb/common/map.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/storage/object_cache.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -11,6 +15,8 @@
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <map>
 #include <vector>
 
@@ -21,6 +27,49 @@ struct DuckLakeServerSideCommitResult {
 	int64_t committed_snapshot_id = 0;
 	int64_t committed_schema_version = 0;
 	bool had_flushes = false;
+};
+
+//! The answers to the staged commits of a database
+class DuckLakeCommitRegistry : public ObjectCacheEntry {
+public:
+	//! The metadata schema of a commit and the id that the client gave it
+	using commit_key_t = pair<string, string>;
+
+	static string ObjectType() {
+		return "ducklake_commit_registry";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+
+	static shared_ptr<DuckLakeCommitRegistry> Get(ClientContext &context);
+	//! Waits for a request that runs the commit. Returns its answer, or false when the caller has to run the commit
+	bool GetAnswer(ClientContext &context, const commit_key_t &key, DuckLakeServerSideCommitResult &result);
+	void SetAnswer(const commit_key_t &key, const DuckLakeServerSideCommitResult &result);
+	void SetError(const commit_key_t &key, const ErrorData &error);
+
+private:
+	struct Answer {
+		bool running = true;
+		std::chrono::steady_clock::time_point finished_at;
+		DuckLakeServerSideCommitResult result;
+		ErrorData error;
+		//! The place of the commit among the running or the finished ones
+		list<commit_key_t>::iterator position;
+	};
+	void Finish(const commit_key_t &key, const DuckLakeServerSideCommitResult &result, const ErrorData &error);
+	//! Forgets the oldest answers that are past their time or over the limit
+	void EvictAnswers();
+
+	mutex lock;
+	std::condition_variable finished;
+	map<commit_key_t, shared_ptr<Answer>> answers;
+	list<commit_key_t> running;
+	//! The finished commits, oldest first
+	list<commit_key_t> finished_commits;
 };
 
 //! Executes a DuckLake commit server-side from staged tables.

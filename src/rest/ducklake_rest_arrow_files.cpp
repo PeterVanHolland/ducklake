@@ -81,7 +81,12 @@ void WriteIndex(VectorWriter<uint64_t> &writer, const INDEX &value) {
 void WriteFile(FileWriter &writer, const DuckLakeFileData &file) {
 	writer.WriteValue(
 	    [&](auto &path, auto &key, auto &size, auto &footer, auto &format, auto &row_count, auto &row_group_count) {
-		    path.WriteValue(Str(file.path));
+		    auto mapper = RESTPathScope::Current();
+		    if (mapper) {
+			    path.WriteValue(Str(mapper->ToServer(file.path)));
+		    } else {
+			    path.WriteValue(Str(file.path));
+		    }
 		    if (file.encryption_key.empty()) {
 			    key.WriteNull();
 		    } else {

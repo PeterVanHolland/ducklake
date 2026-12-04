@@ -19,6 +19,7 @@
 
 namespace duckdb {
 class ColumnDataCollection;
+class Path;
 
 //! The codecs that the generated code of the REST API (ducklake_rest_api.hpp) uses to convert values to and from
 //! JSON. A codec implements a type of the API specification (src/rest/api/*.json), its overloads implement the C++
@@ -226,21 +227,57 @@ struct RESTStringCodec : public RESTCodec<RESTStringCodec> {
 	}
 };
 
+//! How the paths of a served catalog go to its clients
+struct RESTServedDataPath {
+	//! The attachment that the paths were resolved for
+	idx_t catalog_oid = DConstants::INVALID_INDEX;
+	//! The data path as the catalog spells it
+	string data_path;
+	//! The data path in the spelling of the file names that DuckDB generates below it
+	string normalized_path;
+	//! Whether both spellings are one directory for the file system: no folded ".." and no "~" that moved to the front
+	bool same_directory = false;
+	//! The absolute form of the data path, empty if clients get the data path as it is
+	string absolute_path;
+	//! The working directory that the absolute form was resolved in
+	string working_directory;
+};
+
 //! Maps paths between the data path of a client and the data path of the server, for clients that have another view of
-//! the data path (e.g. another mount point). Paths outside of the data paths are not mapped.
+//! the data path (e.g. another mount point). Paths outside of the data paths are not mapped, except by the mapper of a
+//! server, which sends relative paths as absolute paths.
 class RESTPathMapper {
 public:
 	RESTPathMapper(string client_path, string server_path);
+	//! The mapper of a server whose data path is relative. A file goes out as the file that the server opens, a
+	//! directory (a path that ends in the separator of the lake) as the place where the server writes its files. A
+	//! path below the absolute data path comes back in the spelling of the catalog, a file in the spelling of the
+	//! files of the server if the catalog spells another directory.
+	explicit RESTPathMapper(const RESTServedDataPath &served_path);
 
 	string ToServer(const string &path) const;
 	string ToClient(const string &path) const;
+	//! DuckDB's parse of a path, false for a spelling that its parser refuses: the file system opens it as a relative
+	//! path
+	static bool TryParsePath(const string &path, Path &result);
+	//! The spelling that DuckDB gives the names of the files that it writes below a relative directory
+	static string NormalizeDirectory(const string &directory);
+	//! Whether a relative directory and its normalized spelling are one directory for the file system
+	static bool IsSameDirectory(const string &directory, const string &normalized);
 
 private:
 	static string Map(const string &path, const string &from, const string &to);
+	//! Whether DuckDB opens the path below the working directory, a spelling that its parser refuses counts as given
+	static bool IsRelativePath(const string &path, bool if_refused);
+	bool IsDirectory(const string &path) const;
 
 private:
 	string client_path;
 	string server_path;
+	//! Set for the mapper of a server, the client path is its normalized data path there
+	string working_directory;
+	string catalog_path;
+	bool catalog_path_is_alias = false;
 };
 
 //! The path mapper for the paths that the current thread writes and reads, see DuckLakeRESTClientAPI

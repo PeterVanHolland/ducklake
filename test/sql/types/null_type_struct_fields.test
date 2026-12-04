@@ -1,0 +1,56 @@
+# name: test/sql/types/null_type_struct_fields.test
+# description: A struct with only fields of the type NULL below the root of a column that is remapped
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/null_type_struct_fields')
+
+statement ok
+USE ducklake
+
+foreach inline_limit 0 10
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', '{inline_limit}');
+
+# the MAP in the column makes the reader remap it
+statement ok
+CREATE OR REPLACE TABLE s AS SELECT 1 AS i, {'s': {'x': NULL}, 'm': MAP {1: 2}} AS c
+
+statement ok
+INSERT INTO s VALUES (2, {'s': NULL, 'm': MAP {1: 2}})
+
+query IT
+SELECT i, c FROM s ORDER BY i
+----
+1	{'s': {'x': NULL}, 'm': {1=2}}
+2	{'s': NULL, 'm': {1=2}}
+
+# a list of such structs in a MAP
+statement ok
+CREATE OR REPLACE TABLE l AS SELECT 1 AS i, MAP {'k': [{'x': NULL}, NULL]} AS c
+
+query IT
+SELECT i, c FROM l ORDER BY i
+----
+1	{k=[{'x': NULL}, NULL]}
+
+# the struct gets a type
+statement ok
+ALTER TABLE s ALTER c TYPE STRUCT(s STRUCT(x INTEGER), m MAP(INTEGER, INTEGER))
+
+query IT
+SELECT i, c FROM s ORDER BY i
+----
+1	{'s': {'x': NULL}, 'm': {1=2}}
+2	{'s': NULL, 'm': {1=2}}
+
+endloop

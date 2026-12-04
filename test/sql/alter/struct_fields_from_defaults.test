@@ -1,0 +1,104 @@
+# name: test/sql/alter/struct_fields_from_defaults.test
+# description: A struct below the root of a column whose fields all come from defaults keeps its NULL rows
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/struct_fields_from_defaults')
+
+statement ok
+USE ducklake
+
+foreach inline_limit 0 10
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', '{inline_limit}');
+
+# every field of a nested struct is replaced
+statement ok
+CREATE OR REPLACE TABLE r AS SELECT 1 AS i, {'k': 1, 's': {'a': 1}} AS c
+
+statement ok
+INSERT INTO r VALUES (2, {'k': 2, 's': NULL})
+
+statement ok
+ALTER TABLE r ADD COLUMN c.s.b INTEGER
+
+statement ok
+ALTER TABLE r DROP COLUMN c.s.a
+
+query ITT
+SELECT i, c, c.s IS NULL FROM r ORDER BY i
+----
+1	{'k': 1, 's': {'b': NULL}}	false
+2	{'k': 2, 's': NULL}	true
+
+# the field of the structs of a list is replaced by a type change
+statement ok
+CREATE OR REPLACE TABLE l AS SELECT 1 AS i, {'l': [{'x': 1}, NULL]} AS c
+
+statement ok
+ALTER TABLE l ALTER c TYPE STRUCT(l STRUCT(y INTEGER)[])
+
+statement ok
+INSERT INTO l VALUES (2, {'l': [{'y': 7}]})
+
+query IT
+SELECT i, c FROM l ORDER BY i
+----
+1	{'l': [{'y': NULL}, NULL]}
+2	{'l': [{'y': 7}]}
+
+# a default with a value fills the structs that are not NULL
+statement ok
+CREATE OR REPLACE TABLE d (i INTEGER, c STRUCT(s STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO d VALUES (1, {'s': {'a': 1}}), (2, {'s': NULL}), (3, NULL)
+
+statement ok
+ALTER TABLE d ADD COLUMN c.s.b INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE d DROP COLUMN c.s.a
+
+query ITI
+SELECT i, c, c.s.b FROM d ORDER BY i
+----
+1	{'s': {'b': 7}}	7
+2	{'s': NULL}	NULL
+3	NULL	NULL
+
+# the field alone is read from the default as well
+query II
+SELECT i, c.s.b FROM d ORDER BY i
+----
+1	7
+2	NULL
+3	NULL
+
+query I
+SELECT i FROM d WHERE c.s.b = 7
+----
+1
+
+# every field of the structs that are the values of a map is replaced
+statement ok
+CREATE OR REPLACE TABLE m AS SELECT MAP {'k': {'a': 1}, 'n': NULL} AS c
+
+statement ok
+ALTER TABLE m ALTER c TYPE MAP(VARCHAR, STRUCT(b INTEGER))
+
+query T
+SELECT c FROM m
+----
+{k={'b': NULL}, n=NULL}
+
+endloop

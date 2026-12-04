@@ -1,5 +1,9 @@
 #include "functions/ducklake_table_functions.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_util.hpp"
@@ -185,6 +189,9 @@ private:
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
 	void CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
 	                        FieldIndex field_index) const;
+	void CheckBucketValues(const ParquetFileMetadata &file_metadata, const HivePartition &bucket) const;
+	void ScanColumn(const ParquetFileMetadata &file_metadata, const Identifier &name,
+	                const std::function<void(DataChunk &)> &callback) const;
 	unique_ptr<DuckLakeNameMapEntry> MapColumn(ParquetFileMetadata &file_metadata, ParquetColumn &column,
 	                                           const DuckLakeFieldId &field_id, string prefix, bool repeated);
 	vector<unique_ptr<DuckLakeNameMapEntry>> MapColumns(ParquetFileMetadata &file,
@@ -1004,21 +1011,114 @@ void DuckLakeFileProcessor::CheckNotNullValues(const ParquetFileMetadata &file_m
 		return;
 	}
 	// without a null count in the footer the column itself is read
+	ScanColumn(file_metadata, column.name, [&](DataChunk &chunk) {
+		if (VectorOperations::HasNull(chunk.data[0])) {
+			table.ThrowNotNullViolation(column_name->second);
+		}
+	});
+}
+
+void DuckLakeFileProcessor::ScanColumn(const ParquetFileMetadata &file_metadata, const Identifier &name,
+                                       const std::function<void(DataChunk &)> &callback) const {
 	DuckLakeFileData file;
 	file.path = file_metadata.filepath;
 	ParquetFileScanner scanner(context, file);
-	auto column_idx = scanner.FindColumn(column.name);
+	auto column_idx = scanner.FindColumn(name);
 	if (!column_idx.IsValid()) {
-		throw InternalException("Column %s not found in file \"%s\"", column.name, file.path);
+		throw InternalException("Column %s not found in file \"%s\"", name, file.path);
 	}
 	scanner.SetColumnIds({column_idx.GetIndex()});
 	DataChunk chunk;
 	chunk.Initialize(context, {scanner.GetTypes()[column_idx.GetIndex()]});
 	while (scanner.Scan(chunk)) {
-		if (VectorOperations::HasNull(chunk.data[0])) {
-			table.ThrowNotNullViolation(column_name->second);
+		callback(chunk);
+	}
+}
+
+//! Whether the types differ in their leaves at most, so that a cast gives the value that the reader maps by name
+static bool HasSameFields(const LogicalType &file_type, const LogicalType &type) {
+	if (file_type.id() != type.id()) {
+		return !file_type.IsNested() && !type.IsNested();
+	}
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT: {
+		auto &file_children = StructType::GetChildTypes(file_type);
+		auto &children = StructType::GetChildTypes(type);
+		if (file_children.size() != children.size()) {
+			return false;
+		}
+		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+			// the text of a nested key is hashed, which has the spelling of the field names
+			if (file_children[child_idx].first.GetIdentifierName() != children[child_idx].first.GetIdentifierName() ||
+			    !HasSameFields(file_children[child_idx].second, children[child_idx].second)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	case LogicalTypeId::LIST:
+		return HasSameFields(ListType::GetChildType(file_type), ListType::GetChildType(type));
+	case LogicalTypeId::MAP:
+		return HasSameFields(MapType::KeyType(file_type), MapType::KeyType(type)) &&
+		       HasSameFields(MapType::ValueType(file_type), MapType::ValueType(type));
+	default:
+		return true;
+	}
+}
+
+void DuckLakeFileProcessor::CheckBucketValues(const ParquetFileMetadata &file_metadata,
+                                              const HivePartition &bucket) const {
+	auto &field_id = *table.GetFieldData().GetByFieldIndex(bucket.field_index);
+	auto in_other_bucket = [&](unique_ptr<Expression> key) {
+		key = BoundCastExpression::AddCastToType(context, std::move(key), field_id.Type());
+		key = DuckLakePartitionUtils::ApplyBucketTransform(context, std::move(key), bucket.transform.bucket_count);
+		return BoundComparisonExpression::Create(ExpressionType::COMPARE_DISTINCT_FROM, std::move(key),
+		                                         make_uniq<BoundConstantExpression>(bucket.hive_value));
+	};
+	auto fail = [&]() {
+		throw InvalidInputException("File \"%s\" has a value of column %s that is not in bucket %s",
+		                            file_metadata.filepath, field_id.Name(), bucket.hive_value.ToString());
+	};
+	auto check_constant = [&](const Value &key) {
+		auto other_bucket = in_other_bucket(make_uniq<BoundConstantExpression>(key));
+		if (BooleanValue::Get(ExpressionExecutor::EvaluateScalar(context, *other_bucket))) {
+			fail();
+		}
+	};
+	for (auto &entry : file_metadata.hive_partition_values) {
+		if (entry.field_index == bucket.field_index && entry.transform.type == DuckLakeTransformType::IDENTITY) {
+			// the column reads as the value of its own hive key
+			check_constant(entry.hive_value);
+			return;
 		}
 	}
+	for (auto &column : file_metadata.columns) {
+		if (column->name != field_id.Name()) {
+			continue;
+		}
+		unique_ptr<Expression> other_bucket;
+		unique_ptr<ExpressionExecutor> executor;
+		SelectionVector other_bucket_rows(STANDARD_VECTOR_SIZE);
+		ScanColumn(file_metadata, column->name, [&](DataChunk &chunk) {
+			if (!executor) {
+				auto &file_type = chunk.data[0].GetType();
+				if (!HasSameFields(file_type, field_id.Type())) {
+					// a key with other fields is not cast, the reader maps fields by name and fills in defaults
+					throw InvalidInputException("Cannot check the bucket of column %s in file \"%s\": the file has "
+					                            "type %s and the table has type %s",
+					                            field_id.Name(), file_metadata.filepath, file_type, field_id.Type());
+				}
+				other_bucket = in_other_bucket(make_uniq<BoundReferenceExpression>(file_type, 0ULL));
+				executor = make_uniq<ExpressionExecutor>(context, *other_bucket);
+			}
+			if (executor->SelectExpression(chunk, other_bucket_rows) > 0) {
+				fail();
+			}
+		});
+		return;
+	}
+	// a column that the file does not have reads as its initial default
+	check_constant(field_id.GetColumnData().initial_default);
 }
 
 DuckLakeColumnStats DuckLakeFileProcessor::ConstantColumnStats(const ParquetFileMetadata &file_metadata,
@@ -1255,6 +1355,9 @@ DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file
 			                            file.filepath);
 		}
 		for (auto &hive_partition : file.hive_partition_values) {
+			if (hive_partition.transform.type == DuckLakeTransformType::BUCKET && result.row_count > 0) {
+				CheckBucketValues(file, hive_partition);
+			}
 			result.partition_values.push_back(
 			    {hive_partition.partition_key_index.GetIndex(), hive_partition.hive_value});
 		}

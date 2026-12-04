@@ -158,7 +158,7 @@ DuckLakeMetadata DuckLakeRESTEndpoints::GetMetadata(DuckLakeRESTRequest &request
 	for (auto &tag : metadata.tags) {
 		if (tag.key == "data_path") {
 			// clients get the resolved data path
-			tag.value = request.catalog->DataPath();
+			tag.value = request.ClientDataPath();
 		}
 	}
 	return metadata;

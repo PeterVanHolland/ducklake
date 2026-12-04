@@ -1,0 +1,295 @@
+# name: test/sql/rest/rest_absolute_data_path.test
+# description: A REST server gives its clients a relative data path and the files below it in their absolute form
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+require notwindows
+
+# the test directory as a path relative to the working directory
+statement ok rest_db:rest_server_con
+SET VARIABLE relative_test_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH getvariable('relative_test_dir') || '/{BASE_TEST_NAME}_rest_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT range AS id FROM range(100)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+# a client can have another working directory than the server, so it gets the data path as an absolute path
+query III
+SELECT value[1], contains(value, '/../'), suffix(value, '/{BASE_TEST_NAME}_rest_files/') FROM ducklake_options('dl') WHERE option_name = 'data_path'
+----
+/	false	true
+
+statement ok
+SET VARIABLE client_data_path = (SELECT value FROM ducklake_options('dl') WHERE option_name = 'data_path')
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't') WHERE starts_with(data_file, getvariable('client_data_path') || 'main/t/')
+----
+1
+
+statement ok
+INSERT INTO dl.t SELECT range AS id FROM range(100, 200)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't') WHERE starts_with(data_file, getvariable('client_data_path') || 'main/t/')
+----
+2
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+200	19900
+
+# the server keeps the file of the client with a path that is relative to its table, not with the absolute one
+query III rest_db:rest_server_con
+SELECT count(*), count(*) FILTER (WHERE path[1] <> '/'), (SELECT path_is_relative AND NOT contains(path, '/') FROM __ducklake_metadata_rest_lake.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1) FROM __ducklake_metadata_rest_lake.ducklake_data_file
+----
+2	2	true
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(id) FROM rest_lake.t
+----
+200	19900
+
+# two files outside of the data path, the catalog has one with an absolute path and one with a relative path
+statement ok rest_db:rest_server_con
+COPY (SELECT range AS id FROM range(200, 300)) TO '{TEST_DIR}/{BASE_TEST_NAME}_external_1.parquet'
+
+statement ok rest_db:rest_server_con
+COPY (SELECT range AS id FROM range(300, 400)) TO '{TEST_DIR}/{BASE_TEST_NAME}_external_2.parquet'
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_external_*.parquet')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_data_file SET path = getvariable('relative_test_dir') || '/{BASE_TEST_NAME}_external_2.parquet' WHERE suffix(path, '_external_2.parquet')
+
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE path[1] = '/'), count(*) FILTER (WHERE path[1] <> '/') FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE contains(path, '_external_')
+----
+1	1
+
+query III
+SELECT count(*), count(*) FILTER (WHERE data_file[1] = '/'), (SELECT sum(id) FROM dl.t) FROM ducklake_list_files('dl', 't')
+----
+4	4	79800
+
+statement ok
+DETACH dl
+
+# another DuckLake under the served name, its data path has a dot segment and leaves the working directory: the server
+# stores its files with their whole path, in another spelling
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+SET VARIABLE dot_test_dir = './' || CASE WHEN starts_with(getvariable('relative_test_dir') || '/', '../') THEN ''
+	ELSE '../' || string_split('{WORKING_DIRECTORY}', '/')[-1] || '/' END || getvariable('relative_test_dir')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_dot_server.db' AS rest_lake (DATA_PATH getvariable('dot_test_dir') || '/{BASE_TEST_NAME}_dot_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT range AS id FROM range(100)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dot (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE client_data_path = (SELECT value FROM ducklake_options('dot') WHERE option_name = 'data_path')
+
+query IIII
+SELECT getvariable('client_data_path')[1], contains(getvariable('client_data_path'), '/./') OR contains(getvariable('client_data_path'), '/../'), suffix(getvariable('client_data_path'), '/{BASE_TEST_NAME}_dot_files/'), count(*) FROM ducklake_list_files('dot', 't') WHERE starts_with(data_file, getvariable('client_data_path') || 'main/t/')
+----
+/	false	true	1
+
+statement ok
+INSERT INTO dot.t SELECT range AS id FROM range(100, 200)
+
+query III
+SELECT count(*), sum(id), (SELECT count(*) FROM ducklake_list_files('dot', 't') WHERE starts_with(data_file, getvariable('client_data_path') || 'main/t/')) FROM dot.t
+----
+200	19900	2
+
+# the file of the client is stored with a path that is relative to its table here too
+query III rest_db:rest_server_con
+SELECT count(*), count(*) FILTER (WHERE path[1] <> '/'), (SELECT path_is_relative AND NOT contains(path, '/') FROM __ducklake_metadata_rest_lake.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1) FROM __ducklake_metadata_rest_lake.ducklake_data_file
+----
+2	2	true
+
+# a table of a client gets a path that is relative to its schema, like a table of the server
+statement ok
+CREATE TABLE dot.c AS SELECT range AS id FROM range(10)
+
+query II rest_db:rest_server_con
+SELECT count(*), count(*) FILTER (WHERE path_is_relative) FROM __ducklake_metadata_rest_lake.ducklake_table
+----
+2	2
+
+statement ok
+DETACH dot
+
+# a table whose path is the data path itself, without the separator: a client with a view of its own on the data path
+# writes its file there
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "root", "path": ' || to_json(rtrim(getvariable('client_data_path'), '/')) || ', "columns": [{"column_name": "id", "column_type": {"id": "int32"}}]}}]}')
+----
+200
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dot_view (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_dot_view', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dot_view.root SELECT range AS id FROM range(10)
+
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_dot_view/*.parquet')), sum(id) FROM dot_view.root
+----
+1	45
+
+query I rest_db:rest_server_con
+SELECT path[1] FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'root'
+----
+.
+
+statement ok
+DETACH dot_view
+
+# a data path that folds a folder: DuckDB writes where the folded spelling leads, the folder need not exist, so the
+# file of a client is stored in that spelling
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_fold_server.db' AS rest_lake (DATA_PATH getvariable('relative_test_dir') || '/{BASE_TEST_NAME}_no_folder/../{BASE_TEST_NAME}_fold_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS fold (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE fold.t AS SELECT range AS id FROM range(100)
+
+query IIII rest_db:rest_server_con
+SELECT count(*), sum(id), (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE NOT path_is_relative AND path[1] <> '/'), (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_table WHERE path_is_relative) FROM rest_lake.t
+----
+100	4950	1	1
+
+statement ok
+DETACH fold
+
+# a client with a view of its own on the data path gets the directory of a table where the writers write, below its view
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS fold_view (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_fold_view', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE fold_view.v (id BIGINT)
+
+statement ok
+INSERT INTO fold_view.v SELECT range AS id FROM range(10)
+
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_fold_view/main/v/*.parquet')), sum(id) FROM fold_view.v
+----
+1	45
+
+statement ok
+DETACH fold_view
+
+# a data path in the home directory of the session that serves the DuckLake, which is not the one of its clients
+statement ok rest_db:rest_server_con
+SET home_directory = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END || '/{BASE_TEST_NAME}_home'
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_home_server.db' AS home_lake (DATA_PATH '~/{BASE_TEST_NAME}_home_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE home_lake.t AS SELECT range AS id FROM range(100)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE home_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('home_lake', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable home_server <variable:rest_server_con:home_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{home_server}' AS home (DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT value[1], suffix(value, '/{BASE_TEST_NAME}_home/{BASE_TEST_NAME}_home_files/') FROM ducklake_options('home') WHERE option_name = 'data_path'
+----
+/	true
+
+statement ok
+INSERT INTO home.t SELECT range AS id FROM range(100, 200)
+
+query II
+SELECT count(*), sum(id) FROM home.t
+----
+200	19900
+
+query IIII rest_db:rest_server_con
+SELECT count(*), sum(id), (SELECT count(*) FROM __ducklake_metadata_home_lake.ducklake_data_file WHERE path_is_relative), (SELECT count(*) FROM glob(current_setting('home_directory') || '/{BASE_TEST_NAME}_home_files/main/t/*.parquet')) FROM home_lake.t
+----
+200	19900	2	2
+
+statement ok
+DETACH home
+
+# a folder named ~ behind a dot segment: DuckDB writes below the home directory, the catalog spelling is another place
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_tilde_server.db' AS tilde_lake (DATA_PATH './~/{BASE_TEST_NAME}_tilde_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE tilde_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('tilde_lake', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable tilde_server <variable:rest_server_con:tilde_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{tilde_server}' AS tilde (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE tilde.t AS SELECT range AS id FROM range(100)
+
+query III rest_db:rest_server_con
+SELECT count(*), sum(id), (SELECT count(*) FROM glob(current_setting('home_directory') || '/{BASE_TEST_NAME}_tilde_files/main/t/*.parquet')) FROM tilde_lake.t
+----
+100	4950	1
+
+statement ok
+DETACH tilde
+
+# an absolute data path goes to the clients as the catalog has it
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_absolute_server.db' AS rest_lake (DATA_PATH current_setting('home_directory') || '/./{BASE_TEST_NAME}_absolute_files/')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS absolute_lake
+
+query I
+SELECT suffix(value, '/./{BASE_TEST_NAME}_absolute_files/') FROM ducklake_options('absolute_lake') WHERE option_name = 'data_path'
+----
+true
+
+statement ok
+DETACH absolute_lake
+
+include test/template/rest_teardown.test_template

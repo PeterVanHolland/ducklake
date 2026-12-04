@@ -688,6 +688,7 @@
       "paths": [
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
+        "test/sql/compaction/postgres_expire_snapshots_open_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",

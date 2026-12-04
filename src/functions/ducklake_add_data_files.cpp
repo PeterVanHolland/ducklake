@@ -157,7 +157,7 @@ public:
 	                      const DuckLakeAddDataFilesData &bind_data)
 	    : transaction(transaction), context(context), table(bind_data.table), allow_missing(bind_data.allow_missing),
 	      ignore_extra_columns(bind_data.ignore_extra_columns), hive_partitioning(bind_data.hive_partitioning),
-	      skipped_fields(bind_data.table.GetSkippedStatsFields()) {
+	      skipped_fields(bind_data.table.GetSkippedStatsFields(context)) {
 		// the constraint is only enforced for the root columns, like it is for an insert
 		auto not_null_fields = table.GetNotNullFields();
 		for (auto &field_id : table.GetFieldData().GetFieldIds()) {

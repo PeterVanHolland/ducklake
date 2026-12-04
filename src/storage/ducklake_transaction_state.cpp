@@ -1600,8 +1600,8 @@ string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAdded
 			continue;
 		}
 		DuckLakeNewGlobalStats new_globals;
-		new_globals.stats.column_stats =
-		    entry.table.get().GetAddedFieldStats(entry.fields, current_stats->record_count);
+		new_globals.stats.column_stats = entry.table.get().GetAddedFieldStats(
+		    entry.fields, current_stats->record_count, context.get_skipped_stats_fields(entry.table));
 		result += DuckLakeMetadataManager::InsertTableColumnStatsSql(
 		    DuckLakeTransaction::ConvertNewGlobalStats(entry.table_id, new_globals), context.supports_v1_1_metadata);
 		added_field_stats[entry.table_id] = std::move(new_globals.stats.column_stats);

@@ -157,9 +157,10 @@ static bool IsLeafColumnStats(const vector<Value> &col_stats) {
 	return false;
 }
 
-void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, DataChunk &chunk,
-                                     const string &encryption_key, optional_idx partition_id, bool set_snapshot_id) {
-	auto skipped_fields = global_state.table.GetSkippedStatsFields();
+void DuckLakeInsert::AddWrittenFiles(const ClientContext &context, DuckLakeInsertGlobalState &global_state,
+                                     DataChunk &chunk, const string &encryption_key, optional_idx partition_id,
+                                     bool set_snapshot_id) {
+	auto skipped_fields = global_state.table.GetSkippedStatsFields(context);
 	auto &field_data = global_state.table.GetFieldData();
 	auto snapshot_id_name = InternalColumnName(field_data, "_ducklake_internal_snapshot_id");
 	auto row_id_name = InternalColumnName(field_data, "_ducklake_internal_row_id");
@@ -293,7 +294,7 @@ void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, Da
 
 SinkResultType DuckLakeInsert::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeInsertGlobalState>();
-	AddWrittenFiles(global_state, chunk, encryption_key, partition_id);
+	AddWrittenFiles(context.client, global_state, chunk, encryption_key, partition_id);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -557,7 +558,8 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	    {"parquet_compression_level", "compression_level"}};
 	for (auto &option : PARQUET_OPTIONS) {
 		string option_value;
-		if (catalog.TryGetConfigOption(option.first, option_value, schema_id, table_id, &copy_input.table_options)) {
+		if (catalog.TryGetConfigOption(context, option.first, option_value, schema_id, table_id,
+		                               &copy_input.table_options)) {
 			info->options[option.second].emplace_back(option_value);
 		}
 	}
@@ -568,7 +570,7 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	}
 	string per_thread_output_str;
 	bool per_thread_output = false;
-	if (catalog.TryGetConfigOption("per_thread_output", per_thread_output_str, schema_id, table_id,
+	if (catalog.TryGetConfigOption(context, "per_thread_output", per_thread_output_str, schema_id, table_id,
 	                               &copy_input.table_options)) {
 		per_thread_output = per_thread_output_str == "true";
 	}
@@ -610,11 +612,12 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	copy.rotate = true;
 	// the batch copy computes with its sizes as BIGINT, and no row group reaches a larger size
 	static constexpr idx_t MAXIMUM_BATCH_SIZE = NumericLimits<int64_t>::Maximum();
-	copy.batch_size = MinValue<idx_t>(catalog.GetConfigOption<idx_t>("parquet_row_group_size", schema_id, table_id,
-	                                                                 DEFAULT_ROW_GROUP_SIZE, &copy_input.table_options),
-	                                  MAXIMUM_BATCH_SIZE);
+	copy.batch_size =
+	    MinValue<idx_t>(catalog.GetConfigOption<idx_t>(context, "parquet_row_group_size", schema_id, table_id,
+	                                                   DEFAULT_ROW_GROUP_SIZE, &copy_input.table_options),
+	                    MAXIMUM_BATCH_SIZE);
 	string row_group_size_bytes;
-	if (catalog.TryGetConfigOption("parquet_row_group_size_bytes", row_group_size_bytes, schema_id, table_id,
+	if (catalog.TryGetConfigOption(context, "parquet_row_group_size_bytes", row_group_size_bytes, schema_id, table_id,
 	                               &copy_input.table_options)) {
 		auto batch_size_bytes = DBConfig::ParseMemoryLimit(row_group_size_bytes + " bytes");
 		if (batch_size_bytes.IsValid()) {
@@ -635,8 +638,8 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	copy.per_thread_output = per_thread_output;
 	copy.write_partition_columns = true;
 	copy.return_type = CopyFunctionReturnType::WRITTEN_FILE_STATISTICS;
-	copy.hive_file_pattern =
-	    catalog.UseHiveFilePattern(copy_input.encryption_key.empty(), schema_id, table_id, &copy_input.table_options);
+	copy.hive_file_pattern = catalog.UseHiveFilePattern(context, copy_input.encryption_key.empty(), schema_id, table_id,
+	                                                    &copy_input.table_options);
 	copy.names = names_to_write;
 	copy.expected_types = types_to_write;
 
@@ -887,7 +890,7 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, ducklake_table, *plan);
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(
 	    context, planner, verified_plan, ducklake_table.schema, ducklake_table.GetColumns(), ducklake_table.name,
-	    ducklake_table.GetSortData(), SortOnInsert(ducklake_table), GetInliningLimit(context, ducklake_table));
+	    ducklake_table.GetSortData(), SortOnInsert(context, ducklake_table), GetInliningLimit(context, ducklake_table));
 
 	DuckLakeCopyInput copy_input(context, ducklake_table);
 	copy_input.ordered_input = pipeline.sorted;
@@ -917,7 +920,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	// No table id yet, so the WITH options stand in for the table scope
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(
 	    context, planner, plan, op.schema, columns, create_info.GetTableName(), sort_data.get(),
-	    SortOnInsert(duck_schema.GetSchemaId(), TableIndex(), &table_options),
+	    SortOnInsert(context, duck_schema.GetSchemaId(), TableIndex(), &table_options),
 	    GetInliningLimit(context, create_info.GetTableName(), duck_schema.GetSchemaId(), TableIndex(), columns,
 	                     &table_options));
 

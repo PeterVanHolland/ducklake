@@ -41,7 +41,7 @@ class ColumnList;
 class DuckLakeFieldData;
 struct DuckLakeFileListEntry;
 struct DuckLakeConfigOption;
-struct DuckLakeConfigOptionUndo;
+struct DuckLakeConfigOptionChange;
 struct DuckLakeSnapshotCommit;
 struct DeleteFileMap;
 struct BoundCreateTableInfo;
@@ -225,12 +225,13 @@ public:
 	                       TableIndex table_id, const ColumnList &columns,
 	                       optional_ptr<const map<string, string>> table_options = nullptr);
 	//! Whether inserts in this scope sort their data according to SORTED BY (the sort_on_insert option)
-	bool SortOnInsert(SchemaIndex schema_id, TableIndex table_id,
+	bool SortOnInsert(const ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
 	                  optional_ptr<const map<string, string>> table_options = nullptr) const;
-	bool SortOnInsert(DuckLakeTableEntry &table) const;
+	bool SortOnInsert(const ClientContext &context, DuckLakeTableEntry &table) const;
 	//! Pending table options are not consulted
-	bool AutoCompactEnabled(SchemaIndex schema_id = SchemaIndex(), TableIndex table_id = TableIndex()) const;
-	bool AutoCompactEnabled(DuckLakeTableEntry &table) const;
+	bool AutoCompactEnabled(const ClientContext &context, SchemaIndex schema_id = SchemaIndex(),
+	                        TableIndex table_id = TableIndex()) const;
+	bool AutoCompactEnabled(const ClientContext &context, DuckLakeTableEntry &table) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
 	idx_t GetTargetFileSize(ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
@@ -239,23 +240,35 @@ public:
 	string &Separator() {
 		return separator;
 	}
-	//! Sets a config option, returning what it held before so a rollback can put it back
-	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
-	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
-	void UndoConfigOption(const DuckLakeConfigOptionUndo &undo);
+	//! Sets a config option for every connection
+	void SetConfigOption(const DuckLakeConfigOption &option);
+	//! Adds an uncommitted option change of a connection, which only its own reads see
+	void AddPendingConfigOption(const ClientContext &context, const DuckLakeConfigOptionChange &change);
+	void ClearPendingConfigOptions(const ClientContext &context);
+	//! Publishes the option changes of a connection atomically
+	void CommitConfigOptions(const ClientContext &context);
+	//! Held from the metadata commit of option changes until the catalog has them
+	unique_lock<mutex> LockConfigOptionCommits() {
+		return unique_lock<mutex>(config_commit_lock);
+	}
 	//! Pending table options take precedence
-	bool TryGetConfigOption(const string &option, string &result, SchemaIndex schema_id, TableIndex table_id,
-	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
+	bool TryGetConfigOption(const ClientContext &context, const string &option, string &result, SchemaIndex schema_id,
+	                        TableIndex table_id, optional_ptr<const map<string, string>> table_options = nullptr) const;
 	//! Look up a config option in the table scope only, without falling back to schema or global
-	bool TryGetTableConfigOption(const string &option, string &result, TableIndex table_id) const;
+	bool TryGetTableConfigOption(const ClientContext &context, const string &option, string &result,
+	                             TableIndex table_id) const;
+	//! Includes the connection's value and other transactions' pending values
+	vector<string> GetTableConfigOptionValuesForValidation(const ClientContext &context, const string &option,
+	                                                       TableIndex table_id) const;
 	//! Check if a config option has a table-level or schema-level override (excluding global scope)
-	bool TryGetScopedConfigOption(const string &option, string &result, SchemaIndex schema_id, TableIndex table_id,
+	bool TryGetScopedConfigOption(const ClientContext &context, const string &option, string &result,
+	                              SchemaIndex schema_id, TableIndex table_id,
 	                              optional_ptr<const map<string, string>> table_options = nullptr) const;
 	template <class T>
-	T GetConfigOption(const string &option, SchemaIndex schema_id, TableIndex table_id, T default_value,
-	                  optional_ptr<const map<string, string>> table_options = nullptr) const {
+	T GetConfigOption(const ClientContext &context, const string &option, SchemaIndex schema_id, TableIndex table_id,
+	                  T default_value, optional_ptr<const map<string, string>> table_options = nullptr) const {
 		string value_str;
-		if (TryGetConfigOption(option, value_str, schema_id, table_id, table_options)) {
+		if (TryGetConfigOption(context, option, value_str, schema_id, table_id, table_options)) {
 			return Value(value_str).GetValue<T>();
 		}
 		return default_value;
@@ -333,31 +346,33 @@ public:
 		return Encryption() == DuckLakeEncryption::ENCRYPTED;
 	}
 
-	bool IsCommitInfoRequired() const {
-		auto require = GetConfigOption<string>("require_commit_message", {}, {}, "false");
+	bool IsCommitInfoRequired(const ClientContext &context) const {
+		auto require = GetConfigOption<string>(context, "require_commit_message", {}, {}, "false");
 		return require == "true";
 	}
 
-	void EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const;
+	void EnsureCommitInfoProvided(const ClientContext &context, const DuckLakeSnapshotCommit &commit_info) const;
 
-	bool UseHiveFilePattern(bool default_value, SchemaIndex schema_id, TableIndex table_id,
+	bool UseHiveFilePattern(const ClientContext &context, bool default_value, SchemaIndex schema_id,
+	                        TableIndex table_id,
 	                        optional_ptr<const map<string, string>> table_options = nullptr) const {
-		auto hive_file_pattern = GetConfigOption<string>("hive_file_pattern", schema_id, table_id,
+		auto hive_file_pattern = GetConfigOption<string>(context, "hive_file_pattern", schema_id, table_id,
 		                                                 default_value ? "true" : "false", table_options);
 		return hive_file_pattern == "true";
 	}
-	bool UseHiveFilePattern(bool default_value, DuckLakeTableEntry &table) const;
+	bool UseHiveFilePattern(const ClientContext &context, bool default_value, DuckLakeTableEntry &table) const;
 
-	bool WriteDeletionVectors(SchemaIndex schema_id, TableIndex table_id,
+	bool WriteDeletionVectors(const ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
 	                          optional_ptr<const map<string, string>> table_options = nullptr) const {
 		// puffin files are not encrypted, so an encrypted catalog writes parquet delete files
 		if (IsEncrypted()) {
 			return false;
 		}
-		auto write_dv = GetConfigOption<string>("write_deletion_vectors", schema_id, table_id, "false", table_options);
+		auto write_dv =
+		    GetConfigOption<string>(context, "write_deletion_vectors", schema_id, table_id, "false", table_options);
 		return write_dv == "true";
 	}
-	bool WriteDeletionVectors(DuckLakeTableEntry &table) const;
+	bool WriteDeletionVectors(const ClientContext &context, DuckLakeTableEntry &table) const;
 
 	void SetEncryption(DuckLakeEncryption encryption);
 	//! Generate an encryption key for writing (or empty if encryption is disabled)
@@ -523,6 +538,12 @@ private:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
+	//! The option of one scope as the connection sees it, with the changes of its open transaction
+	bool TryGetVisibleOption(const ClientContext &context, const DuckLakeConfigOption &option, string &result) const;
+	//! Searches the scopes of an option under one lock, so that a commit of options is seen whole or not at all
+	bool TryGetOption(const ClientContext &context, const string &option, string &result, SchemaIndex schema_id,
+	                  TableIndex table_id, optional_ptr<const map<string, string>> table_options,
+	                  bool search_global) const;
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
@@ -559,8 +580,11 @@ private:
 	optional_idx loaded_name_map_index;
 	//! The configuration lock
 	mutable mutex config_lock;
+	mutex config_commit_lock;
 	//! The DuckLake options
 	DuckLakeOptions options;
+	//! The uncommitted option changes of the connections
+	reference_map_t<const ClientContext, vector<DuckLakeConfigOptionChange>> pending_config_options;
 	//! The path separator
 	string separator = "/";
 	//! A unique tracker for catalog changes in uncommitted transactions.

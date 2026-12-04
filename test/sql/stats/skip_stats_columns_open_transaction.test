@@ -1,0 +1,148 @@
+# name: test/sql/stats/skip_stats_columns_open_transaction.test
+# description: skip_stats_columns of an open transaction applies to its own writes and to the checks of every connection
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/skip_stats_columns_open_transaction.db' AS dl (
+	DATA_PATH '{TEST_DIR}/skip_stats_columns_open_transaction', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('skip_stats_columns', 's', table_name => 't')
+
+statement ok con2
+INSERT INTO dl.t VALUES (1, 'aaa')
+
+statement ok con1
+INSERT INTO dl.t VALUES (2, 'bbb')
+
+statement ok con1
+COMMIT
+
+# the file of the other connection has the bounds of s, the file of the transaction does not
+query II
+SELECT id_stats.min_value, s_stats.min_value
+FROM meta.ducklake_file_column_stats id_stats JOIN meta.ducklake_file_column_stats s_stats USING (data_file_id)
+WHERE id_stats.column_id = 1 AND s_stats.column_id = 2
+ORDER BY ALL
+----
+1	aaa
+2	NULL
+
+# a column that an open transaction skips cannot become a partition key, for no connection
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('skip_stats_columns', 'id', table_name => 't')
+
+statement error con2
+ALTER TABLE dl.t SET PARTITIONED BY (id)
+----
+it is listed in the 'skip_stats_columns' option
+
+statement error con1
+ALTER TABLE dl.t SET PARTITIONED BY (id)
+----
+it is listed in the 'skip_stats_columns' option
+
+statement ok con1
+ROLLBACK
+
+# the commit of an earlier write does not hide the later write of an open transaction
+statement ok
+CREATE TABLE dl.w (id INTEGER, s VARCHAR)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('skip_stats_columns', 'id', table_name => 'w')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL dl.set_option('skip_stats_columns', 's', table_name => 'w')
+
+statement ok con1
+COMMIT
+
+statement error con2
+ALTER TABLE dl.w SET PARTITIONED BY (s)
+----
+it is listed in the 'skip_stats_columns' option
+
+statement ok con2
+ROLLBACK
+
+# nor does a later write of another connection hide the one of the transaction itself
+statement ok
+CREATE TABLE dl.x (id INTEGER, s VARCHAR)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('skip_stats_columns', 'id', table_name => 'x')
+
+statement ok con2
+CALL dl.set_option('skip_stats_columns', 's', table_name => 'x')
+
+statement error con1
+ALTER TABLE dl.x SET PARTITIONED BY (id)
+----
+it is listed in the 'skip_stats_columns' option
+
+statement ok con1
+ROLLBACK
+
+# a transaction that resets the option can partition by the column
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t RESET (skip_stats_columns)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (s)
+
+statement ok
+ROLLBACK
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (id)
+
+# and add a field that the committed option refuses
+statement ok
+CREATE TABLE dl.n (id INTEGER, st STRUCT(a INTEGER))
+
+statement ok
+CALL dl.set_option('skip_stats_columns', 'st', table_name => 'n')
+
+statement error
+ALTER TABLE dl.n ADD COLUMN st.g GEOMETRY
+----
+Cannot give column "st" a GEOMETRY field ("g")
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.n RESET (skip_stats_columns)
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN st.g GEOMETRY
+
+statement ok
+ROLLBACK

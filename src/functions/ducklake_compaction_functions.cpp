@@ -138,7 +138,7 @@ unique_ptr<GlobalSinkState> DuckLakeCompaction::GetGlobalSinkState(ClientContext
 
 SinkResultType DuckLakeCompaction::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeInsertGlobalState>();
-	DuckLakeInsert::AddWrittenFiles(global_state, chunk, encryption_key, partition_id);
+	DuckLakeInsert::AddWrittenFiles(context.client, global_state, chunk, encryption_key, partition_id);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -714,7 +714,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	auto &latest_table = GetLatestTableEntry(catalog, transaction, table);
 
 	string data_path;
-	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
+	if (partition_id.IsValid() && catalog.UseHiveFilePattern(context, !catalog.IsEncrypted(), latest_table)) {
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
 		if (partition_table) {
 			data_path =
@@ -840,12 +840,12 @@ static void GenerateCompaction(ClientContext &context, DuckLakeTransaction &tran
 	}
 }
 
-static double GetDeleteThreshold(DuckLakeTableEntry &table_entry, const DuckLakeCatalog &ducklake_catalog,
-                                 const TableFunctionBindInput &input) {
+static double GetDeleteThreshold(ClientContext &context, DuckLakeTableEntry &table_entry,
+                                 const DuckLakeCatalog &ducklake_catalog, const TableFunctionBindInput &input) {
 	auto schema_id = table_entry.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
 	// By default, our delete threshold is 0.95 unless it was set in the global rewrite_delete_threshold
-	double delete_threshold =
-	    ducklake_catalog.GetConfigOption<double>("rewrite_delete_threshold", schema_id, table_entry.GetTableId(), 0.95);
+	double delete_threshold = ducklake_catalog.GetConfigOption<double>(context, "rewrite_delete_threshold", schema_id,
+	                                                                   table_entry.GetTableId(), 0.95);
 	Value delete_threshold_value;
 	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "delete_threshold", "double", delete_threshold_value)) {
 		// If the user manually sets the parameter, this has priority
@@ -1053,10 +1053,10 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	vector<unique_ptr<LogicalOperator>> compactions;
 	for (auto &table_ref : tables) {
 		auto &cur_table = table_ref.get();
-		if (!ducklake_catalog.AutoCompactEnabled(cur_table)) {
+		if (!ducklake_catalog.AutoCompactEnabled(context, cur_table)) {
 			continue;
 		}
-		auto delete_threshold = GetDeleteThreshold(cur_table, ducklake_catalog, input);
+		auto delete_threshold = GetDeleteThreshold(context, cur_table, ducklake_catalog, input);
 		if (skip_tables_without_files && !tables_with_files.count(cur_table.GetTableId().index)) {
 			continue;
 		}

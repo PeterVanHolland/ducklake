@@ -385,7 +385,7 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 		}
 		auto &table = *inlined_data->outdated_stats_table;
 		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
-		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
+		DuckLakeInlineData::RecomputeColumnStats(context, table, *inlined_data);
 	}
 }
 
@@ -488,14 +488,15 @@ static string FindReaddedField(const DuckLakeTableEntry &table, const set<FieldI
 }
 
 void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table,
-                                              const set<FieldIndex> &fields) {
+                                              const set<FieldIndex> &fields,
+                                              const unordered_set<idx_t> &skipped_fields) {
 	lock_guard<mutex> guard(lock);
 	auto entry = Find(table_id);
 	if (!entry) {
 		return;
 	}
 	for (auto &file : entry->new_data_files) {
-		for (auto &field_stats : table.GetAddedFieldStats(fields, file.row_count)) {
+		for (auto &field_stats : table.GetAddedFieldStats(fields, file.row_count, skipped_fields)) {
 			file.column_stats.insert(std::move(field_stats));
 		}
 	}
@@ -509,7 +510,7 @@ void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLak
 			                              "a type change adds back field %s, commit the rows first",
 			                              readded);
 		}
-		for (auto &field_stats : table.GetAddedFieldStats(fields, inlined_data.Count())) {
+		for (auto &field_stats : table.GetAddedFieldStats(fields, inlined_data.Count(), skipped_fields)) {
 			inlined_data.column_stats.insert(std::move(field_stats));
 		}
 	}
@@ -858,12 +859,13 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
       local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
-	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
+	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(context), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	start_time = timestamp_tz_t(MetaTransaction::Get(context).start_timestamp);
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
+	ClearConfigOptions();
 }
 
 void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
@@ -886,11 +888,52 @@ const LocalTableChanges &DuckLakeTransaction::GetLocalChanges() const {
 void DuckLakeTransaction::Start() {
 }
 
-void DuckLakeTransaction::UndoConfigOptions() {
-	for (auto it = config_option_undo.rbegin(); it != config_option_undo.rend(); ++it) {
-		ducklake_catalog.UndoConfigOption(*it);
+void DuckLakeTransaction::AddConfigOptionChange(const DuckLakeConfigOption &option, bool reset) {
+	DuckLakeConfigOptionChange change;
+	change.option = option;
+	change.reset = reset;
+	config_option_changes.push_back(std::move(change));
+	auto &reader = *context.lock();
+	ducklake_catalog.AddPendingConfigOption(reader, config_option_changes.back());
+	if (metadata_manager->CommitsEachStatement() && !metadata_manager->IsRemote()) {
+		// the metadata has the change whatever becomes of the transaction, so every connection gets it now
+		ducklake_catalog.CommitConfigOptions(reader);
+	} else {
+		config_option_reader = reader;
 	}
-	config_option_undo.clear();
+}
+
+void DuckLakeTransaction::CommitMetadataTransaction() {
+	unique_lock<mutex> config_commit_guard;
+	if (!config_option_changes.empty() && !metadata_manager->IsRemote()) {
+		config_commit_guard = ducklake_catalog.LockConfigOptionCommits();
+	}
+	try {
+		connection->Commit();
+	} catch (std::exception &ex) {
+		// a commit that fails after it became durable still holds
+		if (DuckLakeTransactionState::IsDurableCommitError(ErrorData(ex))) {
+			ApplyConfigOptions();
+		}
+		throw;
+	}
+	ApplyConfigOptions();
+}
+
+void DuckLakeTransaction::ApplyConfigOptions() {
+	if (config_option_reader) {
+		ducklake_catalog.CommitConfigOptions(*config_option_reader);
+		config_option_reader = nullptr;
+	}
+	config_option_changes.clear();
+}
+
+void DuckLakeTransaction::ClearConfigOptions() {
+	if (config_option_reader) {
+		ducklake_catalog.ClearPendingConfigOptions(*config_option_reader);
+		config_option_reader = nullptr;
+	}
+	config_option_changes.clear();
 }
 
 void DuckLakeTransaction::Commit() {
@@ -909,16 +952,22 @@ void DuckLakeTransaction::Commit() {
 			throw;
 		}
 	}
+	// a remote catalog commits with one request, so its option commits take turns for the whole commit
+	unique_lock<mutex> remote_commit_guard;
+	if (!config_option_changes.empty() && metadata_manager->IsRemote()) {
+		remote_commit_guard = ducklake_catalog.LockConfigOptionCommits();
+	}
 	try {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges();
 		} else if (!state->flushed_inlined_tables.empty()) {
 			// flushes of only empty inlined tables drop the superseded tables
-			GetConnection().Commit();
+			GetConnection();
+			CommitMetadataTransaction();
 			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
 			try {
-				connection->Commit();
+				CommitMetadataTransaction();
 			} catch (std::exception &ex) {
 				ErrorData error(ex);
 				error.Throw(GetMetadataManager().CommitErrorHint(error.Message()));
@@ -926,34 +975,25 @@ void DuckLakeTransaction::Commit() {
 		}
 	} catch (...) {
 		// a failed commit never reaches Rollback - the transaction manager only reports the error
-		if (!IsPublished()) {
-			UndoConfigOptions();
+		if (IsPublished()) {
+			ApplyConfigOptions();
+		} else {
+			ClearConfigOptions();
 		}
 		ClearMaintenanceChanges();
 		throw;
 	}
 	ClearMaintenanceChanges();
-	if (rewrote_config_options) {
-		// the retried commit wrote its options last, also where another transaction set them meanwhile
-		for (auto &change : config_option_undo) {
-			if (change.reset) {
-				ducklake_catalog.ResetConfigOption(change.option);
-			} else {
-				ducklake_catalog.SetConfigOption(change.option);
-			}
-		}
-		rewrote_config_options = false;
-	}
+	ApplyConfigOptions();
 	FlushNameMapCacheInvalidations();
 	connection.reset();
 	state->local_changes.Clear();
-	config_option_undo.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
 }
 
 void DuckLakeTransaction::Rollback() {
-	UndoConfigOptions();
+	ClearConfigOptions();
 	ClearMaintenanceChanges();
 	if (connection) {
 		// rollback any changes made to the metadata catalog
@@ -1754,7 +1794,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 	};
 	context.commit_connection = [&]() {
-		connection->Commit();
+		CommitMetadataTransaction();
 	};
 	context.report_commit_outcome = [&](DuckLakeCommitOutcome reported) {
 		ReportCommitOutcome(reported);
@@ -1892,6 +1932,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		auto table = get_table_entry(table_id);
 		return table ? table->GetNetDataFileRowCount(*this) : 0;
 	};
+	context.get_skipped_stats_fields = [&](const DuckLakeTableEntry &table) {
+		return table.GetSkippedStatsFields(*this->context.lock());
+	};
 	context.build_stats_map = [&](vector<DuckLakeGlobalStatsInfo> &stats) {
 		// flushed data commits across a concurrent alter, so its stats take the latest schema
 		auto stats_snapshot = transaction_changes.tables_flushed_inlined.empty() ? transaction_snapshot : GetSnapshot();
@@ -1952,14 +1995,13 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 	// write the config option to the metadata
 	auto metadata_rows = metadata_manager->SetConfigOption(option);
-	// the catalog copy is not transactional - remember the previous value so a rollback can restore it
-	config_option_undo.push_back(ducklake_catalog.SetConfigOption(option));
-	config_option_undo.back().metadata_rows = ConfigOptionRows(config_option_undo.size() - 1, metadata_rows);
+	AddConfigOptionChange(option, false);
+	config_option_changes.back().metadata_rows = ConfigOptionRows(config_option_changes.size() - 1, metadata_rows);
 }
 
 void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) {
 	if (metadata_manager->ResetConfigOption(option)) {
-		config_option_undo.push_back(ducklake_catalog.ResetConfigOption(option));
+		AddConfigOptionChange(option, true);
 	}
 }
 
@@ -1971,44 +2013,28 @@ void DuckLakeTransaction::ClearMaintenanceChanges() {
 
 string DuckLakeTransaction::ConfigOptionLockSql() const {
 	// a commit that failed on the lock would restore expired snapshots whose files are gone, so it takes none
-	if (config_option_undo.empty() || removed_files_after_expiry) {
+	if (config_option_changes.empty() || removed_files_after_expiry) {
 		return string();
 	}
 	return metadata_manager->ConfigOptionLockSql();
 }
 
-static bool IsSameConfigOption(const DuckLakeConfigOption &a, const DuckLakeConfigOption &b) {
-	return a.option.key == b.option.key && a.schema_id == b.schema_id && a.table_id == b.table_id;
-}
-
-optional_idx DuckLakeTransaction::EarlierConfigOptionChange(const DuckLakeConfigOption &option,
-                                                            idx_t change_index) const {
-	for (idx_t earlier = change_index; earlier > 0; earlier--) {
-		if (IsSameConfigOption(config_option_undo[earlier - 1].option, option)) {
-			return earlier - 1;
-		}
-	}
-	return optional_idx();
-}
-
 idx_t DuckLakeTransaction::ConfigOptionRows(idx_t change_index, idx_t written_rows) const {
-	auto earlier = EarlierConfigOptionChange(config_option_undo[change_index].option, change_index);
+	auto &option = config_option_changes[change_index].option;
+	auto earlier = DuckLakeConfigOptionChange::FindLast(config_option_changes, option, change_index);
 	if (!earlier.IsValid()) {
 		return written_rows;
 	}
 	// the rows that other commits added since the earlier change are not the transaction's
-	return MaxValue<idx_t>(config_option_undo[earlier.GetIndex()].metadata_rows, 1);
+	return MaxValue<idx_t>(config_option_changes[earlier.GetIndex()].metadata_rows, 1);
 }
 
 bool DuckLakeTransaction::ConfigOptionsWrittenByOthers() {
-	for (idx_t i = 0; i < config_option_undo.size(); i++) {
-		auto &change = config_option_undo[i];
+	for (idx_t i = 0; i < config_option_changes.size(); i++) {
+		auto &change = config_option_changes[i];
 		// the last change of an option decides the rows it has
-		bool changed_again = false;
-		for (idx_t later = i + 1; later < config_option_undo.size(); later++) {
-			changed_again = changed_again || IsSameConfigOption(config_option_undo[later].option, change.option);
-		}
-		if (changed_again) {
+		auto change_count = config_option_changes.size();
+		if (DuckLakeConfigOptionChange::FindLast(config_option_changes, change.option, change_count) != i) {
 			continue;
 		}
 		auto rows = metadata_manager->ConfigOptionRowCount(change.option);
@@ -2029,14 +2055,13 @@ void DuckLakeTransaction::RewriteConfigOptions() {
 		// the option writes were committed when they were made, the rollback kept them
 		return;
 	}
-	for (idx_t i = 0; i < config_option_undo.size(); i++) {
-		auto &change = config_option_undo[i];
+	for (idx_t i = 0; i < config_option_changes.size(); i++) {
+		auto &change = config_option_changes[i];
 		if (change.reset) {
 			metadata_manager->ResetConfigOption(change.option);
 		} else {
 			change.metadata_rows = ConfigOptionRows(i, metadata_manager->SetConfigOption(change.option));
 		}
-		rewrote_config_options = true;
 	}
 }
 
@@ -2981,7 +3006,8 @@ void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_p
 	case LocalChangeType::CHANGE_COLUMN_TYPE: {
 		auto new_fields = new_table.GetNewFields(table);
 		if (!new_fields.empty()) {
-			state->local_changes.AddFieldsToLocalFiles(table.GetTableId(), new_table, new_fields);
+			state->local_changes.AddFieldsToLocalFiles(table.GetTableId(), new_table, new_fields,
+			                                           new_table.GetSkippedStatsFields(*context.lock()));
 		}
 		break;
 	}

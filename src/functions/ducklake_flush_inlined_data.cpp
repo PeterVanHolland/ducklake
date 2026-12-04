@@ -91,7 +91,7 @@ unique_ptr<GlobalSinkState> DuckLakeFlushData::GetGlobalSinkState(ClientContext 
 
 SinkResultType DuckLakeFlushData::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeInsertGlobalState>();
-	DuckLakeInsert::AddWrittenFiles(global_state, chunk, encryption_key, partition_id, true);
+	DuckLakeInsert::AddWrittenFiles(context.client, global_state, chunk, encryption_key, partition_id, true);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -158,7 +158,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 			vector<DuckLakeDeleteFile> delete_files;
 
 			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-			bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+			bool use_deletion_vectors = catalog.WriteDeletionVectors(context, table);
 			for (auto &file_entry : deletes_per_file) {
 				// write single file, begin_snapshot is the minimum snapshot
 				WriteDeleteFileWithSnapshotsInput file_input {context,
@@ -384,7 +384,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 		encryption_key = catalog.GenerateEncryptionKey(context);
 	}
 
-	bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+	bool use_deletion_vectors = catalog.WriteDeletionVectors(context, table);
 	for (auto &entry : files_to_flush) {
 		auto file_id = entry.first;
 		auto &file_info = entry.second;
@@ -470,7 +470,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	vector<unique_ptr<LogicalOperator>> flushes;
 	for (auto &table_ref : DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table)) {
 		auto &table_entry = table_ref.get();
-		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
+		if (!ducklake_catalog.AutoCompactEnabled(context, table_entry)) {
 			continue;
 		}
 		for (auto &inlined_table : table_entry.GetInlinedDataTables(transaction, transaction.GetSnapshot())) {

@@ -464,7 +464,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 	                                         sorted_deletes_with_snapshots,
 	                                         DeleteFileSource::REGULAR};
 	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-	auto written_file = DuckLakeDeleteFileWriter::Write(context, input, catalog.WriteDeletionVectors(table));
+	auto written_file = DuckLakeDeleteFileWriter::Write(context, input, catalog.WriteDeletionVectors(context, table));
 
 	written_file.data_file_id = delete_file.data_file_id;
 	written_file.overwrites_existing_delete = delete_file.overwrites_existing_delete;
@@ -567,7 +567,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-	bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+	bool use_deletion_vectors = catalog.WriteDeletionVectors(context, table);
 
 	WriteDeleteFileInput input {context,
 	                            transaction,

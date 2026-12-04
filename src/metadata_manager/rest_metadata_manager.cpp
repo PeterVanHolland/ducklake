@@ -1162,9 +1162,11 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	try {
 		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);
 	} catch (std::exception &ex) {
-		if (ErrorData(ex).Type() == ExceptionType::IO) {
+		ErrorData error(ex);
+		if (error.Type() == ExceptionType::IO) {
 			// after a failed request or response the server might have committed
 			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			ErrorOfUnconfirmedCommit(error).Throw();
 		} else {
 			// the server rejected the commit
 			flush_transaction.CleanupFiles();

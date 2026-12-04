@@ -386,5 +386,7 @@ public:
 ErrorData ErrorAfterPublication(const ErrorData &error);
 //! The error of a commit that can be published: an IO error as well, so that its client keeps the files
 ErrorData ErrorOfUnknownPublication(const ErrorData &error);
+//! The error of a commit that a server neither confirmed nor rejected
+ErrorData ErrorOfUnconfirmedCommit(const ErrorData &error);
 
 } // namespace duckdb

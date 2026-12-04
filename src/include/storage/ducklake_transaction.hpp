@@ -133,7 +133,8 @@ public:
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
 	//! Records what the files written before the fields were added read for them
-	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
+	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields,
+	                           const unordered_set<idx_t> &skipped_fields);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
 	//! Returns false without adding it when one of its source files is already compacted
@@ -426,12 +427,13 @@ private:
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
-	//! Puts back the config options this transaction replaced in the catalog
-	void UndoConfigOptions();
+	void AddConfigOptionChange(const DuckLakeConfigOption &option, bool reset);
+	void ApplyConfigOptions();
+	//! Commits the metadata transaction and publishes its option changes in the order of the metadata commits
+	void CommitMetadataTransaction();
+	void ClearConfigOptions();
 	//! The SQL that the commit runs for the options this transaction changed
 	string ConfigOptionLockSql() const;
-	//! The last change of the option before the change at the index
-	optional_idx EarlierConfigOptionChange(const DuckLakeConfigOption &option, idx_t change_index) const;
 	//! The rows an option is expected to have after a set, which an earlier change of the option decides
 	idx_t ConfigOptionRows(idx_t change_index, idx_t written_rows) const;
 	//! Whether other commits wrote rows of the options this transaction changed, which READ COMMITTED shows
@@ -531,10 +533,10 @@ private:
 	DuckLakeNameMapSet new_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit
 	vector<MappingIndex> pending_name_map_cache_invalidations;
-	//! Previous values of config options set by this transaction, for rollback
-	vector<DuckLakeConfigOptionUndo> config_option_undo;
-	//! Whether a retried commit attempt wrote the options again
-	bool rewrote_config_options = false;
+	//! The config options this transaction set or reset, which the catalog takes at the commit
+	vector<DuckLakeConfigOptionChange> config_option_changes;
+	//! Connection that owns the pending options
+	optional_ptr<const ClientContext> config_option_reader;
 	//! Expiries and cleanups of the transaction can run in parallel statements
 	mutex maintenance_lock;
 	//! Whether the metadata transaction expired snapshots

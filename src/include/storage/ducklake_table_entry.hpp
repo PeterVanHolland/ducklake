@@ -92,15 +92,18 @@ public:
 	const DuckLakeFieldData &GetFieldData() const {
 		return *field_data;
 	}
-	//! Field indexes whose min/max bounds are not recorded, including children of a skipped field
-	unordered_set<idx_t> GetSkippedStatsFields() const;
+	//! Field indexes whose min/max bounds the connection does not record, including children of a skipped field
+	unordered_set<idx_t> GetSkippedStatsFields(const ClientContext &context) const;
+	//! Skipped fields used to validate schema changes, with those that other open transactions skip
+	unordered_set<idx_t> GetSkippedStatsFieldsForValidation(const ClientContext &context) const;
 	//! Refuses a field added below a skipped column whose statistics cannot be skipped
-	void ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &parent_id, const DuckLakeFieldId &new_field_id) const;
+	void ValidateAddedFieldsCanSkipStats(const ClientContext &context, const DuckLakeFieldId &parent_id,
+	                                     const DuckLakeFieldId &new_field_id) const;
 	//! The topmost fields of this entry that the previous entry does not have
 	duckdb::set<FieldIndex> GetNewFields(const DuckLakeTableEntry &previous) const;
 	//! The statistics of count rows that were written before the given fields were added
-	map<FieldIndex, DuckLakeColumnStats> GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields,
-	                                                        idx_t count) const;
+	map<FieldIndex, DuckLakeColumnStats> GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields, idx_t count,
+	                                                        const unordered_set<idx_t> &skipped_fields) const;
 	const ColumnChangeInfo &GetChangedFields() const {
 		return *changed_fields;
 	}
@@ -207,6 +210,8 @@ public:
 	                                              const vector<unique_ptr<ParsedExpression>> &sort_keys);
 
 private:
+	//! Adds the fields that a value of the skip_stats_columns option names
+	void AddSkippedStatsFields(const string &option_value, unordered_set<idx_t> &result) const;
 	unique_ptr<CatalogEntry> AlterEntry(ClientContext &context, DuckLakeTransaction &transaction, AlterTableInfo &info);
 	bool CanUseGlobalStats(DuckLakeTransaction &transaction) const;
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RenameTableInfo &info);

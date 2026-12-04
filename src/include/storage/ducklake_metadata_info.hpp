@@ -624,17 +624,29 @@ struct DuckLakeConfigOption {
 	SchemaIndex schema_id;
 	//! table_id, if scoped to a table
 	TableIndex table_id;
+
+	bool IsSameOption(const DuckLakeConfigOption &other) const {
+		return option.key == other.option.key && schema_id == other.schema_id && table_id == other.table_id;
+	}
 };
 
-//! What a config option held before a transaction set it, so a rollback can put it back
-struct DuckLakeConfigOptionUndo {
-	//! the option as written, whose value the undo compares against
+//! An option that a transaction set or reset, which the catalog takes when the transaction commits
+struct DuckLakeConfigOptionChange {
 	DuckLakeConfigOption option;
-	string previous_value;
-	bool was_set = false;
 	bool reset = false;
 	//! the rows the option is expected to have in the metadata after this change
 	idx_t metadata_rows = 0;
+
+	//! The last change of the option among the first count changes
+	static optional_idx FindLast(const vector<DuckLakeConfigOptionChange> &changes, const DuckLakeConfigOption &option,
+	                             idx_t count) {
+		for (idx_t change_idx = count; change_idx > 0; change_idx--) {
+			if (changes[change_idx - 1].option.IsSameOption(option)) {
+				return change_idx - 1;
+			}
+		}
+		return optional_idx();
+	}
 };
 
 struct DuckLakeNameMapColumnInfo {

@@ -308,8 +308,9 @@ void DuckLakeSchemaPinState::Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	pins.emplace(raw, std::move(entry));
 }
 
-void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
-	if (!IsCommitInfoRequired() || commit_info.is_commit_info_set) {
+void DuckLakeCatalog::EnsureCommitInfoProvided(const ClientContext &context,
+                                               const DuckLakeSnapshotCommit &commit_info) const {
+	if (!IsCommitInfoRequired(context) || commit_info.is_commit_info_set) {
 		return;
 	}
 	throw InvalidConfigurationException(
@@ -1326,53 +1327,43 @@ static option_map_t &GetOptionScope(DuckLakeOptions &options, const DuckLakeConf
 	return options.config_options;
 }
 
-static DuckLakeConfigOptionUndo GetConfigOptionUndo(const option_map_t &scope, const DuckLakeConfigOption &option) {
-	DuckLakeConfigOptionUndo undo;
-	undo.option = option;
-	auto entry = scope.find(option.option.key);
-	undo.was_set = entry != scope.end();
-	if (undo.was_set) {
-		undo.previous_value = entry->second;
+void DuckLakeCatalog::SetConfigOption(const DuckLakeConfigOption &option) {
+	lock_guard<mutex> guard(config_lock);
+	GetOptionScope(options, option)[option.option.key] = option.option.value;
+}
+
+void DuckLakeCatalog::AddPendingConfigOption(const ClientContext &context, const DuckLakeConfigOptionChange &change) {
+	lock_guard<mutex> guard(config_lock);
+	pending_config_options[context].push_back(change);
+}
+
+void DuckLakeCatalog::ClearPendingConfigOptions(const ClientContext &context) {
+	lock_guard<mutex> guard(config_lock);
+	pending_config_options.erase(context);
+}
+
+void DuckLakeCatalog::CommitConfigOptions(const ClientContext &context) {
+	lock_guard<mutex> guard(config_lock);
+	auto pending = pending_config_options.find(context);
+	if (pending == pending_config_options.end()) {
+		return;
 	}
-	return undo;
-}
-
-DuckLakeConfigOptionUndo DuckLakeCatalog::SetConfigOption(const DuckLakeConfigOption &option) {
-	lock_guard<mutex> guard(config_lock);
-	auto &scope = GetOptionScope(options, option);
-	auto undo = GetConfigOptionUndo(scope, option);
-	scope[option.option.key] = option.option.value;
-	return undo;
-}
-
-DuckLakeConfigOptionUndo DuckLakeCatalog::ResetConfigOption(const DuckLakeConfigOption &option) {
-	lock_guard<mutex> guard(config_lock);
-	auto &scope = GetOptionScope(options, option);
-	auto undo = GetConfigOptionUndo(scope, option);
-	undo.reset = true;
-	scope.erase(option.option.key);
-	return undo;
-}
-
-void DuckLakeCatalog::UndoConfigOption(const DuckLakeConfigOptionUndo &undo) {
-	lock_guard<mutex> guard(config_lock);
-	auto &scope = GetOptionScope(options, undo.option);
-	auto entry = scope.find(undo.option.option.key);
-	if (undo.reset) {
-		if (entry == scope.end() && undo.was_set) {
-			scope[undo.option.option.key] = undo.previous_value;
+	for (auto &change : pending->second) {
+		auto &scope = GetOptionScope(options, change.option);
+		if (change.reset) {
+			scope.erase(change.option.option.key);
+		} else {
+			scope[change.option.option.key] = change.option.option.value;
 		}
-		return;
 	}
-	if (entry == scope.end() || entry->second != undo.option.option.value) {
-		// another transaction has set the option since - leave its value in place
-		return;
+	pending_config_options.erase(pending);
+}
+
+static bool GetChangedValue(const DuckLakeConfigOptionChange &change, string &result) {
+	if (!change.reset) {
+		result = change.option.option.value;
 	}
-	if (undo.was_set) {
-		entry->second = undo.previous_value;
-	} else {
-		scope.erase(entry);
-	}
+	return !change.reset;
 }
 
 template <class SCOPE_MAP, class SCOPE_ID>
@@ -1392,36 +1383,56 @@ static bool TryGetOptionInScope(const SCOPE_MAP &scope_map, SCOPE_ID scope_id, c
 	return true;
 }
 
-bool DuckLakeCatalog::TryGetTableConfigOption(const string &option, string &result, TableIndex table_id) const {
+bool DuckLakeCatalog::TryGetTableConfigOption(const ClientContext &context, const string &option, string &result,
+                                              TableIndex table_id) const {
+	DuckLakeConfigOption table_option;
+	table_option.option.key = option;
+	table_option.table_id = table_id;
 	lock_guard<mutex> guard(config_lock);
-	return TryGetOptionInScope(options.table_options, table_id, option, result);
+	return table_id.IsValid() && TryGetVisibleOption(context, table_option, result);
 }
 
-bool DuckLakeCatalog::TryGetScopedConfigOption(const string &option, string &result, SchemaIndex schema_id,
-                                               TableIndex table_id,
-                                               optional_ptr<const map<string, string>> table_options) const {
-	if (table_options) {
-		auto entry = table_options->find(option);
-		if (entry != table_options->end()) {
-			result = entry->second;
-			return true;
+vector<string> DuckLakeCatalog::GetTableConfigOptionValuesForValidation(const ClientContext &context,
+                                                                        const string &option,
+                                                                        TableIndex table_id) const {
+	DuckLakeConfigOption table_option;
+	table_option.option.key = option;
+	table_option.table_id = table_id;
+	vector<string> result;
+	string value;
+	lock_guard<mutex> guard(config_lock);
+	if (table_id.IsValid() && TryGetVisibleOption(context, table_option, value)) {
+		result.push_back(value);
+	}
+	for (auto &pending : pending_config_options) {
+		auto &changes = pending.second;
+		auto last_change = DuckLakeConfigOptionChange::FindLast(changes, table_option, changes.size());
+		if (!RefersToSameObject(pending.first.get(), context) && last_change.IsValid() &&
+		    GetChangedValue(changes[last_change.GetIndex()], value)) {
+			result.push_back(value);
 		}
 	}
-	lock_guard<mutex> guard(config_lock);
-	// search options in-order: table scope, then schema scope
-	return TryGetOptionInScope(options.table_options, table_id, option, result) ||
-	       TryGetOptionInScope(options.schema_options, schema_id, option, result);
+	return result;
 }
 
-bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, SchemaIndex schema_id,
-                                         TableIndex table_id,
-                                         optional_ptr<const map<string, string>> table_options) const {
-	// search options in-order: table scope, schema scope, then global scope
-	if (TryGetScopedConfigOption(option, result, schema_id, table_id, table_options)) {
-		return true;
+bool DuckLakeCatalog::TryGetVisibleOption(const ClientContext &context, const DuckLakeConfigOption &option,
+                                          string &result) const {
+	auto pending = pending_config_options.find(context);
+	if (pending != pending_config_options.end()) {
+		auto &changes = pending->second;
+		auto last_change = DuckLakeConfigOptionChange::FindLast(changes, option, changes.size());
+		if (last_change.IsValid()) {
+			return GetChangedValue(changes[last_change.GetIndex()], result);
+		}
 	}
-	lock_guard<mutex> guard(config_lock);
-	auto entry = options.config_options.find(option);
+	auto &key = option.option.key;
+	if (option.table_id.IsValid()) {
+		return TryGetOptionInScope(options.table_options, option.table_id, key, result);
+	}
+	if (option.schema_id.IsValid()) {
+		return TryGetOptionInScope(options.schema_options, option.schema_id, key, result);
+	}
+	auto entry = options.config_options.find(key);
 	if (entry == options.config_options.end()) {
 		return false;
 	}
@@ -1429,10 +1440,48 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, S
 	return true;
 }
 
+bool DuckLakeCatalog::TryGetOption(const ClientContext &context, const string &option, string &result,
+                                   SchemaIndex schema_id, TableIndex table_id,
+                                   optional_ptr<const map<string, string>> table_options, bool search_global) const {
+	if (table_options) {
+		auto entry = table_options->find(option);
+		if (entry != table_options->end()) {
+			result = entry->second;
+			return true;
+		}
+	}
+	DuckLakeConfigOption scope;
+	scope.option.key = option;
+	lock_guard<mutex> guard(config_lock);
+	scope.table_id = table_id;
+	if (table_id.IsValid() && TryGetVisibleOption(context, scope, result)) {
+		return true;
+	}
+	scope.table_id = TableIndex();
+	scope.schema_id = schema_id;
+	if (schema_id.IsValid() && TryGetVisibleOption(context, scope, result)) {
+		return true;
+	}
+	scope.schema_id = SchemaIndex();
+	return search_global && TryGetVisibleOption(context, scope, result);
+}
+
+bool DuckLakeCatalog::TryGetScopedConfigOption(const ClientContext &context, const string &option, string &result,
+                                               SchemaIndex schema_id, TableIndex table_id,
+                                               optional_ptr<const map<string, string>> table_options) const {
+	return TryGetOption(context, option, result, schema_id, table_id, table_options, false);
+}
+
+bool DuckLakeCatalog::TryGetConfigOption(const ClientContext &context, const string &option, string &result,
+                                         SchemaIndex schema_id, TableIndex table_id,
+                                         optional_ptr<const map<string, string>> table_options) const {
+	return TryGetOption(context, option, result, schema_id, table_id, table_options, true);
+}
+
 idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
                                             optional_ptr<const map<string, string>> table_options) const {
 	string value_str;
-	if (TryGetConfigOption("data_inlining_row_limit", value_str, schema_index, table_index, table_options)) {
+	if (TryGetConfigOption(context, "data_inlining_row_limit", value_str, schema_index, table_index, table_options)) {
 		return Value(value_str).GetValue<idx_t>();
 	}
 	// No explicit catalog/schema/table option set, we read the global DuckDB setting
@@ -1453,7 +1502,8 @@ idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, SchemaIndex sch
 	    !setting_val.ToString().empty()) {
 		return DBConfig::ParseMemoryLimitOrMaximum(setting_val.ToString());
 	}
-	return GetConfigOption<idx_t>("target_file_size", schema_id, table_id, DEFAULT_TARGET_FILE_SIZE, table_options);
+	return GetConfigOption<idx_t>(context, "target_file_size", schema_id, table_id, DEFAULT_TARGET_FILE_SIZE,
+	                              table_options);
 }
 
 idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, DuckLakeTableEntry &table) const {
@@ -1485,23 +1535,24 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 	return limit;
 }
 
-bool DuckLakeCatalog::SortOnInsert(SchemaIndex schema_id, TableIndex table_id,
+bool DuckLakeCatalog::SortOnInsert(const ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
                                    optional_ptr<const map<string, string>> table_options) const {
-	return GetConfigOption<string>("sort_on_insert", schema_id, table_id, "true", table_options) == "true";
+	return GetConfigOption<string>(context, "sort_on_insert", schema_id, table_id, "true", table_options) == "true";
 }
 
-bool DuckLakeCatalog::SortOnInsert(DuckLakeTableEntry &table) const {
+bool DuckLakeCatalog::SortOnInsert(const ClientContext &context, DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
-	return SortOnInsert(schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());
+	return SortOnInsert(context, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());
 }
 
-bool DuckLakeCatalog::AutoCompactEnabled(SchemaIndex schema_id, TableIndex table_id) const {
-	return GetConfigOption<string>("auto_compact", schema_id, table_id, "true") == "true";
+bool DuckLakeCatalog::AutoCompactEnabled(const ClientContext &context, SchemaIndex schema_id,
+                                         TableIndex table_id) const {
+	return GetConfigOption<string>(context, "auto_compact", schema_id, table_id, "true") == "true";
 }
 
-bool DuckLakeCatalog::AutoCompactEnabled(DuckLakeTableEntry &table) const {
+bool DuckLakeCatalog::AutoCompactEnabled(const ClientContext &context, DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
-	return AutoCompactEnabled(schema.GetSchemaId(), table.GetTableId());
+	return AutoCompactEnabled(context, schema.GetSchemaId(), table.GetTableId());
 }
 
 void DuckLakeCatalog::VerifyWritable() const {
@@ -1510,14 +1561,16 @@ void DuckLakeCatalog::VerifyWritable() const {
 	}
 }
 
-bool DuckLakeCatalog::UseHiveFilePattern(bool default_value, DuckLakeTableEntry &table) const {
+bool DuckLakeCatalog::UseHiveFilePattern(const ClientContext &context, bool default_value,
+                                         DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
-	return UseHiveFilePattern(default_value, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());
+	return UseHiveFilePattern(context, default_value, schema.GetSchemaId(), table.GetTableId(),
+	                          &table.GetTableOptions());
 }
 
-bool DuckLakeCatalog::WriteDeletionVectors(DuckLakeTableEntry &table) const {
+bool DuckLakeCatalog::WriteDeletionVectors(const ClientContext &context, DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
-	return WriteDeletionVectors(schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());
+	return WriteDeletionVectors(context, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());
 }
 
 unique_ptr<LogicalOperator> DuckLakeCatalog::BindAlterAddIndex(Binder &binder, TableCatalogEntry &table_entry,

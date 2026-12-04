@@ -156,6 +156,11 @@ struct DuckLakeCommitContext {
 	std::function<idx_t(TableIndex)> get_net_data_file_row_count = [](TableIndex) {
 		return 0;
 	};
+	//! The fields of a table without bounds, by the skip_stats_columns option as the committing connection reads it
+	std::function<unordered_set<idx_t>(const DuckLakeTableEntry &)> get_skipped_stats_fields =
+	    [](const DuckLakeTableEntry &) {
+		    return unordered_set<idx_t> {};
+	    };
 	//! Builds a DuckLakeStats map from a vector of per-snapshot global stats (retry path).
 	std::function<unique_ptr<DuckLakeStats>(vector<DuckLakeGlobalStatsInfo> &)> build_stats_map;
 	//! Invalidates the cached schema in the catalog for a given schema version.

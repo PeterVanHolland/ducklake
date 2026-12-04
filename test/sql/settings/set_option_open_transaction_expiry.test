@@ -1,0 +1,61 @@
+# name: test/sql/settings/set_option_open_transaction_expiry.test
+# description: An expiry age that an open transaction set does not expire snapshots through another connection
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/set_option_open_transaction_expiry.db' AS dl (
+	DATA_PATH '{TEST_DIR}/set_option_open_transaction_expiry', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+loop i 1 4
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl')
+----
+5
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('expire_older_than', '1 millisecond')
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl')
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl')
+----
+5
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 2)
+----
+1
+
+# the age applies once it is committed
+statement ok con1
+CALL dl.set_option('expire_older_than', '1 millisecond')
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl')
+
+query I
+SELECT count(*) < 5 FROM ducklake_snapshots('dl')
+----
+true

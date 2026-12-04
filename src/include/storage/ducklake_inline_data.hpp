@@ -50,7 +50,8 @@ public:
 	}
 	string GetName() const override;
 
-	static void RecomputeColumnStats(DuckLakeTableEntry &table, DuckLakeInlinedData &inlined_data);
+	static void RecomputeColumnStats(const ClientContext &context, DuckLakeTableEntry &table,
+	                                 DuckLakeInlinedData &inlined_data);
 };
 
 } // namespace duckdb

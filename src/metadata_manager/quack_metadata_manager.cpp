@@ -151,7 +151,8 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 	}
 	string batch;
 	try {
-		transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
+		transaction.GetCatalog().EnsureCommitInfoProvided(*transaction.context.lock(),
+		                                                  flush_transaction.GetCommitInfo());
 		DuckLakeStagedCommit staged;
 		batch = staged.Build(flush_transaction, transaction_snapshot, retry_config);
 	} catch (std::exception &) {

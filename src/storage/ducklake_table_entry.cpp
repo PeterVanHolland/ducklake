@@ -554,6 +554,22 @@ static const Identifier &GetUnqualifiedColumnName(const ColumnRefExpression &col
 	return colref.GetColumnName();
 }
 
+void DuckLakeTableEntry::ScanExpressions(
+    const std::function<void(optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr)> &callback) {
+	for (auto &col : GetColumns().Logical()) {
+		if (col.HasDefaultValue()) {
+			callback(&col, col.DefaultValue());
+		}
+	}
+	auto sort_data = GetSortData();
+	if (!sort_data) {
+		return;
+	}
+	for (auto &order : DuckLakeCompactor::ParseSortOrders(*sort_data)) {
+		callback(nullptr, *order.expression);
+	}
+}
+
 void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders) {
 	vector<Identifier> missing_columns;
 	for (auto &order : orders) {

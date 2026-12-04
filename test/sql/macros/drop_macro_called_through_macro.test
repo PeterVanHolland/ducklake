@@ -1,0 +1,184 @@
+# name: test/sql/macros/drop_macro_called_through_macro.test
+# description: DROP MACRO is refused for a macro that a default or a sort key reaches through another macro
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/drop_macro_called_through_macro')
+
+statement ok
+USE lake
+
+# a default that calls a macro whose body calls the dropped macro
+statement ok
+CREATE MACRO lake.inner1(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer1(x) AS inner1(x)
+
+statement ok
+CREATE TABLE lake.t1 (i INTEGER DEFAULT outer1(1), j INTEGER)
+
+statement error
+DROP MACRO lake.outer1
+----
+Cannot drop macro "outer1" because the default of column "i" of table "t1" calls it
+
+statement error
+DROP MACRO lake.inner1
+----
+Cannot drop macro "inner1" because the default of column "i" of table "t1" calls it through macro "outer1"
+
+statement ok
+INSERT INTO lake.t1 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t1
+----
+2	1
+
+# a sort key
+statement ok
+CREATE MACRO lake.inner2(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer2(x) AS inner2(x)
+
+statement ok
+CREATE TABLE lake.t2 (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE lake.t2 SET SORTED BY (outer2(j))
+
+statement error
+DROP MACRO lake.inner2
+----
+Cannot drop macro "inner2" because the sort key of table "t2" calls it through macro "outer2"
+
+statement ok
+INSERT INTO lake.t2 VALUES (1, 1)
+
+# a chain of three macros
+statement ok
+CREATE MACRO lake.inner3(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.middle3(x) AS inner3(x) * 2
+
+statement ok
+CREATE MACRO lake.outer3(x) AS CASE WHEN x > 0 THEN middle3(x) ELSE 0 END
+
+statement ok
+CREATE TABLE lake.t3 (i INTEGER DEFAULT outer3(1), j INTEGER)
+
+statement error
+DROP MACRO lake.inner3
+----
+Cannot drop macro "inner3" because the default of column "i" of table "t3" calls it through macro "outer3"
+
+statement error
+DROP MACRO lake.middle3
+----
+Cannot drop macro "middle3" because the default of column "i" of table "t3" calls it through macro "outer3"
+
+statement ok
+INSERT INTO lake.t3 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t3
+----
+4	1
+
+# the default of a macro parameter is stored as its value and does not call the macro
+statement ok
+CREATE MACRO lake.inner4(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer4(x, y := inner4(1)) AS x + y
+
+statement ok
+CREATE TABLE lake.t4 (i INTEGER DEFAULT outer4(1), j INTEGER)
+
+statement ok
+DROP MACRO lake.inner4
+
+statement ok
+INSERT INTO lake.t4 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t4
+----
+3	1
+
+# a macro that no table reaches can be dropped under the macro that calls it
+statement ok
+CREATE MACRO lake.inner5(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer5(x) AS inner5(x)
+
+statement ok
+DROP MACRO lake.inner5
+
+# the drop goes through once the default is gone
+statement ok
+ALTER TABLE lake.t1 ALTER COLUMN i DROP DEFAULT
+
+statement ok
+DROP MACRO lake.inner1
+
+# a replaced macro stays callable
+statement ok
+CREATE OR REPLACE MACRO lake.inner2(x) AS x + 2
+
+statement ok
+INSERT INTO lake.t2 VALUES (2, 2)
+
+# the macros of a dropped schema
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE MACRO lake.s.inner6(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer6(x) AS s.inner6(x)
+
+statement ok
+CREATE TABLE lake.t6 (i INTEGER DEFAULT outer6(1), j INTEGER)
+
+statement error
+DROP SCHEMA lake.s CASCADE
+----
+Cannot drop macro "inner6" because the default of column "i" of table "t6" calls it through macro "outer6"
+
+statement ok
+INSERT INTO lake.t6 (j) VALUES (1)
+
+# the table and the macro that calls the dropped macro are created in the transaction of the drop
+statement ok
+CREATE MACRO lake.inner7(x) AS x + 1
+
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.outer7(x) AS inner7(x)
+
+statement ok
+CREATE TABLE lake.t7 (i INTEGER DEFAULT outer7(1), j INTEGER)
+
+statement error
+DROP MACRO lake.inner7
+----
+Cannot drop macro "inner7" because the default of column "i" of table "t7" calls it through macro "outer7"
+
+statement ok
+ROLLBACK

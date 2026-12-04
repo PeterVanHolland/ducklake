@@ -8,6 +8,7 @@
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_commit_state.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
@@ -401,95 +402,159 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 	CheckMacroConflicts(changes, other_changes, context);
 }
 
-optional_ptr<DuckLakeTableEntry> DuckLakeTransactionState::FindCallerOfMacro(const identifier_set_t &macros,
-                                                                             Identifier &called) const {
-	if (macros.empty()) {
-		return nullptr;
+namespace {
+
+struct DuckLakeCreatedMacro {
+	SchemaIndex schema_id;
+	Identifier name;
+	string body;
+	//! Whether the latest snapshot has the macro
+	bool live;
+};
+
+//! The scalar macros that other transactions created after the snapshot
+vector<DuckLakeCreatedMacro> GetMacrosCreatedByOthers(const SnapshotChangeInformation &other_changes,
+                                                      const DuckLakeCommitContext &context) {
+	vector<DuckLakeCreatedMacro> macros;
+	if (other_changes.created_scalar_macros.empty()) {
+		return macros;
 	}
+	auto result = context.conflict_query_executor(
+	    DuckLakeMetadataManager::GetScalarMacrosAfterSnapshotSql(context.supports_row_visibility));
+	result->ThrowIfError("Failed to commit DuckLake transaction - failed to get the created macros for "
+	                     "conflict resolution:");
+	for (auto &row : *result) {
+		macros.push_back({SchemaIndex(row.GetValue<idx_t>(0)), row.GetValue<Identifier>(1), row.GetValue<string>(2),
+		                  row.GetValue<bool>(3)});
+	}
+	return macros;
+}
+
+template <class T>
+bool InEither(const T &id, const set<T> &first, const set<T> &second) {
+	return first.find(id) != first.end() || second.find(id) != second.end();
+}
+
+} // namespace
+
+void DuckLakeTransactionState::CheckMacroConflicts(const TransactionChangeInformation &changes,
+                                                   const SnapshotChangeInformation &other_changes,
+                                                   const DuckLakeCommitContext &context) const {
+	// only the tables and the macros of this transaction can newly reach a macro that others dropped
+	bool reaches_others =
+	    (!new_tables.empty() || !new_scalar_macros.empty()) && !other_changes.dropped_scalar_macros.empty();
+	if (changes.dropped_scalar_macros.empty() && !reaches_others) {
+		return;
+	}
+	auto created_macros = GetMacrosCreatedByOthers(other_changes, context);
+	map<SchemaIndex, identifier_set_t> created_by_others;
+	for (auto &macro : created_macros) {
+		if (macro.live) {
+			created_by_others[macro.schema_id].insert(macro.name);
+		}
+	}
+	// a macro that either side created with the name of a macro in its schema takes its place
+	auto created_here = [&](CatalogEntry &macro) {
+		auto created = new_scalar_macros.find(macro.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId());
+		return created != new_scalar_macros.end() && created->second->GetEntry(macro.name);
+	};
+	auto created_elsewhere = [&](CatalogEntry &macro) {
+		auto &created = created_by_others[macro.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId()];
+		return created.count(macro.name) > 0;
+	};
+	identifier_map_t<Identifier> dropped_macros;
+	for (auto &macro_id : changes.dropped_scalar_macros) {
+		auto macro = context.get_scalar_macro(macro_id);
+		if (macro && !created_here(*macro)) {
+			dropped_macros.emplace(macro->name, macro->name);
+		}
+	}
+	identifier_map_t<Identifier> macros_of_others;
+	if (reaches_others) {
+		for (auto &macro_id : other_changes.dropped_scalar_macros) {
+			auto macro = context.get_scalar_macro(macro_id);
+			if (macro && !created_elsewhere(*macro)) {
+				macros_of_others.emplace(macro->name, macro->name);
+			}
+		}
+		// the macros that others created and dropped again are not in the schema of the snapshot
+		for (auto &macro : created_macros) {
+			if (!macro.live && created_by_others[macro.schema_id].count(macro.name) == 0) {
+				macros_of_others.emplace(macro.name, macro.name);
+			}
+		}
+	}
+	if (dropped_macros.empty() && macros_of_others.empty()) {
+		return;
+	}
+	// the macro bodies of the latest snapshot and of this transaction
+	ducklake_macro_bodies_t bodies;
+	for (auto &macro : context.get_scalar_macros()) {
+		auto macro_id = macro.get().Cast<DuckLakeScalarMacroEntry>().GetIndex();
+		if (!InEither(macro_id, changes.dropped_scalar_macros, other_changes.dropped_scalar_macros) &&
+		    !created_here(macro) && !created_elsewhere(macro)) {
+			DuckLakeSchemaEntry::AddMacroBodies(macro, bodies);
+		}
+	}
+	for (auto &schema_entry : new_scalar_macros) {
+		for (auto &entry : schema_entry.second->GetEntries()) {
+			DuckLakeSchemaEntry::AddMacroBodies(*entry.second, bodies);
+		}
+	}
+	vector<unique_ptr<ParsedExpression>> created_bodies;
+	for (auto &macro : created_macros) {
+		if (macro.live) {
+			created_bodies.push_back(Parser::GetBuiltinParser().ParseSingleExpression(macro.body));
+			bodies.emplace_back(macro.name, *created_bodies.back());
+		}
+	}
+	DuckLakeSchemaEntry::AddCallingMacros(bodies, dropped_macros);
+	DuckLakeSchemaEntry::AddCallingMacros(bodies, macros_of_others);
+
 	for (auto &schema_entry : new_tables) {
 		for (auto &entry : schema_entry.second->GetEntries()) {
 			if (entry.second->type != CatalogType::TABLE_ENTRY) {
 				continue;
 			}
 			auto &table = entry.second->Cast<DuckLakeTableEntry>();
-			called = DuckLakeSchemaEntry::CalledMacroIn(table, macros);
+			auto called = DuckLakeSchemaEntry::CalledMacroIn(table, macros_of_others);
 			if (!called.empty()) {
-				return table;
+				throw TransactionException("Transaction conflict - attempting to call macro %s in a default or a "
+				                           "sort key of table %s - but another transaction has dropped the macro",
+				                           called, table.name);
+			}
+			called = DuckLakeSchemaEntry::CalledMacroIn(table, dropped_macros);
+			if (!called.empty()) {
+				throw TransactionException("Transaction conflict - attempting to drop macro %s - but another "
+				                           "transaction has made a default or a sort key of table %s call it",
+				                           called, table.name);
 			}
 		}
 	}
-	return nullptr;
-}
-
-void DuckLakeTransactionState::CheckMacroConflicts(const TransactionChangeInformation &changes,
-                                                   const SnapshotChangeInformation &other_changes,
-                                                   const DuckLakeCommitContext &context) const {
-	vector<reference<CatalogEntry>> dropped_by_others;
-	identifier_set_t macros_of_others;
-	if (!new_tables.empty()) {
-		for (auto &macro_id : other_changes.dropped_scalar_macros) {
-			auto macro = context.get_scalar_macro(macro_id);
-			if (macro) {
-				dropped_by_others.push_back(*macro);
-				macros_of_others.insert(Identifier(macro->name));
-			}
-		}
-	}
-	Identifier called;
-	if (FindCallerOfMacro(macros_of_others, called)) {
-		// a macro that another transaction created again stays callable
-		auto created = context.conflict_query_executor(
-		    DuckLakeMetadataManager::GetScalarMacrosAfterSnapshotSql(context.supports_row_visibility));
-		created->ThrowIfError("Failed to commit DuckLake transaction - failed to get the created macros for "
-		                      "conflict resolution:");
-		map<SchemaIndex, identifier_set_t> created_again;
-		for (auto &row : *created) {
-			created_again[SchemaIndex(row.GetValue<idx_t>(0))].insert(row.GetValue<Identifier>(1));
-		}
-		macros_of_others.clear();
-		for (auto &macro : dropped_by_others) {
-			auto &schema = macro.get().ParentSchema().Cast<DuckLakeSchemaEntry>();
-			Identifier name(macro.get().name);
-			if (created_again[schema.GetSchemaId()].count(name) == 0) {
-				macros_of_others.insert(std::move(name));
-			}
-		}
-		auto table = FindCallerOfMacro(macros_of_others, called);
-		if (table) {
-			throw TransactionException("Transaction conflict - attempting to call macro %s in a default or a sort "
-			                           "key of table %s - but another transaction has dropped the macro",
-			                           called, table->name);
-		}
-	}
-	if (other_changes.created_tables.empty() && other_changes.altered_tables.empty()) {
-		return;
-	}
-	identifier_set_t dropped_macros;
-	for (auto &macro_id : changes.dropped_scalar_macros) {
-		auto macro = context.get_scalar_macro(macro_id);
-		if (!macro) {
-			continue;
-		}
-		// a macro that the transaction creates again stays callable
-		auto &schema = macro->ParentSchema().Cast<DuckLakeSchemaEntry>();
-		auto created = new_scalar_macros.find(schema.GetSchemaId());
-		if (created == new_scalar_macros.end() || !created->second->GetEntry(macro->name)) {
-			dropped_macros.insert(Identifier(macro->name));
-		}
-	}
-	if (dropped_macros.empty()) {
+	// the other tables reach a dropped macro through what others wrote or through a macro of this transaction
+	bool others_wrote =
+	    !other_changes.created_tables.empty() || !other_changes.altered_tables.empty() || !created_macros.empty();
+	if ((dropped_macros.empty() || !others_wrote) && (macros_of_others.empty() || new_scalar_macros.empty())) {
 		return;
 	}
 	auto result = context.conflict_query_executor(
-	    DuckLakeMetadataManager::GetExpressionsAfterSnapshotSql(context.supports_row_visibility));
+	    DuckLakeMetadataManager::GetLatestExpressionsSql(context.supports_row_visibility));
 	result->ThrowIfError("Failed to commit DuckLake transaction - failed to get the defaults and sort keys for "
 	                     "conflict resolution:");
 	for (auto &row : *result) {
-		// the tables this transaction drops take their defaults and sort keys with them
-		if (changes.dropped_tables.find(TableIndex(row.GetValue<idx_t>(0))) != changes.dropped_tables.end()) {
+		// the tables this transaction drops or alters are no longer what the latest snapshot has
+		TableIndex table_id(row.GetValue<idx_t>(0));
+		if (InEither(table_id, changes.dropped_tables, changes.altered_tables)) {
 			continue;
 		}
-		auto called = DuckLakeSchemaEntry::CalledMacroIn(row.GetValue<string>(1), dropped_macros);
+		auto expression = Parser::GetBuiltinParser().ParseSingleExpression(row.GetValue<string>(1));
+		auto called = DuckLakeSchemaEntry::CalledMacroIn(*expression, macros_of_others);
+		if (!called.empty()) {
+			throw TransactionException("Transaction conflict - attempting to call macro %s in a default or a sort "
+			                           "key - but another transaction has dropped the macro",
+			                           called);
+		}
+		called = DuckLakeSchemaEntry::CalledMacroIn(*expression, dropped_macros);
 		if (!called.empty()) {
 			throw TransactionException("Transaction conflict - attempting to drop macro %s - but another transaction "
 			                           "has set a default or a sort key that calls it",

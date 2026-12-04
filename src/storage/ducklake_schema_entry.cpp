@@ -17,6 +17,7 @@
 #include "storage/ducklake_view_entry.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
 #include "storage/ducklake_macro_entry.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
@@ -600,9 +601,64 @@ static Identifier CalledFunctionIn(const ParsedExpression &expr, const identifie
 	return called;
 }
 
-//! A table can no longer be written or flushed once a macro that its defaults or sort key call is dropped
+void DuckLakeSchemaEntry::AddMacroBodies(CatalogEntry &macro, ducklake_macro_bodies_t &bodies) {
+	for (auto &function : macro.Cast<MacroCatalogEntry>().macros) {
+		if (function->type != MacroType::SCALAR_MACRO) {
+			continue;
+		}
+		bodies.emplace_back(Identifier(macro.name), *function->Cast<ScalarMacroFunction>().expression);
+		// DuckDB stores the default of a parameter as a constant, another writer can store a call
+		for (auto &parameter : function->default_parameters) {
+			bodies.emplace_back(Identifier(macro.name), *parameter.second);
+		}
+	}
+}
+
+static identifier_set_t GetReachingMacros(const identifier_map_t<Identifier> &reached) {
+	identifier_set_t names;
+	for (auto &entry : reached) {
+		names.insert(entry.first);
+	}
+	return names;
+}
+
+void DuckLakeSchemaEntry::AddCallingMacros(const ducklake_macro_bodies_t &bodies,
+                                           identifier_map_t<Identifier> &reached) {
+	auto names = GetReachingMacros(reached);
+	for (bool added = !reached.empty(); added;) {
+		added = false;
+		for (auto &body : bodies) {
+			if (names.count(body.first)) {
+				continue;
+			}
+			auto called = CalledFunctionIn(body.second.get(), names);
+			if (called.empty()) {
+				continue;
+			}
+			auto reached_macro = reached.at(called);
+			reached.emplace(body.first, std::move(reached_macro));
+			names.insert(body.first);
+			added = true;
+		}
+	}
+}
+
+//! A table can no longer be written or flushed once a macro that its defaults or sort key reach is dropped
 static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names,
                                    const reference_set_t<SchemaCatalogEntry> &dropped_schemas = {}) {
+	identifier_map_t<Identifier> reached;
+	for (auto &name : macro_names) {
+		reached.emplace(name, name);
+	}
+	ducklake_macro_bodies_t bodies;
+	catalog.ScanSchemas(context, [&](SchemaCatalogEntry &schema) {
+		if (dropped_schemas.find(schema) == dropped_schemas.end()) {
+			schema.Scan(context, CatalogType::MACRO_ENTRY,
+			            [&](CatalogEntry &entry) { DuckLakeSchemaEntry::AddMacroBodies(entry, bodies); });
+		}
+	});
+	DuckLakeSchemaEntry::AddCallingMacros(bodies, reached);
+	auto names = GetReachingMacros(reached);
 	catalog.ScanSchemas(context, [&](SchemaCatalogEntry &schema) {
 		if (dropped_schemas.find(schema) != dropped_schemas.end()) {
 			return;
@@ -613,17 +669,19 @@ static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, con
 			}
 			auto &table = entry.Cast<DuckLakeTableEntry>();
 			table.ScanExpressions([&](optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
-				auto called = CalledFunctionIn(expr, macro_names);
+				auto called = CalledFunctionIn(expr, names);
 				if (called.empty()) {
 					return;
 				}
+				auto &macro = reached.at(called);
+				auto through = called == macro ? string() : StringUtil::Format(" through macro %s", called);
 				if (column) {
 					throw DependencyException(
-					    "Cannot drop macro %s because the default of column %s of table %s calls it", called,
-					    column->Name(), table.name);
+					    "Cannot drop macro %s because the default of column %s of table %s calls it%s", macro,
+					    column->Name(), table.name, through);
 				}
-				throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it", called,
-				                          table.name);
+				throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it%s", macro,
+				                          table.name, through);
 			});
 		});
 	});
@@ -634,18 +692,24 @@ void DuckLakeSchemaEntry::ThrowIfTablesCallMacros(ClientContext &context, Catalo
 	ThrowIfTableCallsMacro(context, catalog, macro_names);
 }
 
-Identifier DuckLakeSchemaEntry::CalledMacroIn(DuckLakeTableEntry &table, const identifier_set_t &macro_names) {
+Identifier DuckLakeSchemaEntry::CalledMacroIn(DuckLakeTableEntry &table, const identifier_map_t<Identifier> &reached) {
 	Identifier called;
+	if (reached.empty()) {
+		return called;
+	}
+	auto names = GetReachingMacros(reached);
 	table.ScanExpressions([&](optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
 		if (called.empty()) {
-			called = CalledFunctionIn(expr, macro_names);
+			called = CalledFunctionIn(expr, names);
 		}
 	});
-	return called;
+	return called.empty() ? called : reached.at(called);
 }
 
-Identifier DuckLakeSchemaEntry::CalledMacroIn(const string &expression, const identifier_set_t &macro_names) {
-	return CalledFunctionIn(*Parser::GetBuiltinParser().ParseSingleExpression(expression), macro_names);
+Identifier DuckLakeSchemaEntry::CalledMacroIn(const ParsedExpression &expression,
+                                              const identifier_map_t<Identifier> &reached) {
+	auto called = CalledFunctionIn(expression, GetReachingMacros(reached));
+	return called.empty() ? called : reached.at(called);
 }
 
 void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {

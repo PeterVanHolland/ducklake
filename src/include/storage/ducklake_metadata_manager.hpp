@@ -703,9 +703,9 @@ public:
 	//! Selects the number of live inlined values of each check, the checks of a table are consecutive
 	static string GetInlinedValuesSql(const vector<DuckLakeInlinedValueCheck> &checks,
 	                                  const DuckLakeInlinedColNames &col_names, bool row_visibility);
-	//! Selects the latest expression defaults and sort keys that were written after the snapshot, with their table
-	static string GetExpressionsAfterSnapshotSql(bool row_visibility);
-	//! Selects the latest scalar macros that were created after the snapshot, with their schema
+	//! Selects the expression defaults and the sort keys of the latest snapshot, with their table
+	static string GetLatestExpressionsSql(bool row_visibility);
+	//! Selects the bodies and expression defaults of the scalar macros created after the snapshot, live or not
 	static string GetScalarMacrosAfterSnapshotSql(bool row_visibility);
 	//! Selects the given tables or views renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,

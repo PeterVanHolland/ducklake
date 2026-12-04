@@ -104,6 +104,10 @@ struct DuckLakeCommitContext {
 	std::function<optional_ptr<CatalogEntry>(MacroIndex)> get_scalar_macro = [](MacroIndex) {
 		return optional_ptr<CatalogEntry>();
 	};
+	//! The scalar macros that the transaction read, if the caller knows them
+	std::function<vector<reference<CatalogEntry>>()> get_scalar_macros = []() {
+		return vector<reference<CatalogEntry>>();
+	};
 	//! Runs cleanup statements that drop metadata tables atomically.
 	std::function<unique_ptr<QueryResult>(string)> execute_in_transaction;
 	//! Runs a snapshot-templated metadata-DB query (handles {SNAPSHOT_ID} substitution).
@@ -242,9 +246,7 @@ public:
 	static string TaggedSnapshotIdList(const case_insensitive_map_t<DuckLakeSnapshotTagInfo> &tags);
 	void CheckFileConflicts(const TransactionChangeInformation &changes, const SnapshotChangeInformation &other_changes,
 	                        const DuckLakeCommitContext &context) const;
-	//! The first table the transaction creates or alters whose default or sort key calls one of the macros
-	optional_ptr<DuckLakeTableEntry> FindCallerOfMacro(const identifier_set_t &macros, Identifier &called) const;
-	//! Fails when one side drops a macro that a default or a sort key of the other side calls
+	//! Fails when a default or a sort key reaches a macro that this or another transaction dropped since the snapshot
 	void CheckMacroConflicts(const TransactionChangeInformation &changes,
 	                         const SnapshotChangeInformation &other_changes,
 	                         const DuckLakeCommitContext &context) const;

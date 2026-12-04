@@ -153,6 +153,8 @@ public:
 	void Clear();
 	//! The macro with the id in a pinned schema, which stays readable when its snapshot expires
 	optional_ptr<CatalogEntry> GetMacro(MacroIndex macro_id);
+	//! The scalar macros of the pinned schemas, of the macros that replaced each other the newest
+	vector<reference<CatalogEntry>> GetScalarMacros();
 
 private:
 	mutex lock;

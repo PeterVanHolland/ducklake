@@ -421,6 +421,7 @@
         "test/sql/macros/test_scalar_table_macros.test",
         "test/sql/macros/test_schema_dependency.test",
         "test/sql/macros/test_simple_macro.test",
+        "test/sql/macros/drop_macro_called_through_parameter_default.test",
         "test/sql/macros/typed_null_default.test",
         "test/sql/merge/merge_multi_partition_timestamp.test",
         "test/sql/metadata/appender_data_files.test",

@@ -519,6 +519,19 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(batch);
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDrop(DuckLakeSnapshot snapshot, string &query) {
+	// a drop waits for every open transaction that read the table, so it fails instead
+	auto bound_query = "SET LOCAL lock_timeout = 1;" + query + "SET LOCAL lock_timeout TO DEFAULT;";
+	auto result = Execute(snapshot, bound_query);
+	if (result->HasError() &&
+	    StringUtil::Contains(CommitErrorWithoutQuery(result->GetErrorObject().RawMessage()), "lock timeout")) {
+		result->GetErrorObject().Throw("Another client holds a dropped table in an open transaction (see "
+		                               "pg_stat_activity). End that transaction or run the statement again "
+		                               "later.\n");
+	}
+	return result;
+}
+
 void PostgresMetadataManager::ClearCache() {
 	// clear the cache of the metadata catalog alone, a global clear breaks queries running in other Postgres catalogs
 	auto &catalog = transaction.GetCatalog();

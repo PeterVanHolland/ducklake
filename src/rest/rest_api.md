@@ -77,6 +77,13 @@ maps the paths between its data path and the data path of the server (`DataPath`
 sees its own data path. Paths outside of the data path are not mapped. Data files are read and written by the
 client directly, so the data path has to be accessible from both the client and the server.
 
+The client raises the error of a response (see [`ErrorResponse`](#errorresponse)) with the type that the server names.
+Three types are errors of the server process that DuckDB would read as a condition of the client, so the client raises
+them as an HTTP error that names the type: `INTERNAL` and `FATAL`, for which DuckDB invalidates the database of the
+process that raises them, and `Parameter Not Resolved`, which the planner takes for the parameters of the statement it
+binds. The type `Invalid` and a type that the client does not know are raised in the same way, which keeps the name
+of an unknown type.
+
 ### Commit scheduling
 
 The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.

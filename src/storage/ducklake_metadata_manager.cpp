@@ -4223,24 +4223,30 @@ FROM main_results
 		return files;
 	}
 	// the inlined deletions of a deleted data file are scanned with its file delete only
-	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> deleted_files;
+	unordered_set<idx_t> deleted_files;
 	for (auto &entry : files) {
 		if (entry.file_deleted) {
-			deleted_files.emplace(entry.file_id.index, entry);
+			deleted_files.insert(entry.file_id.index);
 		}
 	}
-	if (deleted_files.empty()) {
-		return files;
-	}
+	// a delete file can repeat the earlier inlined deletion of a row
+	bool repeated_deletes = transaction.GetCatalog().AllowsRepeatedDeletes();
+	unordered_map<idx_t, vector<reference<DuckLakeDeleteScanEntry>>> earlier_entries;
 	for (auto &entry : files) {
 		if (!entry.file_deleted && deleted_files.count(entry.file_id.index)) {
 			entry.inlined_file_deletions.clear();
 		}
+		if (entry.file_deleted || (repeated_deletes && !entry.delete_file.path.empty())) {
+			earlier_entries[entry.file_id.index].push_back(entry);
+		}
+	}
+	if (earlier_entries.empty()) {
+		return files;
 	}
 	// the rows of earlier inlined deletions are not part of the file delete
-	vector<DataFileIndex> deleted_file_ids;
-	for (auto &entry : deleted_files) {
-		deleted_file_ids.emplace_back(entry.first);
+	vector<DataFileIndex> earlier_file_ids;
+	for (auto &entry : earlier_entries) {
+		earlier_file_ids.emplace_back(entry.first);
 	}
 	auto earlier_deletions = Query(end_snapshot, StringUtil::Format(R"(
 SELECT file_id, row_id, begin_snapshot
@@ -4248,11 +4254,12 @@ FROM {METADATA_CATALOG}.%s
 WHERE begin_snapshot < %d AND file_id IN (%s)
 )",
 	                                                                inlined_table_name, start_snapshot.snapshot_id,
-	                                                                GenerateIDList(deleted_file_ids)));
-	earlier_deletions->ThrowIfError("Failed to get inlined deletions of deleted data files from DuckLake: ");
+	                                                                GenerateIDList(earlier_file_ids)));
+	earlier_deletions->ThrowIfError("Failed to get earlier inlined deletions from DuckLake: ");
 	for (auto &row : *earlier_deletions) {
-		auto &entry = deleted_files.at(row.GetValue<idx_t>(0)).get();
-		entry.inlined_file_deletions[row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
+		for (auto &entry : earlier_entries.at(row.GetValue<idx_t>(0))) {
+			entry.get().inlined_file_deletions[row.GetValue<idx_t>(1)] = row.GetValue<idx_t>(2);
+		}
 	}
 	return files;
 }

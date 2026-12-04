@@ -7795,6 +7795,50 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 	return result;
 }
 
+string DuckLakeMetadataManager::RelativeDataFilesQuery() {
+	// several files, as one can be gone for another reason than a wrong directory, each once for all table versions,
+	// and of the files stored with their whole path the ones without a leading slash or scheme
+	return R"(
+SELECT path, inherits_data_path FROM (
+	SELECT COALESCE(s.path, '') || COALESCE(t.path, '') || f.path AS path, true AS inherits_data_path
+	FROM {METADATA_CATALOG}.ducklake_data_file f
+	JOIN (SELECT DISTINCT table_id, schema_id, path, path_is_relative FROM {METADATA_CATALOG}.ducklake_table) t
+	  ON f.table_id = t.table_id
+	JOIN (SELECT DISTINCT schema_id, path, path_is_relative FROM {METADATA_CATALOG}.ducklake_schema) s
+	  ON t.schema_id = s.schema_id
+	WHERE f.path_is_relative AND (t.path IS NULL OR t.path_is_relative) AND (s.path IS NULL OR s.path_is_relative)
+	LIMIT 10
+) AS inherited
+UNION ALL
+SELECT path, inherits_data_path FROM (
+	SELECT f.path AS path, false AS inherits_data_path
+	FROM {METADATA_CATALOG}.ducklake_data_file f
+	WHERE NOT f.path_is_relative AND f.path NOT LIKE '/%'
+	  AND NOT (strpos(f.path, '://') > 2 AND strpos(f.path, '://') < strpos(f.path, '/'))
+	LIMIT 10
+) AS whole_path
+)";
+}
+
+string DuckLakeMetadataManager::GetRelativeDataFilesQuery() const {
+	return RelativeDataFilesQuery();
+}
+
+vector<string> DuckLakeMetadataManager::GetRelativeDataFiles() {
+	auto query = GetRelativeDataFilesQuery();
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get data files of the DuckLake: ");
+	vector<string> data_files;
+	for (auto &row : *result) {
+		auto data_file = FromRelativePath(ReadPath(row, 0));
+		// a whole path can be absolute in a form that the query does not know
+		if (!Path::FromString(data_file).IsAbsolute()) {
+			data_files.push_back(std::move(data_file));
+		}
+	}
+	return data_files;
+}
+
 vector<string> DuckLakeMetadataManager::GetMetadataTableNames() {
 	auto &catalog = transaction.GetCatalog();
 	auto &schema_name = catalog.MetadataSchemaName();

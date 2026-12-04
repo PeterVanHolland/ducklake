@@ -1,0 +1,190 @@
+# name: test/sql/attach/home_data_path_other_home.test
+# description: A data path in the home directory refuses the commit of files that another home directory holds
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_one'
+
+# the lookups of data files with a relative path
+statement ok
+CREATE MACRO lookups() AS (
+	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_data_file f%LIMIT 10%'
+)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# a DuckLake without files accepts the first write, and the files of its own commits need no lookup
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path.db' AS lake (DATA_PATH '~/lake_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+statement ok
+INSERT INTO lake.t VALUES (100)
+
+query I
+SELECT lookups()
+----
+0
+
+statement ok
+DETACH lake
+
+# the first commit of files after an attach looks for the files of the DuckLake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (101)
+
+statement ok
+INSERT INTO lake.t VALUES (102)
+
+statement ok
+PREPARE insert_row AS INSERT INTO lake.t VALUES (103)
+
+# the same attached DuckLake, the path now leads to another home directory
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_two'
+
+statement error
+INSERT INTO lake.t VALUES (104)
+----
+is relative and does not lead to its data file
+
+statement error
+EXECUTE insert_row
+----
+is relative and does not lead to its data file
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_one'
+
+statement ok
+EXECUTE insert_row
+
+# a file that was written while the path led elsewhere is refused, also when the path leads back at the commit
+statement ok
+BEGIN
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_two'
+
+statement ok
+INSERT INTO lake.t VALUES (104)
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_one'
+
+statement error
+COMMIT
+----
+is relative and does not lead to the file
+
+# the transaction is over and left no row
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+104	5356
+
+# one lookup for the attach and one for each commit in the other home directory
+query I
+SELECT lookups()
+----
+3
+
+statement ok
+CALL disable_logging()
+
+# a file that was added with a path of its own says nothing about the data path
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_added.db' AS added (DATA_PATH '~/added_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE added.t (id INTEGER)
+
+statement ok
+COPY (SELECT 1 AS id) TO '{TEST_DIR}/home_data_path_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('added', 't', '{TEST_DIR}/home_data_path_added.parquet')
+
+statement ok
+INSERT INTO added.t VALUES (2)
+
+query II
+SELECT count(*), sum(id) FROM added.t
+----
+2	3
+
+# and it does not show where a relative path leads
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_two'
+
+statement error
+INSERT INTO added.t VALUES (3)
+----
+is relative and does not lead to its data file
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_one'
+
+# neither do the files of a table or of a schema with a path of its own
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_table.db' AS own_path (DATA_PATH '~/own_path_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE own_path.t AS SELECT range AS id FROM range(10)
+
+statement ok
+CREATE SCHEMA own_path.s
+
+statement ok
+CREATE TABLE own_path.s.t AS SELECT range AS id FROM range(10)
+
+statement ok
+DETACH own_path
+
+statement ok
+SET VARIABLE own_path_files = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END || '/home_data_path_one/own_path_files/'
+
+statement ok
+ATTACH '{TEST_DIR}/home_data_path_table.db' AS metadata
+
+statement ok
+UPDATE metadata.ducklake_table SET path_is_relative = false, path = getvariable('own_path_files') || 'main/t/' WHERE schema_id = 0
+
+statement ok
+UPDATE metadata.ducklake_schema SET path_is_relative = false, path = getvariable('own_path_files') || 's/' WHERE schema_name = 's'
+
+statement ok
+DETACH metadata
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_two'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_table.db' AS own_path (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE own_path.below_data_path AS SELECT 1 AS id
+
+# a file that is written with an absolute path is not checked
+statement ok
+SET home_directory = '{TEST_DIR}/home_data_path_one'
+
+statement ok
+INSERT INTO own_path.t VALUES (10)
+
+query II
+SELECT (SELECT sum(id) FROM own_path.t), (SELECT sum(id) FROM own_path.s.t)
+----
+55	45

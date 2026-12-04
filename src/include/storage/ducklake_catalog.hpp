@@ -233,6 +233,12 @@ public:
 	bool AutoCompactEnabled(DuckLakeTableEntry &table) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
+	//! Throws when a DuckLake with a relative data path has files with relative paths and the file system finds none
+	void VerifyDataPath(DuckLakeTransaction &transaction, FileSystem &fs);
+	//! The same before a commit of files with relative paths, returns the working and home directory of the session
+	pair<string, string> VerifyWrittenDataPath(DuckLakeTransaction &transaction);
+	//! Later commits of sessions with these directories skip the lookup of the catalog's files
+	void ConfirmDataPath(const pair<string, string> &directories);
 	idx_t GetTargetFileSize(ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
 	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
 	idx_t GetTargetFileSize(ClientContext &context, DuckLakeTableEntry &table) const;
@@ -621,6 +627,13 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! Whether the data path is checked: a relative path that was not given with OVERRIDE_DATA_PATH
+	bool ChecksDataPath() const;
+	//! A file with a relative path that the transaction wrote or added, empty if there is none or no check
+	string WrittenRelativeFile(DuckLakeTransaction &transaction) const;
+	//! The working directory and the home directory with which a transaction committed a file with a relative path
+	mutex verified_directories_lock;
+	pair<string, string> verified_directories;
 };
 
 } // namespace duckdb

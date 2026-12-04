@@ -1,0 +1,169 @@
+# name: test/sql/attach/relative_data_path_other_directory.test
+# description: A relative data path that does not lead to the files of the DuckLake refuses writes and file cleanup
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE relative_test_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('relative_test_dir') || '/relative_data_path_files/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+statement ok
+DETACH lake
+
+# a later attach finds the files where the path leads
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+INSERT INTO lake.t SELECT range AS id FROM range(100, 200)
+
+statement ok
+DELETE FROM lake.t WHERE id < 50
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+# inlined rows, a flush writes them to a file
+statement ok
+CREATE TABLE lake.small WITH (data_inlining_row_limit = 10) AS SELECT 1 AS id
+
+# the file of a dropped table is an old file once its snapshots are expired
+statement ok
+CREATE TABLE lake.dropped AS SELECT range AS id FROM range(100)
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+150	18675
+
+# another DuckLake keeps its files in another directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/relative_data_path_other.db' AS other (DATA_PATH '{TEST_DIR}/relative_data_path_other_files/')
+
+statement ok
+CREATE TABLE other.u AS SELECT range AS id FROM range(1000)
+
+# for a process in another working directory the same path leads elsewhere, here to the directory of the other DuckLake
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = getvariable('relative_test_dir') || '/relative_data_path_other_files/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement error
+INSERT INTO lake.t SELECT range AS id FROM range(200, 300)
+----
+is relative and does not lead to its data file
+
+statement error
+CREATE TABLE lake.t2 AS SELECT range AS id FROM range(100)
+----
+is relative and does not lead to its data file
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+is relative and does not lead to its data file
+
+statement error
+CALL ducklake_add_data_files('lake', 't', getvariable('relative_test_dir') || '/relative_data_path_other_files/main/u/*.parquet')
+----
+is relative and does not lead to its data file
+
+statement error
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+is relative and does not lead to its data file
+
+statement error
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+is relative and does not lead to its data file
+
+statement error
+CHECKPOINT lake
+----
+is relative and does not lead to its data file
+
+# a dry run deletes nothing, it lists the file of the other DuckLake
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+# the other directory still has the one file of the other DuckLake
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/relative_data_path_other_files/**')
+----
+1
+
+query I
+SELECT sum(id) FROM other.u
+----
+499500
+
+# rows that are inlined write no file
+statement ok
+INSERT INTO lake.small VALUES (2)
+
+query I
+SELECT sum(id) FROM lake.small
+----
+3
+
+statement ok
+DETACH lake
+
+# the directory of the files can be given by hand
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/relative_data_path_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+INSERT INTO lake.t SELECT range AS id FROM range(200, 300)
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+250	43625
+
+statement ok
+DETACH lake
+
+# a directory given with OVERRIDE_DATA_PATH is not checked
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('relative_test_dir') || '/relative_data_path_not_checked/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)

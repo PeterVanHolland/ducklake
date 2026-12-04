@@ -771,6 +771,7 @@ public:
 	explicit DuckLakeRESTCommit(DuckLakeRESTRequest &request)
 	    : request(request), transaction(*request.transaction), catalog(*request.catalog),
 	      context(*request.connection.context) {
+		catalog.VerifyWritable();
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
 	}

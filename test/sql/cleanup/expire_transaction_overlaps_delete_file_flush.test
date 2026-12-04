@@ -1,0 +1,15 @@
+# name: test/sql/cleanup/expire_transaction_overlaps_delete_file_flush.test
+# description: A flush that replaces a delete file commits while an expiry that removes its data file is open
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+# a DuckDB file catalog, where the flush does not wait for the open transaction
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (
+	DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10
+)
+
+include test/template/expire_overlaps_delete_file_flush.test_template

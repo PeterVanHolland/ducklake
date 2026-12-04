@@ -820,9 +820,13 @@ public:
 	static string EndSnapshotTagSql(const DuckLakeSnapshotTagInfo &tag);
 	static string DeleteSnapshotsSql(const vector<DuckLakeSnapshotInfo> &snapshots, bool branch_keyed);
 	//! Deletes the snapshots once the caller checked the catalog version
-	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_flush_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
-	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots);
+	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_flush_rows = false);
+	//! Deletes the delete files that the expiries of the transaction kept in the catalog
+	void DeleteKeptDeleteFiles();
+	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
+	void DeleteUnreachableInlinedRows();
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	virtual vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot);
@@ -1161,11 +1165,14 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	void DeleteDeleteFiles(const string &delete_file_ids);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const Identifier &inlined_table_name,
 	                                               const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
 
+	//! The delete files that the expiries of the transaction left for its commit
+	set<DataFileIndex> kept_delete_files;
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt

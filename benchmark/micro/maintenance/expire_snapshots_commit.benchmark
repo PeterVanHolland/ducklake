@@ -1,0 +1,26 @@
+# name: benchmark/micro/maintenance/expire_snapshots_commit.benchmark
+# description: Expire 1005 of 1006 snapshots and commit, which deletes the delete files that no snapshot reads
+# group: [maintenance]
+
+name Expire Snapshots Commit
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work expire_commit_work
+
+include benchmark/micro/fixtures/snap1000.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => TIMESTAMPTZ '2999-01-01');
+
+# A missed reset leaves nothing to expire in the next run
+result_query I
+SELECT expired FROM __answer
+----
+1005

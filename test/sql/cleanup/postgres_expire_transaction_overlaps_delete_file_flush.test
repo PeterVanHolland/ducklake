@@ -1,0 +1,23 @@
+# name: test/sql/cleanup/postgres_expire_transaction_overlaps_delete_file_flush.test
+# description: A flush that replaces a delete file does not wait for an open expiry on a Postgres catalog
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a statement that waits for a row of the open expiry fails after three seconds
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c lock_timeout=3000''' AS dl (
+	DATA_PATH '{DATA_PATH}/expire_overlaps_delete_file_flush', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10
+)
+
+include test/template/expire_overlaps_delete_file_flush.test_template

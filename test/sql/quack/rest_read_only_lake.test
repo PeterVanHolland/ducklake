@@ -1,0 +1,52 @@
+# name: test/sql/quack/rest_read_only_lake.test
+# description: A REST server refuses the commits of clients to a Quack-backed lake that it attached read-only
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct
+(DATA_PATH '{TEST_DIR}/rest_read_only_lake_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE direct.t(i INTEGER)
+
+statement ok
+DETACH direct
+
+# the metadata of a read-only lake is attached writable on Quack
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct
+(DATA_PATH '{TEST_DIR}/rest_read_only_lake_files', METADATA_CATALOG 'meta', READ_ONLY)
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl
+
+statement error
+INSERT INTO dl.t VALUES (1)
+----
+Cannot write to "direct", which is attached in read-only mode
+
+statement error
+CREATE TABLE dl.n(a INTEGER)
+----
+Cannot write to "direct", which is attached in read-only mode
+
+query I
+SELECT count(*) FROM direct.t
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'direct'
+----
+1

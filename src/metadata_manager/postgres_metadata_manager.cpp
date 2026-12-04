@@ -489,6 +489,38 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 	       StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s);\n", SQLString(rename_index));
 }
 
+void PostgresMetadataManager::PrepareMigration() {
+	// DDL waits for every open transaction that read its table with all later readers behind it, so it waits briefly
+	string query = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 100');";
+	auto result = Query(query);
+	result->ThrowIfError("Failed to limit the lock waits of the migration: ");
+	limits_lock_waits = true;
+}
+
+void PostgresMetadataManager::FinishMigration() {
+	if (!limits_lock_waits) {
+		return;
+	}
+	limits_lock_waits = false;
+	// the transaction of the attach can go on with statements of the user
+	string query = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout TO DEFAULT');";
+	auto result = Query(query);
+	result->ThrowIfError("Failed to restore the lock waits after the migration: ");
+}
+
+void PostgresMetadataManager::MigrateV04() {
+	PrepareMigration();
+	DuckLakeMetadataManager::MigrateV04();
+}
+
+string PostgresMetadataManager::MigrationErrorHint(const string &message) const {
+	if (!StringUtil::Contains(message, "lock timeout")) {
+		return string();
+	}
+	return "The migration could not lock a metadata table, another client holds it, for example in an open "
+	       "transaction (see pg_stat_activity). End that transaction or attach again later.\n";
+}
+
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";

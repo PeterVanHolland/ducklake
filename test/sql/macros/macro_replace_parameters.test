@@ -1,0 +1,208 @@
+# name: test/sql/macros/macro_replace_parameters.test
+# description: A macro that a default or a sort key calls is not replaced by one that the call does not bind with
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_replace_parameters')
+
+statement ok
+CREATE MACRO lake.f1(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t1 (i INTEGER DEFAULT f1(1), j INTEGER)
+
+statement ok
+INSERT INTO lake.t1 (j) VALUES (1)
+
+statement ok
+CREATE MACRO lake.f2(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t2 (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE lake.t2 SET SORTED BY (f2(j))
+
+statement ok
+INSERT INTO lake.t2 VALUES (1, 1)
+
+# the default calls the macro with one argument
+statement error
+CREATE OR REPLACE MACRO lake.f1(x, y) AS x + y
+----
+Cannot create macro f1. The default of column i of table t1 does not bind
+
+statement error
+CREATE OR REPLACE MACRO lake.f2(x, y) AS x + y
+----
+Cannot create macro f2. The sort key of table t2 does not bind
+
+# a sort key takes no subquery
+statement error
+CREATE OR REPLACE MACRO lake.f2(x) AS (SELECT x)
+----
+Cannot create macro f2. The sort key of table t2 does not bind
+
+statement ok
+INSERT INTO lake.t1 (j) VALUES (2)
+
+statement ok
+INSERT INTO lake.t2 VALUES (2, 2)
+
+# replacements that the calls bind with
+statement ok
+CREATE OR REPLACE MACRO lake.f1(x, y := 5) AS x + y
+
+statement ok
+CREATE OR REPLACE MACRO lake.f2(x) AS x + 2, (x, y) AS x + y
+
+statement ok
+INSERT INTO lake.t1 (j) VALUES (3)
+
+statement ok
+INSERT INTO lake.t2 VALUES (3, 3)
+
+query II
+SELECT * FROM lake.t1 ORDER BY j
+----
+2	1
+2	2
+6	3
+
+# the refusal ends the transaction and the macro stays
+statement ok
+BEGIN
+
+statement error
+CREATE OR REPLACE MACRO lake.f1(x, y) AS x + y
+----
+Cannot create macro f1. The default of column i of table t1 does not bind
+
+statement ok
+ROLLBACK
+
+statement ok
+INSERT INTO lake.t1 (j) VALUES (4)
+
+query I
+SELECT i FROM lake.t1 WHERE j = 4
+----
+6
+
+# a new macro of the lake with the name of a function that a default calls
+statement ok
+CREATE TABLE lake.t3 (i INTEGER DEFAULT abs(-1), j INTEGER)
+
+statement error
+CREATE MACRO lake.abs(x, y) AS x + y
+----
+Cannot create macro abs. The default of column i of table t3 does not bind
+
+statement ok
+INSERT INTO lake.t3 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t3
+----
+1	1
+
+# a table of the same transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.g(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t4 (i INTEGER DEFAULT g(1), j INTEGER)
+
+statement error
+CREATE OR REPLACE MACRO lake.g(x, y) AS x + y
+----
+Cannot create macro g. The default of column i of table t4 does not bind
+
+statement ok
+ROLLBACK
+
+# a default beside a sort key that does not bind
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.g(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t4 (i INTEGER DEFAULT g(1), j INTEGER)
+
+statement ok
+ALTER TABLE lake.t4 SET SORTED BY (later_m(j))
+
+statement error
+CREATE OR REPLACE MACRO lake.g(x, y) AS x + y
+----
+Cannot create macro g. The default of column i of table t4 does not bind
+
+statement ok
+ROLLBACK
+
+# a table that the transaction dropped again
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.h(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t5 (i INTEGER DEFAULT h(1), j INTEGER)
+
+statement ok
+DROP TABLE lake.t5
+
+statement ok
+CREATE OR REPLACE MACRO lake.h(x, y) AS x + y
+
+statement ok
+COMMIT
+
+query I
+SELECT lake.h(1, 2)
+----
+3
+
+# a sort key that did not bind when it was set, the macro that it calls is created later
+statement ok
+CREATE TABLE lake.t6 (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE lake.t6 SET SORTED BY (later_m(j))
+
+statement ok
+CREATE MACRO lake.later_m(x) AS x + 1
+
+statement ok
+INSERT INTO lake.t6 VALUES (1, 1)
+
+statement error
+CREATE OR REPLACE MACRO lake.later_m(x, y) AS x + y
+----
+Cannot create macro later_m. The sort key of table t6 does not bind
+
+# without the default the macro takes any parameters
+statement ok
+ALTER TABLE lake.t1 ALTER COLUMN i DROP DEFAULT
+
+statement ok
+CREATE OR REPLACE MACRO lake.f1(x, y) AS x + y
+
+query I
+SELECT lake.f1(1, 2)
+----
+3

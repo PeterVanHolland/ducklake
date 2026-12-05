@@ -1,0 +1,262 @@
+# name: test/sql/macros/macro_outside_lake.test
+# description: SET SORTED BY and SET DEFAULT refuse an expression that calls a macro of another database
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_outside_lake')
+
+# COPY FROM DATABASE creates a table before the macro that its default calls
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+USE src
+
+statement ok
+CREATE MACRO copied_m(x) AS x + 100
+
+statement ok
+CREATE TABLE copied (i INTEGER DEFAULT copied_m(1), j INTEGER)
+
+statement ok
+COPY FROM DATABASE src TO lake
+
+statement ok
+USE memory
+
+statement ok
+DETACH src
+
+statement ok
+INSERT INTO lake.copied (j) VALUES (1)
+
+query II
+SELECT i, j FROM lake.copied
+----
+101	1
+
+statement ok
+ATTACH ':memory:' AS other
+
+# a macro of the database of the session, of another attached database and of the temporary database
+statement ok
+CREATE MACRO session_m(x) AS x + 100
+
+statement ok
+CREATE MACRO other.other_m(x) AS x + 100
+
+statement ok
+CREATE TEMP MACRO temp_m(x) AS x + 100
+
+statement ok
+CREATE MACRO lake.lake_m(x) AS x + 100
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+foreach call session_m(i) other.other_m(i) temp_m(i) abs(session_m(i)) lake_m(session_m(i)) i.session_m()
+
+statement error
+ALTER TABLE lake.t SET SORTED BY ({call})
+----
+which only a session with that database can resolve
+
+endloop
+
+foreach call session_m(1) other.other_m(1) temp_m(1) abs(session_m(1)) lake_m(session_m(1))
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT {call}
+----
+which only a session with that database can resolve
+
+endloop
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (i, other.other_m(i) DESC)
+----
+The sort key of table t calls macro other_m of database other
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT temp_m(1)
+----
+The default of column i of table t calls macro temp_m of database "temp"
+
+# a macro of the lake that calls a macro of the session, directly, through another macro and in one overload
+statement ok
+CREATE MACRO lake.calls_session(x) AS session_m(x)
+
+statement ok
+CREATE MACRO lake.calls_twice(x) AS lake.calls_session(x)
+
+statement ok
+CREATE MACRO lake.two_forms(x) AS x + 1, (x, y) AS session_m(x) + y
+
+foreach macro calls_session calls_twice
+
+statement error
+ALTER TABLE lake.t SET SORTED BY ({macro}(i))
+----
+The sort key of table t calls macro session_m of database memory
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT {macro}(1)
+----
+The default of column i of table t calls macro session_m of database memory
+
+endloop
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (two_forms(i, 1))
+----
+The sort key of table t calls macro session_m of database memory
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT two_forms(1, 1)
+----
+The default of column i of table t calls macro session_m of database memory
+
+# a macro of the session next to and inside a call that does not bind
+statement error
+ALTER TABLE lake.t SET SORTED BY (no_macro(i), session_m(i))
+----
+The sort key of table t calls macro session_m of database memory
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (no_macro(session_m(i)))
+----
+The sort key of table t calls macro session_m of database memory
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT no_macro(session_m(1))
+----
+The default of column i of table t calls macro session_m of database memory
+
+# a macro of the session that hides a function of DuckDB
+statement ok
+CREATE MACRO abs(x) AS x
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (abs(i))
+----
+The sort key of table t calls macro abs of database memory
+
+statement ok
+DROP MACRO abs
+
+# a temporary macro that hides a value function of DuckDB
+statement ok
+CREATE TEMP MACRO "current_date"() AS 5
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT CURRENT_DATE
+----
+The default of column i of table t calls macro current_date of database "temp"
+
+statement ok
+DROP MACRO "current_date"
+
+# a table macro of another database that a typed parameter of a macro of the lake binds
+statement ok
+CREATE MACRO other.other_rows() AS TABLE SELECT 1 AS a
+
+statement ok
+CREATE MACRO lake.typed_m(x INTEGER) AS 42
+
+statement ok
+CREATE MACRO lake.calls_rows() AS lake.typed_m((SELECT a FROM other.other_rows()))
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (calls_rows())
+----
+The sort key of table t calls macro other_rows of database other
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT calls_rows()
+----
+The default of column i of table t calls macro other_rows of database other
+
+# the other database is not needed for a write
+statement ok
+DETACH other
+
+# macros of the lake, one of them through another, macros and functions of DuckDB stay
+statement ok
+CREATE MACRO lake.calls_lake(x) AS lake.lake_m(x)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (calls_lake(abs(i)), list_reverse([i]), two_forms(i))
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT calls_lake(1)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t DEFAULT VALUES
+
+# a macro of the lake hides a macro of the session with its name
+statement ok
+CREATE MACRO lake_m(x) AS x - 100
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (lake_m(i))
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT lake_m(2)
+
+statement ok
+INSERT INTO lake.t DEFAULT VALUES
+
+# a table of another schema resolves a macro of its schema
+statement ok
+CREATE SCHEMA lake.s2
+
+statement ok
+CREATE MACRO lake.s2.s2_m(x) AS x + 1000
+
+statement ok
+CREATE TABLE lake.s2.t2 (i INTEGER)
+
+statement ok
+ALTER TABLE lake.s2.t2 SET SORTED BY (s2_m(i))
+
+statement ok
+ALTER TABLE lake.s2.t2 ALTER COLUMN i SET DEFAULT s2_m(1)
+
+statement ok
+INSERT INTO lake.s2.t2 DEFAULT VALUES
+
+# its default resolves in the default schema of the lake before the session, its sort key does not
+statement ok
+ALTER TABLE lake.s2.t2 ALTER COLUMN i SET DEFAULT lake_m(2)
+
+statement error
+ALTER TABLE lake.s2.t2 SET SORTED BY (lake_m(i))
+----
+The sort key of table t2 calls macro lake_m of database memory
+
+statement ok
+INSERT INTO lake.s2.t2 DEFAULT VALUES
+
+query I
+SELECT i FROM lake.s2.t2 ORDER BY i
+----
+102
+1001
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+101
+102

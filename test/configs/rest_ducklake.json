@@ -200,6 +200,7 @@
         "test/sql/compaction/merge_adjacent_nested_field_readded.test",
         "test/sql/compaction/merge_adjacent_promoted_default.test",
         "test/sql/compaction/merge_adjacent_promoted_default_files.test",
+        "test/sql/compaction/merge_adjacent_rounded_default.test",
         "test/sql/compaction/merge_adjacent_row_group_size.test",
         "test/sql/compaction/merge_adjacent_target_size_heuristics.test",
         "test/sql/data_inlining/data_inlining_nested_nul_byte.test",

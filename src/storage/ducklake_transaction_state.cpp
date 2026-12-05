@@ -82,8 +82,8 @@ static bool DefaultSurvivesFloatWidening(const Value &initial_default) {
 	}
 	// the catalog stores the default as text and casts it to the type of the column
 	Value default_text(initial_default.ToString());
-	return default_text.DefaultCastAs(LogicalType::FLOAT).DefaultCastAs(LogicalType::DOUBLE) ==
-	       default_text.DefaultCastAs(LogicalType::DOUBLE);
+	return DuckLakeUtil::DefaultReadsAsStored(default_text.DefaultCastAs(LogicalType::FLOAT),
+	                                          default_text.DefaultCastAs(LogicalType::DOUBLE));
 }
 
 DuckLakeTransactionState::DuckLakeTransactionState(DatabaseInstance &db, bool require_commit_message,

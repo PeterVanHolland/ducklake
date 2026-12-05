@@ -1,0 +1,65 @@
+# name: test/sql/migration/postgres_legacy_inlined_column_of_one_name.test
+# description: The migration of legacy inlined types on Postgres takes the type of the column that was added last
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN c
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c VARCHAR
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'x')
+
+# DuckLake 0.3 created the column with its native Postgres type
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+    'ALTER TABLE ducklake_inlined_data_1_4 ALTER COLUMN c TYPE VARCHAR USING convert_from(c, ''UTF8'')')
+
+# the row that the old release left for the first c, open and with the begin of the last c
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+    'UPDATE ducklake_column AS o SET end_snapshot = NULL, begin_snapshot = n.begin_snapshot
+     FROM ducklake_column n WHERE n.table_id = o.table_id AND n.column_name = o.column_name
+     AND n.column_id <> o.column_id AND n.end_snapshot IS NULL AND o.column_name = ''c''
+     AND o.end_snapshot IS NOT NULL')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT * FROM dl.t
+----
+1	x
+
+query I
+SELECT * FROM postgres_query('__ducklake_metadata_dl',
+    'SELECT pg_typeof(c)::TEXT FROM ducklake_inlined_data_1_4')
+----
+bytea

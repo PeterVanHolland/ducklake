@@ -886,6 +886,11 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 	};
 	// load the table entries
 	for (auto &table : catalog.tables) {
+		if (table.has_shadowed_columns) {
+			// kept for every later ALTER, a load of an older snapshot does not see the rows
+			lock_guard<mutex> guard(shadowed_columns_lock);
+			shadowed_column_tables.insert(table.id.index);
+		}
 		auto schema = find_schema(table.schema_id, "table", table.name);
 		if (!schema) {
 			skipped_tables.insert(table.id);
@@ -1643,6 +1648,11 @@ bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_i
 		return false;
 	}
 	return columns_with_values.count(make_pair(table_id.index, column_id.index)) > 0;
+}
+
+bool DuckLakeCatalog::HasShadowedColumns(TableIndex table_id) {
+	lock_guard<mutex> guard(shadowed_columns_lock);
+	return shadowed_column_tables.find(table_id.index) != shadowed_column_tables.end();
 }
 
 void DuckLakeCatalog::SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {

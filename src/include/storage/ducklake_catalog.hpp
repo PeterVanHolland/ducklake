@@ -498,6 +498,8 @@ public:
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
+	//! Whether a load of the table left out column rows of dropped columns, which an ALTER of its columns deletes
+	bool HasShadowedColumns(TableIndex table_id);
 	//! The columns found with values stay valid for the snapshot of a commit that directly follows theirs
 	void AdvanceColumnsWithValues(idx_t snapshot_id);
 	//! The snapshot of the columns found with values if it is older than `snapshot_id` and they include the column
@@ -588,6 +590,9 @@ private:
 	//! Whether or not the metadata server can execute the commit retry loop server-side.
 	bool retrials_server_side = false;
 	atomic<bool> scoped_cache_clear {true};
+	//! Tables that were loaded with column rows that an older release kept open for dropped columns
+	mutex shadowed_columns_lock;
+	unordered_set<idx_t> shadowed_column_tables;
 	//! Cache for inlined deletion table existence checks
 	mutex inlined_deletion_cache_lock;
 	//! Table IDs where the inlined deletion table is known to exist (permanent - never invalidated)

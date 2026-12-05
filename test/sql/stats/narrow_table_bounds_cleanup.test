@@ -1,0 +1,84 @@
+# name: test/sql/stats/narrow_table_bounds_cleanup.test
+# description: A transaction that still sees files that left the catalog since compares the table bounds with them
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_cleanup', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+# a table without a data file
+statement ok
+CREATE TABLE dl.inlined (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.inlined VALUES (1)
+
+# what DuckDB 1.5.5 left after an insert without bounds: the bounds of the last insert
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = max_value WHERE table_id = 1
+
+# and a stored size of 0, which a table with data files has when the size was clamped: the list decides for it
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_stats SET file_size_bytes = 0 WHERE table_id = 1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_cleanup', DATA_INLINING_ROW_LIMIT 0)
+
+# a count needs no column statistics: the transaction has its snapshot, its bounds are not compared yet
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.t
+----
+2
+
+# the files of the deleted rows leave the catalog, and a later transaction lists the tables with data files
+statement ok
+DELETE FROM dl.t
+
+# the statistics of the later snapshots get a key of their own, the older transaction keeps the bounds it loaded
+statement ok
+INSERT INTO dl.inlined VALUES (2)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_data_file
+----
+0
+
+query I
+SELECT stats(i) FROM dl.inlined LIMIT 1
+----
+<REGEX>:.*'max': 2, 'min': 1.*
+
+query I con2
+SELECT i FROM dl.t WHERE i < 5
+----
+1
+
+statement ok con2
+COMMIT

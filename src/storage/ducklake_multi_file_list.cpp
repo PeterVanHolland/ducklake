@@ -449,7 +449,8 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
-	auto stats = read_info.table.GetTableStats(context);
+	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
+	auto stats = read_info.table.GetStoredTableStats(transaction);
 	if (!stats || stats->record_count_unknown) {
 		return nullptr;
 	}

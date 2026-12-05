@@ -1,5 +1,6 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -565,6 +566,46 @@ string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
+}
+
+bool PostgresMetadataManager::RunsReadCommitted() {
+	if (runs_read_committed) {
+		return *runs_read_committed;
+	}
+	// the level is the one of the attached database that this transaction reads, another ATTACH can have left it
+	auto &catalog = transaction.GetCatalog();
+	auto database_oid = transaction.GetMetadataCatalog().GetAttached().oid;
+	bool read_committed = true;
+	if (!catalog.GetMetadataIsolation(database_oid, read_committed)) {
+		auto isolation = Query(PostgresQuery("SELECT current_setting('transaction_isolation')"));
+		isolation->ThrowIfError("Failed to get the isolation level of the metadata connection of DuckLake: ");
+		for (auto &row : *isolation) {
+			read_committed = row.GetValue<string>(0) == "read committed";
+		}
+		catalog.SetMetadataIsolation(database_oid, read_committed);
+	}
+	runs_read_committed = read_committed;
+	return read_committed;
+}
+
+string PostgresMetadataManager::GetFileStatsQuery(DuckLakeSnapshot snapshot, const set<pair<idx_t, idx_t>> &columns,
+                                                  bool visible_files) {
+	if (!RunsReadCommitted()) {
+		return DuckLakeMetadataManager::GetFileStatsQuery(snapshot, columns, visible_files);
+	}
+	// at READ COMMITTED only one statement of the server reads the tables and all their pages from one state
+	auto remote_query = FileStatsQuery(columns, visible_files, WritesFileVisibilityEvents(),
+	                                   SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	SubstituteSnapshotPlaceholders(snapshot, remote_query);
+	return PostgresQuery(remote_query);
+}
+
+string PostgresMetadataManager::GetTablesWithDataFilesQuery() {
+	if (!RunsReadCommitted()) {
+		return DuckLakeMetadataManager::GetTablesWithDataFilesQuery();
+	}
+	return PostgresQuery(
+	    TablesWithDataFilesQuery(SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName())));
 }
 
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,

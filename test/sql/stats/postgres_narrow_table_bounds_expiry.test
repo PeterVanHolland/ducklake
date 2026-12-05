@@ -1,0 +1,119 @@
+# name: test/sql/stats/postgres_narrow_table_bounds_expiry.test
+# description: What a READ COMMITTED transaction reads about the files after its own expiry is not used by others
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_expiry', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (9)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (9)
+
+# a table without a data file
+statement ok
+CREATE TABLE dl.inlined (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.inlined VALUES (1)
+
+# what DuckDB 1.5.5 left after an insert without bounds: the bounds of the last insert
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = max_value WHERE table_id IN (1, 2)
+
+# a stored size of 0 for t, as after a clamped size: the list of the tables with data files decides for it
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_stats SET file_size_bytes = 0 WHERE table_id = 1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_expiry', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# two transactions at the same snapshot, a count needs no column statistics
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM dl.t
+----
+2
+
+# snapshot 9 ends both files of t, snapshot 10 the first file of u
+statement ok
+DROP TABLE dl.t
+
+statement ok
+DELETE FROM dl.u WHERE i = 1
+
+# the expiry is not committed: only its transaction no longer reads the ended files
+statement ok con2
+CALL ducklake_expire_snapshots('dl', versions => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+
+query I con3
+SELECT count(*) FROM dl.t
+----
+2
+
+# it lists the tables with data files without t, and it compares the bounds of u with the second file only
+query I con2
+SELECT stats(i) FROM dl.inlined LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+query I con2
+SELECT i FROM dl.u WHERE i > 5
+----
+9
+
+query I con3
+SELECT i FROM dl.t WHERE i < 5
+----
+1
+
+query I con3
+SELECT i FROM dl.u WHERE i < 5
+----
+1
+
+statement ok con2
+ROLLBACK
+
+statement ok con3
+COMMIT

@@ -282,6 +282,9 @@ struct DuckLakeGlobalColumnStatsInfo {
 
 	bool min_is_exact = false;
 	bool max_is_exact = false;
+	//! Set when the stored flag is false, a flag that is not stored sets neither
+	bool min_is_inexact = false;
+	bool max_is_inexact = false;
 };
 
 struct DuckLakeGlobalStatsInfo {

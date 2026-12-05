@@ -1126,6 +1126,8 @@ The statistics of a column of a table.
 | `extra_stats` | `string` (optional) | Type-specific statistics. |
 | `min_is_exact` | `bool` (default `false`) | Whether the minimum is exact (rather than a bound). |
 | `max_is_exact` | `bool` (default `false`) | Whether the maximum is exact (rather than a bound). |
+| `min_is_inexact` | `bool` (default `false`) | Whether the minimum is marked as inexact, which is unknown without a mark. |
+| `max_is_inexact` | `bool` (default `false`) | Whether the maximum is marked as inexact, which is unknown without a mark. |
 
 ### `GlobalTableStats`
 

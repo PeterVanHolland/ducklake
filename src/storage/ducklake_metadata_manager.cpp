@@ -6293,11 +6293,48 @@ string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const
 	return LoadPath(base_path + path.path, separator);
 }
 
+//! Gives the directory the spelling of the files that DuckDB writes there, unless that can name another place
+static bool TryNormalizeDirectory(const string &directory, const string &separator, string &normalized) {
+	// a backslash is a character of a name where the separator is a slash
+	if (separator == "/" && directory.find('\\') != string::npos) {
+		return false;
+	}
+	// a parent segment can lead elsewhere through a link
+	for (auto &segment : StringUtil::Split(StringUtil::Replace(directory, "\\", "/"), '/')) {
+		if (segment == "..") {
+			return false;
+		}
+	}
+	normalized = Path::Normalize(directory);
+	// a home directory or a scheme that only shows once a leading dot segment is gone
+	if ((normalized[0] == '~' && directory[0] != '~') ||
+	    (Path::FromString(normalized).HasScheme() && !Path::FromString(directory).HasScheme())) {
+		return false;
+	}
+	if (normalized == ".") {
+		// a file of the working directory has no directory in its name
+		normalized.clear();
+	}
+	return normalized != directory;
+}
+
 DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path,
                                                       const string &separator) {
 	DuckLakePath result;
-	if (StringUtil::StartsWith(path, data_path)) {
-		result.path = path.substr(data_path.size());
+	auto prefix_size = data_path.size();
+	bool is_below = StringUtil::StartsWith(path, data_path);
+	string normalized_path;
+	if (!is_below && TryNormalizeDirectory(data_path, separator, normalized_path)) {
+		// DuckDB names a local file without the dot segments and doubled separators of its directory
+		auto parsed_path = Path::FromString(path);
+		// a relative file is below the working directory, unless it is one of the home directory
+		bool is_relative_path = !parsed_path.IsAbsolute() && !StringUtil::StartsWith(path, "~");
+		prefix_size = normalized_path.size();
+		is_below = parsed_path.IsLocal() && (!normalized_path.empty() || is_relative_path) &&
+		           StringUtil::StartsWith(path, normalized_path);
+	}
+	if (is_below) {
+		result.path = path.substr(prefix_size);
 		result.path_is_relative = true;
 	} else {
 		result.path = path;

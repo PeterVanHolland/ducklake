@@ -580,8 +580,11 @@ public:
 
 	virtual void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files);
 	static string DropSchemas(const set<SchemaIndex> &ids, bool row_visibility);
-	static string DropTables(const set<TableIndex> &ids, bool renamed, bool file_events, bool row_visibility);
-	static string DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags, bool row_visibility);
+	//! Ends the rows that are live at the commit snapshot, at end_snapshot
+	static string DropTables(const set<TableIndex> &ids, bool renamed, bool file_events, bool row_visibility,
+	                         const string &end_snapshot = "{SNAPSHOT_ID}");
+	static string DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags, bool row_visibility,
+	                        const string &end_snapshot = "{SNAPSHOT_ID}");
 	static string DropMacros(const set<MacroIndex> &ids, bool row_visibility);
 
 	//! Emits the INSERT for new schemas. Caller supplies resolved paths (one per schema, same order)
@@ -1090,6 +1093,10 @@ protected:
 private:
 	template <class T>
 	static string FlushDrop(const string &metadata_table_name, const string &id_name, const set<T> &dropped_entries);
+	//! FlushDrop with the ends recorded at end_snapshot
+	template <class T>
+	static string FlushDropAt(const string &metadata_table_name, const string &id_name, const set<T> &dropped_entries,
+	                          const string &end_snapshot);
 	DuckLakeFileData ReadFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx, bool is_encrypted);
 	DuckLakeFileData ReadDataFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx,
 	                              bool is_encrypted);

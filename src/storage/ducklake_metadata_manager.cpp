@@ -1465,13 +1465,15 @@ string DuckLakeMetadataManager::V2_0InlinedRowsMessage(const string &holder, idx
 	};
 	auto live = live_rows("tbl", "table");
 	auto live_columns = live_rows("col", "column");
+	auto live_schemas = live_rows("sch", "schema");
 	string dropped_table;
-	if (!live.empty() && !live_columns.empty()) {
-		// a table without a live column is dropped
+	if (!live.empty() && !live_columns.empty() && !live_schemas.empty()) {
+		// a table without a live column or without a live schema is dropped
 		auto live_versions = Query(StringUtil::Format(
 		    "SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d AND %s AND EXISTS "
-		    "(SELECT 1 FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = tbl.table_id AND %s)",
-		    table_id, live, live_columns));
+		    "(SELECT 1 FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = tbl.table_id AND %s) AND "
+		    "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_schema sch WHERE sch.schema_id = tbl.schema_id AND %s)",
+		    table_id, live, live_columns, live_schemas));
 		live_versions->ThrowIfError("Failed to read the table of inlined rows while migrating DuckLake: ");
 		bool is_live = true;
 		for (auto &row : *live_versions) {
@@ -2337,13 +2339,23 @@ static string LiveColumnsSql(bool row_visibility) {
 
 //! The open rows of the alias that share the key with rows of the other kind, none of them open
 static string WithoutOpenRows(bool row_visibility, const string &alias, const string &kind, const string &other_kind,
-                              const string &key) {
+                              const string &key, const string &or_filter = string()) {
 	auto other_rows = StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.%s o WHERE o.%s = %s.%s",
 	                                     DuckLakeMetadataManager::RowTableName(other_kind), key, alias, key);
-	return StringUtil::Format("%s AND EXISTS (%s) AND NOT EXISTS (%s AND %s)",
+	auto without_open =
+	    StringUtil::Format("EXISTS (%s) AND NOT EXISTS (%s AND %s)", other_rows, other_rows,
+	                       LiveRowFilter(row_visibility, "o", other_kind, "o.end_snapshot IS NULL", string()));
+	if (!or_filter.empty()) {
+		without_open = StringUtil::Format("((%s) OR %s)", without_open, or_filter);
+	}
+	return StringUtil::Format("%s AND %s",
 	                          LiveRowFilter(row_visibility, alias, kind, alias + ".end_snapshot IS NULL", string()),
-	                          other_rows, other_rows,
-	                          LiveRowFilter(row_visibility, "o", other_kind, "o.end_snapshot IS NULL", string()));
+	                          without_open);
+}
+
+//! The open rows of the alias whose schema ended or was never committed
+static string WithoutSchema(bool row_visibility, const string &alias, const string &kind) {
+	return WithoutOpenRows(row_visibility, alias, kind, "schema", "schema_id", alias + ".schema_id < 0");
 }
 
 //! The keys among the given ones whose rows of the kind all ended at or before the snapshot
@@ -2581,6 +2593,7 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 	// child indexes from the root column to each column, stable since children are only appended
 	unordered_map<idx_t, vector<idx_t>> column_paths;
 	map<idx_t, Identifier> tables_without_columns;
+	map<TableIndex, SchemaIndex> tables_without_schema;
 	for (auto &row : *result) {
 		auto table_id = TableIndex(row.GetValue<uint64_t>(1));
 		if (row.IsNull(COLUMN_INDEX_START)) {
@@ -2593,7 +2606,8 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			// new table
 			DuckLakeTableInfo table_info;
 			table_info.id = table_id;
-			table_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(0));
+			// the id of a schema that was never committed is negative
+			table_info.schema_id = SchemaIndex(AsIdx(row, 0));
 			table_info.uuid = row.GetValue<string>(2);
 			table_info.name = row.GetValue<Identifier>(3);
 			if (!row.IsNull(4)) {
@@ -2607,9 +2621,8 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			// find the schema
 			auto schema_entry = schema_map.find(table_info.schema_id);
 			if (schema_entry == schema_map.end()) {
-				throw InvalidInputException(
-				    "Failed to load DuckLake - table with id %d references schema id %d that does not exist",
-				    table_info.id.index, table_info.schema_id.index);
+				tables_without_schema.emplace(table_id, table_info.schema_id);
+				continue;
 			}
 			auto &schema = catalog.schemas[schema_entry->second];
 			table_info.path = ReadPathOrParent(row, 6, schema.path, separator);
@@ -2717,7 +2730,7 @@ WHERE %s
 		DuckLakeViewInfo view_info;
 		view_info.id = TableIndex(row.GetValue<uint64_t>(0));
 		view_info.uuid = row.GetValue<string>(1);
-		view_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(2));
+		view_info.schema_id = SchemaIndex(AsIdx(row, 2));
 		view_info.name = row.GetValue<Identifier>(3);
 		view_info.dialect = row.GetValue<string>(4);
 		view_info.sql = row.GetValue<string>(5);
@@ -2778,20 +2791,48 @@ WHERE  %s
 		macros.push_back(std::move(macro_info));
 	}
 	set<SchemaIndex> schemas_without_row;
-	for (auto &macro : macros) {
-		if (schema_map.find(macro.schema_id) == schema_map.end()) {
-			schemas_without_row.insert(macro.schema_id);
+	set<SchemaIndex> ended_schemas;
+	auto add_schema_without_row = [&](SchemaIndex schema_id) {
+		if (schema_map.find(schema_id) != schema_map.end()) {
+			return;
 		}
+		if (schema_id.IsTransactionLocal()) {
+			// no snapshot has the schema, its transaction dropped it
+			ended_schemas.insert(schema_id);
+		} else {
+			schemas_without_row.insert(schema_id);
+		}
+	};
+	for (auto &table : tables_without_schema) {
+		add_schema_without_row(table.second);
+	}
+	for (auto &view : views) {
+		add_schema_without_row(view.schema_id);
+	}
+	for (auto &macro : macros) {
+		add_schema_without_row(macro.schema_id);
 	}
 	if (!schemas_without_row.empty()) {
-		// a macro of a schema that ended stays dropped with it
 		result = query_executor(
 		    snapshot, EndedRowsSql(row_visibility, "schema", "schema_id", GenerateIDList(schemas_without_row)));
-		result->ThrowIfError("Failed to get the ended schemas of macros from DuckLake: ");
-		set<SchemaIndex> ended_schemas;
+		result->ThrowIfError("Failed to get the ended schemas of catalog entries from DuckLake: ");
 		for (auto &row : *result) {
 			ended_schemas.insert(SchemaIndex(row.GetValue<idx_t>(0)));
 		}
+	}
+	for (auto &table : tables_without_schema) {
+		if (ended_schemas.count(table.second) == 0) {
+			throw InvalidInputException(
+			    "Failed to load DuckLake - table with id %d references schema id %d that does not exist",
+			    table.first.index, table.second.index);
+		}
+	}
+	if (!ended_schemas.empty()) {
+		// a table, a view or a macro of a schema that ended stays dropped with it
+		views.erase(
+		    std::remove_if(views.begin(), views.end(),
+		                   [&](const DuckLakeViewInfo &view) { return ended_schemas.count(view.schema_id) > 0; }),
+		    views.end());
 		macros.erase(
 		    std::remove_if(macros.begin(), macros.end(),
 		                   [&](const DuckLakeMacroInfo &macro) { return ended_schemas.count(macro.schema_id) > 0; }),
@@ -2870,6 +2911,18 @@ ORDER BY sort.table_id ASC, sort.sort_id ASC, sort_expr.sort_key_index ASC
 		sort_field.null_order = (StringUtil::CIEquals(null_order_str, "NULLS_FIRST") ? OrderByNullType::NULLS_FIRST
 		                                                                             : OrderByNullType::NULLS_LAST);
 		sort_entry.fields.push_back(std::move(sort_field));
+	}
+	if (!tables_without_schema.empty()) {
+		auto without_schema = [&](TableIndex table_id) {
+			return tables_without_schema.find(table_id) != tables_without_schema.end();
+		};
+		partitions.erase(
+		    std::remove_if(partitions.begin(), partitions.end(),
+		                   [&](const DuckLakePartitionInfo &partition) { return without_schema(partition.table_id); }),
+		    partitions.end());
+		sorts.erase(std::remove_if(sorts.begin(), sorts.end(),
+		                           [&](const DuckLakeSortInfo &sort) { return without_schema(sort.table_id); }),
+		            sorts.end());
 	}
 
 	return catalog;
@@ -4682,11 +4735,14 @@ string DuckLakeMetadataManager::FlushDrop(const string &metadata_table_name, con
 
 //! The end rows of the version rows with the given ids
 template <class T>
-static string EndRowsById(const string &kind, const string &id_name, const set<T> &ids) {
+static string EndRowsById(const string &kind, const string &id_name, const set<T> &ids,
+                          const string &end_snapshot = "{SNAPSHOT_ID}") {
 	if (ids.empty()) {
 		return {};
 	}
-	return DuckLakeMetadataManager::EndRows(kind, StringUtil::Format("t.%s IN (%s)", id_name, GenerateIDList(ids)));
+	return DuckLakeMetadataManager::EndRows(DuckLakeMetadataManager::RowKind(kind),
+	                                        StringUtil::Format("t.%s IN (%s)", id_name, GenerateIDList(ids)),
+	                                        end_snapshot);
 }
 
 string DuckLakeMetadataManager::DropSchemas(const set<SchemaIndex> &ids, bool row_visibility) {
@@ -4696,58 +4752,63 @@ string DuckLakeMetadataManager::DropSchemas(const set<SchemaIndex> &ids, bool ro
 	return FlushDrop("ducklake_schema", "schema_id", ids);
 }
 
+template <class T>
+string DuckLakeMetadataManager::FlushDropAt(const string &metadata_table_name, const string &id_name,
+                                            const set<T> &dropped_entries, const string &end_snapshot) {
+	return StringUtil::Replace(FlushDrop(metadata_table_name, id_name, dropped_entries), "{SNAPSHOT_ID}", end_snapshot);
+}
+
 string DuckLakeMetadataManager::DropTables(const set<TableIndex> &ids, bool renamed, bool file_events,
-                                           bool row_visibility) {
-	string batch_query =
-	    row_visibility ? EndRowsById("table", "table_id", ids) : FlushDrop("ducklake_table", "table_id", ids);
+                                           bool row_visibility, const string &end_snapshot) {
+	string batch_query = row_visibility ? EndRowsById("table", "table_id", ids, end_snapshot)
+	                                    : FlushDropAt("ducklake_table", "table_id", ids, end_snapshot);
 	if (renamed == false) {
 		if (row_visibility) {
 			// the rows a table owns are named by its id
-			batch_query += EndRowsById("partition", "table_id", ids);
-			batch_query += EndRowsById("column", "table_id", ids);
-			batch_query += EndRowsById("column_tag", "table_id", ids);
+			batch_query += EndRowsById("partition", "table_id", ids, end_snapshot);
+			batch_query += EndRowsById("column", "table_id", ids, end_snapshot);
+			batch_query += EndRowsById("column_tag", "table_id", ids, end_snapshot);
 		} else {
-			batch_query += FlushDrop("ducklake_partition_info", "table_id", ids);
-			batch_query += FlushDrop("ducklake_column", "table_id", ids);
-			batch_query += FlushDrop("ducklake_column_tag", "table_id", ids);
+			batch_query += FlushDropAt("ducklake_partition_info", "table_id", ids, end_snapshot);
+			batch_query += FlushDropAt("ducklake_column", "table_id", ids, end_snapshot);
+			batch_query += FlushDropAt("ducklake_column_tag", "table_id", ids, end_snapshot);
 		}
 		if (file_events) {
 			auto id_list = GenerateIDList(ids);
+			batch_query += FileEndEvents("ducklake_file_visibility", "data_file_id", "table_id", id_list, end_snapshot);
 			batch_query +=
-			    FileEndEvents("ducklake_file_visibility", "data_file_id", "table_id", id_list, "{SNAPSHOT_ID}");
-			batch_query += FileEndEvents("ducklake_delete_file_visibility", "delete_file_id", "table_id", id_list,
-			                             "{SNAPSHOT_ID}");
+			    FileEndEvents("ducklake_delete_file_visibility", "delete_file_id", "table_id", id_list, end_snapshot);
 		} else {
-			batch_query += FlushDrop("ducklake_data_file", "table_id", ids);
-			batch_query += FlushDrop("ducklake_delete_file", "table_id", ids);
+			batch_query += FlushDropAt("ducklake_data_file", "table_id", ids, end_snapshot);
+			batch_query += FlushDropAt("ducklake_delete_file", "table_id", ids, end_snapshot);
 		}
 		if (row_visibility) {
-			batch_query += EndRowsById("tag", "object_id", ids);
-			batch_query += EndRowsById("sort", "table_id", ids);
+			batch_query += EndRowsById("tag", "object_id", ids, end_snapshot);
+			batch_query += EndRowsById("sort", "table_id", ids, end_snapshot);
 		} else {
-			batch_query += FlushDrop("ducklake_tag", "object_id", ids);
-			batch_query += FlushDrop("ducklake_sort_info", "table_id", ids);
+			batch_query += FlushDropAt("ducklake_tag", "object_id", ids, end_snapshot);
+			batch_query += FlushDropAt("ducklake_sort_info", "table_id", ids, end_snapshot);
 		}
 	}
 	return batch_query;
 }
 
 string DuckLakeMetadataManager::DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags,
-                                          bool row_visibility) {
-	string batch_query =
-	    row_visibility ? EndRowsById("view", "view_id", ids) : FlushDrop("ducklake_view", "view_id", ids);
+                                          bool row_visibility, const string &end_snapshot) {
+	string batch_query = row_visibility ? EndRowsById("view", "view_id", ids, end_snapshot)
+	                                    : FlushDropAt("ducklake_view", "view_id", ids, end_snapshot);
 	if (renamed) {
 		return batch_query;
 	}
 	if (row_visibility) {
-		batch_query += EndRowsById("tag", "object_id", ids);
+		batch_query += EndRowsById("tag", "object_id", ids, end_snapshot);
 		if (drop_view_column_tags) {
-			batch_query += EndRowsById("view_column_tag", "view_id", ids);
+			batch_query += EndRowsById("view_column_tag", "view_id", ids, end_snapshot);
 		}
 	} else {
-		batch_query += FlushDrop("ducklake_tag", "object_id", ids);
+		batch_query += FlushDropAt("ducklake_tag", "object_id", ids, end_snapshot);
 		if (drop_view_column_tags) {
-			batch_query += FlushDrop("ducklake_view_column_tag", "view_id", ids);
+			batch_query += FlushDropAt("ducklake_view_column_tag", "view_id", ids, end_snapshot);
 		}
 	}
 	return batch_query;
@@ -6226,7 +6287,7 @@ ORDER BY data.data_file_id ASC;
 	                          table_id.index);
 }
 
-//! The schema and table paths of the listed tables, read by ReadTablePath
+//! The schema and table paths of the listed tables, without a schema row for an empty or absolute table path
 static string TablePathsQuery(const string &table_ids) {
 	return StringUtil::Format(R"(
 SELECT
@@ -6235,10 +6296,10 @@ SELECT
 	s.path_is_relative AS s_path_is_relative,
 	t.path AS t_path,
 	t.path_is_relative AS t_path_is_relative
-FROM {METADATA_CATALOG}.ducklake_schema s
-JOIN {METADATA_CATALOG}.ducklake_table t
-USING (schema_id)
-WHERE table_id IN (%s);)",
+FROM {METADATA_CATALOG}.ducklake_table t
+LEFT JOIN {METADATA_CATALOG}.ducklake_schema s
+ON s.schema_id = t.schema_id
+WHERE t.table_id IN (%s) AND (s.schema_id IS NOT NULL OR t.path = '' OR NOT t.path_is_relative);)",
 	                          table_ids);
 }
 
@@ -8334,6 +8395,17 @@ void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnaps
 	auto without_columns = WithoutOpenRows(row_visibility, "tbl", "table", "column", "table_id");
 	// an open macro of a schema that ended ends with it
 	auto without_schema = WithoutOpenRows(row_visibility, "t", "macro", "schema", "schema_id");
+	auto schema_end = StringUtil::Format(
+	    "(SELECT MAX(e.end_snapshot) FROM {METADATA_CATALOG}.%s e WHERE e.schema_id = t.schema_id%s)",
+	    row_visibility ? RowVisibilityTableName("schema") : RowTableName("schema"),
+	    row_visibility ? " AND e.branch_id = 0" : "");
+	// an open table or view is dropped where its schema ended, without a schema row where it began
+	auto dropped_with_schema = [&](idx_t tag, const string &kind, const string &id_column) {
+		return StringUtil::Format(" UNION ALL SELECT %d, t.%s, COALESCE(%s, t.begin_snapshot) FROM "
+		                          "{METADATA_CATALOG}.%s t WHERE %s",
+		                          tag, id_column, schema_end, RowTableName(kind),
+		                          WithoutSchema(row_visibility, "t", kind));
+	};
 	// the releases that write such rows still commit to a catalog before 2.0
 	optional_idx read_snapshot;
 	if (!row_visibility) {
@@ -8341,17 +8413,27 @@ void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnaps
 	}
 	auto dangling_rows = transaction.GetCatalog().GetDanglingRows(read_snapshot, [&]() {
 		auto rows = Query(StringUtil::Format(
-		    "SELECT 0, tbl.table_id FROM {METADATA_CATALOG}.ducklake_table tbl WHERE %s UNION ALL SELECT 1, "
-		    "t.macro_id FROM {METADATA_CATALOG}.ducklake_macro t WHERE %s",
-		    without_columns, without_schema));
+		    "SELECT 0, tbl.table_id, CAST(NULL AS BIGINT) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE %s UNION "
+		    "ALL SELECT 1, t.macro_id, NULL FROM {METADATA_CATALOG}.ducklake_macro t WHERE %s%s%s",
+		    without_columns, without_schema, dropped_with_schema(2, "table", "table_id"),
+		    dropped_with_schema(3, "view", "view_id")));
 		rows->ThrowIfError("Failed to get the rows to repair from DuckLake: ");
 		DuckLakeDanglingRows dangling;
 		for (auto &row : *rows) {
 			auto id = row.GetValue<idx_t>(1);
-			if (row.GetValue<idx_t>(0) == 0) {
+			switch (row.GetValue<idx_t>(0)) {
+			case 0:
 				dangling.tables_without_columns.push_back(TableIndex(id));
-			} else {
+				break;
+			case 1:
 				dangling.macros_without_schema.push_back(MacroIndex(id));
+				break;
+			case 2:
+				dangling.tables_without_schema[row.GetValue<idx_t>(2)].insert(TableIndex(id));
+				break;
+			default:
+				dangling.views_without_schema[row.GetValue<idx_t>(2)].insert(TableIndex(id));
+				break;
 			}
 		}
 		return dangling;
@@ -8365,10 +8447,6 @@ void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnaps
 	if (!dangling_rows->macros_without_schema.empty()) {
 		auto ended_macros = StringUtil::Format("t.macro_id IN (%s) AND %s",
 		                                       GenerateIDList(dangling_rows->macros_without_schema), without_schema);
-		auto schema_end = StringUtil::Format(
-		    "(SELECT MAX(e.end_snapshot) FROM {METADATA_CATALOG}.%s e WHERE e.schema_id = t.schema_id%s)",
-		    row_visibility ? RowVisibilityTableName("schema") : RowTableName("schema"),
-		    row_visibility ? " AND e.branch_id = 0" : "");
 		string end_macros;
 		if (row_visibility) {
 			end_macros = EndRows(RowKind("macro"), ended_macros, schema_end);
@@ -8379,6 +8457,18 @@ void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnaps
 		}
 		result = Execute(transaction.GetSnapshot(), end_macros);
 		result->ThrowIfError("Failed to end the macros of ended schemas in DuckLake: ");
+	}
+	for (auto &dropped : dangling_rows->tables_without_schema) {
+		auto drop_tables =
+		    DropTables(dropped.second, false, WritesFileVisibilityEvents(), row_visibility, to_string(dropped.first));
+		result = Execute(transaction.GetSnapshot(), drop_tables);
+		result->ThrowIfError("Failed to drop the tables of ended schemas in DuckLake: ");
+	}
+	for (auto &dropped : dangling_rows->views_without_schema) {
+		auto drop_views = DropViews(dropped.second, false, transaction.GetCatalog().SupportsV1_1Metadata(),
+		                            row_visibility, to_string(dropped.first));
+		result = Execute(transaction.GetSnapshot(), drop_views);
+		result->ThrowIfError("Failed to drop the views of ended schemas in DuckLake: ");
 	}
 
 	// get a list of tables that are no longer required after these deletions
@@ -8847,10 +8937,15 @@ WHERE %s AND tbl.table_id IN (SELECT table_id FROM (%s) col)
 	                                                     "{SNAPSHOT_ID} >= begin_snapshot AND ({SNAPSHOT_ID} < "
 	                                                     "end_snapshot OR end_snapshot IS NULL)"),
 	                                       LiveColumnsSql(row_visibility)));
+	auto &loaded_entries = transaction.GetCatalog().GetSchemaForSnapshot(transaction, snapshot);
 	for (auto &row : *result) {
+		auto table_id = TableIndex(row.GetValue<idx_t>(1));
+		if (!loaded_entries.GetEntryById(table_id)) {
+			continue;
+		}
 		DuckLakeTableSizeInfo table_size;
 		table_size.schema_id = SchemaIndex(row.GetValue<idx_t>(0));
-		table_size.table_id = TableIndex(row.GetValue<idx_t>(1));
+		table_size.table_id = table_id;
 		table_size.table_name = row.GetValue<string>(2);
 		table_size.table_uuid = row.GetValue<string>(3);
 		TryReadValue(row, 4, table_size.file_count);

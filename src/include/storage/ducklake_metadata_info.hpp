@@ -413,6 +413,9 @@ struct DuckLakeDanglingRows {
 	vector<TableIndex> tables_without_columns;
 	//! The macros with an open row in a schema that ended
 	vector<MacroIndex> macros_without_schema;
+	//! The tables and views of ended schemas, by the snapshot at which they end
+	map<idx_t, set<TableIndex>> tables_without_schema;
+	map<idx_t, set<TableIndex>> views_without_schema;
 };
 
 struct DuckLakeFileData {

@@ -10,6 +10,8 @@
 #include "storage/ducklake_catalog.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -98,6 +100,8 @@ struct ParquetColumn {
 	bool skip_bounds = false;
 	//! Set when the field mapping is made if the bounds are in a type that the reader casts to the field type
 	LogicalType bounds_type;
+	//! Set when the footer does not show that the values of the column or of one below it fit the table
+	bool check_values = false;
 	//! The dotted path of the column, set when the field mapping is made
 	string path;
 	//! A root group that the Parquet reader reads as VARIANT
@@ -185,6 +189,8 @@ private:
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
 	void CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
 	                        FieldIndex field_index) const;
+	void ScanColumn(const ParquetFileMetadata &file_metadata, const Identifier &name,
+	                const std::function<void(DataChunk &)> &callback) const;
 	unique_ptr<DuckLakeNameMapEntry> MapColumn(ParquetFileMetadata &file_metadata, ParquetColumn &column,
 	                                           const DuckLakeFieldId &field_id, string prefix, bool repeated);
 	vector<unique_ptr<DuckLakeNameMapEntry>> MapColumns(ParquetFileMetadata &file,
@@ -196,6 +202,9 @@ private:
 	                             const unordered_set<idx_t> &live_field_ids, bool foreign_field_ids,
 	                             const string &prefix = string());
 	void MapColumnStats(ParquetFileMetadata &file_metadata, DuckLakeDataFile &result);
+	void CheckValuesFit(ParquetFileMetadata &file_metadata) const;
+	void CheckColumnValuesFit(const ParquetFileMetadata &file_metadata, const ParquetColumn &column, Vector &values,
+	                          idx_t count) const;
 	DuckLakeColumnStats ConstantColumnStats(const ParquetFileMetadata &file_metadata, FieldIndex field_index,
 	                                        const LogicalType &field_type, const Value &value) const;
 	unique_ptr<DuckLakeNameMapEntry> MapHiveColumn(ParquetFileMetadata &file_metadata, const DuckLakeFieldId &field_id,
@@ -244,6 +253,24 @@ static InvalidInputException MappingError(const string &column_name, const strin
                                           const DuckLakeTableEntry &table, const string &failures) {
 	return InvalidInputException("Failed to map column \"%s\" from file \"%s\" to the column in table %s\n* %s",
 	                             column_name, file_path, table.name, failures);
+}
+
+static bool ValuesCanBeOutOfRange(const LogicalType &type) {
+	// every FLOAT is a DOUBLE, and only numbers and times have a range
+	return RequiresValueComparison(type) && type.id() != LogicalTypeId::DOUBLE;
+}
+
+static bool BoundShowsFit(bool has_bound, const string &bound) {
+	// the values beside an infinite bound can be anywhere
+	return has_bound && !IsInfinityLiteral(bound);
+}
+
+static InvalidInputException ValueFitError(const ParquetColumn &column, const ParquetFileMetadata &file,
+                                           const DuckLakeTableEntry &table, const string &value,
+                                           const LogicalType &type) {
+	return MappingError(column.path, file.filepath, table,
+	                    StringUtil::Format("The value %s of type %s in the file does not fit type %s", value,
+	                                       column.bounds_type, type));
 }
 
 void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &written_files) {
@@ -420,6 +447,8 @@ FROM parquet_full_metadata(%s)
 			auto &column = column_entry->second.get();
 			auto &column_field = column_field_entry->second;
 			DuckLakeColumnStats stats(column_field.second);
+			stats.has_null_count = TryGetCount(stats_entry.GetChildValue<3>(), stats.null_count);
+			stats.has_num_values = TryGetCount(stats_entry.GetChildValue<4>(), stats.num_values);
 			// a skipped column reads its bounds only to check that they fit the table type
 			auto check_bounds = column.bounds_type.id() != LogicalTypeId::INVALID;
 			auto read_bounds = !column.skip_bounds || check_bounds;
@@ -442,17 +471,16 @@ FROM parquet_full_metadata(%s)
 			if (check_bounds) {
 				auto dropped_value = stats.CastBoundsFrom(column.bounds_type);
 				if (dropped_value) {
-					throw MappingError(column.path, file.filepath, table,
-					                   StringUtil::Format("The value %s of type %s in the file does not fit type %s",
-					                                      *dropped_value, column.bounds_type, stats.type));
+					throw ValueFitError(column, file, table, *dropped_value, stats.type);
 				}
+				// a finite bound that fits on each side shows that the values do
+				column.check_values |=
+				    ValuesCanBeOutOfRange(stats.type) && stats.AnyValid() &&
+				    !(BoundShowsFit(stats.has_min, stats.min) && BoundShowsFit(stats.has_max, stats.max));
 			}
 			if (column.skip_bounds) {
 				stats.ClearBounds();
 			}
-
-			stats.has_null_count = TryGetCount(stats_entry.GetChildValue<3>(), stats.null_count);
-			stats.has_num_values = TryGetCount(stats_entry.GetChildValue<4>(), stats.num_values);
 
 			auto compressed_size = stats_entry.GetChildValue<5>();
 			if (compressed_size.IsValid()) {
@@ -984,6 +1012,71 @@ void DuckLakeFileProcessor::MapColumnStats(ParquetFileMetadata &file_metadata, D
 			CheckNotNullStats(missing.field_index, missing_stats->second);
 		}
 	}
+	CheckValuesFit(file_metadata);
+}
+
+//! Marks the columns that have a column below them whose values are to be checked
+static bool MarkUncheckedValues(ParquetColumn &column) {
+	for (auto &child : column.child_columns) {
+		if (MarkUncheckedValues(*child)) {
+			column.check_values = true;
+		}
+	}
+	return column.check_values;
+}
+
+void DuckLakeFileProcessor::CheckValuesFit(ParquetFileMetadata &file_metadata) const {
+	for (auto &column : file_metadata.columns) {
+		if (!MarkUncheckedValues(*column)) {
+			continue;
+		}
+		ScanColumn(file_metadata, column->name, [&](DataChunk &chunk) {
+			CheckColumnValuesFit(file_metadata, *column, chunk.data[0], chunk.size());
+		});
+	}
+}
+
+void DuckLakeFileProcessor::CheckColumnValuesFit(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
+                                                 Vector &values, idx_t count) const {
+	if (!column.check_values || count == 0) {
+		return;
+	}
+	auto &file_type = values.GetType();
+	switch (file_type.id()) {
+	case LogicalTypeId::STRUCT: {
+		auto &children = StructVector::GetEntries(values);
+		if (children.size() != column.child_columns.size()) {
+			throw InternalException("Column %s of file \"%s\" is read as %s", column.path, file_metadata.filepath,
+			                        file_type);
+		}
+		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+			CheckColumnValuesFit(file_metadata, *column.child_columns[child_idx], children[child_idx], count);
+		}
+		return;
+	}
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+		// the first column below a list is its element, and below a map the group of its key and value
+		CheckColumnValuesFit(file_metadata, *column.child_columns[0], ListVector::GetChildMutable(values),
+		                     ListVector::GetListSize(values));
+		return;
+	default:
+		break;
+	}
+	auto &type = file_metadata.column_id_to_field_map.find(column.column_id)->second.second;
+	Vector cast_values(type, count);
+	string error;
+	if (VectorOperations::TryCast(context, values, cast_values, count, &error)) {
+		return;
+	}
+	// the cast turns a value that does not fit into NULL
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		auto value = values.GetValue(row_idx);
+		if (!value.IsNull() && cast_values.GetValue(row_idx).IsNull()) {
+			throw ValueFitError(column, file_metadata, table, value.ToString(), type);
+		}
+	}
+	throw MappingError(column.path, file_metadata.filepath, table, error);
 }
 
 void DuckLakeFileProcessor::CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const {
@@ -1004,20 +1097,27 @@ void DuckLakeFileProcessor::CheckNotNullValues(const ParquetFileMetadata &file_m
 		return;
 	}
 	// without a null count in the footer the column itself is read
+	ScanColumn(file_metadata, column.name, [&](DataChunk &chunk) {
+		if (VectorOperations::HasNull(chunk.data[0])) {
+			table.ThrowNotNullViolation(column_name->second);
+		}
+	});
+}
+
+void DuckLakeFileProcessor::ScanColumn(const ParquetFileMetadata &file_metadata, const Identifier &name,
+                                       const std::function<void(DataChunk &)> &callback) const {
 	DuckLakeFileData file;
 	file.path = file_metadata.filepath;
 	ParquetFileScanner scanner(context, file);
-	auto column_idx = scanner.FindColumn(column.name);
+	auto column_idx = scanner.FindColumn(name);
 	if (!column_idx.IsValid()) {
-		throw InternalException("Column %s not found in file \"%s\"", column.name, file.path);
+		throw InternalException("Column %s not found in file \"%s\"", name, file.path);
 	}
 	scanner.SetColumnIds({column_idx.GetIndex()});
 	DataChunk chunk;
 	chunk.Initialize(context, {scanner.GetTypes()[column_idx.GetIndex()]});
 	while (scanner.Scan(chunk)) {
-		if (VectorOperations::HasNull(chunk.data[0])) {
-			table.ThrowNotNullViolation(column_name->second);
-		}
+		callback(chunk);
 	}
 }
 

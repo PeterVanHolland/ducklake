@@ -19,10 +19,6 @@ static bool HasFourDigitDatePrefix(const string &value) {
 	       StringUtil::CharacterIsDigit(value[8]) && StringUtil::CharacterIsDigit(value[9]);
 }
 
-static bool IsInfinityLiteral(const string &value) {
-	return value == "infinity" || value == "-infinity";
-}
-
 static bool IsPostgresTemporalStatsType(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::DATE:

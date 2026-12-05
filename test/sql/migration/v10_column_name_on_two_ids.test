@@ -1,0 +1,213 @@
+# name: test/sql/migration/v10_column_name_on_two_ids.test
+# description: A column that DuckDB 1.5.2 added, dropped and added again in one transaction is the one it added last
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.2, whose snapshot 9 did the following in one transaction
+# t added c INTEGER, filled it, dropped it and added c VARCHAR, n did the same to the field s.c
+# w added c INTEGER, dropped it, added c as a struct, dropped it and added c BIGINT
+# the rows of the dropped columns are open beside those of the last c
+unzip data/old_ducklake/column_name_on_two_ids.db.gz {TEST_DIR}/v10_column_name_on_two_ids.db
+
+unzip data/old_ducklake/column_name_on_two_ids.db.gz {TEST_DIR}/v10_column_name_on_two_ids_migrated.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_column_name_on_two_ids.db' AS lake
+(DATA_PATH 'data/old_ducklake/column_name_on_two_ids/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT count(*) FROM lake.keep
+----
+1
+
+query II
+SELECT table_name, string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_index)
+FROM duckdb_columns() WHERE database_name = 'lake' GROUP BY table_name ORDER BY table_name
+----
+keep	i INTEGER
+n	i INTEGER, s STRUCT(a INTEGER, c VARCHAR)
+t	i INTEGER, j INTEGER, c VARCHAR
+w	i INTEGER, j INTEGER, c BIGINT
+
+# the value 7 of the first c is the value of a dropped column
+query III
+SELECT * FROM lake.t ORDER BY i
+----
+1	10	NULL
+2	20	NULL
+3	30	x
+
+query II
+SELECT * FROM lake.n ORDER BY i
+----
+1	{'a': 10, 'c': NULL}
+2	{'a': 20, 'c': x}
+
+query III
+SELECT * FROM lake.w ORDER BY i
+----
+1	10	NULL
+2	20	8
+
+query I
+SELECT i FROM lake.t WHERE c = 'x'
+----
+3
+
+query II
+SELECT * FROM lake.t AT (VERSION => 8)
+----
+1	10
+
+# a change of the columns removes the rows of the dropped columns, the first c does not come back
+statement ok
+ALTER TABLE lake.t DROP COLUMN c
+
+statement ok
+ALTER TABLE lake.n DROP COLUMN s.c
+
+statement ok
+ALTER TABLE lake.w RENAME COLUMN c TO z
+
+query II
+SELECT * FROM lake.t ORDER BY i
+----
+1	10
+2	20
+3	30
+
+query II
+SELECT * FROM lake.n ORDER BY i
+----
+1	{'a': 10}
+2	{'a': 20}
+
+query III
+SELECT i, j, z FROM lake.w ORDER BY i
+----
+1	10	NULL
+2	20	8
+
+query II
+SELECT tbl.table_name, string_agg(col.column_name, ',' ORDER BY col.column_id)
+FROM __ducklake_metadata_lake.ducklake_column col JOIN __ducklake_metadata_lake.ducklake_table tbl USING (table_id)
+WHERE col.end_snapshot IS NULL GROUP BY tbl.table_name ORDER BY tbl.table_name
+----
+keep	i
+n	i,s,a
+t	i,j
+w	i,j,z
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_column_name_on_two_ids.db' AS lake
+(DATA_PATH 'data/old_ducklake/column_name_on_two_ids/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT table_name, string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_index)
+FROM duckdb_columns() WHERE database_name = 'lake' GROUP BY table_name ORDER BY table_name
+----
+keep	i INTEGER
+n	i INTEGER, s STRUCT(a INTEGER)
+t	i INTEGER, j INTEGER
+w	i INTEGER, j INTEGER, z BIGINT
+
+# the snapshot of the transaction still reads the column that it added last
+query III
+SELECT * FROM lake.t AT (VERSION => 9) ORDER BY i
+----
+1	10	NULL
+2	20	NULL
+3	30	x
+
+statement ok
+DETACH lake
+
+# the same catalog, migrated with the rows as the release left them
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_column_name_on_two_ids_migrated.db' AS lake
+(DATA_PATH 'data/old_ducklake/column_name_on_two_ids/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query III
+SELECT * FROM lake.t ORDER BY i
+----
+1	10	NULL
+2	20	NULL
+3	30	x
+
+query II
+SELECT * FROM lake.n ORDER BY i
+----
+1	{'a': 10, 'c': NULL}
+2	{'a': 20, 'c': x}
+
+statement ok
+ALTER TABLE lake.w ALTER COLUMN j TYPE BIGINT
+
+statement ok
+DROP TABLE lake.n
+
+query III
+SELECT * FROM lake.w ORDER BY i
+----
+1	10	NULL
+2	20	8
+
+# the open rows of w are those of its columns
+query I
+SELECT count(*)
+FROM __ducklake_metadata_lake.ducklake_column col JOIN __ducklake_metadata_lake.ducklake_table tbl USING (table_id)
+WHERE tbl.table_name = 'w' AND NOT EXISTS (
+    SELECT 1 FROM __ducklake_metadata_lake.ducklake_column_visibility v
+    WHERE v.table_id = col.table_id AND v.column_id = col.column_id AND v.row_snapshot = col.begin_snapshot)
+----
+3
+
+statement ok
+DETACH lake
+
+# written by DuckDB 1.5.2, whose snapshot 3 added c INTEGER to p, dropped it, added c VARCHAR and dropped it again
+# its rows are those of a transaction that keeps the last c, so the column stays until it is dropped
+unzip data/old_ducklake/column_name_dropped_again.db.gz {TEST_DIR}/v10_column_name_dropped_again.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_column_name_dropped_again.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_column_name_dropped_again_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_index)
+FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'p'
+----
+i INTEGER, j INTEGER, c VARCHAR
+
+statement ok
+ALTER TABLE lake.p DROP COLUMN c
+
+query I
+SELECT string_agg(col.column_name, ',' ORDER BY col.column_id)
+FROM __ducklake_metadata_lake.ducklake_column col JOIN __ducklake_metadata_lake.ducklake_table tbl USING (table_id)
+WHERE col.end_snapshot IS NULL AND tbl.table_name = 'p'
+----
+i,j
+
+statement ok
+DETACH lake
+
+# written by DuckDB 1.5.2, whose snapshot 3 added c INTEGER to r, renamed it to d and added c VARCHAR
+# a transaction that adds d and c, drops c and renames d to c leaves the same rows, so the catalog does not say
+# which column has the name c
+unzip data/old_ducklake/column_name_renamed_away.db.gz {TEST_DIR}/v10_column_name_renamed_away.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_column_name_renamed_away.db' AS lake
+(DATA_PATH '{TEST_DIR}/v10_column_name_renamed_away_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+
+statement error
+SELECT count(*) FROM lake.keep
+----
+Column with name "c" already exists

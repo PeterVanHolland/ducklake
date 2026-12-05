@@ -2554,6 +2554,14 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	};
 	if (!new_tables.empty()) {
 		auto result = GetNewTables(commit_state, transaction_changes);
+		set<TableIndex> altered_tables;
+		for (auto &dropped_column : result.dropped_columns) {
+			if (context.has_shadowed_columns(dropped_column.table_id)) {
+				altered_tables.insert(dropped_column.table_id);
+			}
+		}
+		batch_queries += DuckLakeMetadataManager::DeleteShadowedColumns(
+		    commit_snapshot, context.query_metadata_with_snapshot, altered_tables, context.supports_row_visibility);
 		auto float_bounds = GetFloatBoundsToRewrite(commit_state, context);
 		vector<DuckLakePath> resolved_table_paths;
 		resolved_table_paths.reserve(result.new_tables.size());

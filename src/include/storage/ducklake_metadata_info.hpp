@@ -115,6 +115,8 @@ struct DuckLakeTableInfo {
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	//! The next free column id, if known
 	optional_idx next_column_id;
+	//! Whether the load left out column rows that an older release kept open for dropped columns
+	bool has_shadowed_columns = false;
 };
 
 //! Stores the information on macro parameters

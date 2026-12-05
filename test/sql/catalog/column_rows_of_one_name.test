@@ -1,0 +1,341 @@
+# name: test/sql/catalog/column_rows_of_one_name.test
+# description: The open rows of columns that a transaction added and dropped leave the name to the column it added last
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.keep (i INTEGER)
+
+# a column that is dropped and added again
+statement ok
+CREATE TABLE dl.t (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (2, 20, 7)
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN c
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c VARCHAR
+
+statement ok
+INSERT INTO dl.t VALUES (3, 30, 'x')
+
+# the same for a field
+statement ok
+CREATE TABLE dl.n (i INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN s.c INTEGER
+
+statement ok
+ALTER TABLE dl.n DROP COLUMN s.c
+
+statement ok
+ALTER TABLE dl.n ADD COLUMN s.c VARCHAR
+
+statement ok
+INSERT INTO dl.n VALUES (1, {'a': 10, 'c': 'x'})
+
+# two names that differ in a letter outside ASCII are two columns
+statement ok
+CREATE TABLE dl.z ("Ä" INTEGER, "ä" INTEGER, x INTEGER)
+
+statement ok
+INSERT INTO dl.z VALUES (1, 2, 3)
+
+# the rows that DuckDB 1.5.2 and older left for such a transaction
+# the row of the dropped column is open and begins with the column that the transaction added last
+statement ok
+UPDATE meta.ducklake_column AS o SET end_snapshot = NULL, begin_snapshot = (
+    SELECT n.begin_snapshot FROM meta.ducklake_column n
+    WHERE n.table_id = o.table_id AND n.column_name = o.column_name AND n.column_id <> o.column_id
+    AND n.end_snapshot IS NULL)
+WHERE o.column_name = 'c' AND o.end_snapshot IS NOT NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT count(*) FROM dl.keep
+----
+0
+
+query II
+SELECT table_name, string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_index)
+FROM duckdb_columns() WHERE database_name = 'dl' AND table_name IN ('n', 't') GROUP BY table_name
+ORDER BY table_name
+----
+n	i INTEGER, s STRUCT(a INTEGER, c VARCHAR)
+t	i INTEGER, j INTEGER, c VARCHAR
+
+query III
+SELECT * FROM dl.t ORDER BY i
+----
+1	10	NULL
+2	20	NULL
+3	30	x
+
+query II
+SELECT * FROM dl.n
+----
+1	{'a': 10, 'c': x}
+
+statement ok
+INSERT INTO dl.t VALUES (4, 40, 'y')
+
+# a change of the columns of a table deletes the rows of the dropped columns, so the first c does not come back
+statement ok
+ALTER TABLE dl.t RENAME COLUMN c TO e
+
+statement ok
+ALTER TABLE dl.n DROP COLUMN s.c
+
+statement ok
+ALTER TABLE dl.z DROP COLUMN x
+
+query III
+SELECT * FROM dl.t ORDER BY i
+----
+1	10	NULL
+2	20	NULL
+3	30	x
+4	40	y
+
+query II
+SELECT * FROM dl.n
+----
+1	{'a': 10}
+
+query II
+SELECT * FROM dl.z
+----
+1	2
+
+query II
+SELECT tbl.table_name, string_agg(col.column_name, ',' ORDER BY col.column_id)
+FROM meta.ducklake_column col JOIN meta.ducklake_table tbl USING (table_id)
+WHERE col.end_snapshot IS NULL AND tbl.table_name IN ('n', 't') GROUP BY tbl.table_name
+ORDER BY tbl.table_name
+----
+n	i,s,a
+t	i,j,e
+
+statement ok
+DETACH dl
+
+# in the layout of 2.0, a struct that is dropped and added again and a name that differs in the case of a letter
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN s STRUCT(a INTEGER)
+
+statement ok
+ALTER TABLE dl.w DROP COLUMN s
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN "C" INTEGER
+
+statement ok
+ALTER TABLE dl.w DROP COLUMN "C"
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN s STRUCT(b INTEGER)
+
+statement ok
+ALTER TABLE dl.w ADD COLUMN c VARCHAR
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.w VALUES (1, 10, {'b': 5}, 'x')
+
+statement ok
+DELETE FROM meta.ducklake_column_visibility
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'w') AND column_id BETWEEN 3 AND 5
+
+statement ok
+UPDATE meta.ducklake_column SET begin_snapshot = (SELECT max(begin_snapshot) FROM meta.ducklake_column)
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'w') AND column_id BETWEEN 3 AND 5
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query IIII
+SELECT * FROM dl.w
+----
+1	10	{'b': 5}	x
+
+# the older struct goes with its field, and the older name with the newer one
+statement ok
+ALTER TABLE dl.w DROP COLUMN s
+
+statement ok
+ALTER TABLE dl.w DROP COLUMN c
+
+query II
+SELECT * FROM dl.w
+----
+1	10
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT * FROM dl.w
+----
+1	10
+
+# a renamed column leaves its first name, the same rows as for a transaction that adds d and c, drops c and renames
+# d to c, so the rows do not say which column has the name c
+statement ok
+CREATE TABLE dl.u (i INTEGER, j INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE dl.u RENAME COLUMN c TO d
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN c VARCHAR
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT * REPLACE ('c' AS column_name) FROM meta.ducklake_column WHERE column_name = 'd'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT count(*) FROM dl.keep
+----
+Column with name "c" already exists
+
+# the catalog reads again without that row
+statement ok
+DELETE FROM meta.ducklake_column WHERE column_name = 'c' AND column_id = 3
+AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'u')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM dl.keep
+----
+0
+
+# a column that was there before the transaction and has the name of a column that the transaction added
+# the transaction dropped one of the two, the rows are the same for either
+statement ok
+CREATE TABLE dl.v (i INTEGER, j INTEGER)
+
+statement ok
+ALTER TABLE dl.v RENAME COLUMN j TO c
+
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT * REPLACE (3 AS column_id) FROM meta.ducklake_column
+WHERE column_name = 'c' AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'v')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT count(*) FROM dl.keep
+----
+Column with name "c" already exists
+
+# the catalog reads again without that row
+statement ok
+DELETE FROM meta.ducklake_column WHERE column_name = 'c' AND column_id = 3
+AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'v')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM dl.keep
+----
+0
+
+# two columns of one name that began with their table are not the rows of such a transaction
+statement ok
+CREATE TABLE dl.x (i INTEGER, j INTEGER)
+
+statement ok
+UPDATE meta.ducklake_column SET column_name = 'i'
+WHERE column_name = 'j' AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'x')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT count(*) FROM dl.keep
+----
+Column with name "i" already exists

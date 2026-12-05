@@ -1,0 +1,108 @@
+# name: test/sql/initialize/attach_no_create_missing_file.test
+# description: an attach that may not create a DuckLake leaves no metadata file behind when it is refused
+# group: [initialize]
+
+require ducklake
+
+require parquet
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/attach_no_create_missing.db' AS lake
+(DATA_PATH '{TEST_DIR}/attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/attach_no_create_missing.db*')
+----
+0
+
+# a database without a DuckLake is refused as well, and stays
+statement ok
+ATTACH '{TEST_DIR}/attach_no_create_empty.db' AS empty_db
+
+statement ok
+DETACH empty_db
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/attach_no_create_empty.db' AS lake
+(DATA_PATH '{TEST_DIR}/attach_no_create_empty', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/attach_no_create_empty.db')
+----
+1
+
+# the DuckLake is created without the option and found with it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_no_create_missing.db' AS lake (DATA_PATH '{TEST_DIR}/attach_no_create_missing')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_no_create_missing.db' AS lake (CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+42
+
+statement ok
+DETACH lake
+
+# DuckDB opens the canonical path, which does not need the directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_no_create_no_dir/../attach_no_create_missing.db' AS lake
+(CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+42
+
+statement ok
+DETACH lake
+
+# a home directory is resolved by the connection of the attach
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEST_DIR}/attach_no_create_home' (FORMAT parquet, PARTITION_BY (a))
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/attach_no_create_home'
+
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement error
+ATTACH 'ducklake:~/attach_no_create_home_missing.db' AS lake
+(DATA_PATH '{TEST_DIR}/attach_no_create_home_files', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/**/attach_no_create_home_missing.db*')
+----
+0
+
+statement ok
+ATTACH 'ducklake:~/attach_no_create_home.db' AS lake (DATA_PATH '{TEST_DIR}/attach_no_create_home_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 43 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:~/attach_no_create_home.db' AS lake (CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+43

@@ -544,6 +544,8 @@ struct DuckLakeCompactionFileEntry {
 	vector<DuckLakeCompactionDeleteFileData> delete_files;
 	optional_idx max_partial_file_snapshot;
 	idx_t schema_version;
+	//! The snapshot to read the schema version at, set when no row of ducklake_schema_versions covers the file
+	optional_idx schema_snapshot;
 	//! Schema version used to resolve the file's partition spec.
 	optional_idx partition_schema_version;
 	//! Inlined file deletions stored in the metadata database rather than delete files.

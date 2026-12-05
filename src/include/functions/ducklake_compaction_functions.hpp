@@ -114,6 +114,8 @@ public:
 	                unique_ptr<LogicalCopyToFile> &copy);
 
 private:
+	//! The table at the schema version of the file
+	optional_ptr<DuckLakeTableEntry> GetTableOfFile(const DuckLakeCompactionFileEntry &file);
 	optional_ptr<DuckLakeTableEntry> ResolvePartitionSpecTable(DuckLakeTableEntry &table,
 	                                                           const DuckLakeCompactionFileEntry &source_file,
 	                                                           idx_t partition_id);

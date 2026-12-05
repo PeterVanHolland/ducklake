@@ -1,0 +1,317 @@
+# name: test/sql/compaction/compaction_without_schema_versions.test
+# description: Files without a row in ducklake_schema_versions are compacted as their table was then, or left alone
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_without_schema_versions', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 1 keeps schema version 1
+statement ok
+CREATE TABLE dl.first (i INTEGER)
+
+# every snapshot before the first change of this table is expired below
+statement ok
+CREATE TABLE dl.promoted (v INTEGER)
+
+statement ok
+INSERT INTO dl.promoted VALUES (16777217), (1)
+
+statement ok
+INSERT INTO dl.promoted VALUES (16777217), (1)
+
+statement ok
+ALTER TABLE dl.promoted ALTER v TYPE FLOAT
+
+statement ok
+ALTER TABLE dl.promoted ALTER v TYPE DOUBLE
+
+statement ok
+INSERT INTO dl.promoted VALUES (0.5)
+
+statement ok
+INSERT INTO dl.promoted VALUES (1.5)
+
+foreach tbl expired waiting plain dropped
+
+statement ok
+CREATE TABLE dl.{tbl} (id INTEGER, name VARCHAR)
+
+endloop
+
+foreach tbl expired waiting plain dropped
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (1, 'a')
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (2, 'b')
+
+endloop
+
+foreach tbl waiting dropped
+
+statement ok
+ALTER TABLE dl.{tbl} DROP COLUMN name
+
+endloop
+
+foreach tbl waiting dropped
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (3)
+
+statement ok
+INSERT INTO dl.{tbl} VALUES (4)
+
+endloop
+
+# the snapshot that creates this table also writes its first files, and is the only one before its change
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.atomic (id INTEGER, name VARCHAR)
+
+statement ok
+INSERT INTO dl.atomic VALUES (1, 'a')
+
+statement ok
+INSERT INTO dl.atomic VALUES (2, 'b')
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.atomic DROP COLUMN name
+
+statement ok
+INSERT INTO dl.atomic VALUES (3)
+
+statement ok
+INSERT INTO dl.atomic VALUES (4)
+
+# partitioned in the transaction that creates it, its files are written outside of a partition directory
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.partitioned (p INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE dl.partitioned SET PARTITIONED BY (p)
+
+statement ok
+COMMIT
+
+statement ok
+CALL dl.set_option('hive_file_pattern', false, table_name => 'partitioned')
+
+statement ok
+INSERT INTO dl.partitioned VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.partitioned VALUES (1, 20)
+
+statement ok
+ALTER TABLE dl.partitioned RESET PARTITIONED BY
+
+statement ok
+CALL dl.set_option('hive_file_pattern', true, table_name => 'partitioned')
+
+# a file that is added before the first change of its table
+statement ok
+CREATE TABLE dl.added (id INTEGER, name VARCHAR)
+
+statement ok
+COPY (SELECT 5 AS id, 'e' AS name) TO '{DATA_PATH}/compaction_without_schema_versions/added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/compaction_without_schema_versions/added.parquet')
+
+statement ok
+ALTER TABLE dl.added DROP COLUMN name
+
+query II
+SELECT table_name, begin_snapshot FROM __ducklake_metadata_dl.ducklake_table ORDER BY begin_snapshot
+----
+first	1
+promoted	2
+expired	9
+waiting	10
+plain	11
+dropped	12
+atomic	27
+partitioned	31
+added	35
+
+# a writer that follows the queries page of the specification records no schema version for the table it creates
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_schema_versions WHERE begin_snapshot IN (2, 9, 10, 11, 12, 27, 31, 35)
+
+# schema version 12 begins at snapshot 28, and snapshot 12 created dropped
+query III
+SELECT table_name, sv.begin_snapshot, sv.schema_version
+FROM __ducklake_metadata_dl.ducklake_table t
+JOIN __ducklake_metadata_dl.ducklake_schema_versions sv USING (table_id)
+ORDER BY ALL
+----
+added	37	16
+atomic	28	12
+dropped	22	10
+first	1	1
+partitioned	34	14
+promoted	5	3
+promoted	6	4
+waiting	21	9
+
+# the creation of three tables, for promoted also every other snapshot before its first change
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2, 3, 4, 9, 10])
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_without_schema_versions', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+# the merge of all tables skips a table with a single file
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'added')
+
+# only schema versions that have a row are looked up there
+query I
+SELECT list(DISTINCT version ORDER BY version)
+FROM (
+	SELECT regexp_extract(query, 'AND schema_version = (\d+)', 1)::INTEGER AS version
+	FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE regexp_matches(query, 'AND schema_version = \d+')
+)
+----
+[4, 9, 10, 12]
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# files written before a column was dropped are not merged with the later ones. The first files of promoted are left
+# alone: no snapshot has their INTEGER column any more, and as FLOAT, its first schema version, they would lose digits
+query IIIIIII
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'plain')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'expired')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'dropped')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'waiting')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'atomic')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'promoted')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'partitioned'))
+----
+1	1	2	2	2	3	1
+
+# the merged file of partitioned is in the directory of the partition its files were written for
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'partitioned') WHERE data_file LIKE '%p=1%'
+----
+1
+
+query IIIII
+SELECT (SELECT list(name ORDER BY id) FROM dl.dropped AT (VERSION => 20)),
+(SELECT list(name ORDER BY id) FROM dl.waiting AT (VERSION => 16)),
+(SELECT list(name ORDER BY id) FROM dl.atomic AT (VERSION => 27)),
+(SELECT list(name ORDER BY id) FROM dl.added AT (VERSION => 36)),
+(SELECT list(v ORDER BY v) FROM dl.promoted)
+----
+[a, b]	[a, b]	[a, b]	[e]	[0.5, 1.0, 1.0, 1.5, 16777217.0, 16777217.0]
+
+# the snapshots that the merge read the tables at still have their own catalogs
+query II
+SELECT (SELECT count(*) FROM dl.plain AT (VERSION => 11)), (SELECT count(*) FROM dl.atomic AT (VERSION => 30))
+----
+0	4
+
+statement error
+SELECT * FROM dl.dropped AT (VERSION => 1)
+----
+does not exist
+
+query IIIII
+SELECT (SELECT list(name ORDER BY id) FROM dl.plain), (SELECT list(name ORDER BY id) FROM dl.expired),
+(SELECT list(id ORDER BY id) FROM dl.dropped), (SELECT list(id ORDER BY id) FROM dl.waiting),
+(SELECT list(id ORDER BY id) FROM dl.atomic)
+----
+[a, b]	[a, b]	[1, 2, 3, 4]	[1, 2, 3, 4]	[1, 2, 3, 4]
+
+statement ok
+DELETE FROM dl.plain WHERE id = 1
+
+statement ok
+DELETE FROM dl.dropped WHERE id = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'plain', delete_threshold => 0)
+
+# a table without a schema version is read as it is now, no version is looked up
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_schema_versions%' AND query LIKE '%schema_version = %'
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dl', 'dropped', delete_threshold => 0)
+----
+main	dropped	1	1
+
+# the first files of promoted are not rewritten either
+statement ok
+DELETE FROM dl.promoted WHERE v = 1
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'promoted', delete_threshold => 0)
+----
+0
+
+# once no snapshot reads waiting as it was before its change, its first file is left alone too
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+
+query II
+SELECT (SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'waiting')),
+(SELECT count(*) FROM ducklake_list_files('dl', 'waiting'))
+----
+0	2
+
+statement ok
+CHECKPOINT dl
+
+query IIIII
+SELECT (SELECT list(name ORDER BY id) FROM dl.plain), (SELECT list(id ORDER BY id) FROM dl.dropped),
+(SELECT list(id ORDER BY id) FROM dl.waiting), (SELECT list(v ORDER BY v) FROM dl.promoted),
+(SELECT count(*) FROM ducklake_list_files('dl', 'promoted'))
+----
+[b]	[2, 3, 4]	[1, 2, 3, 4]	[0.5, 1.5, 16777217.0, 16777217.0]	3

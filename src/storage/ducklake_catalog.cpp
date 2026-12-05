@@ -563,9 +563,12 @@ idx_t DuckLakeCatalog::GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
-	DuckLakeSnapshot snapshot(GetBeginSnapshotForSchemaVersion(table_id, schema_version, transaction), schema_version,
-	                          0, 0);
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          optional_idx begin_snapshot) {
+	if (!begin_snapshot.IsValid()) {
+		begin_snapshot = GetBeginSnapshotForSchemaVersion(table_id, schema_version, transaction);
+	}
+	DuckLakeSnapshot snapshot(begin_snapshot.GetIndex(), schema_version, 0, 0);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		// LCOV_EXCL_START

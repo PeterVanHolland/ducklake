@@ -311,7 +311,8 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	auto &latest_field_data = latest_table.GetFieldData();
 	const idx_t latest_schema_version = snapshot.schema_version;
 	unordered_map<idx_t, bool> merges_into_latest_schema;
-	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
+	auto can_merge_into_latest = [&](const DuckLakeCompactionFileEntry &file) -> bool {
+		auto schema_version = file.schema_version;
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;
@@ -327,7 +328,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (cached != merges_into_latest_schema.end()) {
 			return cached->second;
 		}
-		auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+		auto version_table = GetTableOfFile(file);
 		bool result =
 		    version_table && FieldsPreservedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data);
 		merges_into_latest_schema[schema_version] = result;
@@ -335,7 +336,8 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	};
 	// an added file can hold timestamps finer than its schema version, which reading at that version rounds
 	unordered_map<idx_t, bool> rounds_added_timestamps;
-	auto rounds_added_file = [&](idx_t schema_version) -> bool {
+	auto rounds_added_file = [&](const DuckLakeCompactionFileEntry &file) -> bool {
+		auto schema_version = file.schema_version;
 		if (schema_version == latest_schema_version) {
 			return false;
 		}
@@ -343,7 +345,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (cached != rounds_added_timestamps.end()) {
 			return cached->second;
 		}
-		auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+		auto version_table = GetTableOfFile(file);
 		bool result =
 		    version_table && TimestampRetypedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data);
 		rounds_added_timestamps[schema_version] = result;
@@ -369,12 +371,12 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			continue;
 		}
 		// only added files have a name mapping
-		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate.schema_version)) {
+		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate)) {
 			continue;
 		}
 		// construct the compaction group for this file - i.e. the set of candidate files we can compact it with
 		DuckLakeCompactionGroup group;
-		if (!can_merge_into_latest(candidate.schema_version)) {
+		if (!can_merge_into_latest(candidate)) {
 			// incompatible with the latest schema - keep this file isolated in its own schema_version group
 			group.schema_version = candidate.schema_version;
 		}
@@ -555,6 +557,10 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::InsertSort(Binder &binder, unique
 	return LogicalProjection::CreateIdentity(binder.GenerateTableIndex(), std::move(order));
 }
 
+optional_ptr<DuckLakeTableEntry> DuckLakeCompactor::GetTableOfFile(const DuckLakeCompactionFileEntry &file) {
+	return catalog.GetTableAtSchemaVersion(transaction, table_id, file.schema_version, file.schema_snapshot);
+}
+
 optional_ptr<DuckLakeTableEntry>
 DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const DuckLakeCompactionFileEntry &source_file,
                                              idx_t partition_id) {
@@ -563,6 +569,12 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 		return &table;
 	}
 	if (!source_file.partition_schema_version.IsValid()) {
+		// the snapshot that a file without a schema version is read at can have the spec it was written with
+		auto file_table = source_file.schema_snapshot.IsValid() ? GetTableOfFile(source_file) : nullptr;
+		auto file_partition = file_table ? file_table->GetPartitionData() : nullptr;
+		if (file_partition && file_partition->partition_id == partition_id) {
+			return file_table;
+		}
 		return nullptr;
 	}
 	auto partition_table =
@@ -646,7 +658,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 			entry = &latest_entry->Cast<DuckLakeTableEntry>();
 		}
 	} else {
-		entry = catalog.GetTableAtSchemaVersion(transaction, table_id, source_files[0].schema_version);
+		entry = GetTableOfFile(source_files[0]);
 	}
 	if (!entry) {
 		throw InternalException("DuckLakeCompactor: failed to find table entry for given snapshot id");

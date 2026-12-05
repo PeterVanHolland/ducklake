@@ -1,0 +1,322 @@
+# name: test/sql/catalog/table_view_of_ended_schema.test
+# description: A table or a view with an open row in a schema that ended is not loaded, an expiry ends that row
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+# snapshot 1 creates keep, 2 to 4 the schemas, 5 to 8 the table of s1, 9 the view of s2, 10 and 11 the table and
+# the view of s3, 12 to 14 drop the schemas, 15 fills keep
+statement ok
+CREATE TABLE dl.keep (i INTEGER)
+
+statement ok
+CREATE SCHEMA dl.s1
+
+statement ok
+CREATE SCHEMA dl.s2
+
+statement ok
+CREATE SCHEMA dl.s3
+
+statement ok
+CREATE TABLE dl.s1.t1 (k INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE dl.s1.t1 SET PARTITIONED BY (p)
+
+statement ok
+ALTER TABLE dl.s1.t1 SET SORTED BY (k)
+
+statement ok
+INSERT INTO dl.s1.t1 VALUES (1, 1), (2, 2)
+
+statement ok
+CREATE VIEW dl.s2.v2 AS SELECT 42 AS a
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.s3.t3 (k INTEGER)
+
+statement ok
+INSERT INTO dl.s3.t3 VALUES (3)
+
+statement ok
+COMMIT
+
+statement ok
+CREATE VIEW dl.s3.v3 AS SELECT 43 AS a
+
+statement ok
+DROP SCHEMA dl.s1 CASCADE
+
+statement ok
+DROP SCHEMA dl.s2 CASCADE
+
+statement ok
+DROP SCHEMA dl.s3 CASCADE
+
+statement ok
+INSERT INTO dl.keep VALUES (1), (2)
+
+# the rows that DuckLake 0.4 and older left when a transaction added a table or a view to a schema and dropped it
+statement ok
+UPDATE meta.ducklake_table SET end_snapshot = NULL WHERE table_name = 't1'
+
+statement ok
+UPDATE meta.ducklake_view SET end_snapshot = NULL WHERE view_name = 'v2'
+
+# and when the transaction created that schema as well, no row has its id
+statement ok
+UPDATE meta.ducklake_table SET end_snapshot = NULL, schema_id = -9223372036854775808 WHERE table_name = 't3'
+
+statement ok
+UPDATE meta.ducklake_view SET end_snapshot = NULL, schema_id = -9223372036854775808 WHERE view_name = 'v3'
+
+statement ok
+DELETE FROM meta.ducklake_schema WHERE schema_name = 's3'
+
+# what the tables own stays open with them
+statement ok
+UPDATE meta.ducklake_column SET end_snapshot = NULL
+WHERE table_id IN (SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('t1', 't3'))
+
+statement ok
+UPDATE meta.ducklake_partition_info SET end_snapshot = NULL
+
+statement ok
+UPDATE meta.ducklake_sort_info SET end_snapshot = NULL
+
+statement ok
+UPDATE meta.ducklake_data_file SET end_snapshot = NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT count(*) FROM dl.keep
+----
+2
+
+query III
+SELECT (SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'dl'),
+       (SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'dl'),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal)
+----
+main	keep	0
+
+query I
+SELECT table_name FROM ducklake_table_info('dl')
+----
+keep
+
+# the snapshots before the drop read the table
+query II
+SELECT count(*), sum(k) FROM dl.s1.t1 AT (VERSION => 11)
+----
+2	3
+
+statement error
+SELECT * FROM dl.s1.t1
+----
+does not exist
+
+# the names are free
+statement ok
+CREATE SCHEMA dl.s1
+
+statement ok
+CREATE TABLE dl.s1.t1 (z VARCHAR)
+
+statement ok
+CREATE VIEW dl.s1.v2 AS SELECT 'new' AS z
+
+statement ok
+INSERT INTO dl.s1.t1 VALUES ('new')
+
+query II
+SELECT (SELECT z FROM dl.s1.t1), (SELECT z FROM dl.s1.v2)
+----
+new	new
+
+# without a schema row only a table path that needs no schema is resolved, the path of a 0.1 catalog
+statement error
+CALL ducklake_expire_snapshots('dl', versions => [1])
+----
+Failed to get path for table
+
+statement ok
+UPDATE meta.ducklake_table SET path = '' WHERE table_name = 't3'
+
+# an expiry drops them where their schema ended, or where they began when the schema never had a row
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+
+query III
+SELECT table_name, begin_snapshot, end_snapshot FROM meta.ducklake_table WHERE table_name <> 'keep'
+ORDER BY begin_snapshot
+----
+t1	5	12
+t1	17	NULL
+
+query III
+SELECT view_name, begin_snapshot, end_snapshot FROM meta.ducklake_view ORDER BY begin_snapshot
+----
+v2	9	13
+v2	18	NULL
+
+# the table without a schema row went with its file
+query II
+SELECT count(*), count(*) FILTER (WHERE path NOT LIKE '%/%') FROM meta.ducklake_files_scheduled_for_deletion
+----
+1	1
+
+# what the table of s1 owns ended with it
+query II
+SELECT (SELECT end_snapshot FROM meta.ducklake_partition_info), (SELECT end_snapshot FROM meta.ducklake_sort_info)
+----
+12	12
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+query II
+SELECT (SELECT count(*) FROM dl.keep), (SELECT sum(k) FROM dl.s1.t1 AT (VERSION => 11))
+----
+2	3
+
+statement ok
+DETACH dl
+
+# the same rows in the layout of 2.0, for the table of s1 and the view of s2
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DELETE FROM meta.ducklake_table_visibility WHERE row_snapshot = 5
+
+statement ok
+DELETE FROM meta.ducklake_column_visibility WHERE row_snapshot = 5
+
+statement ok
+DELETE FROM meta.ducklake_partition_visibility WHERE row_snapshot = 6
+
+statement ok
+DELETE FROM meta.ducklake_sort_visibility WHERE row_snapshot = 7
+
+statement ok
+DELETE FROM meta.ducklake_view_visibility WHERE row_snapshot = 9
+
+# a row that began after its schema ended
+statement ok
+UPDATE meta.ducklake_view SET begin_snapshot = 14 WHERE begin_snapshot = 9
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT string_agg(schema_name || '.' || table_name, ',' ORDER BY schema_name)
+        FROM duckdb_tables() WHERE database_name = 'dl'),
+       (SELECT string_agg(schema_name || '.' || view_name, ',' ORDER BY schema_name)
+        FROM duckdb_views() WHERE database_name = 'dl' AND NOT internal),
+       (SELECT count(*) FROM dl.keep)
+----
+main.keep,s1.t1	s1.v2	2
+
+query I
+SELECT table_name FROM ducklake_table_info('dl') ORDER BY table_name
+----
+keep
+t1
+
+query II
+SELECT count(*), sum(k) FROM dl.s1.t1 AT (VERSION => 11)
+----
+2	3
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [3])
+
+query III
+SELECT t.table_name, vis.row_snapshot, vis.end_snapshot
+FROM meta.ducklake_table t JOIN meta.ducklake_table_visibility vis USING (table_id)
+----
+t1	5	12
+
+# no snapshot reads the view that began after its schema ended, it goes at once
+query II
+SELECT view_name, begin_snapshot FROM meta.ducklake_view
+----
+v2	18
+
+query II
+SELECT (SELECT end_snapshot FROM meta.ducklake_partition_visibility WHERE row_snapshot = 6),
+       (SELECT end_snapshot FROM meta.ducklake_sort_visibility WHERE row_snapshot = 7)
+----
+12	12
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT count(*) FROM dl.keep), (SELECT sum(k) FROM dl.s1.t1 AT (VERSION => 11))
+----
+2	3
+
+# the rows go with the snapshots that read them
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+
+query IIII
+SELECT (SELECT string_agg(table_name, ',' ORDER BY table_id) FROM meta.ducklake_table),
+       (SELECT string_agg(view_name, ',' ORDER BY view_id) FROM meta.ducklake_view),
+       (SELECT string_agg(schema_name, ',' ORDER BY schema_id) FROM meta.ducklake_schema),
+       (SELECT count(*) FROM meta.ducklake_partition_info) + (SELECT count(*) FROM meta.ducklake_sort_info)
+----
+keep,t1	v2	main,s1	0
+
+# and the two files of the partitioned table
+query II
+SELECT count(*), count(*) FILTER (WHERE path LIKE 's1/t1/%') FROM meta.ducklake_files_scheduled_for_deletion
+----
+3	2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT (SELECT count(*) FROM dl.keep), (SELECT z FROM dl.s1.t1), (SELECT z FROM dl.s1.v2)
+----
+2	new	new

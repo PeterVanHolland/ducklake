@@ -416,7 +416,8 @@ public:
 	//! Whether a version row of the alias is visible on the main branch at the read snapshot, latest when empty
 	static string RowVisibility(const string &alias, const RowVisibilityKind &kind, const string &read_snapshot);
 	//! Ends the version rows of a kind the filter selects, live at the commit snapshot, in its companion
-	static string EndRows(const RowVisibilityKind &kind, const string &filter);
+	static string EndRows(const RowVisibilityKind &kind, const string &filter,
+	                      const string &end_snapshot = "{SNAPSHOT_ID}");
 	static string EndRows(const string &kind, const string &filter);
 	//! The inlined rows to read, from 2.0 on those born on main with their end of main under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
@@ -579,8 +580,11 @@ public:
 
 	virtual void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files);
 	static string DropSchemas(const set<SchemaIndex> &ids, bool row_visibility);
-	static string DropTables(const set<TableIndex> &ids, bool renamed, bool file_events, bool row_visibility);
-	static string DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags, bool row_visibility);
+	//! Ends the rows that are live at the commit snapshot, at end_snapshot
+	static string DropTables(const set<TableIndex> &ids, bool renamed, bool file_events, bool row_visibility,
+	                         const string &end_snapshot = "{SNAPSHOT_ID}");
+	static string DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags, bool row_visibility,
+	                        const string &end_snapshot = "{SNAPSHOT_ID}");
 	static string DropMacros(const set<MacroIndex> &ids, bool row_visibility);
 
 	//! Emits the INSERT for new schemas. Caller supplies resolved paths (one per schema, same order)
@@ -1089,6 +1093,10 @@ protected:
 private:
 	template <class T>
 	static string FlushDrop(const string &metadata_table_name, const string &id_name, const set<T> &dropped_entries);
+	//! FlushDrop with the ends recorded at end_snapshot
+	template <class T>
+	static string FlushDropAt(const string &metadata_table_name, const string &id_name, const set<T> &dropped_entries,
+	                          const string &end_snapshot);
 	DuckLakeFileData ReadFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx, bool is_encrypted);
 	DuckLakeFileData ReadDataFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx,
 	                              bool is_encrypted);

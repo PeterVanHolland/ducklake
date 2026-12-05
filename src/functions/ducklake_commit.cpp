@@ -2,6 +2,7 @@
 
 #include "storage/ducklake_server_side_commit.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
 
@@ -10,6 +11,8 @@ struct DuckLakeCommitBindData : public TableFunctionData {
 	int64_t schema_version = 0;
 	DuckLakeRetryConfig retry_config;
 	bool files_owned_by_client = false;
+	//! The id of the commit, empty when the client gave none
+	string commit_id;
 };
 
 static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctionBindInput &input,
@@ -34,6 +37,8 @@ static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctio
 			result->retry_config.retry_backoff = entry.second.GetValue<double>();
 		} else if (entry.first == "files_owned_by_client") {
 			result->files_owned_by_client = entry.second.GetValue<bool>();
+		} else if (entry.first == "commit_id") {
+			result->commit_id = entry.second.GetValue<string>();
 		}
 	}
 	names.emplace_back("committed_snapshot_id");
@@ -45,6 +50,40 @@ static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctio
 	return std::move(result);
 }
 
+static DuckLakeServerSideCommitResult RunCommit(ClientContext &context, const DuckLakeCommitBindData &data,
+                                                optional_ptr<DuckLakeCommitRegistry> registry,
+                                                const DuckLakeCommitRegistry::commit_key_t &key) {
+	unique_ptr<DuckLakeServerSideCommit> commit;
+	DuckLakeServerSideCommitResult result;
+	try {
+		commit = make_uniq<DuckLakeServerSideCommit>(context, data.metadata_schema_name, data.schema_version);
+		commit->SetRetryConfigOverride(data.retry_config);
+		commit->SetFilesOwnedByClient(data.files_owned_by_client);
+		result = commit->Run();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto outcome = commit ? commit->GetCommitOutcome() : DuckLakeCommitOutcome::NOT_PUBLISHED;
+		// a commit that is or can be published fails with an IO error, which a client does not take for a rejection
+		if (outcome == DuckLakeCommitOutcome::PUBLISHED) {
+			error = ErrorAfterPublication(error);
+		} else if (outcome == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
+			error = ErrorOfUnknownPublication(error);
+		} else if (error.Type() == ExceptionType::INTERNAL) {
+			// an internal error would invalidate the server database, which hosts the catalogs of other clients too
+			auto message = "Server-side ducklake_commit failed with an internal error: " + error.RawMessage();
+			error = ErrorData(Exception(error.ExtraInfo(), ExceptionType::TRANSACTION, message));
+		}
+		if (registry) {
+			registry->SetError(key, error);
+		}
+		error.Throw();
+	}
+	if (registry) {
+		registry->SetAnswer(key, result);
+	}
+	return result;
+}
+
 static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	auto &data = data_p.bind_data->Cast<DuckLakeCommitBindData>();
@@ -54,27 +93,17 @@ static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &da
 	}
 	state.executed = true;
 
-	DuckLakeServerSideCommit commit(context, data.metadata_schema_name, data.schema_version);
-	commit.SetRetryConfigOverride(data.retry_config);
-	commit.SetFilesOwnedByClient(data.files_owned_by_client);
 	DuckLakeServerSideCommitResult result;
-	try {
-		result = commit.Run();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		// a commit that is or can be published fails with an IO error, which a client does not take for a rejection
-		if (commit.GetCommitOutcome() == DuckLakeCommitOutcome::PUBLISHED) {
-			ErrorAfterPublication(error).Throw();
+	DuckLakeCommitRegistry::commit_key_t key(StringUtil::Lower(data.metadata_schema_name.GetIdentifierName()),
+	                                         data.commit_id);
+	if (data.commit_id.empty()) {
+		result = RunCommit(context, data, nullptr, key);
+	} else {
+		// a request that reaches the server twice runs once, the second copy gets the answer of the first
+		auto registry = DuckLakeCommitRegistry::Get(context);
+		if (!registry->GetAnswer(context, key, result)) {
+			result = RunCommit(context, data, registry.get(), key);
 		}
-		if (commit.GetCommitOutcome() == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
-			ErrorOfUnknownPublication(error).Throw();
-		}
-		if (error.Type() != ExceptionType::INTERNAL) {
-			throw;
-		}
-		// an internal error would invalidate the server database, which hosts the catalogs of other clients too
-		auto message = "Server-side ducklake_commit failed with an internal error: " + error.RawMessage();
-		throw Exception(error.ExtraInfo(), ExceptionType::TRANSACTION, message);
 	}
 
 	output.data[0].Append(Value::BIGINT(result.committed_snapshot_id));
@@ -93,7 +122,8 @@ DuckLakeCommitFunction::DuckLakeCommitFunction()
 		options.Add("max_retry_count", LogicalType::UBIGINT)
 		    .Add("retry_wait_ms", LogicalType::UBIGINT)
 		    .Add("retry_backoff", LogicalType::DOUBLE)
-		    .Add("files_owned_by_client", LogicalType::BOOLEAN);
+		    .Add("files_owned_by_client", LogicalType::BOOLEAN)
+		    .Add("commit_id", LogicalType::VARCHAR);
 	});
 }
 

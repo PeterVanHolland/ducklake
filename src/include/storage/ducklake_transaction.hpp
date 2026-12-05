@@ -215,6 +215,8 @@ public:
 	Connection &GetConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
+	//! Sets the connection that attached the metadata database aside until the transaction ends
+	void HoldMetadataAttach();
 
 	//! Keep a schema cache entry alive for as long as this transaction lives. Transaction-local catalog entries hold
 	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry
@@ -302,6 +304,8 @@ public:
 	//! Whether the commit writes a snapshot for the expiry of the transaction
 	bool ExpiresSnapshotsOnCommit() const;
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
+	//! Marks that the metadata transaction created or migrated the catalog, which a retried commit cannot repeat
+	void MarkCatalogSetup();
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
 	void MarkMetadataWritten();
@@ -478,6 +482,8 @@ private:
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &GetNewMacroMap(CatalogType type) const;
 	optional_ptr<map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>>> GetLocalEntryMap(CatalogType type) const;
+	//! Commits or undoes the attach of the metadata database with the transaction
+	void EndMetadataAttach(bool commit);
 
 	// Invoked at transaction completion, invalidates all schema cache entries referenced by this transaction.
 	void ClearSchemaCachePins();
@@ -486,6 +492,8 @@ private:
 	DuckLakeCatalog &ducklake_catalog;
 	DatabaseInstance &db;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
+	//! Its open transaction holds the attach of the metadata database, which a rollback of that transaction undoes
+	unique_ptr<Connection> attach_connection;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
@@ -500,6 +508,8 @@ private:
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw
 	vector<DuckLakeSnapshotInfo> expired_in_transaction;
 	optional_idx expiry_snapshot_id;
+	//! Whether the metadata transaction created or migrated the catalog
+	bool catalog_setup_written = false;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
 	bool snapshots_expired = false;

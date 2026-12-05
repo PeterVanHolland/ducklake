@@ -200,8 +200,8 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,
 	                                     catalog.MetadataProfile().reset_settings);
-	// a rollback of the transaction can undo the attach and the creation or migration of the catalog
-	transaction.MarkMetadataWritten();
+	// the rollback of a commit attempt must not undo the attach
+	transaction.HoldMetadataAttach();
 }
 
 bool DuckLakeInitializer::DuckLakeIsInitialized(DuckLakeTransaction &transaction) {
@@ -265,6 +265,7 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 		// default to unencrypted
 		catalog.SetEncryption(DuckLakeEncryption::UNENCRYPTED);
 	}
+	transaction.MarkCatalogSetup();
 }
 
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {
@@ -277,6 +278,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	DuckLakeVersion catalog_version = DuckLakeVersion::UNSET;
 	DuckLakeVersion target_version = DuckLakeVersion::UNSET;
 	string missing_step;
+	bool migrates = false;
 	for (auto &tag : metadata.tags) {
 		if (tag.key == "version" && metadata_manager.IsRemote()) {
 			// the server takes care of migrating the metadata
@@ -323,6 +325,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				    "automatically migrate, set AUTOMATIC_MIGRATION to TRUE when attaching.",
 				    tag.value);
 			}
+			migrates = catalog_version < target_version || !missing_step.empty();
 		}
 		if (tag.key == "data_path") {
 			if (options.data_path.empty()) {
@@ -357,7 +360,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	for (auto &tag : metadata.tags) {
 		if (tag.key == "version" && !metadata_manager.IsRemote()) {
 			// every check passed, migrate the catalog to the target version
-			migrating = catalog_version < target_version || !missing_step.empty();
+			migrating = migrates;
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();
 				catalog_version = DuckLakeVersion::V0_2;
@@ -418,6 +421,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 	// set correct version metadata manager
 	if (resolved_version != DuckLakeVersion::UNSET) {
 		SetVersionedMetadataManager(transaction, resolved_version);
+	}
+	if (migrates) {
+		transaction.MarkCatalogSetup();
 	}
 }
 

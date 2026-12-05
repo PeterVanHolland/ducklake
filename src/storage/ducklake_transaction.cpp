@@ -924,12 +924,14 @@ void DuckLakeTransaction::Commit() {
 				error.Throw(GetMetadataManager().CommitErrorHint(error.Message()));
 			}
 		}
+		EndMetadataAttach(true);
 	} catch (...) {
 		// a failed commit never reaches Rollback - the transaction manager only reports the error
 		if (!IsPublished()) {
 			UndoConfigOptions();
 		}
 		ClearMaintenanceChanges();
+		EndMetadataAttach(false);
 		throw;
 	}
 	ClearMaintenanceChanges();
@@ -972,6 +974,7 @@ void DuckLakeTransaction::Rollback() {
 		}
 		connection.reset();
 	}
+	EndMetadataAttach(false);
 	state->CleanupFiles();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
@@ -1010,6 +1013,8 @@ Connection &DuckLakeTransaction::GetConnection() {
 		Settings::Set<CatalogErrorMaxSchemasSetting>(*connection->context, SetScope::SESSION, Value::UBIGINT(0));
 		// metadata queries rely on ascending ORDER BY, which a global SET default_order would change
 		Settings::Set<DefaultOrderSetting>(*connection->context, SetScope::SESSION, Value("ASC"));
+		// a global SET immediate_transaction_mode would begin a transaction in every attached database
+		Settings::Set<ImmediateTransactionModeSetting>(*connection->context, SetScope::SESSION, Value::BOOLEAN(false));
 		// commit retries read the errors of metadata queries, which a global SET errors_as_json would turn into JSON
 		Settings::Set<ErrorsAsJSONSetting>(*connection->context, SetScope::SESSION, Value::BOOLEAN(false));
 		BeginMetadataTransaction();
@@ -1032,6 +1037,32 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 		connection->Commit();
 		metadata_transaction_released = true;
 	}
+}
+
+void DuckLakeTransaction::HoldMetadataAttach() {
+	lock_guard<mutex> lock(connection_lock);
+	// a catalog that commits each statement attaches on a connection of its own
+	if (!attach_connection && !metadata_manager->CommitsEachStatement()) {
+		attach_connection = std::move(connection);
+	}
+}
+
+void DuckLakeTransaction::EndMetadataAttach(bool commit) {
+	unique_ptr<Connection> holder;
+	{
+		lock_guard<mutex> lock(connection_lock);
+		holder = std::move(attach_connection);
+	}
+	// a connection that goes away with an open transaction rolls it back
+	if (holder && commit && holder->HasActiveTransaction()) {
+		holder->Commit();
+	}
+}
+
+void DuckLakeTransaction::MarkCatalogSetup() {
+	MarkMetadataWritten();
+	// a catalog that commits each statement keeps its setup when a commit attempt is rolled back
+	catalog_setup_written = metadata_written;
 }
 
 map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &DuckLakeTransaction::GetNewMacroMap(const CatalogType type) const {
@@ -1774,6 +1805,11 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		snapshot.reset();
 	};
 	context.verify_retry = [&]() {
+		if (catalog_setup_written) {
+			// the rollback of the failed attempt undid the creation or migration of the catalog
+			throw TransactionException("Transaction conflict - a concurrent commit preceded the commit of a "
+			                           "transaction that created or migrated the DuckLake, run the transaction again");
+		}
 		if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
 			// the rollback of the failed attempt undid the expiry, which only a catalog with snapshot tags repeats
 			throw TransactionException("Transaction conflict - a concurrent commit preceded the commit of a "

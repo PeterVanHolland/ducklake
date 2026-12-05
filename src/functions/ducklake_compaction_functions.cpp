@@ -1051,6 +1051,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		tables_with_files = transaction.GetMetadataManager().GetTablesWithMergeCandidates(merge_options);
 	}
 	vector<unique_ptr<LogicalOperator>> compactions;
+	set<TableIndex> read_tables;
 	for (auto &table_ref : tables) {
 		auto &cur_table = table_ref.get();
 		if (!ducklake_catalog.AutoCompactEnabled(cur_table)) {
@@ -1060,9 +1061,15 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		if (skip_tables_without_files && !tables_with_files.count(cur_table.GetTableId().index)) {
 			continue;
 		}
+		auto planned = compactions.size();
 		GenerateCompaction(context, transaction, ducklake_catalog, input, cur_table, type, delete_threshold, max_files,
 		                   merge_options, compactions);
+		if (compactions.size() > planned) {
+			read_tables.insert(cur_table.GetTableId());
+		}
 	}
+	// the scans ask for their statistics table by table, one query compares the bounds of all tables before
+	ducklake_catalog.CompareTableBounds(transaction, read_tables);
 	return GenerateCompactionOperator(input, bind_index, compactions);
 }
 

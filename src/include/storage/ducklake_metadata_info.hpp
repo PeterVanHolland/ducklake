@@ -284,12 +284,25 @@ struct DuckLakeGlobalColumnStatsInfo {
 	bool max_is_exact = false;
 };
 
+//! The bounds of a column in the statistics of its table
+struct DuckLakeTableBounds {
+	TableIndex table_id;
+	FieldIndex column_id;
+	LogicalType type;
+	string min;
+	bool has_min = false;
+	string max;
+	bool has_max = false;
+	//! Whether the stored statistics of the table count bytes of data files
+	bool has_file_size = false;
+};
+
 struct DuckLakeGlobalStatsInfo {
 	TableIndex table_id;
 	bool initialized;
-	idx_t record_count;
+	idx_t record_count = 0;
 	idx_t next_row_id;
-	idx_t table_size_bytes;
+	idx_t table_size_bytes = 0;
 	//! The stats row has no record_count
 	bool record_count_unknown = false;
 	//! The stats row has no file_size_bytes

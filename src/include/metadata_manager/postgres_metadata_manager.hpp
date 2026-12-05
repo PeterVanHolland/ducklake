@@ -64,6 +64,9 @@ public:
 
 protected:
 	string GetLatestSnapshotQuery() const override;
+	string GetFileStatsQuery(DuckLakeSnapshot snapshot, const set<pair<idx_t, idx_t>> &columns,
+	                         bool visible_files) override;
+	string GetTablesWithDataFilesQuery() override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";
@@ -79,6 +82,10 @@ protected:
 private:
 	//! Where the server error starts in the error of the last Execute
 	optional_idx BatchServerErrorStart(const string &message) const;
+	//! Whether the metadata connection runs at READ COMMITTED, as the server tells
+	bool RunsReadCommitted();
+	//! The answer of the server, asked once per transaction
+	optional<bool> runs_read_committed;
 
 	//! The size of the last query of Execute, which the scanner repeats in front of a server error
 	idx_t executed_query_size = 0;

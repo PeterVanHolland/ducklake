@@ -490,6 +490,17 @@ public:
 	                                  const std::function<unique_ptr<QueryResult>(string)> &executor, bool file_events);
 	//! Whether the result contains a column with the given name
 	static bool ResultHasColumn(QueryResult &result, const string &name);
+	//! The table and column ids of the bounds that a file of the snapshot exceeds
+	set<pair<idx_t, idx_t>> GetNarrowTableBounds(DuckLakeSnapshot snapshot, const vector<DuckLakeTableBounds> &bounds);
+	//! The tables that have a data file
+	set<TableIndex> GetTablesWithDataFiles();
+	static string TablesWithDataFilesQuery(const string &metadata_catalog);
+	virtual string GetTablesWithDataFilesQuery();
+	//! The statistics of these table columns in every file, or in the files that the snapshot sees
+	static string FileStatsQuery(const set<pair<idx_t, idx_t>> &columns, bool visible_files, bool file_events,
+	                             const string &metadata_catalog);
+	virtual string GetFileStatsQuery(DuckLakeSnapshot snapshot, const set<pair<idx_t, idx_t>> &columns,
+	                                 bool visible_files);
 
 	//! Get the catalog information for a specific snapshot
 	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);

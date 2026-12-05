@@ -187,6 +187,7 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	}
 	if (include_stats) {
 		result.stats = metadata_manager.GetGlobalTableStats(snapshot);
+		request.catalog->DropNarrowBounds(*request.transaction, snapshot, result.stats.value);
 	}
 }
 

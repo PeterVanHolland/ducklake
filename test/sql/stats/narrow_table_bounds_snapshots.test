@@ -1,0 +1,89 @@
+# name: test/sql/stats/narrow_table_bounds_snapshots.test
+# description: A comparison of table bounds holds for the snapshots after its own, an older snapshot is compared again
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_snapshots', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, d DOUBLE)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1.0), (2, 2.0)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 9.0)
+
+# a delete of inlined rows writes no file, so the two snapshots below share their statistics
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'other')
+
+statement ok
+INSERT INTO dl.other VALUES (1), (2)
+
+# what DuckDB 1.5.5 left after an insert without bounds: only the bounds of the last insert
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = max_value
+WHERE table_id = 1 AND column_id = 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_snapshots', DATA_INLINING_ROW_LIMIT 0)
+
+# a transaction loads the statistics of its snapshot for another table
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.other WHERE i > 0
+----
+2
+
+# the first file of t ends in the next snapshot, which has no file beyond the bounds
+statement ok
+DELETE FROM dl.other WHERE i = 2
+
+query II
+SELECT count(DISTINCT next_file_id), count(DISTINCT schema_version) FROM __ducklake_metadata_dl.ducklake_snapshot
+WHERE snapshot_id >= (SELECT max(snapshot_id) - 1 FROM __ducklake_metadata_dl.ducklake_snapshot)
+----
+1	1
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_data_file
+SET end_snapshot = (SELECT max(snapshot_id) FROM __ducklake_metadata_dl.ducklake_snapshot)
+WHERE data_file_id = (SELECT min(data_file_id) FROM __ducklake_metadata_dl.ducklake_data_file WHERE table_id = 1)
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE d > 5
+----
+[4]
+
+query I
+SELECT stats(d) FROM dl.t LIMIT 1
+----
+<REGEX>:.*'max': 9.0, 'min': 9.0.*
+
+# the older snapshot still has the file
+query I con2
+SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5
+----
+[1, 2]
+
+statement ok con2
+COMMIT

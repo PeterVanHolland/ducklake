@@ -1,0 +1,113 @@
+# name: test/sql/stats/postgres_narrow_table_bounds_read_committed.test
+# description: A file committed after the snapshot of a READ COMMITTED transaction does not exceed the bounds it loaded
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_rc', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# a catalog with the file tables of 1.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_rc_old', METADATA_SCHEMA 'metadata_s1',
+META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+# a metadata database that is already attached keeps its isolation level, whatever the DuckLake asks for
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS kept_meta (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_rc_kept', METADATA_CATALOG 'kept_meta', METADATA_SCHEMA 'metadata_s2',
+DATA_INLINING_ROW_LIMIT 0)
+
+foreach lake dl old kept
+
+statement ok
+CREATE TABLE ${lake}.t (id INTEGER, d DOUBLE)
+
+statement ok
+INSERT INTO ${lake}.t VALUES (1, 1.0), (2, 2.0)
+
+statement ok
+CREATE TABLE ${lake}.other (i INTEGER)
+
+statement ok
+INSERT INTO ${lake}.other VALUES (1)
+
+# a table without a data file
+statement ok
+CREATE TABLE ${lake}.inlined (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO ${lake}.inlined VALUES (1)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# a transaction loads the statistics of its snapshot for another table
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM ${lake}.other WHERE i > 0
+----
+1
+
+statement ok
+INSERT INTO ${lake}.t VALUES (3, 100.0)
+
+query I con2
+SELECT stats(d) FROM ${lake}.t LIMIT 1
+----
+<REGEX>:.*'max': 2.0, 'min': 1.0.*
+
+# the statistics of the new file are beyond the bounds, the second query found that the snapshot does not see it.
+# These two and the comparison of the other table were one statement of the server each
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%postgres_query%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+3	3
+
+# the table without a stored size asks for the list of the tables with data files, which a catalog at 1.0 does not
+# read: one statement of the server too
+query I
+SELECT stats(i) FROM ${lake}.inlined LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+query I
+SELECT count(*) = (CASE WHEN '${lake}' = 'old' THEN 0 ELSE 1 END)
+AND count(*) = count(*) FILTER (WHERE query LIKE '%postgres_query%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT DISTINCT table_id FROM%'
+----
+true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok con2
+COMMIT
+
+query I
+SELECT stats(d) FROM ${lake}.t LIMIT 1
+----
+<REGEX>:.*'max': 100.0, 'min': 1.0.*
+
+endloop

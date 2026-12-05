@@ -42,7 +42,9 @@ without one (`http://localhost:8181`).
 
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
-another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`:
+another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`. The content type of
+the request is `application/json`; the `content_type` option sets another one, e.g. for a `multipart/mixed` request. A
+`BLOB` body is sent unchanged, other bodies are sent as their text:
 
 ```sql
 SELECT response FROM ducklake_rest_request('http://localhost:8181', 'GET', '/v1/snapshots?exclude_latest=true', '');
@@ -166,6 +168,14 @@ with the Arrow types of their DuckLake types. Types that Arrow does not have are
 [extension types](https://arrow.apache.org/docs/format/Columnar.html#extension-types) of the Arrow implementation of
 DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
 inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
+
+The server and the client check a stream before they read its rows: an array fits its buffers and its children,
+offsets ascend, strings and names are UTF-8, decimals fit their precision, an extension type has its storage type, and
+a schema nests at most 1000 levels. A stream also has to hold what it describes: the buffers of a batch add up to no
+more than its body, a schema has no more fields and strings than its metadata has room for, and the rows of the arrays
+that take no bytes of a body (the null type, binaries of zero bytes, a batch without columns) add up to at most 1048576
+and 128 for each byte of the stream. A request with another stream is answered with the status 400 and the message
+`Failed to read the Arrow IPC stream: ...`.
 
 ## Specification
 

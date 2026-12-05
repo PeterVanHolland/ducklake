@@ -97,8 +97,7 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 		for (auto &blob : blobs) {
 			deleted |= reader.DecodeBlob(blob)->bitmap;
 		}
-		result.deleted_rows.resize(deleted.cardinality());
-		deleted.toUint64Array(result.deleted_rows.data());
+		result.deleted_rows = DuckLakeDeletionVectorData::GetPositions(deleted);
 		return result;
 	}
 	if (snapshot_blob_count != blobs.size()) {

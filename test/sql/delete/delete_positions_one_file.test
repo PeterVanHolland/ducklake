@@ -1,0 +1,127 @@
+# name: test/sql/delete/delete_positions_one_file.test
+# description: Deletes of one data file in several statements keep their positions, snapshots and counts
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/delete_positions_one_file', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(5000)
+
+statement ok
+CREATE TABLE ducklake.d AS SELECT unnest([0, 63, 63, 64, 127, 128, 128, 4999]) AS i
+
+statement ok
+SET VARIABLE first_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+# rows matched twice are deleted once
+query I
+DELETE FROM ducklake.t USING ducklake.d WHERE t.i = d.i
+----
+6
+
+query III
+SELECT count(*), sum(i), min(i) FROM ducklake.t
+----
+4994	12492119	1
+
+# a second delete of the file keeps the first one
+query I
+DELETE FROM ducklake.t WHERE i % 2 = 0
+----
+2497
+
+query III
+SELECT count(*), sum(i), max(i) FROM ducklake.t
+----
+2497	6244811	4997
+
+query I
+SELECT count(*) FROM ducklake.t WHERE i IN (63, 127, 4999)
+----
+0
+
+# each version reads its own deletes
+query II
+SELECT count(*), sum(i) FROM ducklake.t AT (VERSION => getvariable('first_version'))
+----
+5000	12497500
+
+query II
+SELECT count(*), sum(i) FROM ducklake.t AT (VERSION => getvariable('first_version') + 1)
+----
+4994	12492119
+
+# two deletes in one transaction, the second one deletes the rest of the file
+statement ok
+BEGIN
+
+query I
+DELETE FROM ducklake.t WHERE i < 2500
+----
+1248
+
+query I
+DELETE FROM ducklake.t
+----
+1249
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM ducklake.t AT (VERSION => getvariable('first_version') + 2)
+----
+2497	6244811
+
+# the file is dropped, no delete file is left for it
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+0
+
+# a file that is deleted as a whole in one statement, and one that a second statement empties
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(3000)
+
+query I
+DELETE FROM ducklake.t
+----
+3000
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(3000)
+
+query I
+DELETE FROM ducklake.t WHERE i % 3 = 0
+----
+1000
+
+query I
+DELETE FROM ducklake.t
+----
+2000
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('ducklake', 't')) FROM ducklake.t
+----
+0	0

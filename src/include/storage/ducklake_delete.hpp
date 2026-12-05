@@ -8,10 +8,12 @@
 
 #pragma once
 
+#include "duckdb/common/algorithm.hpp"
 #include "storage/ducklake_insert.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "storage/ducklake_delete_filter.hpp"
+#include "storage/ducklake_deletion_vector.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "common/ducklake_data_file.hpp"
 
@@ -31,7 +33,8 @@ struct PositionWithSnapshot {
 	}
 };
 
-inline idx_t MaxSnapshotId(const set<PositionWithSnapshot> &positions) {
+template <class T>
+idx_t MaxSnapshotId(const T &positions) {
 	idx_t result = 0;
 	for (auto &pos : positions) {
 		result = MaxValue(result, static_cast<idx_t>(pos.snapshot_id));
@@ -39,16 +42,28 @@ inline idx_t MaxSnapshotId(const set<PositionWithSnapshot> &positions) {
 	return result;
 }
 
+//! Merge sorted deletes while preserving existing snapshots
 template <class T>
-void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, set<PositionWithSnapshot> &result) {
+void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, vector<PositionWithSnapshot> &result) {
 	bool has_snapshots = !deletes.snapshot_ids.empty();
+	const idx_t existing_count = result.size();
+	result.reserve(result.size() + deletes.deleted_rows.size());
 	for (idx_t i = 0; i < deletes.deleted_rows.size(); i++) {
 		PositionWithSnapshot pos_with_snap;
 		pos_with_snap.position = static_cast<int64_t>(deletes.deleted_rows[i]);
 		auto snapshot_id = has_snapshots ? deletes.snapshot_ids[i] : fallback_snapshot;
 		pos_with_snap.snapshot_id = static_cast<int64_t>(snapshot_id);
-		result.insert(pos_with_snap);
+		result.push_back(pos_with_snap);
 	}
+	auto added = result.begin() + existing_count;
+	if (!std::is_sorted(added, result.end())) {
+		std::stable_sort(added, result.end());
+	}
+	std::inplace_merge(result.begin(), added, result.end());
+	auto same_position = [](const PositionWithSnapshot &lhs, const PositionWithSnapshot &rhs) {
+		return lhs.position == rhs.position;
+	};
+	result.erase(std::unique(result.begin(), result.end(), same_position), result.end());
 }
 
 //! Input parameters for writing a delete file
@@ -60,7 +75,8 @@ struct WriteDeleteFileInputBase {
 	string data_path;
 	string encryption_key;
 	string data_file_path;
-	set<PositionType> positions;
+	//! Sorted by position, no position twice
+	vector<PositionType> positions;
 	DeleteFileSource source;
 };
 
@@ -182,7 +198,7 @@ private:
 	void FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, ClientContext &context,
 	                              DuckLakeDeleteGlobalState &global_state, const string &filename,
 	                              const DuckLakeFileListExtendedEntry &data_file_info,
-	                              DuckLakeDeleteData &existing_delete_data, const set<idx_t> &sorted_deletes,
+	                              DuckLakeDeleteData &existing_delete_data, const roaring::Roaring64Map &new_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
 	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
 	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,

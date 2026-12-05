@@ -1152,6 +1152,7 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	request.retry->max_retry_count = retry_config.max_retry_count;
 	request.retry->retry_wait_ms = retry_config.retry_wait_ms;
 	request.retry->retry_backoff = retry_config.retry_backoff;
+	request.commit_id = flush_transaction.GenerateUUID();
 	// a group commit lets the server publish the transaction in a snapshot that it shares with other transactions
 	bool group_commit = false;
 	auto context = transaction.context.lock();

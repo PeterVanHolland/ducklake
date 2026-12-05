@@ -1,0 +1,198 @@
+# name: test/sql/rest/rest_commit_repeated_request.test
+# description: A commit request that reaches a REST server twice under one commit id is committed once
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+# a client sends an id with its commit, so a server that handles every commit request twice commits it once
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_twice=true
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake_snapshots('dl'))
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(10000, 12000)
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3000	22498500
+
+# the delete file of the commit is still there after the second copy of the request
+statement ok
+DELETE FROM dl.t WHERE i < 100
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+2900	22493550
+
+statement ok
+UPDATE dl.t SET i = i + 1 WHERE i >= 11990
+
+statement ok
+SET ducklake_rest_group_commit=true
+
+statement ok
+INSERT INTO dl.t VALUES (-1)
+
+statement ok
+SET ducklake_rest_group_commit=false
+
+statement ok
+CREATE TABLE dl.u AS SELECT 42 AS j
+
+# changes that stay in the catalog
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS inlined (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO inlined.t VALUES (7000), (7001)
+
+statement ok
+DELETE FROM inlined.t WHERE i = 7000
+
+query III
+SELECT count(*), sum(i), (SELECT j FROM dl.u) FROM dl.t
+----
+2902	22500560	42
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('dl')
+----
+7
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_twice=false
+
+# a request with an id of its own, the second copy gets the answer of the first
+statement ok
+CREATE MACRO create_schema(commit_id, schema_name) AS json_object('commit_id', commit_id, 'requests',
+[json_object('create_schema', json_object('placeholder_id', -1, 'schema_name', schema_name))])
+
+statement ok
+CREATE TABLE answers AS SELECT 1 AS copy, status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', create_schema('first', 's1'))
+
+statement ok
+INSERT INTO answers SELECT 2, status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', create_schema('first', 's1'))
+
+# the id is the id of the commit on every endpoint of the catalog
+statement ok
+INSERT INTO answers SELECT 3, status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', create_schema('first', 's1'))
+
+query III
+SELECT count(*), count(DISTINCT response), min(status) FROM answers
+----
+3	1	200
+
+query I
+SELECT count(*) - getvariable('snapshots') FROM ducklake_snapshots('dl')
+----
+8
+
+# another id is another commit
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+create_schema('second', 's2'))
+----
+200
+
+# a commit that is rejected keeps its answer too
+statement ok
+CREATE TABLE rejected AS SELECT status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', create_schema('third', 's2'))
+
+query I
+SELECT status >= 400 FROM rejected
+----
+true
+
+statement ok
+DROP SCHEMA dl.s2
+
+query I
+SELECT status = (SELECT status FROM rejected) AND response = (SELECT response FROM rejected)
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', create_schema('third', 's2'))
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'dl' AND schema_name = 's2'
+----
+0
+
+# a commit without an id runs every time
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+create_schema(NULL, 's3'))
+----
+200
+
+query I
+SELECT status = (SELECT status FROM rejected)
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', create_schema(NULL, 's3'))
+----
+true
+
+# an id has to be a string
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+'/v1/transactions/commit', '{"commit_id": 7, "requests": []}')
+----
+400	DuckLake REST: expected a JSON string
+
+# a copy that arrives while the first one waits in the queue gets its answer as well
+# the commit that releases the queue comes last, so that the copy waits
+statement ok
+CREATE TABLE held(i INTEGER, status INTEGER, snapshot_id BIGINT)
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 3
+
+onlyif i=1
+statement ok
+SELECT sleep_ms(500)
+
+statement ok
+INSERT INTO held SELECT {i}, status, (response->>'$.snapshot.snapshot_id')::BIGINT
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+create_schema('held' || ({i} % 2), 'held' || ({i} % 2)))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+query III
+SELECT count(*), count(*) FILTER (WHERE status = 200), count(DISTINCT snapshot_id) FROM held
+----
+3	3	2
+
+query I
+SELECT count(DISTINCT snapshot_id) FROM held WHERE i IN (0, 2)
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'dl' AND schema_name LIKE 'held%'
+----
+2
+
+include test/template/rest_teardown.test_template

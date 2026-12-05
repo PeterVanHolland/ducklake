@@ -101,7 +101,7 @@ static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &da
 	} else {
 		// a request that reaches the server twice runs once, the second copy gets the answer of the first
 		auto registry = DuckLakeCommitRegistry::Get(context);
-		if (!registry->GetAnswer(context, key, result)) {
+		if (!registry->GetAnswer(&context, key, result)) {
 			result = RunCommit(context, data, registry.get(), key);
 		}
 	}

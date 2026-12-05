@@ -7491,9 +7491,11 @@ string DuckLakeMetadataManager::WriteNewTags(const vector<DuckLakeTagInfo> &new_
 	auto end_filter =
 	    StringUtil::Format("EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.tid = t.object_id AND %s = %s)",
 	                       KeyColumn("o", "key"), KeyColumn("t", "key"));
+	auto update_condition = StringUtil::Format("object_id=tid AND %s=%s", KeyColumn("ducklake_tag", "key"),
+	                                           KeyColumn("overwritten_tags", "key"));
 	return WriteNewColumnTagBatch(
-	    new_tags, row_visibility, "tag", "tid, key", "object_id=tid AND ducklake_tag.key=overwritten_tags.key",
-	    end_filter, "object_id, begin_snapshot, key, value, branch_id",
+	    new_tags, row_visibility, "tag", "tid, key", update_condition, end_filter,
+	    "object_id, begin_snapshot, key, value, branch_id",
 	    [](const DuckLakeTagInfo &tag) { return StringUtil::Format("(%d, %s)", tag.id, SQLString(tag.key)); },
 	    [row_visibility](const DuckLakeTagInfo &tag) {
 		    return StringUtil::Format(row_visibility ? "(%d, {SNAPSHOT_ID}, %s, %s, 0)"
@@ -7506,9 +7508,11 @@ string DuckLakeMetadataManager::WriteNewColumnTags(const vector<DuckLakeColumnTa
 	auto end_filter = StringUtil::Format(
 	    "EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.tid = t.table_id AND o.cid = t.column_id AND %s = %s)",
 	    KeyColumn("o", "key"), KeyColumn("t", "key"));
+	auto update_condition =
+	    StringUtil::Format("table_id=tid AND column_id=cid AND %s=%s", KeyColumn("ducklake_column_tag", "key"),
+	                       KeyColumn("overwritten_tags", "key"));
 	return WriteNewColumnTagBatch(
-	    new_tags, row_visibility, "column_tag", "tid, cid, key",
-	    "table_id=tid AND column_id=cid AND ducklake_column_tag.key=overwritten_tags.key", end_filter,
+	    new_tags, row_visibility, "column_tag", "tid, cid, key", update_condition, end_filter,
 	    "table_id, column_id, begin_snapshot, key, value, branch_id",
 	    [](const DuckLakeColumnTagInfo &tag) {
 		    return StringUtil::Format("(%d, %d, %s)", tag.table_id.index, tag.field_index.index, SQLString(tag.key));
@@ -7527,11 +7531,13 @@ string DuckLakeMetadataManager::WriteNewViewColumnTags(const vector<DuckLakeView
 	    StringUtil::Format("EXISTS (SELECT 1 FROM overwritten_tags o WHERE o.vid = t.view_id AND %s = %s AND %s = %s)",
 	                       DuckLakeUtil::WithBinaryCollation("o.col"), KeyColumn("t", "column_name"),
 	                       DuckLakeUtil::WithBinaryCollation("o.k"), KeyColumn("t", "key"));
+	auto update_condition = StringUtil::Format(
+	    "view_id=vid AND %s=%s AND %s=%s", KeyColumn("ducklake_view_column_tag", "column_name"),
+	    DuckLakeUtil::WithBinaryCollation("overwritten_tags.col"), KeyColumn("ducklake_view_column_tag", "key"),
+	    DuckLakeUtil::WithBinaryCollation("overwritten_tags.k"));
 	return WriteNewColumnTagBatch(
-	    new_tags, row_visibility, "view_column_tag", "vid, col, k",
-	    "view_id=vid AND ducklake_view_column_tag.column_name=overwritten_tags.col AND "
-	    "ducklake_view_column_tag.key=overwritten_tags.k",
-	    end_filter, "view_id, column_name, begin_snapshot, key, value, branch_id",
+	    new_tags, row_visibility, "view_column_tag", "vid, col, k", update_condition, end_filter,
+	    "view_id, column_name, begin_snapshot, key, value, branch_id",
 	    [](const DuckLakeViewColumnTagInfo &tag) {
 		    return StringUtil::Format("(%d, %s, %s)", tag.view_id.index, SQLString(tag.column_name.GetIdentifierName()),
 		                              SQLString(tag.key));

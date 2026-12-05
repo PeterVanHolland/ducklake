@@ -334,6 +334,9 @@ constexpr uint32_t ARROW_CONTINUATION = 0xFFFFFFFF;
 //! The deepest nesting of the fields of a schema that is read, the reader recurses once per level. The default
 //! max_expression_depth of DuckDB: a server cannot create a table with a deeper type
 constexpr idx_t ARROW_MAX_NESTING = 1000;
+//! The rows without bytes in a body that a stream may have, and 2048 more for the 16 bytes of an array node
+constexpr idx_t ARROW_BYTELESS_ROWS = 1 << 20;
+constexpr idx_t ARROW_BYTELESS_ROWS_PER_BYTE = 128;
 
 //! The buffers of the array with the format
 idx_t ArrowBufferCount(const string &format) {
@@ -728,6 +731,8 @@ struct ArrowSchemaHolder {
 	vector<unique_ptr<string>> strings;
 	vector<unique_ptr<ArrowSchema>> nodes;
 	vector<unique_ptr<vector<ArrowSchema *>>> child_lists;
+	//! The bytes of the names and the metadata of the fields
+	idx_t copied_bytes = 0;
 
 	const char *AddString(string value) {
 		strings.push_back(make_uniq<string>(std::move(value)));
@@ -814,16 +819,37 @@ struct ArrowIPCReader {
 		}
 	}
 
+	//! Counts the bytes copied for a field. Throws once they exceed the metadata
+	static void AddCopiedBytes(const FlatBufferReader &reader, ArrowSchemaHolder &holder, idx_t bytes) {
+		if (bytes > reader.size - holder.copied_bytes) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the strings of the schema are longer than its metadata");
+		}
+		holder.copied_bytes += bytes;
+	}
+
+	static string ReadString(const FlatBufferReader &reader, const FlatTable &table, idx_t field,
+	                         ArrowSchemaHolder &holder) {
+		auto result = table.GetString(field);
+		AddCopiedBytes(reader, holder, result.size());
+		return result;
+	}
+
 	static ArrowSchema *ReadField(const FlatBufferReader &reader, const FlatTable &field, ArrowSchemaHolder &holder,
 	                              idx_t depth = 0) {
 		if (depth > ARROW_MAX_NESTING) {
 			throw InvalidInputException(
 			    "Failed to read the Arrow IPC stream: the schema is nested deeper than %llu levels", ARROW_MAX_NESTING);
 		}
+		// fields that share a table take less than a table and an offset each
+		if (holder.nodes.size() >= reader.size / 8) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the schema has more fields than its metadata holds");
+		}
 		holder.nodes.push_back(make_uniq<ArrowSchema>());
 		auto &node = *holder.nodes.back();
 		node.Init();
-		auto name = field.GetString(0);
+		auto name = ReadString(reader, field, 0, holder);
 		if (!Value::StringIsValid(name)) {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: a field name is not valid UTF-8");
 		}
@@ -960,7 +986,7 @@ struct ArrowIPCReader {
 			if (unit < 0 || unit > 3) {
 				throw InvalidInputException("Failed to read the Arrow IPC stream: invalid timestamp unit");
 			}
-			format = units[unit] + type_table.GetString(1);
+			format = units[unit] + ReadString(reader, type_table, 1, holder);
 			break;
 		}
 		case ArrowIPCType::INTERVAL: {
@@ -996,7 +1022,10 @@ struct ArrowIPCReader {
 			vector<pair<string, string>> entries;
 			for (idx_t i = 0; i < count; i++) {
 				auto entry = field.GetTableAt(first + i * 4);
-				entries.emplace_back(entry.GetString(0), entry.GetString(1));
+				// the lengths of the key and the value
+				AddCopiedBytes(reader, holder, 2 * sizeof(int32_t));
+				auto key = ReadString(reader, entry, 0, holder);
+				entries.emplace_back(std::move(key), ReadString(reader, entry, 1, holder));
 			}
 			node.metadata = holder.AddString(EncodeMetadata(entries));
 		}
@@ -1037,6 +1066,10 @@ struct ArrowIPCReader {
 		const uint8_t *body;
 		idx_t body_size;
 		ArrowArrayHolder &holder;
+		//! The rows without bytes in a body that the stream may still have
+		idx_t &byteless_rows;
+		//! The bytes of the buffers read so far
+		idx_t buffer_bytes = 0;
 	};
 
 	//! The next buffer of the batch and its size in bytes
@@ -1053,12 +1086,27 @@ struct ArrowIPCReader {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: a buffer is out of the body");
 		}
 		size = NumericCast<idx_t>(length);
+		// buffers that share bytes can hold more values than the body has room for
+		if (size > state.body_size - state.buffer_bytes) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the buffers of a batch are larger than its body");
+		}
+		state.buffer_bytes += size;
 		if (length == 0) {
 			// buffers of arrays without values are not null, except for the validity
 			static const uint64_t EMPTY[2] = {0, 0};
 			return validity ? nullptr : EMPTY;
 		}
 		return state.body + offset;
+	}
+
+	//! Counts the rows of an array that takes no bytes of the body, such as one of the null type
+	static void AddBytelessRows(BatchState &state, idx_t rows) {
+		if (rows > state.byteless_rows) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the stream has too many rows without bytes in a body");
+		}
+		state.byteless_rows -= rows;
 	}
 
 	//! Throws unless a buffer of the size holds the values of the width
@@ -1213,6 +1261,9 @@ struct ArrowIPCReader {
 		}
 		string format = schema.format;
 		auto buffer_count = ArrowBufferCount(format);
+		if (buffer_count == 0 || format == "w:0") {
+			AddBytelessRows(state, NumericCast<idx_t>(array.length));
+		}
 		auto buffers = make_uniq<vector<const void *>>();
 		vector<idx_t> sizes(buffer_count, 0);
 		for (idx_t i = 0; i < buffer_count; i++) {
@@ -1243,13 +1294,13 @@ struct ArrowIPCReader {
 	}
 
 	static void ReadBatch(const FlatBufferReader &reader, const FlatTable &batch, const uint8_t *body, idx_t body_size,
-	                      const shared_ptr<const string> &data, RESTArrowStream &stream) {
+	                      const shared_ptr<const string> &data, RESTArrowStream &stream, idx_t &byteless_rows) {
 		if (batch.Has(3)) {
 			throw NotImplementedException("Arrow IPC: compressed batches are not supported");
 		}
 		auto holder = make_uniq<ArrowArrayHolder>();
 		holder->data = data;
-		BatchState state {reader, 0, 0, 0, 0, 0, 0, body, body_size, *holder};
+		BatchState state {reader, 0, 0, 0, 0, 0, 0, body, body_size, *holder, byteless_rows};
 		state.node_count = batch.GetVector(1, state.nodes_first);
 		state.buffer_count = batch.GetVector(2, state.buffers_first);
 		reader.Check(state.nodes_first, state.node_count * 16);
@@ -1260,6 +1311,9 @@ struct ArrowIPCReader {
 		root.length = batch.Get<int64_t>(0, 0);
 		if (root.length < 0) {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: negative length");
+		}
+		if (stream.schema.n_children == 0) {
+			AddBytelessRows(state, NumericCast<idx_t>(root.length));
 		}
 		root.null_count = 0;
 		root.offset = 0;
@@ -1383,6 +1437,7 @@ unique_ptr<RESTArrowStream> RESTArrowIPC::Read(shared_ptr<const string> data, id
 	auto result = make_uniq<RESTArrowStream>();
 	bool has_schema = false;
 	idx_t position = 0;
+	auto byteless_rows = ARROW_BYTELESS_ROWS + size * ARROW_BYTELESS_ROWS_PER_BYTE;
 	while (true) {
 		if (position + 8 > size) {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: the stream ends without a marker");
@@ -1423,7 +1478,7 @@ unique_ptr<RESTArrowStream> RESTArrowIPC::Read(shared_ptr<const string> data, id
 				throw InvalidInputException("Failed to read the Arrow IPC stream: a batch before the schema");
 			}
 			ArrowIPCReader::ReadBatch(reader, header, base + body_position, NumericCast<idx_t>(body_length), data,
-			                          *result);
+			                          *result, byteless_rows);
 			break;
 		default:
 			// LCOV_EXCL_START

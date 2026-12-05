@@ -171,7 +171,10 @@ inlined data, also if it has no rows. The table of an `insert_rows` request has 
 
 The server and the client check a stream before they read its rows: an array fits its buffers and its children,
 offsets ascend, strings and names are UTF-8, decimals fit their precision, an extension type has its storage type, and
-a schema nests at most 1000 levels. A request with another stream is answered with the status 400 and the message
+a schema nests at most 1000 levels. A stream also has to hold what it describes: the buffers of a batch add up to no
+more than its body, a schema has no more fields and strings than its metadata has room for, and the rows of the arrays
+that take no bytes of a body (the null type, binaries of zero bytes, a batch without columns) add up to at most 1048576
+and 128 for each byte of the stream. A request with another stream is answered with the status 400 and the message
 `Failed to read the Arrow IPC stream: ...`.
 
 ## Specification

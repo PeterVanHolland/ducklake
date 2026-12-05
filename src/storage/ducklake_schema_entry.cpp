@@ -202,7 +202,7 @@ struct DuckLakeTableCalls {
 	vector<DuckLakeExpressionCalls> calls;
 };
 
-//! The tables of earlier transactions whose defaults or sort keys can call a macro
+//! The tables whose defaults or sort keys can call a macro
 static vector<DuckLakeTableCalls> GetTableCalls(ClientContext &context, Catalog &catalog);
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransaction transaction,
@@ -261,9 +261,15 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 		for (idx_t i = 0; i < calls.size(); i++) {
 			// behind a macro of the session with its name the new body is not bound
 			bool hidden = calls[i].outside_macro == result->name;
-			if (!calls[i].error.empty() && (before.calls[i].error.empty() || hidden)) {
+			// the commit checks the tables that the transaction created for entries outside the lake
+			bool created = duckdb::IsTransactionLocal(before.table.get().GetTableId());
+			if (!created && !calls[i].error.empty() && (before.calls[i].error.empty() || hidden)) {
 				// this error ends the transaction, which undoes the macro
 				throw DependencyException("Cannot create macro %s. %s", SQLIdentifier(result->name), calls[i].error);
+			}
+			if (calls[i].unbound && !before.calls[i].unbound) {
+				throw DependencyException("Cannot create macro %s. %s", SQLIdentifier(result->name),
+				                          calls[i].bind_error);
 			}
 		}
 	}
@@ -689,8 +695,7 @@ static vector<DuckLakeTableCalls> GetTableCalls(ClientContext &context, Catalog 
 	ScanTableExpressions(
 	    context, catalog, {},
 	    [&](DuckLakeTableEntry &table, optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr) {
-		    // the commit checks the tables that the transaction created
-		    if (duckdb::IsTransactionLocal(table.GetTableId()) || (!tables.empty() && &tables.back().get() == &table)) {
+		    if (!tables.empty() && &tables.back().get() == &table) {
 			    return;
 		    }
 		    // a macro of the lake can take any other name that an expression resolves

@@ -110,7 +110,17 @@ ABC	XYZ	AXBYCZ
 statement ok
 ALTER TABLE ducklake.macro_sort_test SET SORTED BY (zip_varchar(i, j, num_chars := 3) ASC NULLS LAST);
 
-# Replace the macro with a different set of parameters (invalid for our sort)
+# A macro with a different set of parameters (invalid for our sort) cannot replace the one of the sort key
+statement error
+CREATE OR REPLACE MACRO zip_varchar(i) AS (
+    i || '_nope'
+);
+----
+Cannot create macro zip_varchar. The sort key of table macro_sort_test does not bind
+
+statement ok
+ALTER TABLE macro_sort_test RESET SORTED BY
+
 statement ok
 CREATE OR REPLACE MACRO zip_varchar(i) AS (
     i || '_nope'
@@ -123,7 +133,11 @@ select
 ----
 woot	woot_nope
 
-# The macro no longer takes the arguments of the sort key, so we should error out with a helpful message
+# A sort key is not bound when it is set
+statement ok
+ALTER TABLE ducklake.macro_sort_test SET SORTED BY (zip_varchar(i, j, num_chars := 3) ASC NULLS LAST);
+
+# The macro does not take the arguments of the sort key, so we should error out with a helpful message
 statement error
 CALL ducklake_flush_inlined_data('ducklake', table_name => 'macro_sort_test');
 ----

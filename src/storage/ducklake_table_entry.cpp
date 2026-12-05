@@ -1382,6 +1382,9 @@ static void FindExpressionCalls(ClientContext &context, Catalog &lake, const str
 			throw;
 		}
 		bound = false;
+		if (result.bind_error.empty()) {
+			result.bind_error = StringUtil::Format("The %s does not bind: %s", usage, error.RawMessage());
+		}
 	}
 	if (outside_entry && result.error.empty()) {
 		auto entry_name = SQLIdentifier(outside_entry->name);

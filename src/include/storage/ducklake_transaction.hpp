@@ -189,6 +189,8 @@ struct DuckLakeExpressionCalls {
 	identifier_set_t names;
 	//! Whether one of them does not bind, any macro can change what it resolves then
 	bool unbound = false;
+	//! Why the expression does not bind
+	string bind_error;
 	string error;
 	//! The macro of the error, which hides a macro of its name in the lake
 	Identifier outside_macro;

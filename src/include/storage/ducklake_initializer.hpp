@@ -25,6 +25,10 @@ public:
 
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
+	//! Creates a new DuckLake, returns false when another attach created it at the same time
+	bool TryInitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
+	//! Creates a new DuckLake or loads the one of another attach, retrying while the metadata database is locked
+	void InitializeNewDuckLakeWithRetries(DuckLakeTransaction &transaction, bool has_explicit_schema);
 	void LoadExistingDuckLake(DuckLakeTransaction &transaction);
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);

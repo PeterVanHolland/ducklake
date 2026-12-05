@@ -1,0 +1,331 @@
+# name: test/sql/add_files/add_files_missing_mapping_schema_changes.test
+# description: a file without field ids and without a name mapping keeps its columns when the table changes
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/add_files_missing_mapping_schema_changes', METADATA_CATALOG 'ducklake_meta',
+ DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.dropped(a INTEGER, b INTEGER, c VARCHAR)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b, 'x' AS c UNION ALL SELECT 2, 20, 'y')
+TO '{DATA_PATH}/add_files_missing_mapping_dropped.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dropped', '{DATA_PATH}/add_files_missing_mapping_dropped.parquet')
+
+# the file has its columns in another order than the table
+statement ok
+CREATE TABLE ducklake.reordered(a INTEGER, b INTEGER, c VARCHAR)
+
+statement ok
+COPY (SELECT 'x' AS c, 10 AS b, 1 AS a) TO '{DATA_PATH}/add_files_missing_mapping_reordered.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'reordered', '{DATA_PATH}/add_files_missing_mapping_reordered.parquet')
+
+statement ok
+CREATE TABLE ducklake.nested(id INTEGER, s STRUCT(x INTEGER, y VARCHAR), l INTEGER[], m MAP(VARCHAR, INTEGER))
+
+statement ok
+COPY (SELECT 1 AS id, {'x': 1, 'y': 'one'} AS s, [1, 2] AS l, MAP {'k': 1} AS m)
+TO '{DATA_PATH}/add_files_missing_mapping_nested.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'nested', '{DATA_PATH}/add_files_missing_mapping_nested.parquet')
+
+# the transaction that adds the file renames a column, so the file has a name that the table lacks
+statement ok
+CREATE TABLE ducklake.renamed(a INTEGER, b INTEGER, c VARCHAR)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b, 'x' AS c) TO '{DATA_PATH}/add_files_missing_mapping_renamed.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'renamed', '{DATA_PATH}/add_files_missing_mapping_renamed.parquet')
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME COLUMN b TO b2
+
+statement ok
+COMMIT
+
+# the transaction that adds the file gives the name of a column to another one
+statement ok
+CREATE TABLE ducklake.swapped(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{DATA_PATH}/add_files_missing_mapping_swapped.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'swapped', '{DATA_PATH}/add_files_missing_mapping_swapped.parquet')
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME COLUMN a TO old_a
+
+statement ok
+ALTER TABLE ducklake.swapped RENAME COLUMN b TO a
+
+statement ok
+COMMIT
+
+# the transaction that adds the file renames a field of a struct
+statement ok
+CREATE TABLE ducklake.nested_renamed(id INTEGER, s STRUCT(x INTEGER, y VARCHAR))
+
+statement ok
+COPY (SELECT 1 AS id, {'x': 1, 'y': 'one'} AS s) TO '{DATA_PATH}/add_files_missing_mapping_nested_renamed.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'nested_renamed',
+                             '{DATA_PATH}/add_files_missing_mapping_nested_renamed.parquet')
+
+statement ok
+ALTER TABLE ducklake.nested_renamed RENAME COLUMN s.x TO x2
+
+statement ok
+COMMIT
+
+# the file lacks a column and a field of the table and has others that the table lacks
+statement ok
+CREATE TABLE ducklake.partial(a INTEGER, b INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+COPY (SELECT 9 AS other, 10 AS b, {'extra': 7, 'y': 8} AS s) TO '{DATA_PATH}/add_files_missing_mapping_partial.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'partial', '{DATA_PATH}/add_files_missing_mapping_partial.parquet',
+                             allow_missing => true, ignore_extra_columns => true)
+
+# the file has no column and no field that the table has
+statement ok
+CREATE TABLE ducklake.unrelated(a INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+COPY (SELECT 9 AS other, {'extra': 7} AS s) TO '{DATA_PATH}/add_files_missing_mapping_unrelated.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'unrelated', '{DATA_PATH}/add_files_missing_mapping_unrelated.parquet',
+                             allow_missing => true, ignore_extra_columns => true)
+
+query II
+SELECT a, s FROM ducklake.unrelated
+----
+NULL	{'x': NULL, 'y': NULL}
+
+# one transaction creates the table, adds the file and renames a column
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{DATA_PATH}/add_files_missing_mapping_created.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.created(a INTEGER, b INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'created', '{DATA_PATH}/add_files_missing_mapping_created.parquet')
+
+statement ok
+ALTER TABLE ducklake.created RENAME COLUMN b TO b2
+
+statement ok
+COMMIT
+
+# the children of this MAP are named value and key, in this order
+statement ok
+CREATE TABLE ducklake.map_children(m MAP(INTEGER, INTEGER))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'map_children', 'data/parquet/map_swapped_children.parquet')
+
+# one transaction renames a column, adds the file and gives the column its name back
+statement ok
+CREATE TABLE ducklake.renamed_back(a INTEGER)
+
+statement ok
+COPY (SELECT 42 AS b) TO '{DATA_PATH}/add_files_missing_mapping_renamed_back.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.renamed_back RENAME COLUMN a TO b
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'renamed_back', '{DATA_PATH}/add_files_missing_mapping_renamed_back.parquet')
+
+statement ok
+ALTER TABLE ducklake.renamed_back RENAME COLUMN b TO a
+
+statement ok
+COMMIT
+
+# model files that never had a persisted name mapping
+statement ok
+UPDATE ducklake_meta.ducklake_data_file SET mapping_id = NULL
+
+statement ok
+SET VARIABLE before_changes = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+ALTER TABLE ducklake.dropped DROP COLUMN a
+
+query II
+SELECT b, c FROM ducklake.dropped ORDER BY b
+----
+10	x
+20	y
+
+query II
+SELECT (SELECT count(*) FROM ducklake.dropped WHERE b = 10), (SELECT count(*) FROM ducklake.dropped WHERE c = 'x')
+----
+1	1
+
+query III
+SELECT a, b, c FROM ducklake.dropped AT (VERSION => getvariable('before_changes')) ORDER BY a
+----
+1	10	x
+2	20	y
+
+# columns that are added later are not in the file, also one with the name of the dropped column
+statement ok
+ALTER TABLE ducklake.dropped ADD COLUMN d INTEGER
+
+statement ok
+ALTER TABLE ducklake.dropped ADD COLUMN a VARCHAR
+
+query IIII
+SELECT b, c, d, a FROM ducklake.dropped ORDER BY b
+----
+10	x	NULL	NULL
+20	y	NULL	NULL
+
+statement ok
+SET VARIABLE before_delete = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+DELETE FROM ducklake.dropped WHERE b = 10
+
+query IIII
+SELECT b, c, d, a FROM ducklake.dropped
+----
+20	y	NULL	NULL
+
+# the deleted row is read with the columns of the snapshot that added it, not of the one that deleted it
+query IIII
+SELECT b, c, d, a
+FROM ducklake.table_deletions('dropped', getvariable('before_delete') + 1, getvariable('before_delete') + 1)
+----
+10	x	NULL	NULL
+
+query III
+SELECT a, b, c FROM ducklake.reordered
+----
+1	10	x
+
+query IIII
+SELECT id, s, l, m FROM ducklake.nested
+----
+1	{'x': 1, 'y': one}	[1, 2]	{k=1}
+
+statement ok
+ALTER TABLE ducklake.nested RENAME COLUMN s.x TO x2
+
+statement ok
+ALTER TABLE ducklake.nested DROP COLUMN id
+
+query III
+SELECT s, l, m FROM ducklake.nested
+----
+{'x2': 1, 'y': one}	[1, 2]	{k=1}
+
+# a snapshot that changed the table added the file before or after a rename, so its columns are taken in order
+query III
+SELECT a, b2, c FROM ducklake.renamed
+----
+1	10	x
+
+query II
+SELECT old_a, a FROM ducklake.swapped
+----
+1	10
+
+query II
+SELECT id, s FROM ducklake.nested_renamed
+----
+1	{'x2': 1, 'y': one}
+
+query I
+SELECT m FROM ducklake.map_children ORDER BY m[1] NULLS LAST
+----
+{1=10, 2=20}
+{3=30}
+
+# a column or a field without one of its name in the file is missing, as when the file was added
+query III
+SELECT a, b, s FROM ducklake.partial
+----
+NULL	10	{'x': NULL, 'y': 8}
+
+query II
+SELECT a, s FROM ducklake.unrelated
+----
+NULL	{'x': NULL, 'y': NULL}
+
+query II
+SELECT a, b2 FROM ducklake.created
+----
+1	10
+
+query I
+SELECT a FROM ducklake.renamed_back
+----
+42
+
+statement ok
+ALTER TABLE ducklake.renamed DROP COLUMN a
+
+query II
+SELECT b2, c FROM ducklake.renamed
+----
+10	x
+
+# the table keeps its earlier columns when the snapshot that added the file is expired
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query IIII
+SELECT b, c, d, a FROM ducklake.dropped
+----
+20	y	NULL	NULL
+
+query II
+SELECT b2, c FROM ducklake.renamed
+----
+10	x
+
+query III
+SELECT s, l, m FROM ducklake.nested
+----
+{'x2': 1, 'y': one}	[1, 2]	{k=1}

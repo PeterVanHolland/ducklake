@@ -1,0 +1,73 @@
+# name: test/sql/alter/nested_field_nulls_allowed.test
+# description: nested fields that ALTER TABLE adds, renames or retypes are stored as fields that allow NULL
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/nested_field_nulls_allowed/', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER NOT NULL, s STRUCT(a INTEGER, b VARCHAR), l STRUCT(a INTEGER)[],
+                     m MAP(VARCHAR, STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO lake.t VALUES (1, {'a': 1, 'b': 'x'}, [{'a': 1}], MAP {'k': {'a': 1}})
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.c INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN l.element.c INTEGER
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN m.value.c STRUCT(x INTEGER, y INTEGER[])
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.a TO a2
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN s TYPE STRUCT(a2 BIGINT, b VARCHAR, c INTEGER, e INTEGER)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN id TO id2
+
+# only the NOT NULL column is stored without NULLs, in each of its versions
+query I
+SELECT column_name FROM meta.ducklake_column WHERE NOT nulls_allowed::BOOLEAN ORDER BY column_id, begin_snapshot
+----
+id
+id2
+
+# the added fields, their children and the new versions of the renamed and the retyped field
+query I
+SELECT column_name FROM meta.ducklake_column
+WHERE parent_column IS NOT NULL AND begin_snapshot > (SELECT min(begin_snapshot) FROM meta.ducklake_column)
+ORDER BY column_id, begin_snapshot
+----
+a2
+a2
+c
+c
+c
+x
+y
+element
+e
+
+statement ok
+INSERT INTO lake.t VALUES (2, {'a2': NULL, 'b': NULL, 'c': NULL, 'e': NULL}, [{'a': NULL, 'c': NULL}],
+                           MAP {'k': {'a': NULL, 'c': NULL}})
+
+query IIII
+SELECT id2, s, l, m FROM lake.t ORDER BY id2
+----
+1	{'a2': 1, 'b': x, 'c': NULL, 'e': NULL}	[{'a': 1, 'c': NULL}]	{k={'a': 1, 'c': NULL}}
+2	{'a2': NULL, 'b': NULL, 'c': NULL, 'e': NULL}	[{'a': NULL, 'c': NULL}]	{k={'a': NULL, 'c': NULL}}

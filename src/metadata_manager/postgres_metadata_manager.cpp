@@ -544,6 +544,92 @@ static string PostgresQuery(const string &remote_query) {
 	                          SQLString(remote_query));
 }
 
+void PostgresMetadataManager::VerifyInlinedTableStorage(const Identifier &inlined_table_name,
+                                                        const vector<LogicalType> &types) {
+	auto &catalog = transaction.GetCatalog();
+	auto col_names = InlinedColNames();
+	vector<string> text_columns;
+	string variant_column;
+	auto &context = *transaction.GetConnection().context;
+	context.RunFunctionInTransaction([&]() {
+		EntryLookupInfo lookup(
+		    CatalogType::TABLE_ENTRY,
+		    QualifiedName(catalog.MetadataDatabaseName(), catalog.MetadataSchemaName(), inlined_table_name));
+		auto stored = Catalog::GetEntry(context, lookup, OnEntryNotFound::RETURN_NULL);
+		if (!stored) {
+			return;
+		}
+		vector<reference<const ColumnDefinition>> columns;
+		for (auto &column : stored->Cast<TableCatalogEntry>().GetColumns().Physical()) {
+			columns.push_back(column);
+		}
+		// the values of an insert follow two or three columns of the layout, from 2.0 on the branch follows them
+		idx_t first_value = col_names.has_branch_id ? 2 : 3;
+		vector<pair<idx_t, Identifier>> layout {{0, col_names.row_id}, {1, col_names.begin_snapshot}};
+		if (col_names.has_branch_id) {
+			layout.emplace_back(first_value + types.size(), col_names.branch_id);
+		} else {
+			layout.emplace_back(2, col_names.end_snapshot);
+		}
+		if (columns.size() < layout.size() + types.size()) {
+			return;
+		}
+		for (auto &layout_column : layout) {
+			// in a table of another layout the columns of the values are not known
+			if (columns[layout_column.first].get().Name() != layout_column.second) {
+				return;
+			}
+		}
+		for (idx_t i = 0; i < types.size(); i++) {
+			auto &column = columns[first_value + i].get();
+			// strings and variants are stored as bytes, a text column would get the hex form of the bytes
+			if (column.Type().id() == LogicalTypeId::BLOB) {
+				continue;
+			}
+			auto name = SQLQuotedIdentifier::ToString(column.Name());
+			switch (types[i].id()) {
+			case LogicalTypeId::VARCHAR:
+				text_columns.push_back(std::move(name));
+				break;
+			case LogicalTypeId::VARIANT:
+				variant_column = std::move(name);
+				break;
+			default:
+				break;
+			}
+		}
+	});
+	if (!variant_column.empty()) {
+		throw InvalidInputException(
+		    "Cannot insert into the inlined data table %s: it stores the VARIANT column %s as text instead of BYTEA, "
+		    "as earlier versions of DuckLake did for a META_TYPE that is not written in lower case, and PostgreSQL "
+		    "cannot convert that text",
+		    inlined_table_name.GetIdentifierName(), variant_column);
+	}
+	if (text_columns.empty()) {
+		return;
+	}
+	// the bytes of a string are the ones that this connection reads for its text
+	auto result = DuckLakeMetadataManager::Query(PostgresQuery("SELECT pg_client_encoding()::TEXT"));
+	result->ThrowIfError("Failed to read the client encoding of the PostgreSQL connection: ");
+	string encoding;
+	for (auto &row : *result) {
+		encoding = SQLString::ToString(row.GetValue<string>(0));
+	}
+	vector<string> conversions;
+	for (auto &name : text_columns) {
+		conversions.push_back(
+		    StringUtil::Format("ALTER COLUMN %s TYPE BYTEA USING convert_to(%s::TEXT, %s)", name, name, encoding));
+	}
+	throw InvalidInputException(
+	    "Cannot insert into the inlined data table %s: it stores strings as text instead of BYTEA, as DuckLake 0.3 "
+	    "did and as earlier versions of DuckLake did for a META_TYPE that is not written in lower case. Strings that "
+	    "were stored there as hex text (\\x...) stay as they are. For text that was written with the client encoding "
+	    "of this connection, convert the table in PostgreSQL with: ALTER TABLE %s.%s %s",
+	    inlined_table_name.GetIdentifierName(), SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
+	    SQLQuotedIdentifier::ToString(inlined_table_name), StringUtil::Join(conversions, ", "));
+}
+
 bool PostgresMetadataManager::ProbeMetadataColumns() {
 	// the scanner lists the tables it cached, so the server is asked for the ones a commit created since
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());

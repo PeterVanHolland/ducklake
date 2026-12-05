@@ -29,6 +29,7 @@
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",
+        "test/sql/quack/quack_meta_type_case.test",
         "test/sql/quack/server_side_commit_cache_clear.test"
       ]
     },
@@ -139,6 +140,8 @@
         "test/sql/tags/postgres_tags_read_committed.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
+        "test/sql/data_inlining/postgres_inlined_string_storage.test",
+        "test/sql/metadata/postgres_meta_type_case.test",
         "test/sql/transaction/postgres_failed_rollback_releases_transaction.test",
         "test/sql/metadata/postgres_attach_cache_clear.test",
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",

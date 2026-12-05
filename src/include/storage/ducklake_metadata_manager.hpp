@@ -230,6 +230,10 @@ public:
 	const DuckLakeMetadataProfile &GetMetadataProfile() const;
 
 	virtual bool TypeIsNativelySupported(const LogicalType &type);
+	//! Whether the inlined column of a scalar VARIANT is read as the bytes that it stores, without a cast
+	virtual bool ReadsInlinedVariantBytes() const {
+		return false;
+	}
 	//! Check if a type supports data inlining on this metadata backend
 	virtual bool SupportsInlining(const LogicalType &type);
 	//! Check if the inlined data tables of this metadata backend can store the values of the chunk
@@ -313,6 +317,9 @@ public:
 	                                    const DuckLakeRetryConfig &retry_config);
 
 	virtual void ClearCache() {
+	}
+	//! Throws if the inlined data table does not store values of these types as this metadata manager writes them
+	virtual void VerifyInlinedTableStorage(const Identifier &inlined_table_name, const vector<LogicalType> &types) {
 	}
 	//! Whether a table that a commit creates is only found once the cache is cleared
 	virtual bool NewTablesRequireCacheClear() const {

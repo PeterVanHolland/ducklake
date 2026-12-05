@@ -434,7 +434,7 @@ SELECT count(*), max(value) FROM dl.options() WHERE option_name = 'target_file_s
 ----
 1	2000000
 
-# and for the transaction that attached the catalog
+# the transaction that attached the catalog wrote nothing else, so its commit is retried
 statement ok con13
 BEGIN
 
@@ -447,15 +447,17 @@ CALL dl_attach.set_option('target_file_size', '1MB', table_name => 'dup')
 statement ok con1
 CALL dl.set_option('target_file_size', '2MB', table_name => 'dup')
 
-statement error con13
+statement ok con13
 COMMIT
-----
-Run the transaction again
 
 query II
-SELECT count(*), max(value) FROM dl.options() WHERE option_name = 'target_file_size' AND scope_entry = 'main.dup'
+SELECT count(*), max(value) FROM dl_attach.options()
+WHERE option_name = 'target_file_size' AND scope_entry = 'main.dup'
 ----
-1	2000000
+1	1000000
+
+statement ok
+DETACH dl_attach
 
 # a cleanup after an expiry in the same transaction is refused, a failed commit would restore the snapshots without files
 statement ok

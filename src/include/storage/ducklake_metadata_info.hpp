@@ -84,7 +84,7 @@ struct DuckLakeColumnInfo {
 	Value initial_default;
 	Value default_value;
 	string default_value_type;
-	bool nulls_allowed {};
+	bool nulls_allowed = true;
 	vector<DuckLakeColumnInfo> children;
 	vector<DuckLakeTag> tags;
 };

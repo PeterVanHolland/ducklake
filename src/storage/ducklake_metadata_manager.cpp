@@ -27,6 +27,8 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "storage/ducklake_partition_data.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -270,7 +272,13 @@ string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string
 unique_ptr<QueryResult> DuckLakeMetadataManager::AttachMetadata(const string &attach_query) {
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);
-	return transaction.ExecuteRaw(query);
+	// the search path names the metadata database, which does not exist while the options of its ATTACH are bound
+	auto &search_path = *ClientData::Get(*transaction.GetConnection().context).catalog_search_path;
+	auto metadata_paths = search_path.GetSetPaths();
+	search_path.Reset();
+	auto result = transaction.ExecuteRaw(query);
+	search_path.Set(std::move(metadata_paths), CatalogSetPathType::SET_DIRECTLY);
+	return result;
 }
 
 string DuckLakeMetadataManager::MetadataExistsQuery() const {

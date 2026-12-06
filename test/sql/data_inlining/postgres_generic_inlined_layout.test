@@ -1,0 +1,338 @@
+# name: test/sql/data_inlining/postgres_generic_inlined_layout.test
+# description: inlined tables that store their columns as the generic metadata manager created them on PostgreSQL
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_generic_inlined_layout', DATA_INLINING_ROW_LIMIT 200)
+
+statement ok
+CREATE TABLE dl.h (id INTEGER, v HUGEINT)
+
+statement ok
+INSERT INTO dl.h VALUES (1, 5)
+
+statement ok
+CREATE TABLE dl.tn (id INTEGER, v TIMESTAMP_NS)
+
+statement ok
+INSERT INTO dl.tn VALUES (1, TIMESTAMP_NS '2026-01-02 03:04:05')
+
+statement ok
+CREATE TABLE dl.va (id INTEGER, v VARIANT[])
+
+statement ok
+INSERT INTO dl.va VALUES (1, ['x'::VARIANT])
+
+statement ok
+CREATE TABLE dl.vs (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.vs VALUES (1, 'x'::VARIANT)
+
+statement ok
+CREATE TABLE dl.hl (id INTEGER, v HUGEINT[])
+
+statement ok
+INSERT INTO dl.hl VALUES (1, [5])
+
+statement ok
+CREATE TABLE dl.fits (id INTEGER, u UBIGINT, s USMALLINT, ts TIMESTAMP_S, d DATE, l INTEGER[])
+
+statement ok
+INSERT INTO dl.fits VALUES (1, 1, 1, TIMESTAMP_S '2026-01-02 03:04:05', DATE '2026-01-02', [1, 2])
+
+statement ok
+CREATE TABLE dl.plain (id INTEGER, h HUGEINT, tn TIMESTAMP_NS, v VARIANT, l VARIANT[])
+
+statement ok
+INSERT INTO dl.plain VALUES (1, 1180591620717411303425, TIMESTAMP_NS '2000-01-01 00:00:00.000000001', 5::VARIANT,
+	['\x01\x00\x00\x05s'::VARIANT])
+
+statement ok
+CREATE TABLE dl.m (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.m VALUES (1, MAP {'k': 'x'::VARIANT})
+
+statement ok
+CREATE TABLE dl.e (v BIGINT)
+
+statement ok
+INSERT INTO dl.e VALUES (1)
+
+# the generic metadata manager, which META_TYPE 'POSTGRES' selected, created the columns with these types
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN v TYPE DOUBLE PRECISION USING v::DOUBLE PRECISION')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_2_2 ALTER COLUMN v TYPE TIMESTAMP USING v::TIMESTAMP')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_3_3 ALTER COLUMN v TYPE VARCHAR[] USING ARRAY[''\x01\x00\x00\x05s'']::VARCHAR[]')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_4_4 ALTER COLUMN v TYPE VARCHAR USING ''plain text''')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_5_5 ALTER COLUMN v TYPE DOUBLE PRECISION[] USING ARRAY[5]::DOUBLE PRECISION[]')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_6_6 ALTER COLUMN u TYPE NUMERIC(20,0) USING u::NUMERIC(20,0),
+	ALTER COLUMN s TYPE BIGINT, ALTER COLUMN ts TYPE TIMESTAMP USING ts::TIMESTAMP, ALTER COLUMN d TYPE DATE USING d::DATE,
+	ALTER COLUMN l TYPE INTEGER[] USING ARRAY[1, 2]::INTEGER[]')
+
+# a map is text for both managers, the generic one wrote the values into it and this one their encoding
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'UPDATE ducklake_inlined_data_8_8 SET v = ''{k=hello}''')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_generic_inlined_layout', DATA_INLINING_ROW_LIMIT 200)
+
+# VARIANT values that are stored as such are read as such, not as the encoding of this manager
+query II
+SELECT v[1]::VARCHAR, length(v[1]::VARCHAR) FROM dl.va
+----
+\x01\x00\x00\x05s	17
+
+query I
+SELECT v::VARCHAR FROM dl.vs
+----
+plain text
+
+# rows are not inlined into a column that would change them: a nanosecond in a TIMESTAMP
+statement ok
+INSERT INTO dl.tn VALUES (2, TIMESTAMP_NS '2000-01-01 00:00:00.000000001')
+
+statement ok
+INSERT INTO dl.tn SELECT range + 3, make_timestamp_ns(946684800000000001 + range * 1000000000) FROM range(150)
+
+query III
+SELECT count(*), count(*) FILTER (WHERE nanosecond(v) % 1000 = 1), min(v) FROM dl.tn WHERE id > 1
+----
+151	151	2000-01-01 00:00:00.000000001
+
+query I
+SELECT v FROM dl.tn WHERE id = 1
+----
+2026-01-02 03:04:05
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'tn')
+----
+2
+
+query I
+SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_2_2')
+----
+1
+
+# a HUGEINT in a DOUBLE PRECISION, also inside a list
+statement ok
+INSERT INTO dl.h VALUES (2, 1180591620717411303425)
+
+statement ok
+INSERT INTO dl.hl VALUES (2, [1180591620717411303425])
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'h')), (SELECT count(*) FROM ducklake_list_files('dl', 'hl'))
+----
+1	1
+
+query II
+SELECT * FROM postgres_query('__ducklake_metadata_dl',
+	'SELECT (SELECT count(*) FROM ducklake_inlined_data_1_1), (SELECT count(*) FROM ducklake_inlined_data_5_5)')
+----
+1	1
+
+query II
+SELECT (SELECT count(*) FROM dl.h), (SELECT v[1] FROM dl.hl WHERE id = 1)
+----
+2	5
+
+# a VARIANT in text, which would turn every value into a string
+statement ok
+INSERT INTO dl.vs VALUES (2, 5::VARIANT)
+
+query III
+SELECT id, v::INTEGER, variant_typeof(v) FROM dl.vs WHERE id = 2
+----
+2	5	INT32
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'vs')
+----
+1
+
+# columns that take every value as it is keep their rows inlined
+statement ok
+INSERT INTO dl.fits VALUES (2, 18446744073709551615, 65535, TIMESTAMP_S '2026-02-03 04:05:06', DATE '2026-02-03', [3, 4])
+
+query IIIIII
+SELECT * FROM dl.fits ORDER BY id
+----
+1	1	1	2026-01-02 03:04:05	2026-01-02	[1, 2]
+2	18446744073709551615	65535	2026-02-03 04:05:06	2026-02-03	[3, 4]
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'fits')),
+	(SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_6_6'))
+----
+0	2
+
+# an update of an inlined row writes its new version to a file as well
+statement ok
+UPDATE dl.tn SET v = TIMESTAMP_NS '2026-01-02 03:04:05.000000007' WHERE id = 1
+
+query II
+SELECT (SELECT v FROM dl.tn WHERE id = 1), (SELECT count(*) FROM ducklake_list_files('dl', 'tn'))
+----
+2026-01-02 03:04:05.000000007	3
+
+# a table in the storage of this manager keeps its rows inlined and exact
+statement ok
+INSERT INTO dl.plain VALUES (2, 1180591620717411303427, TIMESTAMP_NS '2000-01-01 00:00:00.000000002', 6::VARIANT,
+	[7::VARIANT])
+
+query IIIIII
+SELECT id, h, tn, v::VARCHAR, l[1]::VARCHAR, length(l[1]::VARCHAR) FROM dl.plain ORDER BY id
+----
+1	1180591620717411303425	2000-01-01 00:00:00.000000001	5	\x01\x00\x00\x05s	17
+2	1180591620717411303427	2000-01-01 00:00:00.000000002	6	7	1
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('dl', 'plain')),
+	(SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_7_7'))
+----
+0	2
+
+# rows that reach such a column without the plan of an insert are refused: a client of a server of this DuckLake
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_listen_uri') AS remote (DATA_INLINING_ROW_LIMIT 200)
+
+statement error
+INSERT INTO remote.tn VALUES (900, TIMESTAMP_NS '2000-01-01 00:00:00.000000009')
+----
+which cannot hold every TIMESTAMP_NS
+
+statement ok
+DETACH remote
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
+
+# and an insert in a transaction that altered the table without a change of its columns
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dl.tn IS 'created by the generic manager'
+
+statement ok
+INSERT INTO dl.tn VALUES (901, TIMESTAMP_NS '2000-01-01 00:00:00.000000009')
+
+statement error
+COMMIT
+----
+which cannot hold every TIMESTAMP_NS
+
+# a transaction that changes the columns gets a new inlined table for its rows, in the storage of this manager
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.e ALTER COLUMN v TYPE HUGEINT
+
+statement ok
+INSERT INTO dl.e VALUES (1180591620717411303425)
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT v FROM dl.e WHERE v > 1), (SELECT count(*) FROM ducklake_list_files('dl', 'e'))
+----
+1180591620717411303425	0
+
+# an inlined table that is not current after a schema change does not count: with inlining off the change created
+# no new one, the next insert does
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_generic_inlined_layout', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ALTER TABLE dl.tn RENAME COLUMN v TO w
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_generic_inlined_layout', DATA_INLINING_ROW_LIMIT 200)
+
+statement ok
+INSERT INTO dl.tn VALUES (1000, TIMESTAMP_NS '2000-01-01 00:00:00.000000005')
+
+query III
+SELECT (SELECT w FROM dl.tn WHERE id = 1000), (SELECT count(*) FROM dl.tn),
+	(SELECT count(*) FROM ducklake_list_files('dl', 'tn'))
+----
+2000-01-01 00:00:00.000000005	153	3
+
+# only the inlined table of the latest schema version counts: here it is the one that changes values
+statement ok
+SET VARIABLE latest_e = (SELECT * FROM postgres_query('__ducklake_metadata_dl',
+	'SELECT table_name FROM ducklake_inlined_data_tables WHERE table_id = 9 ORDER BY schema_version DESC LIMIT 1'))
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE ' || getvariable('latest_e') || ' ALTER COLUMN v TYPE DOUBLE PRECISION USING v::DOUBLE PRECISION')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_generic_inlined_layout', DATA_INLINING_ROW_LIMIT 200)
+
+statement ok
+INSERT INTO dl.e VALUES (7)
+
+query II
+SELECT (SELECT count(*) FROM dl.e), (SELECT count(*) FROM ducklake_list_files('dl', 'e'))
+----
+3	1
+
+# the text of a map cannot be told apart, the read of such a row fails and names the inlined table
+statement error
+SELECT * FROM dl.m
+----
+<REGEX>:.*Failed to read inlined data from DuckLake \(table "?ducklake_inlined_data_8_8"?\).*

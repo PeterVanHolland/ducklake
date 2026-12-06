@@ -408,6 +408,136 @@ unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 	return ReadTableNames(*DuckLakeMetadataManager::Query(query));
 }
 
+vector<LogicalType> PostgresMetadataManager::GetStoredInlinedTypes(const Identifier &inlined_table_name) {
+	vector<LogicalType> stored_types;
+	auto &ducklake_catalog = transaction.GetCatalog();
+	auto &context = *transaction.GetConnection().context;
+	auto col_names = InlinedColNames();
+	// the catalog of the scanner has the column types of the table without a query
+	context.RunFunctionInTransaction([&]() {
+		auto &catalog = Catalog::GetCatalog(context, ducklake_catalog.MetadataDatabaseName());
+		QualifiedName name(catalog.GetName(), ducklake_catalog.MetadataSchemaName(), inlined_table_name);
+		auto table = catalog.GetEntry<TableCatalogEntry>(context, name, OnEntryNotFound::RETURN_NULL);
+		if (!table) {
+			return;
+		}
+		// the columns of the table, without the ones of the layout
+		for (auto &column : table->GetColumns().Logical()) {
+			if (!col_names.IsMetadataColumn(column.Name())) {
+				stored_types.push_back(column.Type());
+			}
+		}
+	});
+	return stored_types;
+}
+
+//! Whether a column that is not stored in the storage type of its type takes a value as it is or fails
+static bool StoredTypeKeepsValues(const LogicalType &type, const LogicalType &stored_type) {
+	switch (type.id()) {
+	case LogicalTypeId::LIST:
+		return stored_type.id() == LogicalTypeId::LIST &&
+		       StoredTypeKeepsValues(ListType::GetChildType(type), ListType::GetChildType(stored_type));
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+		// a number that does not fit fails the cast
+		return stored_type.IsIntegral() || stored_type.id() == LogicalTypeId::DECIMAL;
+	case LogicalTypeId::FLOAT:
+		return stored_type.id() == LogicalTypeId::FLOAT || stored_type.id() == LogicalTypeId::DOUBLE;
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+		return stored_type.id() == type.id() || stored_type.id() == LogicalTypeId::TIMESTAMP;
+	case LogicalTypeId::VARCHAR:
+		// text and JSON are stored as such
+		return stored_type.id() == LogicalTypeId::VARCHAR;
+	default:
+		return type == stored_type;
+	}
+}
+
+vector<bool> PostgresMetadataManager::InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
+                                                                   const vector<LogicalType> &types) {
+	vector<bool> stored_as_values;
+	auto stored_types = GetStoredInlinedTypes(inlined_table_name);
+	if (stored_types.size() != types.size()) {
+		return stored_as_values;
+	}
+	bool found = false;
+	for (idx_t i = 0; i < types.size(); i++) {
+		// DuckLake 0.3 stored text as text and most other types as PostgreSQL has them
+		stored_as_values.push_back(stored_types[i] != UnboundType::TryParseAndDefaultBind(GetColumnType(types[i])));
+		if (stored_as_values.back() && !StoredTypeKeepsValues(types[i], stored_types[i])) {
+			// an insert of this client writes a file for such a table, the rows of another client are refused
+			throw InvalidInputException("Cannot inline rows into table %s: it stores a column as %s, which cannot "
+			                            "hold every %s",
+			                            inlined_table_name, stored_types[i], types[i]);
+		}
+		found = found || stored_as_values.back();
+	}
+	if (!found) {
+		stored_as_values.clear();
+	}
+	return stored_as_values;
+}
+
+bool PostgresMetadataManager::InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) {
+	auto stored_types = GetStoredInlinedTypes(inlined_table_name);
+	return stored_types.empty() || stored_types.size() == column_count;
+}
+
+string PostgresMetadataManager::GetInlinedTableObstacle(const DuckLakeTableEntry &table) {
+	// a table that the transaction altered can get a new inlined table at the commit, which refuses rows otherwise
+	if (table.IsTransactionLocal()) {
+		return string();
+	}
+	// rows go to the inlined table of the latest schema version, when that one is current
+	optional_ptr<const DuckLakeInlinedTableInfo> latest;
+	for (auto &inlined_table : table.GetInlinedDataTables()) {
+		if (!latest || inlined_table.schema_version > latest->schema_version) {
+			latest = inlined_table;
+		}
+	}
+	if (!latest) {
+		return string();
+	}
+	auto &columns = table.GetColumns();
+	auto stored_types = GetStoredInlinedTypes(latest->table_name);
+	if (stored_types.size() != columns.PhysicalColumnCount()) {
+		return string();
+	}
+	idx_t col_idx = 0;
+	for (auto &column : columns.Physical()) {
+		auto &stored_type = stored_types[col_idx++];
+		// an insert casts its value to the type of a column that is not stored as this manager stores the type
+		if (stored_type == UnboundType::TryParseAndDefaultBind(GetColumnType(column.Type())) ||
+		    StoredTypeKeepsValues(column.Type(), stored_type)) {
+			continue;
+		}
+		// the schema versions can cost a query, which only a table with such a column pays
+		auto schema_versions = transaction.GetCatalog().GetTableSchemaVersions(transaction, table.GetTableId());
+		if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(latest->schema_version, schema_versions.last_change)) {
+			return string();
+		}
+		return StringUtil::Format("its inlined data table %s stores column %s as %s, which cannot hold every %s",
+		                          latest->table_name, column.Name(), stored_type, column.Type());
+	}
+	return string();
+}
+
+string PostgresMetadataManager::DecodeInlinedVariants(const string &column, const string &stored,
+                                                      const LogicalType &type) {
+	// another manager stored the values themselves, in a column that is not the blob or the text of this one
+	auto decoded = DuckLakeMetadataManager::DecodeInlinedVariants(column, stored, type);
+	return StringUtil::Format("CASE WHEN typeof(%s) = '%s' THEN %s ELSE CAST(%s AS %s) END", column,
+	                          type.id() == LogicalTypeId::VARIANT ? "BLOB" : "VARCHAR", decoded, column,
+	                          type.ToString());
+}
+
 void PostgresMetadataManager::MigrateInlinedDataTypes() {
 	// a 2.0 catalog whose version string was rewound reaches this step with the column rows already converted
 	auto columns = DuckLakeMetadataManager::Query(
@@ -417,7 +547,61 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 	for (auto &row : *columns) {
 		inlined_tables[row.GetValue<Identifier>(0)][row.GetValue<Identifier>(1)] = row.GetValue<string>(2);
 	}
-	for (auto &inlined_table : inlined_tables) {
+	// without a begin of its own a schema version has the columns of an earlier version of its table there
+	auto shared = DuckLakeMetadataManager::Query(R"(
+SELECT DISTINCT idt.table_name, sv.begin_snapshot IS NULL
+FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
+	ON sv.table_id = idt.table_id AND sv.schema_version = idt.schema_version
+WHERE sv.begin_snapshot IS NULL OR EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_schema_versions earlier
+	WHERE earlier.table_id = sv.table_id AND earlier.begin_snapshot = sv.begin_snapshot
+	AND earlier.schema_version < sv.schema_version))");
+	shared->ThrowIfError("Failed to read the schema versions of inlined-data tables while migrating: ");
+	identifier_set_t without_schema_version;
+	identifier_set_t shared_begin;
+	for (auto &row : *shared) {
+		if (row.GetValue<bool>(1)) {
+			without_schema_version.insert(row.GetValue<Identifier>(0));
+		} else {
+			shared_begin.insert(row.GetValue<Identifier>(0));
+			inlined_tables.erase(row.GetValue<Identifier>(0));
+		}
+	}
+	// such an inlined table is converted by the types that the columns of its names ever had
+	auto history = DuckLakeMetadataManager::Query(R"(
+SELECT DISTINCT idt.table_name, col.column_name, col.column_type
+FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = idt.table_id AND col.parent_column IS NULL
+ORDER BY ALL)");
+	history->ThrowIfError("Failed to read the column history of inlined-data tables while migrating: ");
+	map<Identifier, identifier_map_t<vector<string>>> column_history;
+	for (auto &row : *history) {
+		column_history[row.GetValue<Identifier>(0)][row.GetValue<Identifier>(1)].push_back(row.GetValue<string>(2));
+	}
+	// whether a column of the type is stored as the stored type, and the storage type it is converted to if it is not
+	auto stored_as = [&](const string &type_name, const LogicalType &stored_type, string &storage_type_name) {
+		auto type = DuckLakeTypes::FromString(type_name);
+		storage_type_name = string();
+		if (DuckLakeTypes::IsNested(type)) {
+			// nested columns are stored as VARCHAR in every version
+			return stored_type == LogicalType::VARCHAR;
+		}
+		DuckLakeColumnInfo column;
+		column.type = type_name;
+		auto current_storage = GetColumnType(column);
+		if (stored_type == UnboundType::TryParseAndDefaultBind(current_storage)) {
+			return true;
+		}
+		// DuckLake 0.3 stored values with the native type of their DuckLake type
+		auto native_type = type.HasAlias() ? LogicalType(type.id()) : type;
+		if (stored_type != native_type) {
+			return false;
+		}
+		storage_type_name = current_storage;
+		return true;
+	};
+	for (auto &inlined_table : column_history) {
 		auto &table_name = inlined_table.first;
 		auto probe = DuckLakeMetadataManager::Query(
 		    StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", table_name));
@@ -434,32 +618,52 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 		for (idx_t i = 0; i < 3; i++) {
 			select_list.push_back(SQLQuotedIdentifier::ToString(names[i]));
 		}
+		// any other schema version is read and flushed with the table at its begin, or as created without a row, so
+		// an inlined table with a column that this table lacks stays as it is
+		bool by_history = shared_begin.count(table_name) > 0;
+		bool created_only = without_schema_version.count(table_name) > 0;
+		auto &version_columns = inlined_tables[table_name];
 		string column_defs;
 		bool rewrite = false;
 		for (idx_t i = 3; i < names.size(); i++) {
-			auto column_type = inlined_table.second.find(names[i]);
-			if (column_type == inlined_table.second.end()) {
+			auto &stored_type = probe->GetTypes()[i];
+			// the type of the column at its schema version, when the column is stored as that type
+			string type_name;
+			string storage_type_name;
+			auto version_column = version_columns.find(names[i]);
+			auto candidates = inlined_table.second.find(names[i]);
+			bool known = version_column != version_columns.end();
+			if (!known && (!by_history || candidates == inlined_table.second.end())) {
+				// no table that the rows can be read with has a column of that name
 				rewrite = false;
 				break;
 			}
-			auto type = DuckLakeTypes::FromString(column_type->second);
-			auto native_type = type.HasAlias() ? LogicalType(type.id()) : type;
-			// DuckLake 0.3 stored values with the native type of their DuckLake type, other columns are kept
-			auto &stored_type = probe->GetTypes()[i];
-			string storage_type_name;
-			bool convert = false;
-			// nested columns are stored as VARCHAR in every version
-			if (!DuckLakeTypes::IsNested(type)) {
-				DuckLakeColumnInfo column;
-				column.type = column_type->second;
-				storage_type_name = GetColumnType(column);
-				auto storage_type = UnboundType::TryParseAndDefaultBind(storage_type_name);
-				convert = stored_type != storage_type && stored_type == native_type;
+			if (known && !created_only && stored_as(version_column->second, stored_type, storage_type_name)) {
+				type_name = version_column->second;
+			} else if (candidates != inlined_table.second.end()) {
+				// otherwise the types the column had that are stored this way, when they agree on the conversion
+				bool agree = true;
+				for (auto &candidate : candidates->second) {
+					string candidate_storage;
+					if (!stored_as(candidate, stored_type, candidate_storage)) {
+						continue;
+					}
+					agree = agree && (type_name.empty() || candidate_storage == storage_type_name);
+					type_name = candidate;
+					storage_type_name = candidate_storage;
+				}
+				if (!agree) {
+					// such a column is kept as it is
+					type_name = string();
+					storage_type_name = string();
+				}
 			}
+			bool convert = !storage_type_name.empty();
 			auto column_name = SQLQuotedIdentifier::ToString(names[i]);
 			column_defs += StringUtil::Format("%s%s %s", column_defs.empty() ? "" : ", ", column_name,
 			                                  convert ? storage_type_name : stored_type.ToString());
-			select_list.push_back(convert ? DuckLakeUtil::InlinedStorageExpression(*this, column_name, type)
+			select_list.push_back(convert ? DuckLakeUtil::InlinedStorageExpression(*this, column_name,
+			                                                                       DuckLakeTypes::FromString(type_name))
 			                              : column_name);
 			rewrite = rewrite || convert;
 		}

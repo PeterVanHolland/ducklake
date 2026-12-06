@@ -1568,6 +1568,71 @@ idx_t DuckLakeRetryConfig::WaitMs(idx_t attempt, idx_t remaining_ms, double mult
 	return (idx_t)ClampValue<double>(wait_ms, 0.0, (double)MinValue(remaining_ms, MAX_WAIT_MS));
 }
 
+bool DuckLakeTransaction::MetadataWritten() {
+	lock_guard<mutex> guard(maintenance_lock);
+	return metadata_written;
+}
+
+bool DuckLakeTransaction::CanRestartMetadataTransaction(ClientContext &client_context) {
+	if (metadata_manager->CommitsEachStatement() || MetadataWritten()) {
+		return false;
+	}
+	if (!client_context.transaction.IsAutoCommit() || has_table_scans) {
+		// earlier statements and the scans of the statement would go on with newer metadata
+		return false;
+	}
+	lock_guard<mutex> lock(connection_lock);
+	if (!connection || !connection->HasActiveTransaction()) {
+		return true;
+	}
+	return !MetaTransaction::Get(*connection->context).ModifiedDatabase();
+}
+
+void DuckLakeTransaction::VerifySchemaAfterRestart() {
+	lock_guard<mutex> guard(snapshot_lock);
+	// the statement was bound against the schema of its snapshot
+	if (snapshot && metadata_manager->GetSnapshot()->schema_version != snapshot->schema_version) {
+		throw TransactionException("Transaction conflict - another transaction has changed the schema since the "
+		                           "statement started");
+	}
+}
+
+void DuckLakeTransaction::RunStatementWrite(const std::function<void()> &write) {
+	// a restart must not undo the write of another thread
+	lock_guard<mutex> guard(statement_write_lock);
+	auto client_context = context.lock();
+	auto retry_config = DuckLakeRetryConfig::FromContext(*client_context);
+	for (idx_t attempt = 0;; attempt++) {
+		bool can_restart = CanRestartMetadataTransaction(*client_context);
+		try {
+			if (attempt > 0) {
+				VerifySchemaAfterRestart();
+			}
+			write();
+			return;
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (!can_restart || attempt >= retry_config.max_retry_count ||
+			    !metadata_manager->IsRetryableCommitError(error.RawMessage())) {
+				throw;
+			}
+		}
+		{
+			// the catalog can only take the write after the transaction that read before it has ended
+			lock_guard<mutex> lock(connection_lock);
+			if (connection && connection->HasActiveTransaction()) {
+				connection->Rollback();
+			}
+			metadata_transaction_released = true;
+		}
+		// the rollback undid what the failed write had marked
+		ClearMaintenanceChanges();
+#ifndef DUCKDB_NO_THREADS
+		ThreadUtil::SleepMs(retry_config.WaitMs(attempt, NumericLimits<idx_t>::Maximum()), *client_context);
+#endif
+	}
+}
+
 void DuckLakeTransaction::FlushChanges() {
 	if (!ChangesMade() && ConfigOptionLockSql().empty()) {
 		// LCOV_EXCL_START
@@ -1951,14 +2016,17 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 	// write the config option to the metadata
-	auto metadata_rows = metadata_manager->SetConfigOption(option);
+	idx_t metadata_rows = 0;
+	RunStatementWrite([&]() { metadata_rows = metadata_manager->SetConfigOption(option); });
 	// the catalog copy is not transactional - remember the previous value so a rollback can restore it
 	config_option_undo.push_back(ducklake_catalog.SetConfigOption(option));
 	config_option_undo.back().metadata_rows = ConfigOptionRows(config_option_undo.size() - 1, metadata_rows);
 }
 
 void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) {
-	if (metadata_manager->ResetConfigOption(option)) {
+	bool reset = false;
+	RunStatementWrite([&]() { reset = metadata_manager->ResetConfigOption(option); });
+	if (reset) {
 		config_option_undo.push_back(ducklake_catalog.ResetConfigOption(option));
 	}
 }
@@ -2268,7 +2336,9 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 		// a retry of the commit expires again with what the commits before it changed
 		expiry_filters.push_back(filter);
 	}
-	return ExpireSnapshotsNow(filter);
+	vector<DuckLakeSnapshotInfo> expired;
+	RunStatementWrite([&]() { expired = ExpireSnapshotsNow(filter); });
+	return expired;
 }
 
 DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id) {
@@ -2373,7 +2443,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 
 void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files) {
 	auto &metadata_manager = GetMetadataManager();
-	metadata_manager.RemoveFilesScheduledForCleanup(files);
+	RunStatementWrite([&]() { metadata_manager.RemoveFilesScheduledForCleanup(files); });
 	MarkMetadataWritten();
 	if (snapshots_expired) {
 		removed_files_after_expiry = true;
@@ -2392,6 +2462,7 @@ bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 
 void DuckLakeTransaction::MarkMetadataWritten() {
 	if (!GetMetadataManager().CommitsEachStatement()) {
+		lock_guard<mutex> guard(maintenance_lock);
 		metadata_written = true;
 	}
 }

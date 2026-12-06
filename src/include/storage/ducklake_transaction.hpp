@@ -236,6 +236,10 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
+	//! A scan reads its metadata in steps, which must all come from one metadata transaction
+	void MarkTableScan() {
+		has_table_scans = true;
+	}
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
 	void DropEntry(CatalogEntry &entry);
@@ -439,6 +443,12 @@ private:
 	//! Writes the options of the transaction again, after a failed commit attempt rolled them back
 	void RewriteConfigOptions();
 	void ClearMaintenanceChanges();
+	bool MetadataWritten();
+	bool CanRestartMetadataTransaction(ClientContext &client_context);
+	//! Fails when the schema changed since the statement was bound
+	void VerifySchemaAfterRestart();
+	//! Runs the metadata write of a statement again after a retryable error of the catalog
+	void RunStatementWrite(const std::function<void()> &write);
 	static DuckLakePartitionInfo GetNewPartitionKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeSortInfo GetNewSortKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeTableInfo GetNewTable(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
@@ -489,6 +499,9 @@ private:
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
+	mutex statement_write_lock;
+	//! Whether the transaction has bound a scan of a table
+	atomic<bool> has_table_scans {false};
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel

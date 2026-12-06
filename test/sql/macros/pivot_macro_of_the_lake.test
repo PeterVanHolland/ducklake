@@ -1,0 +1,116 @@
+# name: test/sql/macros/pivot_macro_of_the_lake.test
+# description: a PIVOT wraps its aggregate in a macro of the lake
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/pivot_macro_of_the_lake')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+statement ok
+CREATE MACRO lake.w(x) AS x + 1
+
+query I
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.w(sum(id)))
+----
+2
+
+query II
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.w(sum(id)) GROUP BY id) ORDER BY ALL
+----
+1	2
+2	NULL
+3	NULL
+
+query II
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.w(sum(id)) AS a, lake.main.w(max(id)) AS b)
+----
+2	2
+
+# more pivot values than pivot_filter_threshold
+statement ok
+SET pivot_filter_threshold = 1
+
+query II
+SELECT * FROM (PIVOT lake.t ON id IN (1, 2) USING lake.main.w(sum(id)))
+----
+2	3
+
+statement ok
+RESET pivot_filter_threshold
+
+# a macro that the transaction creates, and one that it drops
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.created(x) AS x + 5
+
+query I
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.created(sum(id)))
+----
+6
+
+statement ok
+DROP MACRO lake.w
+
+statement error
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.w(sum(id)))
+----
+Aggregate Function with name w does not exist
+
+statement ok
+ROLLBACK
+
+statement error
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.created(sum(id)))
+----
+Aggregate Function with name created does not exist
+
+# the macro needs an aggregate inside
+statement error
+SELECT * FROM (PIVOT lake.t ON id IN (1) USING lake.main.w(id))
+----
+Columns can only be referenced within the aggregate of a PIVOT expression
+
+statement ok
+USE lake
+
+query I
+SELECT * FROM (PIVOT t ON id IN (1) USING w(sum(id)))
+----
+2
+
+query I
+PIVOT t ON id IN (1) USING main.w(sum(id))
+----
+2
+
+# a macro that calls a macro
+statement ok
+CREATE MACRO w2(x) AS w(x) * 10
+
+query I
+SELECT * FROM (PIVOT t ON id IN (1) USING w2(sum(id)))
+----
+20
+
+statement ok
+CREATE VIEW v AS SELECT * FROM (PIVOT t ON id IN (1) USING w(sum(id)))
+
+query I
+SELECT * FROM v
+----
+2

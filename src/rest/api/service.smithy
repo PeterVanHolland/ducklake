@@ -72,6 +72,7 @@ service DuckLake {
         GetLatestSnapshot
         GetSnapshotAt
         Select
+        GetColumnsWhenAdded
         ListSnapshots
         Compact
         TableChanges

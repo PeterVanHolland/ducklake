@@ -2158,6 +2158,44 @@ bool DuckLakeMetadataManager::SnapshotWroteColumns(TableIndex table_id, idx_t sn
 	return wrote_columns;
 }
 
+DuckLakeColumnsWhenAdded DuckLakeMetadataManager::GetColumnsWhenAdded(TableIndex table_id, idx_t added_snapshot) {
+	DuckLakeColumnsWhenAdded result;
+	unique_lock<mutex> guard(schema_versions_lock);
+	auto table_versions = schema_versions.find(table_id.index);
+	if (table_versions == schema_versions.end()) {
+		table_versions = schema_versions.emplace(table_id.index, GetSchemaVersionBeginSnapshots(table_id)).first;
+	}
+	auto &versions = table_versions->second;
+	guard.unlock();
+	// the schema version that began last before the file was added
+	auto next_version = versions.upper_bound(added_snapshot);
+	if (next_version != versions.end()) {
+		result.last_snapshot = next_version->first - 1;
+	}
+	if (next_version == versions.begin()) {
+		return result;
+	}
+	auto version = std::prev(next_version);
+	result.first_snapshot = version->first + 1;
+	bool by_name = true;
+	if (version->first == added_snapshot) {
+		result.first_snapshot = added_snapshot;
+		// a snapshot that wrote columns, as the one that created the table did, can have added the file around a rename
+		if (version == versions.begin() || SnapshotWroteColumns(table_id, added_snapshot)) {
+			result.last_snapshot = added_snapshot;
+			by_name = false;
+		}
+	}
+	auto &catalog = transaction.GetCatalog();
+	catalog.CacheSchemaVersionBeginSnapshot(table_id, version->second, version->first);
+	auto table = catalog.GetTableAtSchemaVersion(transaction, table_id, version->second);
+	if (table) {
+		result.columns = table->GetTableColumns();
+		result.by_name = by_name;
+	}
+	return result;
+}
+
 idx_t DuckLakeMetadataManager::GetBeginSnapshotForTable(TableIndex table_id) {
 	string query = R"(
 SELECT begin_snapshot

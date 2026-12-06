@@ -633,47 +633,41 @@ vector<MultiFileColumnDefinition> CreateNewMapping(ClientContext &context, Multi
 	return MapColumns(context, reader_data, global_map, name_map.column_maps);
 }
 
-const DuckLakeTableEntry &DuckLakeMultiFileReader::GetTableWhenAdded(optional_idx added_snapshot, bool &by_name) {
-	by_name = false;
-	auto transaction = read_info.GetTransaction();
-	if (!added_snapshot.IsValid() || transaction->GetMetadataManager().IsRemote()) {
-		return read_info.table;
-	}
-	auto &catalog = transaction->GetCatalog();
-	lock_guard<mutex> guard(schema_versions_lock);
-	if (!schema_versions_loaded) {
-		schema_versions = transaction->GetMetadataManager().GetSchemaVersionBeginSnapshots(read_info.table_id);
-		for (auto &version : schema_versions) {
-			catalog.CacheSchemaVersionBeginSnapshot(read_info.table_id, version.second, version.first);
+const FieldsWhenAdded &DuckLakeMultiFileReader::GetFieldsWhenAdded(optional_idx added_snapshot) {
+	lock_guard<mutex> guard(fields_when_added_lock);
+	DuckLakeColumnsWhenAdded columns;
+	if (added_snapshot.IsValid()) {
+		auto snapshot = added_snapshot.GetIndex();
+		auto entry = fields_when_added.upper_bound(snapshot);
+		if (entry != fields_when_added.begin()) {
+			entry--;
+			auto &last_snapshot = entry->second.last_snapshot;
+			if (!last_snapshot.IsValid() || snapshot <= last_snapshot.GetIndex()) {
+				return entry->second;
+			}
 		}
-		schema_versions_loaded = true;
+		columns = read_info.GetTransaction()->GetMetadataManager().GetColumnsWhenAdded(read_info.table_id, snapshot);
+	} else if (scan_fields) {
+		return *scan_fields;
 	}
-	// the schema version that began last before the file was added
-	auto version = schema_versions.upper_bound(added_snapshot.GetIndex());
-	if (version == schema_versions.begin()) {
-		return read_info.table;
+	FieldsWhenAdded result;
+	result.by_name = columns.by_name;
+	result.last_snapshot = columns.last_snapshot;
+	if (!columns.columns.empty()) {
+		result.catalog_fields = DuckLakeCatalog::TransformColumns(columns.columns);
 	}
-	version--;
-	auto table_entry = schema_version_tables.find(version->second);
-	if (table_entry == schema_version_tables.end()) {
-		auto version_table = catalog.GetTableAtSchemaVersion(*transaction, read_info.table_id, version->second);
-		table_entry = schema_version_tables.emplace(version->second, version_table).first;
-	}
-	auto table = table_entry->second;
-	if (!table) {
-		return read_info.table;
-	}
-	by_name = version->first != added_snapshot.GetIndex();
-	// a snapshot that wrote columns, as the one that created the table did, can have added the file around a rename
-	if (!by_name && version != schema_versions.begin()) {
-		auto entry = wrote_columns.find(version->first);
-		if (entry == wrote_columns.end()) {
-			auto wrote = transaction->GetMetadataManager().SnapshotWroteColumns(read_info.table_id, version->first);
-			entry = wrote_columns.emplace(version->first, wrote).first;
+	result.fields = result.catalog_fields ? result.catalog_fields.get() : &read_info.table.GetFieldData();
+	if (result.by_name) {
+		auto &fields = result.fields->GetFieldIds();
+		for (idx_t field_idx = 0; field_idx < fields.size(); field_idx++) {
+			result.field_indices_by_name.emplace(fields[field_idx]->Name(), field_idx);
 		}
-		by_name = !entry->second;
 	}
-	return *table;
+	if (!added_snapshot.IsValid()) {
+		scan_fields = make_uniq<FieldsWhenAdded>(std::move(result));
+		return *scan_fields;
+	}
+	return fields_when_added.emplace(columns.first_snapshot, std::move(result)).first->second;
 }
 
 //! Maps a column of a file without field ids to a field, and the columns inside it by name or in order
@@ -748,19 +742,20 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 		auto file_idx = reader_data.reader->file_list_idx.GetIndex();
 		auto added_snapshot = file_list.IsDeleteScan() ? file_list.GetDeleteScanEntry(file_idx).insert_snapshot
 		                                               : file_list.GetFileEntry(file_idx).snapshot_id;
-		bool by_name;
-		auto &table_when_added = GetTableWhenAdded(added_snapshot, by_name);
-		auto &columns = table_when_added.GetColumns();
+		auto &when_added = GetFieldsWhenAdded(added_snapshot);
+		auto &fields = when_added.fields->GetFieldIds();
 		auto &file_columns = reader_data.reader->columns;
 		vector<unique_ptr<DuckLakeNameMapEntry>> column_maps;
 		for (idx_t column_idx = 0; column_idx < file_columns.size(); column_idx++) {
 			auto &file_column = file_columns[column_idx];
-			if (by_name ? !columns.ColumnExists(file_column.name) : column_idx >= columns.PhysicalColumnCount()) {
-				continue;
+			auto place = column_idx;
+			if (when_added.by_name) {
+				auto entry = when_added.field_indices_by_name.find(file_column.name);
+				place = entry == when_added.field_indices_by_name.end() ? fields.size() : entry->second;
 			}
-			auto column_index = by_name ? columns.GetColumn(file_column.name).Physical() : PhysicalIndex(column_idx);
-			column_maps.push_back(
-			    MapColumnWithoutFieldId(file_column, table_when_added.GetFieldId(column_index), by_name));
+			if (place < fields.size()) {
+				column_maps.push_back(MapColumnWithoutFieldId(file_column, *fields[place], when_added.by_name));
+			}
 		}
 		auto mapped_columns = MapColumns(context, reader_data, global_columns, column_maps);
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,

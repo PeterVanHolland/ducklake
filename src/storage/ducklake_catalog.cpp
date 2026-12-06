@@ -642,6 +642,14 @@ static LogicalType ParseMacroParameterType(const string &type) {
 	return DuckLakeTypes::IsNested(result) ? LogicalType::UNKNOWN : result;
 }
 
+shared_ptr<DuckLakeFieldData> DuckLakeCatalog::TransformColumns(const vector<DuckLakeColumnInfo> &columns) {
+	auto field_data = make_shared_ptr<DuckLakeFieldData>();
+	for (auto &column : columns) {
+		field_data->Add(TransformColumnType(column));
+	}
+	return field_data;
+}
+
 //! The type of constants inside list and struct literals, the form in which DuckLake 1.0 wrote some nested values
 static bool TryGetNestedLiteralType(ClientContext &context, const ParsedExpression &expr, LogicalType &result) {
 	if (expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {

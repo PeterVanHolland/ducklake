@@ -1,0 +1,97 @@
+# name: test/sql/alter/map_key_field_removal.test
+# description: a field cannot be removed from the key of a map, keys that only differ in it would become equal
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/map_key_field_removal')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, c MAP(STRUCT(a INTEGER, b INTEGER), STRUCT(x INTEGER, y INTEGER, w INTEGER)))
+
+statement ok
+INSERT INTO lake.t VALUES
+(0, MAP {{'a': 1, 'b': 1}: {'x': 1, 'y': 1, 'w': 1}, {'a': 1, 'b': 2}: {'x': 2, 'y': 2, 'w': 2}})
+
+# with the type of the column
+statement error
+ALTER TABLE lake.t ALTER c SET DATA TYPE MAP(STRUCT(a INTEGER), STRUCT(x INTEGER, y INTEGER, w INTEGER))
+----
+Cannot remove field "b" - it is part of a map key
+
+# also when another field takes its place
+statement error
+ALTER TABLE lake.t ALTER c SET DATA TYPE MAP(STRUCT(a INTEGER, z INTEGER), STRUCT(x INTEGER, y INTEGER, w INTEGER))
+----
+Cannot remove field "b" - it is part of a map key
+
+# with the path of the field
+statement error
+ALTER TABLE lake.t DROP COLUMN c.key.b
+----
+Cannot drop field "b" from column "c" - it is part of a map key
+
+query I
+SELECT c FROM lake.t
+----
+{{'a': 1, 'b': 1}={'x': 1, 'y': 1, 'w': 1}, {'a': 1, 'b': 2}={'x': 2, 'y': 2, 'w': 2}}
+
+# the key can get a field and a wider type, the value can lose fields
+statement ok
+ALTER TABLE lake.t ALTER c SET DATA TYPE MAP(STRUCT(a BIGINT, b INTEGER, z INTEGER), STRUCT(x INTEGER, w INTEGER))
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN c.value.w
+
+query I
+SELECT c FROM lake.t
+----
+{{'a': 1, 'b': 1, 'z': NULL}={'x': 1}, {'a': 1, 'b': 2, 'z': NULL}={'x': 2}}
+
+# a key further down in the column, and a field further down in the key
+statement ok
+CREATE TABLE lake.n (
+	s STRUCT(m MAP(STRUCT(k STRUCT(p INTEGER, q INTEGER)), INTEGER)),
+	l MAP(STRUCT(p INTEGER, q INTEGER)[], INTEGER)
+)
+
+statement error
+ALTER TABLE lake.n ALTER s SET DATA TYPE STRUCT(m MAP(STRUCT(k STRUCT(p INTEGER)), INTEGER))
+----
+Cannot remove field "q" - it is part of a map key
+
+statement error
+ALTER TABLE lake.n DROP COLUMN s.m.key.k.q
+----
+Cannot drop field "q" from column "s" - it is part of a map key
+
+statement error
+ALTER TABLE lake.n ALTER l SET DATA TYPE MAP(STRUCT(p INTEGER)[], INTEGER)
+----
+Cannot remove field "q" - it is part of a map key
+
+query II
+SELECT column_name, data_type FROM information_schema.columns
+WHERE table_catalog = 'lake' AND table_name = 'n' ORDER BY column_name
+----
+l	MAP(STRUCT(p INTEGER, q INTEGER)[], INTEGER)
+s	STRUCT(m MAP(STRUCT(k STRUCT(p INTEGER, q INTEGER)), INTEGER))
+
+# a key that is no struct does not stand in the way of a change of the value
+statement ok
+CREATE TABLE lake.v (m MAP(VARIANT, INTEGER))
+
+statement ok
+ALTER TABLE lake.v ALTER m SET DATA TYPE MAP(VARIANT, BIGINT)
+
+query I
+SELECT data_type FROM information_schema.columns WHERE table_catalog = 'lake' AND table_name = 'v'
+----
+MAP(VARIANT, BIGINT)

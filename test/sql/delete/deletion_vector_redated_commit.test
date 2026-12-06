@@ -1,0 +1,84 @@
+# name: test/sql/delete/deletion_vector_redated_commit.test
+# description: A delete with deletion vectors whose commit gets a later snapshot than its vector was written for
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/deletion_vector_redated_commit', DATA_INLINING_ROW_LIMIT 0, WRITE_DELETION_VECTORS true)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS id FROM range(100000)
+
+statement ok
+SET VARIABLE first = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+loop i 0 3
+
+statement ok
+DELETE FROM ducklake.t WHERE id % 20 = {i}
+
+endloop
+
+# another connection commits between the delete and its commit
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM ducklake.t WHERE id % 20 = 3
+
+statement ok con2
+CREATE TABLE ducklake.other AS SELECT 1 AS x
+
+statement ok con1
+COMMIT
+
+query IIII
+SELECT count(*), sum(id), (SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 4)),
+(SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 3)) FROM ducklake.t
+----
+80000	4000120000	85000	85000
+
+# the feed dates the rows to the snapshot of the commit
+query III
+SELECT count(*), min(id % 20), min(snapshot_id) - getvariable('first')
+FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first') + 4, getvariable('first') + 5)
+----
+5000	3	5
+
+query I
+SELECT count(*)
+FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first') + 4, getvariable('first') + 4)
+----
+0
+
+statement ok
+DELETE FROM ducklake.t WHERE id % 20 = 4
+
+query II
+SELECT count(*), sum(id) FROM ducklake.t
+----
+75000	3750150000
+
+# every snapshot reads the table without the rows deleted up to it
+loop i 0 4
+
+query I
+SELECT count(*) = 100000 - 5000 * {i} FROM ducklake.t AT (VERSION => getvariable('first') + {i})
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 5)),
+(SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 6))
+----
+80000	75000

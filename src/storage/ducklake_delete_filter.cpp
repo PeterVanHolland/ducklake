@@ -69,7 +69,8 @@ idx_t DuckLakeDeleteFilter::Filter(row_t start_row_index, idx_t count, Selection
 DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext &context,
                                                                   const DuckLakeFileData &delete_file,
                                                                   optional_idx snapshot_filter_min,
-                                                                  optional_idx snapshot_filter_max) {
+                                                                  optional_idx snapshot_filter_max,
+                                                                  bool need_snapshots) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto file_handle = fs.OpenFile(delete_file.path, FileOpenFlags::FILE_FLAGS_READ);
 	auto file_size = NumericCast<idx_t>(file_handle->GetFileSize());
@@ -97,8 +98,7 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 		for (auto &blob : blobs) {
 			deleted |= reader.DecodeBlob(blob)->bitmap;
 		}
-		result.deleted_rows.resize(deleted.cardinality());
-		deleted.toUint64Array(result.deleted_rows.data());
+		result.deleted_rows = DuckLakeDeletionVectorData::GetPositions(deleted);
 		return result;
 	}
 	if (snapshot_blob_count != blobs.size()) {
@@ -113,23 +113,47 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 		return a.snapshot_id.GetIndex() < b.snapshot_id.GetIndex();
 	});
 
-	map<idx_t, idx_t> position_to_snapshot;
+	result.has_embedded_snapshots = true;
+	if (!need_snapshots && !snapshot_filter_min.IsValid()) {
+		// the latest deletion vector up to the snapshot holds every deleted row
+		optional_ptr<const DuckLakePuffinBlob> latest_blob;
+		for (auto &blob : sorted_blobs) {
+			if (snapshot_filter_max.IsValid() && blob.snapshot_id.GetIndex() > snapshot_filter_max.GetIndex()) {
+				break;
+			}
+			latest_blob = blob;
+		}
+		if (latest_blob) {
+			result.deleted_rows = DuckLakeDeletionVectorData::GetPositions(reader.DecodeBlob(*latest_blob)->bitmap);
+		}
+		return result;
+	}
+	// a row belongs to the snapshot of the first deletion vector that holds it
+	roaring::Roaring64Map seen_rows;
+	vector<pair<idx_t, idx_t>> rows_with_snapshot;
+	idx_t snapshot_count = 0;
 	for (auto &blob : sorted_blobs) {
 		auto snapshot_id = blob.snapshot_id.GetIndex();
 		if (snapshot_filter_max.IsValid() && snapshot_id > snapshot_filter_max.GetIndex()) {
 			break;
 		}
 		auto deletion_vector = reader.DecodeBlob(blob);
-		for (auto position : deletion_vector->bitmap) {
-			position_to_snapshot.emplace(position, snapshot_id);
-		}
-	}
-
-	result.has_embedded_snapshots = true;
-	for (auto &entry : position_to_snapshot) {
-		if (snapshot_filter_min.IsValid() && entry.second < snapshot_filter_min.GetIndex()) {
+		auto new_rows = deletion_vector->bitmap - seen_rows;
+		seen_rows |= deletion_vector->bitmap;
+		if (snapshot_filter_min.IsValid() && snapshot_id < snapshot_filter_min.GetIndex()) {
 			continue;
 		}
+		for (auto position : new_rows) {
+			rows_with_snapshot.emplace_back(position, snapshot_id);
+		}
+		snapshot_count++;
+	}
+	if (snapshot_count > 1) {
+		std::sort(rows_with_snapshot.begin(), rows_with_snapshot.end());
+	}
+	result.deleted_rows.reserve(rows_with_snapshot.size());
+	result.snapshot_ids.reserve(rows_with_snapshot.size());
+	for (auto &entry : rows_with_snapshot) {
 		result.deleted_rows.push_back(entry.first);
 		result.snapshot_ids.push_back(entry.second);
 	}
@@ -138,10 +162,10 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 
 DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context, const DuckLakeFileData &delete_file,
                                                           optional_idx snapshot_filter_min,
-                                                          optional_idx snapshot_filter_max) {
+                                                          optional_idx snapshot_filter_max, bool need_snapshots) {
 	// Check if this is a puffin deletion vector file
 	if (delete_file.format == DeleteFileFormat::PUFFIN) {
-		return ScanDeletionVectorFile(context, delete_file, snapshot_filter_min, snapshot_filter_max);
+		return ScanDeletionVectorFile(context, delete_file, snapshot_filter_min, snapshot_filter_max, need_snapshots);
 	}
 
 	ParquetFileScanner scanner(context, delete_file, true);
@@ -175,7 +199,8 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context
 	}
 
 	// Create snapshot filters if we have a snapshot column and filter range is specified
-	if (has_snapshot_id && (snapshot_filter_min.IsValid() || snapshot_filter_max.IsValid())) {
+	// a read without snapshots checks the snapshot of every row and applies the range itself
+	if (has_snapshot_id && need_snapshots && (snapshot_filter_min.IsValid() || snapshot_filter_max.IsValid())) {
 		auto filters = make_uniq<TableFilterSet>();
 		ProjectionIndex snapshot_col_idx(2); // snapshot_id is column 2
 
@@ -222,12 +247,26 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context
 			continue;
 		}
 		auto snapshot_ids = scan_chunk.data[2].Values<int64_t>();
+		idx_t chunk_start = result.deleted_rows.size() - scan_chunk.size();
+		idx_t kept_count = chunk_start;
 		for (idx_t i = 0; i < scan_chunk.size(); i++) {
 			auto snapshot_id = snapshot_ids[i];
 			if (!snapshot_id.IsValid()) {
 				throw InvalidInputException("Invalid delete data - snapshot_id cannot be NULL");
 			}
-			result.snapshot_ids.push_back(NumericCast<idx_t>(snapshot_id.GetValue()));
+			auto snapshot = NumericCast<idx_t>(snapshot_id.GetValue());
+			if (need_snapshots) {
+				result.snapshot_ids.push_back(snapshot);
+				continue;
+			}
+			if ((snapshot_filter_min.IsValid() && snapshot < snapshot_filter_min.GetIndex()) ||
+			    (snapshot_filter_max.IsValid() && snapshot > snapshot_filter_max.GetIndex())) {
+				continue;
+			}
+			result.deleted_rows[kept_count++] = result.deleted_rows[chunk_start + i];
+		}
+		if (!need_snapshots) {
+			result.deleted_rows.resize(kept_count);
 		}
 	}
 	return result;
@@ -237,6 +276,12 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeFile
 	auto scan_result = ScanDeleteFile(context, delete_file, optional_idx(), optional_idx());
 	delete_data->deleted_rows = std::move(scan_result.deleted_rows);
 	delete_data->snapshot_ids = std::move(scan_result.snapshot_ids);
+}
+
+void DuckLakeDeleteFilter::InitializeAtSnapshot(ClientContext &context, const DuckLakeFileData &delete_file,
+                                                optional_idx snapshot_id) {
+	auto scan_result = ScanDeleteFile(context, delete_file, optional_idx(), snapshot_id, false);
+	delete_data->deleted_rows = std::move(scan_result.deleted_rows);
 }
 
 void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes) {

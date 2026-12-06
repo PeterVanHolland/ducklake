@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
-#include "duckdb/common/set.hpp"
 #include <roaring/roaring64map.hh>
 
 namespace duckdb {
@@ -25,7 +24,11 @@ public:
 	//! Deserialize a deletion vector from a puffin blob
 	static unique_ptr<DuckLakeDeletionVectorData> FromBlob(data_ptr_t blob_start, idx_t blob_length);
 	//! Serialize deleted row positions into a deletion-vector-v1 puffin blob
-	static vector<data_t> ToBlob(const set<idx_t> &positions);
+	static vector<data_t> ToBlob(const vector<idx_t> &positions);
+	//! Serialize a bitmap of deleted row positions into a deletion-vector-v1 puffin blob
+	static vector<data_t> ToBlob(const roaring::Roaring64Map &bitmap);
+	//! The positions of a bitmap in ascending order
+	static vector<idx_t> GetPositions(const roaring::Roaring64Map &bitmap);
 
 public:
 	roaring::Roaring64Map bitmap;

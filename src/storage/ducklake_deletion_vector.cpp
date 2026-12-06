@@ -59,12 +59,20 @@ unique_ptr<DuckLakeDeletionVectorData> DuckLakeDeletionVectorData::FromBlob(data
 	return result;
 }
 
-vector<data_t> DuckLakeDeletionVectorData::ToBlob(const set<idx_t> &positions) {
-	//! https://iceberg.apache.org/puffin-spec/#deletion-vector-v1-blob-type
+vector<idx_t> DuckLakeDeletionVectorData::GetPositions(const roaring::Roaring64Map &bitmap) {
+	vector<idx_t> positions(bitmap.cardinality());
+	bitmap.toUint64Array(positions.data());
+	return positions;
+}
+
+vector<data_t> DuckLakeDeletionVectorData::ToBlob(const vector<idx_t> &positions) {
 	roaring::Roaring64Map bitmap;
-	for (auto position : positions) {
-		bitmap.add(static_cast<uint64_t>(position));
-	}
+	bitmap.addMany(positions.size(), positions.data());
+	return ToBlob(bitmap);
+}
+
+vector<data_t> DuckLakeDeletionVectorData::ToBlob(const roaring::Roaring64Map &bitmap) {
+	//! https://iceberg.apache.org/puffin-spec/#deletion-vector-v1-blob-type
 	idx_t vector_size = DELETION_VECTOR_MAGIC_SIZE + bitmap.getSizeInBytes(true);
 	vector<data_t> blob_output(sizeof(uint32_t) + vector_size + sizeof(uint32_t));
 

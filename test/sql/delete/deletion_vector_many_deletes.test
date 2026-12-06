@@ -1,0 +1,141 @@
+# name: test/sql/delete/deletion_vector_many_deletes.test
+# description: Many deletes of one data file with deletion vectors, read at every snapshot and by the deletion feed
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/deletion_vector_many_deletes', DATA_INLINING_ROW_LIMIT 0, WRITE_DELETION_VECTORS true)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS id FROM range(100000)
+
+statement ok
+SET VARIABLE first = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+# ten deletes of 5000 rows each, the delete file gets one more deletion vector with every one
+loop i 0 10
+
+statement ok
+DELETE FROM ducklake.t WHERE id % 20 = {i}
+
+endloop
+
+query II
+SELECT count(*), sum(id) FROM ducklake.t
+----
+50000	2500225000
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('ducklake', 't')
+----
+1	1
+
+# every snapshot reads the table without the rows deleted up to it
+loop i 0 11
+
+query I
+SELECT count(*) = 100000 - 5000 * {i} AND sum(id) = 4999950000 - {i}::BIGINT * 249950000 - 2500 * {i} * ({i} - 1)
+FROM ducklake.t AT (VERSION => getvariable('first') + {i})
+----
+true
+
+endloop
+
+# the feed returns each row with the snapshot that deleted it
+query IIII
+SELECT count(*), min(id % 20), max(id % 20), count(DISTINCT snapshot_id)
+FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first') + 3, getvariable('first') + 5)
+----
+15000	2	4	3
+
+query I
+SELECT bool_and(id % 20 = snapshot_id - getvariable('first') - 1)
+FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first') + 1, getvariable('first') + 10)
+----
+true
+
+# two deletes of the file in one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM ducklake.t WHERE id % 20 = 10
+
+statement ok
+DELETE FROM ducklake.t WHERE id % 20 = 11
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+40000
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(id), (SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 10)) FROM ducklake.t
+----
+40000	2000220000	50000
+
+query III
+SELECT count(*), min(id % 20), max(id % 20)
+FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first') + 11, getvariable('first') + 11)
+----
+10000	10	11
+
+statement ok
+DELETE FROM ducklake.t WHERE id % 20 = 12
+
+query III
+SELECT count(*), sum(id), (SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 11)) FROM ducklake.t
+----
+35000	1750210000	40000
+
+query II
+SELECT count(*), min(id % 20)
+FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first') + 12, getvariable('first') + 12)
+----
+5000	12
+
+# an update deletes from the same file once more
+statement ok
+UPDATE ducklake.t SET id = id + 1000000 WHERE id % 20 = 13
+
+query III
+SELECT count(*), count(*) FILTER (id >= 1000000), sum(id) FROM ducklake.t
+----
+35000	5000	6750210000
+
+query I
+SELECT count(*) FROM ducklake.t AT (VERSION => getvariable('first') + 12)
+----
+35000
+
+# a delete over rows of which most are deleted already only counts the others
+query I
+DELETE FROM ducklake.t WHERE id < 200
+----
+60
+
+query II
+SELECT count(*), sum(id) FROM ducklake.t
+----
+34940	6750203610
+
+# the earlier snapshots still read their own rows
+loop i 0 11
+
+query I
+SELECT count(*) = 100000 - 5000 * {i} FROM ducklake.t AT (VERSION => getvariable('first') + {i})
+----
+true
+
+endloop

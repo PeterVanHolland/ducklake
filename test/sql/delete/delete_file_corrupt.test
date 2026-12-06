@@ -45,3 +45,24 @@ statement error
 SELECT sum(i) FROM ducklake.t
 ----
 row ids must be sorted and strictly increasing - but found 2 after 5
+
+# a delete file with snapshots holds the snapshot of every deleted row
+statement ok
+COPY (SELECT * FROM (VALUES ('f', 0::BIGINT, 1::BIGINT), ('f', 1::BIGINT, NULL))
+v(file_path, pos, _ducklake_internal_snapshot_id)) TO (getvariable('delete_path')) (FORMAT PARQUET)
+
+statement error
+SELECT sum(i) FROM ducklake.t
+----
+snapshot_id cannot be NULL
+
+# rows deleted after the snapshot of a scan are read
+statement ok
+COPY (SELECT * FROM (VALUES ('f', 0::BIGINT, 1000000::BIGINT), ('f', 1::BIGINT, 1::BIGINT),
+('f', 2::BIGINT, 1000000::BIGINT)) v(file_path, pos, _ducklake_internal_snapshot_id))
+TO (getvariable('delete_path')) (FORMAT PARQUET)
+
+query I
+SELECT sum(i) FROM ducklake.t
+----
+44

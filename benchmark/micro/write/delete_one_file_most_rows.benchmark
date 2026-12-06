@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/delete_one_file_most_rows.benchmark
+# description: Delete 98% of the 10 million rows of one data file, which writes one delete file
+# group: [write]
+
+name Delete One File Most Rows
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_one_file_most_work
+
+include benchmark/micro/fixtures/one_file_deletes.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+DELETE FROM lake.whole WHERE id % 50 <> 0;
+
+# A missed reset leaves nothing to delete
+result_query III
+SELECT Count, (SELECT count(*) FROM lake.whole),
+(SELECT sum(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file)
+FROM __answer
+----
+9800000	200000	14800000

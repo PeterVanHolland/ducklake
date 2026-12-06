@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/delete_one_file_second_delete.benchmark
+# description: Delete 2.5 million rows of a data file whose delete file holds 5 million, which rewrites the delete file
+# group: [write]
+
+name Delete One File Second Delete
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_one_file_second_work
+
+include benchmark/micro/fixtures/one_file_deletes.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+DELETE FROM lake.half WHERE id % 4 = 1;
+
+# A missed reset leaves nothing to delete
+result_query III
+SELECT Count, (SELECT count(*) FROM lake.half),
+(SELECT max(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file)
+FROM __answer
+----
+2500000	2500000	7500000

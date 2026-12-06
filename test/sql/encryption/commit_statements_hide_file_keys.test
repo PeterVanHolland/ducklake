@@ -1,0 +1,172 @@
+# name: test/sql/encryption/commit_statements_hide_file_keys.test
+# description: the statements of a commit that DuckDB logs do not hold the encryption keys of new files
+# group: [encryption]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging(['QueryLog', 'DuckLakeMetadata'], storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS enc
+(DATA_PATH '{DATA_PATH}/commit_statements_hide_file_keys', ENCRYPTED, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE enc.t (part INTEGER, i INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE enc.t SET PARTITIONED BY (part)
+
+# one commit stores the keys of twenty data files
+statement ok
+INSERT INTO enc.t SELECT i % 20, i, 'row ' || i FROM range(200) r(i)
+
+# one commit stores the keys of twenty delete files
+statement ok
+DELETE FROM enc.t WHERE i % 3 = 0
+
+# a commit message with a NUL byte, which a Postgres catalog cannot store
+statement ok
+SET VARIABLE message = (SELECT CASE WHEN catalog_type = 'postgres' THEN 'a b' ELSE 'a' || chr(0) || 'b' END
+                        FROM ducklake_settings('enc'))
+
+# data files, delete files and a new table in one commit
+statement ok
+BEGIN
+
+statement ok
+CALL enc.set_commit_message('author', getvariable('message'))
+
+statement ok
+INSERT INTO enc.t VALUES (0, 1000, 'a /*key*/ value'), (1, 1001, 'the mark at the end /*key*/')
+
+statement ok
+DELETE FROM enc.t WHERE i % 7 = 1 AND part < 10
+
+statement ok
+CREATE TABLE enc.u AS SELECT 42 AS x
+
+statement ok
+COMMIT
+
+# a commit of a data file alone
+statement ok
+BEGIN
+
+statement ok
+CALL enc.set_commit_message('author', getvariable('message'))
+
+statement ok
+INSERT INTO enc.t VALUES (3, 1002, 'a data file alone')
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM enc.snapshots() WHERE commit_message = getvariable('message')
+----
+2
+
+# a name and values that look like the literal of a key, in a file and inlined
+statement ok
+CREATE TABLE enc.v ("n/*key*/'QUJD'" VARCHAR)
+
+statement ok
+INSERT INTO enc.v VALUES ('/*key*/''QUJD'''), ('/*key*/'), ('x')
+
+statement ok
+CALL enc.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO enc.v VALUES ('/*key*/''RUZH''')
+
+statement ok
+CALL enc.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE file_keys AS
+SELECT to_base64(data_file_encryption_key) AS file_key FROM ducklake_list_files('enc', 't')
+UNION ALL
+SELECT to_base64(delete_file_encryption_key) FROM ducklake_list_files('enc', 't')
+UNION ALL
+SELECT to_base64(data_file_encryption_key) FROM ducklake_list_files('enc', 'u')
+UNION ALL
+SELECT to_base64(data_file_encryption_key) FROM ducklake_list_files('enc', 'v')
+
+query I
+SELECT count(*) FROM file_keys WHERE file_key IS NOT NULL
+----
+45
+
+query II
+SELECT l.type, count(*) FROM duckdb_logs l, file_keys k WHERE contains(l.message, k.file_key) GROUP BY ALL ORDER BY ALL
+----
+
+# the values that only look like the mark of a key are stored as they are
+query III
+SELECT count(*), sum(i), count(*) FILTER (contains(s, '/*key*/')) FROM enc.t
+----
+125	15468	2
+
+query I
+SELECT x FROM enc.u
+----
+42
+
+query I
+SELECT "n/*key*/'QUJD'" FROM enc.v ORDER BY ALL
+----
+/*key*/
+/*key*/'QUJD'
+/*key*/'RUZH'
+x
+
+statement ok
+DETACH enc
+
+# the name of the lake looks like the literal of a key with a quote in it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS "enc/*key*/'a''b'"
+(DATA_PATH '{DATA_PATH}/commit_statements_hide_file_keys', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO "enc/*key*/'a''b'".t VALUES (2, 2000, 'after the attach'), (2, 2001, 'after the attach')
+
+statement ok
+DELETE FROM "enc/*key*/'a''b'".t WHERE i = 2000
+
+# the stored keys read the files
+query II
+SELECT count(*), sum(i) FROM "enc/*key*/'a''b'".t
+----
+126	17469
+
+query I
+SELECT "n/*key*/'QUJD'" FROM "enc/*key*/'a''b'".v ORDER BY ALL
+----
+/*key*/
+/*key*/'QUJD'
+/*key*/'RUZH'
+x
+
+query III
+SELECT count(*), count(delete_file), count(delete_file_encryption_key)
+FROM ducklake_list_files('enc/*key*/''a''''b''', 't')
+----
+24	21	21
+
+# the commits under that name logged no key either
+query II
+SELECT l.type, count(*) FROM duckdb_logs l, ducklake_list_files('enc/*key*/''a''''b''', 't') f
+WHERE contains(l.message, to_base64(f.data_file_encryption_key))
+   OR contains(l.message, to_base64(f.delete_file_encryption_key))
+GROUP BY ALL ORDER BY ALL
+----

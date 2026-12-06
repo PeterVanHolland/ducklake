@@ -139,4 +139,20 @@ public:
 	static vector<string> InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data);
 };
 
+class QueryResult;
+
+//! Holds the encryption keys of a metadata statement in variables while it runs, so that its logged text has none
+class DuckLakeKeyVariables {
+public:
+	DuckLakeKeyVariables(ClientContext &context, string &query);
+	~DuckLakeKeyVariables();
+
+	//! Hides the keys in the error of the statement
+	void MaskError(QueryResult &result) const;
+
+private:
+	ClientContext &context;
+	vector<string> keys;
+};
+
 } // namespace duckdb

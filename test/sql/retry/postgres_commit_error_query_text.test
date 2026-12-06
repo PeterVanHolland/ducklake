@@ -56,3 +56,51 @@ statement error
 COMMIT
 ----
 <REGEX>:.*DuckLake transaction\.\nFailed to flush changes into DuckLake[\s\S]*read-only transaction[\s\S]*
+
+statement ok
+DETACH dl
+
+require httpfs
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+# the name of the schema looks like the literal of a key that ends as the keys end
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "query_text/*key*/''=''" CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS enc
+(DATA_PATH '{DATA_PATH}/query_text_encrypted', METADATA_SCHEMA 'query_text/*key*/''=''', ENCRYPTED,
+ DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE enc.t (i INTEGER)
+
+statement ok
+INSERT INTO enc.t VALUES (1), (2)
+
+statement ok
+DETACH enc
+
+# the name of the lake looks like the literal of a key that is a word of the error
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=--default_transaction_read_only=on' AS "enc/*key*/'transaction'"
+(METADATA_SCHEMA 'query_text/*key*/''=''', DATA_INLINING_ROW_LIMIT 0)
+
+# the failed query is repeated without the encryption keys of the new files
+statement error
+INSERT INTO "enc/*key*/'transaction'".t VALUES (3)
+----
+<REGEX>:[\s\S]*ducklake_data_file VALUES \([^;]*/\*key\*/'\*+'[\s\S]*read-only transaction[\s\S]*
+
+statement error
+DELETE FROM "enc/*key*/'transaction'".t WHERE i = 2
+----
+<REGEX>:[\s\S]*ducklake_delete_file VALUES \([^;]*/\*key\*/'\*+'[\s\S]*read-only transaction[\s\S]*
+
+query I
+SELECT i FROM "enc/*key*/'transaction'".t ORDER BY i
+----
+1
+2

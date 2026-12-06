@@ -48,9 +48,10 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') l, file_keys k WHERE
 ----
 0
 
-# the statements that store the keys are logged with the keys hidden
+# the statements that store the keys read them from variables of the metadata connection
 query I
-SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, '/\*key\*/''+\*\*\*''')
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'getvariable(''ducklake_file_key_0'')')
 ----
 true
 

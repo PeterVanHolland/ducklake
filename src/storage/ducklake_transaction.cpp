@@ -2420,7 +2420,9 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
+	DuckLakeKeyVariables key_variables(*connection.context, query);
 	auto result = connection.Query(query);
+	key_variables.MaskError(*result);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }

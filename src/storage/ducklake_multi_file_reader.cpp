@@ -663,8 +663,16 @@ const DuckLakeTableEntry &DuckLakeMultiFileReader::GetTableWhenAdded(optional_id
 	if (!table) {
 		return read_info.table;
 	}
-	// a snapshot that changed the table can have added the file before or after any rename
 	by_name = version->first != added_snapshot.GetIndex();
+	// a snapshot that wrote columns, as the one that created the table did, can have added the file around a rename
+	if (!by_name && version != schema_versions.begin()) {
+		auto entry = wrote_columns.find(version->first);
+		if (entry == wrote_columns.end()) {
+			auto wrote = transaction->GetMetadataManager().SnapshotWroteColumns(read_info.table_id, version->first);
+			entry = wrote_columns.emplace(version->first, wrote).first;
+		}
+		by_name = !entry->second;
+	}
 	return *table;
 }
 

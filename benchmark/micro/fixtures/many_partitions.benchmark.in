@@ -1,0 +1,33 @@
+# name: benchmark/micro/fixtures/many_partitions.benchmark.in
+# description: Lake with 2500 identity partitions and two 100-row files per partition
+# group: [fixtures]
+
+argument lake many_partitions_v1
+
+cache_file ${lake}_ready.marker
+
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.events (id BIGINT, part INTEGER, s VARCHAR);
+ALTER TABLE lake.events SET PARTITIONED BY (part);
+INSERT INTO lake.events SELECT range, range % 2500, 'k' || range FROM range(250000);
+INSERT INTO lake.events SELECT range + 250000, range % 2500, 'k' || range FROM range(250000);
+SELECT CASE WHEN (SELECT count(*) <> 5000 FROM ducklake_list_files('lake', 'events'))
+THEN error('expected two files in each of 2500 partitions') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in

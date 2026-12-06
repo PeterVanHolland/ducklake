@@ -176,6 +176,8 @@ public:
 	void RequireNextColumnId(DuckLakeTransaction &transaction);
 	//! The column id of the next added column, every column id the table gave out is below it
 	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
+	//! The next column id if it has been read from the catalog
+	optional_idx GetLoadedNextColumnId() const;
 
 	const string &DataPath() const;
 	virtual_column_map_t GetVirtualColumns() const override;
@@ -272,6 +274,8 @@ private:
 	string table_uuid;
 	string data_path;
 	shared_ptr<DuckLakeFieldData> field_data;
+	//! The functions of one statement and the transactions that share the entry read the id in parallel
+	mutable mutex next_column_id_lock;
 	optional_idx next_column_id;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	LocalChange local_change;

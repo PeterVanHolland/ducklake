@@ -268,6 +268,8 @@ public:
 
 	MappingIndex AddNameMap(unique_ptr<DuckLakeNameMap> name_map);
 	shared_ptr<const DuckLakeNameMap> GetMappingById(MappingIndex mapping_id);
+	//! Whether the transaction added a name map
+	bool HasNewNameMaps() const;
 	//! Queue a name map cache invalidation that should only be applied after this transaction commits.
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 
@@ -514,7 +516,8 @@ private:
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
-	idx_t local_catalog_id;
+	//! The next transaction-local id, a CREATE TABLE AS takes one while the functions below it add name maps
+	atomic<idx_t> local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
@@ -527,6 +530,8 @@ private:
 	value_map_t<DuckLakeSnapshot> snapshot_cache;
 	//! The snapshots the transaction expired, which its commit records in the snapshot changes
 	set<idx_t> expired_snapshot_ids;
+	//! The functions of one statement add and read name maps in parallel
+	mutable mutex name_map_lock;
 	//! New set of transaction-local name maps
 	DuckLakeNameMapSet new_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit

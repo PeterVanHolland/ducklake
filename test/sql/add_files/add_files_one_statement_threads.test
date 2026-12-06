@@ -1,0 +1,163 @@
+# name: test/sql/add_files/add_files_one_statement_threads.test
+# description: the ducklake_add_data_files calls of one statement run in parallel and leave one name map per table
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_one_statement_threads/', METADATA_CATALOG 'metadata')
+
+statement ok
+SET threads = 8
+
+# the files have no field ids, so every file needs a name map. Two tables, as one statement does not always race
+loop n 0 2
+
+statement ok
+CREATE TABLE ducklake.t{n} (i INTEGER, j INTEGER)
+
+loop k 0 32
+
+statement ok
+COPY (SELECT {k}::INTEGER AS i, {k}0::INTEGER AS j) TO '{DATA_PATH}/add_files_one_statement_threads_t{n}_{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_7.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_8.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_9.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_10.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_11.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_12.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_13.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_14.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_15.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_16.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_17.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_18.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_19.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_20.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_21.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_22.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_23.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_24.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_25.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_26.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_27.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_28.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_29.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_30.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't{n}', '{DATA_PATH}/add_files_one_statement_threads_t{n}_31.parquet'))
+----
+0
+
+query III
+SELECT count(*), sum(i), sum(j) FROM ducklake.t{n}
+----
+32	496	4960
+
+query II
+SELECT count(DISTINCT f.mapping_id), count(DISTINCT m.mapping_id)
+FROM metadata.ducklake_data_file f, metadata.ducklake_column_mapping m, metadata.ducklake_table t
+WHERE f.table_id = t.table_id AND m.table_id = t.table_id AND t.table_name = 't{n}'
+----
+1	1
+
+endloop
+
+# calls for two tables in one statement, one of which has a name map already
+statement ok
+CREATE TABLE ducklake.u (a INTEGER, b INTEGER)
+
+loop k 0 4
+
+statement ok
+COPY (SELECT 10{k}::INTEGER AS i, 20{k}::INTEGER AS j) TO '{DATA_PATH}/add_files_one_statement_threads_more_{k}.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {k}::INTEGER AS a, {k}00::INTEGER AS b) TO '{DATA_PATH}/add_files_one_statement_threads_u_{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM ducklake_add_data_files('ducklake', 't0', '{DATA_PATH}/add_files_one_statement_threads_more_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'u', '{DATA_PATH}/add_files_one_statement_threads_u_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't0', '{DATA_PATH}/add_files_one_statement_threads_more_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'u', '{DATA_PATH}/add_files_one_statement_threads_u_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't0', '{DATA_PATH}/add_files_one_statement_threads_more_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'u', '{DATA_PATH}/add_files_one_statement_threads_u_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 't0', '{DATA_PATH}/add_files_one_statement_threads_more_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'u', '{DATA_PATH}/add_files_one_statement_threads_u_3.parquet'))
+----
+0
+
+query III
+SELECT count(*), sum(i), sum(j) FROM ducklake.t0
+----
+36	902	5766
+
+query III
+SELECT count(*), sum(a), sum(b) FROM ducklake.u
+----
+4	6	600
+
+# a CREATE TABLE AS creates its table while the calls below it run
+statement ok
+CREATE TABLE ducklake.v (a INTEGER, b INTEGER)
+
+loop k 0 8
+
+statement ok
+COPY (SELECT {k}::INTEGER AS a, {k}000::INTEGER AS b) TO '{DATA_PATH}/add_files_one_statement_threads_v_{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+statement ok
+CREATE TABLE ducklake.added AS SELECT count(*) AS n FROM (
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_1.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_3.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_5.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/add_files_one_statement_threads_v_7.parquet'))
+
+query I
+SELECT n FROM ducklake.added
+----
+0
+
+query III
+SELECT count(*), sum(a), sum(b) FROM ducklake.v
+----
+8	28	28000
+
+# every file with a name map has one that exists, and each of the four tables with added files has one
+query I
+SELECT count(*) FROM metadata.ducklake_data_file f
+WHERE f.mapping_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM metadata.ducklake_column_mapping m WHERE m.mapping_id = f.mapping_id)
+----
+0
+
+query II
+SELECT count(DISTINCT mapping_id), (SELECT count(*) FROM metadata.ducklake_column_mapping) FROM metadata.ducklake_data_file
+----
+4	4

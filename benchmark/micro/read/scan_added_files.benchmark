@@ -1,0 +1,39 @@
+# name: benchmark/micro/read/scan_added_files.benchmark
+# description: Scan ~1024 added files, each one is read through the name map of the table
+# group: [read]
+
+name Scan Added Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file scan_added_files_ready.marker
+
+# Added files have no field ids, a scan looks up the name map for every file
+load
+COPY (SELECT i // 2048 AS b, (i * 0.25)::DOUBLE AS c FROM range(1024 * 2048) t(i))
+TO '${BENCHMARK_DIR}/scan_added_files_source'
+(FORMAT PARQUET, PARTITION_BY (b), WRITE_PARTITION_COLUMNS true, OVERWRITE);
+@create scan_added_files
+@attach scan_added_files AS lake (DATA_PATH '${BENCHMARK_DIR}/scan_added_files_data')
+CREATE TABLE lake.f (b BIGINT, c DOUBLE);
+CALL ducklake_add_data_files('lake', 'f', '${BENCHMARK_DIR}/scan_added_files_source/**/*.parquet',
+hive_partitioning => false);
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'f')) < 1000
+THEN error('f must consist of ~1024 added files') END;
+DETACH lake;
+@seal scan_added_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/scan_added_files_ready.marker' (FORMAT CSV);
+@attach scan_added_files AS lake (READ_ONLY)
+
+reload
+@attach scan_added_files AS lake (READ_ONLY)
+
+run
+SELECT count(*), sum(b), max(c) FROM lake.f
+
+result III
+2097152	1072693248	524287.75

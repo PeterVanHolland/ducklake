@@ -67,6 +67,9 @@ protected:
 	string GetFileStatsQuery(DuckLakeSnapshot snapshot, const set<pair<idx_t, idx_t>> &columns,
 	                         bool visible_files) override;
 	string GetTablesWithDataFilesQuery() override;
+	string GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &columns) override;
+	bool ReadsLaterCommits() override;
+	bool InlinedTableIsGone(const Identifier &inlined_table_name) override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";

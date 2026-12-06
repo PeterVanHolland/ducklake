@@ -2935,28 +2935,30 @@ static string BoundHasOffset(const string &bound) {
 	return StringUtil::Format("regexp_matches(%s, ':[0-9]{2}(\\.[0-9]+)?[+-][0-9]{2}(:[0-9]{2})*$')", bound);
 }
 
+string DuckLakeMetadataManager::ComparableBound(const string &bound, const LogicalType &type) {
+	// the bounds are compared in DuckDB on every catalog type, so these are its casts
+	if (!RequiresValueComparison(type)) {
+		// text is ordered by its bytes, whatever the default collation is
+		return DuckLakeUtil::WithBinaryCollation(bound);
+	}
+	auto cast = DuckLakeMetadataManager::CastStatsToTarget(bound, type);
+	if (!StatsBoundsRequireOffset(type)) {
+		return cast;
+	}
+	// an infinite bound has no offset
+	return StringUtil::Format("CASE WHEN %s OR %s IN ('infinity', '-infinity') THEN %s END", BoundHasOffset(bound),
+	                          bound, cast);
+}
+
 set<pair<idx_t, idx_t>> DuckLakeMetadataManager::GetNarrowTableBounds(DuckLakeSnapshot snapshot,
                                                                       const vector<DuckLakeTableBounds> &bounds) {
-	// the bounds are compared in DuckDB on every catalog type, so these are its casts
-	auto comparable = [&](const string &bound, const LogicalType &type) {
-		if (!RequiresValueComparison(type)) {
-			// text is ordered by its bytes, whatever the default collation is
-			return DuckLakeUtil::WithBinaryCollation(bound);
-		}
-		auto cast = DuckLakeMetadataManager::CastStatsToTarget(bound, type);
-		if (!StatsBoundsRequireOffset(type)) {
-			return cast;
-		}
-		// an infinite bound has no offset
-		return StringUtil::Format("CASE WHEN %s OR %s IN ('infinity', '-infinity') THEN %s END", BoundHasOffset(bound),
-		                          bound, cast);
-	};
 	// a bound of a file that cannot be compared exceeds the bound of the table
 	auto exceeds = [&](const string &bound, const string &comparison, const LogicalType &type) {
 		auto file_bound = "file_stats." + bound;
 		auto table_bound = "bounds." + bound;
-		return StringUtil::Format("COALESCE(%s %s %s, %s IS NOT NULL AND %s IS NOT NULL)", comparable(file_bound, type),
-		                          comparison, comparable(table_bound, type), table_bound, file_bound);
+		return StringUtil::Format("COALESCE(%s %s %s, %s IS NOT NULL AND %s IS NOT NULL)",
+		                          ComparableBound(file_bound, type), comparison, ComparableBound(table_bound, type),
+		                          table_bound, file_bound);
 	};
 	set<pair<idx_t, idx_t>> columns;
 	set<string> types;
@@ -3001,6 +3003,138 @@ WHERE (((bounds.min_value IS NOT NULL AND file_stats.min_value IS NULL)
 		return narrow;
 	}
 	return read_narrow_bounds(narrow, true);
+}
+
+//! Whether the text of the values of a type is ordered like its bounds
+static bool BoundsOrderedAsText(const LogicalType &type) {
+	return type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::UUID;
+}
+
+string DuckLakeMetadataManager::InlinedValuesExceedBounds(const string &column, const DuckLakeTableBounds &bound) {
+	// the stored column is cast as well, a catalog can hold another type than its table says
+	auto value = RequiresValueComparison(bound.type)
+	                 ? "TRY_CAST(" + column + " AS " + bound.type.ToString() + ")"
+	                 : DuckLakeUtil::WithBinaryCollation("CAST(" + column + " AS VARCHAR)");
+	string result;
+	auto exceeds = [&](const string &aggregate, const string &comparison, const string &table_bound) {
+		// values of which none can be compared with the bound exceed it
+		auto literal = "CAST(" + DuckLakeUtil::StatsToString(table_bound) + " AS VARCHAR)";
+		auto side = StringUtil::Format("COALESCE(%s(%s) %s %s, COUNT(%s) > 0)", aggregate, value, comparison,
+		                               ComparableBound(literal, bound.type), column);
+		result += result.empty() ? side : " OR " + side;
+	};
+	if (bound.has_min) {
+		exceeds("MIN", "<", bound.min);
+	}
+	if (bound.has_max) {
+		exceeds("MAX", ">", bound.max);
+	}
+	return result;
+}
+
+//! How a bound is checked against the rows of an inlined table: with an aggregate, not at all, or the rows are NULL
+enum class InlinedBoundCheck : uint8_t { COMPARED, UNKNOWN, NO_VALUES };
+
+set<pair<idx_t, idx_t>>
+DuckLakeMetadataManager::GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snapshot, const DuckLakeTableEntry &table,
+                                                          const vector<DuckLakeTableBounds> &bounds) {
+	set<pair<idx_t, idx_t>> narrow;
+	auto &catalog = transaction.GetCatalog();
+	// the rows of an older schema version are NULL in a column that was added without a default since
+	auto added_without_default = [&](FieldIndex column_id) {
+		for (auto &field : table.GetFieldData().GetFieldIds()) {
+			if (field->GetFieldIndex() == column_id) {
+				return field->GetColumnData().initial_default.IsNull();
+			}
+		}
+		return false;
+	};
+	for (auto &inlined_table : table.GetInlinedDataTables(transaction, snapshot, false)) {
+		// the rows have the columns of the table at the schema version of their inlined table
+		auto schema_table =
+		    catalog.GetTableAtSchemaVersion(transaction, table.GetTableId(), inlined_table.schema_version);
+		string select_list = "COUNT(*)";
+		vector<InlinedBoundCheck> checks;
+		vector<Identifier> columns;
+		for (auto &bound : bounds) {
+			// only a top-level column of the same type whose values DuckDB orders like its bounds
+			bool comparable = RequiresValueComparison(bound.type) || BoundsOrderedAsText(bound.type);
+			auto check = InlinedBoundCheck::UNKNOWN;
+			if (schema_table) {
+				check = added_without_default(bound.column_id) ? InlinedBoundCheck::NO_VALUES : check;
+				for (auto &field : schema_table->GetFieldData().GetFieldIds()) {
+					if (field->GetFieldIndex() != bound.column_id) {
+						continue;
+					}
+					check = InlinedBoundCheck::UNKNOWN;
+					if (comparable && field->Type() == bound.type) {
+						auto column = CastColumnToTarget(SQLIdentifier::ToString(field->Name()), bound.type);
+						select_list += ", " + InlinedValuesExceedBounds(column, bound);
+						columns.push_back(field->Name());
+						check = InlinedBoundCheck::COMPARED;
+					}
+				}
+			}
+			checks.push_back(check);
+		}
+		unique_ptr<QueryResult> result;
+		if (!InlinedTableIsGone(inlined_table.table_name)) {
+			auto source = GetInlinedRowsSource(inlined_table.table_name, columns);
+			result = Query(snapshot, ReadInlinedDataAggregatesSql(source, select_list, InlinedColNames()));
+		}
+		// a manager that commits each statement reads the list of the inlined tables as the latest commit left it
+		bool dropped = !result;
+		if (result && result->HasError() && CommitsEachStatement()) {
+			auto registered = Query(GetInlinedTableNamesSql(table.GetTableId()));
+			if (!registered->HasError()) {
+				dropped = true;
+				for (auto &row : *registered) {
+					dropped = dropped && row.GetValue<Identifier>(0) != inlined_table.table_name;
+				}
+			}
+		}
+		if (dropped) {
+			// a later commit flushed the rows and dropped their inlined table. A manager that reads later commits
+			// compares them in their file, for another the rows of the snapshot cannot be compared any more
+			if (!ReadsLaterCommits()) {
+				for (auto &bound : bounds) {
+					narrow.emplace(bound.table_id.index, bound.column_id.index);
+				}
+			}
+			continue;
+		}
+		CheckInlinedDataReadError(*result, inlined_table.table_name);
+		for (auto &row : *result) {
+			if (row.GetValue<idx_t>(0) == 0) {
+				break;
+			}
+			idx_t column_idx = 1;
+			for (idx_t bound_idx = 0; bound_idx < bounds.size(); bound_idx++) {
+				auto check = checks[bound_idx];
+				if (check == InlinedBoundCheck::NO_VALUES) {
+					continue;
+				}
+				// a bound that cannot be compared with the rows is not used while the table has them
+				if (check == InlinedBoundCheck::UNKNOWN || row.GetValue<bool>(column_idx++)) {
+					narrow.emplace(bounds[bound_idx].table_id.index, bounds[bound_idx].column_id.index);
+				}
+			}
+		}
+	}
+	return narrow;
+}
+
+bool DuckLakeMetadataManager::ReadsLaterCommits() {
+	return ShowsConcurrentCommits();
+}
+
+bool DuckLakeMetadataManager::InlinedTableIsGone(const Identifier &) {
+	// not asked before the read: a failed read does no harm to these catalogs
+	return false;
+}
+
+string DuckLakeMetadataManager::GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &) {
+	return InlinedRowSource(inlined_table_name);
 }
 
 string DuckLakeMetadataManager::TablesWithDataFilesQuery(const string &metadata_catalog) {
@@ -6232,13 +6366,19 @@ string DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(const Identifier &i
                                                              const string &select_list,
                                                              const DuckLakeInlinedColNames &col_names,
                                                              bool row_visibility) {
+	return ReadInlinedDataAggregatesSql(InlinedRowSource(inlined_table_name, col_names, row_visibility), select_list,
+	                                    col_names);
+}
+
+string DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(const string &source, const string &select_list,
+                                                             const DuckLakeInlinedColNames &col_names) {
 	return StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);
 )",
-	                          select_list, InlinedRowSource(inlined_table_name, col_names, row_visibility),
-	                          col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
+	                          select_list, source, col_names.begin_snapshot, col_names.end_snapshot,
+	                          col_names.end_snapshot);
 }
 
 string DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness,

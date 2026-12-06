@@ -1068,7 +1068,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 			read_tables.insert(cur_table.GetTableId());
 		}
 	}
-	// the scans ask for their statistics table by table, one query compares the bounds of all tables before
+	// the scans ask for their statistics table by table, the bounds of all tables are compared together before
 	ducklake_catalog.CompareTableBounds(transaction, read_tables);
 	return GenerateCompactionOperator(input, bind_index, compactions);
 }

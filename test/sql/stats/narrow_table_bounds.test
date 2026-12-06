@@ -145,12 +145,14 @@ SELECT stats(i) FROM dl.inlined LIMIT 1
 ----
 <REGEX>:.*'max': 2, 'min': 1.*
 
-query II
-SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+# one more query: the list of the tables with files, or the comparison itself for a catalog whose reads see the
+# commits of other transactions, where a flush can move the inlined rows meanwhile
+query I
+SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%') +
 count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_id FROM%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-1	1
+2
 
 statement ok
 CALL disable_logging()

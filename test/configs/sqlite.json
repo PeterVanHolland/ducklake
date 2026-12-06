@@ -144,6 +144,7 @@
         "test/sql/time_travel/postgres_at_timestamp_expired_read_committed.test",
         "test/sql/catalog/snapshot_branch_key_statements_postgres.test",
         "test/sql/stats/postgres_narrow_table_bounds_expiry.test",
+        "test/sql/stats/postgres_narrow_table_bounds_inlined.test",
         "test/sql/stats/postgres_narrow_table_bounds_isolation.test",
         "test/sql/stats/postgres_narrow_table_bounds_read_committed.test"
       ]
@@ -172,6 +173,7 @@
       "reason": "SQLite cannot commit while the transaction that reads the older snapshot is open",
       "paths": [
         "test/sql/stats/narrow_table_bounds_cleanup.test",
+        "test/sql/stats/narrow_table_bounds_inlined_flush.test",
         "test/sql/stats/narrow_table_bounds_snapshots.test"
       ]
     }

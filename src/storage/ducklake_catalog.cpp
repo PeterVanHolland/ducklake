@@ -1245,7 +1245,7 @@ void DuckLakeCatalog::UpdateComparedBounds(DuckLakeTransaction &transaction, Tab
 }
 
 bool DuckLakeCatalog::ComparisonHoldsLater(idx_t compared_snapshot_id, DuckLakeSnapshot snapshot) const {
-	// no release from 1.1 on narrows bounds, so a later snapshot only adds files within the stored bounds
+	// from 1.1 on the bounds are compared once, a later snapshot is trusted to add rows within them
 	return compared_snapshot_id < snapshot.snapshot_id && SupportsV1_1Metadata();
 }
 
@@ -1273,7 +1273,7 @@ bool DuckLakeCatalog::ComparisonHolds(const DuckLakeComparedBounds &compared, co
 	    kept.max == bounds.max) {
 		return later || compared.snapshot_id == snapshot.snapshot_id;
 	}
-	// bounds that no file exceeded are not exceeded once they are wider
+	// bounds that no row exceeded are not exceeded once they are wider
 	return later && !compared.narrow &&
 	       BoundNotTighter(bounds.type, bounds.has_min, bounds.min, kept.has_min, kept.min, true) &&
 	       BoundNotTighter(bounds.type, bounds.has_max, bounds.max, kept.has_max, kept.max, false);
@@ -1320,8 +1320,12 @@ set<pair<idx_t, idx_t>> DuckLakeCatalog::GetNarrowBounds(DuckLakeTransaction &tr
 		return narrow;
 	}
 	if (snapshot.snapshot_id != transaction.GetSnapshot().snapshot_id) {
-		// the statistics are not versioned, so their comparison with the files of another snapshot is not kept
-		return metadata_manager.GetNarrowTableBounds(snapshot, bounds);
+		// the statistics are not versioned, so their comparison with the rows of another snapshot is not kept
+		set<TableIndex> inlined_tables;
+		narrow = GetBoundsNarrowerThanInlinedRows(transaction, snapshot, bounds, inlined_tables);
+		auto exceeded = metadata_manager.GetNarrowTableBounds(snapshot, bounds);
+		narrow.insert(exceeded.begin(), exceeded.end());
+		return narrow;
 	}
 	auto &cache = GetObjectCacheInstance();
 	map<TableIndex, shared_ptr<DuckLakeComparedBoundsCacheEntry>> compared_tables;
@@ -1346,12 +1350,18 @@ set<pair<idx_t, idx_t>> DuckLakeCatalog::GetNarrowBounds(DuckLakeTransaction &tr
 	if (uncompared.empty()) {
 		return narrow;
 	}
+	// the inlined rows come first: rows that a flush moves meanwhile are in a file for the comparison after it
+	set<TableIndex> inlined_tables;
+	auto exceeded = GetBoundsNarrowerThanInlinedRows(transaction, snapshot, uncompared, inlined_tables);
 	vector<DuckLakeTableBounds> with_files;
 	if (SupportsV1_1Metadata()) {
-		// a table without a data file gets its first one from a writer that merges the bounds of the file
+		// a table without a data file gets its first one from a writer that merges the bounds of the file, or from
+		// a flush of inlined rows that this snapshot sees, which a read that sees later commits finds in the file
+		bool reads_later_commits = !inlined_tables.empty() && metadata_manager.ReadsLaterCommits();
 		shared_ptr<DuckLakeTablesWithFilesCacheEntry> tables_with_files;
 		for (auto &bound : uncompared) {
-			if (!bound.has_file_size) {
+			bool rows_can_move = reads_later_commits && inlined_tables.count(bound.table_id);
+			if (!bound.has_file_size && !rows_can_move) {
 				// only a table with a stored size of 0 can be without a data file
 				if (!tables_with_files) {
 					tables_with_files = GetTablesWithDataFiles(transaction, snapshot);
@@ -1365,9 +1375,9 @@ set<pair<idx_t, idx_t>> DuckLakeCatalog::GetNarrowBounds(DuckLakeTransaction &tr
 	} else {
 		with_files = uncompared;
 	}
-	set<pair<idx_t, idx_t>> exceeded;
 	if (!with_files.empty()) {
-		exceeded = metadata_manager.GetNarrowTableBounds(snapshot, with_files);
+		auto files = metadata_manager.GetNarrowTableBounds(snapshot, with_files);
+		exceeded.insert(files.begin(), files.end());
 	}
 	// the bounds of a table follow each other
 	for (idx_t start = 0; start < uncompared.size();) {
@@ -1386,6 +1396,38 @@ set<pair<idx_t, idx_t>> DuckLakeCatalog::GetNarrowBounds(DuckLakeTransaction &tr
 		start = end;
 	}
 	narrow.insert(exceeded.begin(), exceeded.end());
+	return narrow;
+}
+
+set<pair<idx_t, idx_t>> DuckLakeCatalog::GetBoundsNarrowerThanInlinedRows(DuckLakeTransaction &transaction,
+                                                                          DuckLakeSnapshot snapshot,
+                                                                          const vector<DuckLakeTableBounds> &bounds,
+                                                                          set<TableIndex> &inlined_tables) {
+	set<pair<idx_t, idx_t>> narrow;
+	if (SupportsRowVisibility()) {
+		// the migration to 2.0 takes no inlined rows along, so a catalog at 2.0 has none of a release before 1.0
+		return narrow;
+	}
+	auto &schema = GetSchemaForSnapshot(transaction, snapshot);
+	auto &metadata_manager = transaction.GetMetadataManager();
+	// the bounds of a table follow each other
+	for (idx_t start = 0; start < bounds.size();) {
+		auto table_id = bounds[start].table_id;
+		idx_t end = start;
+		while (end < bounds.size() && bounds[end].table_id == table_id) {
+			end++;
+		}
+		auto table_entry = schema.GetEntryById(table_id);
+		if (table_entry && !table_entry->Cast<DuckLakeTableEntry>().GetInlinedDataTables().empty()) {
+			inlined_tables.insert(table_id);
+			vector<DuckLakeTableBounds> table_bounds(bounds.begin() + NumericCast<int64_t>(start),
+			                                         bounds.begin() + NumericCast<int64_t>(end));
+			auto exceeded = metadata_manager.GetBoundsNarrowerThanInlinedRows(
+			    snapshot, table_entry->Cast<DuckLakeTableEntry>(), table_bounds);
+			narrow.insert(exceeded.begin(), exceeded.end());
+		}
+		start = end;
+	}
 	return narrow;
 }
 

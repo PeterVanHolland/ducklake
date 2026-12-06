@@ -93,7 +93,7 @@ struct DuckLakeTableNetRowCountCacheEntry : public ObjectCacheEntry {
 	}
 };
 
-//! The bounds of a table column that were compared with the files of a snapshot
+//! The bounds of a table column that were compared with the files and the inlined rows of a snapshot
 struct DuckLakeComparedBounds {
 	DuckLakeTableBounds bounds;
 	idx_t snapshot_id;
@@ -107,7 +107,7 @@ struct DuckLakeComparedBoundsCacheEntry : public ObjectCacheEntry {
 	//! The stored statistics that were compared last, the snapshot of that comparison and the copy to hand out instead
 	weak_ptr<DuckLakeTableStats> stored;
 	idx_t snapshot_id = 0;
-	//! Empty if no file exceeds a bound
+	//! Empty if no file and no inlined row exceeds a bound
 	shared_ptr<DuckLakeTableStats> without_narrow_bounds;
 
 	static string ObjectType() {
@@ -341,20 +341,20 @@ public:
 	                                              unique_ptr<CreateIndexInfo> create_info,
 	                                              unique_ptr<AlterTableInfo> alter_info) override;
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;
-	//! The statistics for the readers of a table, without the bounds that a file of their snapshot exceeds
+	//! The statistics for the readers of a table, without the bounds that a row of their snapshot exceeds
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id);
 	//! The statistics as stored, which a commit merges into
 	//! With load_tables, caches the stats of table_id and load_tables from one query instead of every table
 	shared_ptr<DuckLakeTableStats> GetStoredTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                   TableIndex table_id,
 	                                                   optional_ptr<const vector<TableIndex>> load_tables = nullptr);
-	//! Drops the bounds that a file of the snapshot exceeds, releases before 1.1 could store them too narrow
+	//! Drops the bounds that a row of the snapshot exceeds, releases before 1.1 could store them too narrow
 	void DropNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                      vector<DuckLakeGlobalStatsInfo> &stats);
 	//! Whether the server of the attached metadata database with this oid reported its isolation level, and which
 	bool GetMetadataIsolation(idx_t database_oid, bool &read_committed);
 	void SetMetadataIsolation(idx_t database_oid, bool read_committed);
-	//! Compares the bounds of the tables that a statement reads with one query, before each asks for its statistics
+	//! Compares the bounds of the tables that a statement reads together, before each asks for its statistics
 	void CompareTableBounds(DuckLakeTransaction &transaction, const set<TableIndex> &tables);
 	//! Returns an invalid index when a file is only partially visible to the snapshot
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
@@ -594,12 +594,17 @@ private:
 	//! Puts entries in the object cache and remembers them, under one lock so the entry kept is the one remembered
 	void PutCacheEntry(string key, shared_ptr<ObjectCacheEntry> entry);
 	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
-	//! The table and column ids of the bounds that a file of the snapshot exceeds, each is compared once
+	//! The table and column ids of the bounds that a row of the snapshot exceeds, each is compared once
 	set<pair<idx_t, idx_t>> GetNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                        const vector<DuckLakeTableBounds> &bounds);
-	//! Whether a comparison with the files of an earlier snapshot holds for this one
+	//! The bounds that an inlined row of the snapshot exceeds, and the tables among them with an inlined data table
+	set<pair<idx_t, idx_t>> GetBoundsNarrowerThanInlinedRows(DuckLakeTransaction &transaction,
+	                                                         DuckLakeSnapshot snapshot,
+	                                                         const vector<DuckLakeTableBounds> &bounds,
+	                                                         set<TableIndex> &inlined_tables);
+	//! Whether a comparison with the rows of an earlier snapshot holds for this one
 	bool ComparisonHoldsLater(idx_t compared_snapshot_id, DuckLakeSnapshot snapshot) const;
-	//! Whether a comparison holds for these bounds and the files of this snapshot
+	//! Whether a comparison holds for these bounds and the rows of this snapshot
 	bool ComparisonHolds(const DuckLakeComparedBounds &compared, const DuckLakeTableBounds &bounds,
 	                     DuckLakeSnapshot snapshot) const;
 	//! The tables that had a data file when a transaction of this snapshot or an earlier one read them

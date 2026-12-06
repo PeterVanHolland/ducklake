@@ -492,6 +492,15 @@ public:
 	static bool ResultHasColumn(QueryResult &result, const string &name);
 	//! The table and column ids of the bounds that a file of the snapshot exceeds
 	set<pair<idx_t, idx_t>> GetNarrowTableBounds(DuckLakeSnapshot snapshot, const vector<DuckLakeTableBounds> &bounds);
+	//! The table and column ids of the bounds of a table that an inlined row of the snapshot exceeds
+	set<pair<idx_t, idx_t>> GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snapshot, const DuckLakeTableEntry &table,
+	                                                         const vector<DuckLakeTableBounds> &bounds);
+	//! These columns of the rows of an inlined table of a catalog before 2.0, read from one state of the catalog
+	virtual string GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &columns);
+	//! Whether metadata reads inside a transaction can show commits of other transactions, as the metadata server tells
+	virtual bool ReadsLaterCommits();
+	//! Whether the catalog confirms that a later commit dropped an inlined table of the snapshot
+	virtual bool InlinedTableIsGone(const Identifier &inlined_table_name);
 	//! The tables that have a data file
 	set<TableIndex> GetTablesWithDataFiles();
 	static string TablesWithDataFilesQuery(const string &metadata_catalog);
@@ -802,6 +811,8 @@ public:
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
 	                                           const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	static string ReadInlinedDataAggregatesSql(const string &source, const string &select_list,
+	                                           const DuckLakeInlinedColNames &col_names);
 	//! The column stats of the data files committed before the snapshot's next file id
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
@@ -1154,6 +1165,10 @@ private:
 	                                            const string &stats_alias);
 	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
 	                                      const string &stats_alias, bool &complete);
+	//! A bound as DuckDB compares it on every catalog type
+	string ComparableBound(const string &bound, const LogicalType &type);
+	//! Whether the values of a column of inlined rows exceed the bounds of the table, as an aggregate
+	string InlinedValuesExceedBounds(const string &column, const DuckLakeTableBounds &bound);
 
 public:
 	//! Read inlined file deletions for regular table scans (no snapshot info per row)

@@ -82,16 +82,16 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_i
 ----
 3	3
 
-# the table without a stored size asks for the list of the tables with data files, which a catalog at 1.0 does not
-# read: one statement of the server too
+# the table without a stored size asks for the list of the tables with data files, in one statement of the server
+# too. A catalog before 2.0 does not read it, there the table is compared with its files
 query I
 SELECT stats(i) FROM ${lake}.inlined LIMIT 1
 ----
 <REGEX>:.*'max': 1, 'min': 1.*
 
 query I
-SELECT count(*) = (CASE WHEN '${lake}' = 'old' THEN 0 ELSE 1 END)
-AND count(*) = count(*) FILTER (WHERE query LIKE '%postgres_query%')
+SELECT count(*) = (CASE WHEN (SELECT value FROM ${lake}.options() WHERE option_name = 'version') LIKE '1.%'
+THEN 0 ELSE 1 END) AND count(*) = count(*) FILTER (WHERE query LIKE '%postgres_query%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT DISTINCT table_id FROM%'
 ----
 true

@@ -18,6 +18,10 @@
 
 namespace duckdb {
 
+shared_ptr<DuckLakeCommitRegistry> DuckLakeCommitRegistry::Get(ClientContext &context) {
+	return ObjectCache::GetObjectCache(context).GetOrCreate<DuckLakeCommitRegistry>(ObjectType());
+}
+
 template <class CONTAINER>
 static string JoinIds(const CONTAINER &ids) {
 	return StringUtil::Join(ids, ",", [](const idx_t &id) { return to_string(id); });

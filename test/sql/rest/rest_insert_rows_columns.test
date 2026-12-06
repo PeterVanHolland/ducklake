@@ -1,0 +1,544 @@
+# name: test/sql/rest/rest_insert_rows_columns.test
+# description: A commit whose rows do not have the columns of the table is answered with an input error
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t_tz(ts TIMESTAMPTZ)
+
+statement ok
+CREATE TABLE dl.t_s(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.t_two(ts TIMESTAMP_S, i INTEGER)
+
+statement ok
+CREATE TABLE dl.t_wide(id INTEGER, v VARCHAR, f DOUBLE, d DATE, n DECIMAL(10,2), u UUID)
+
+statement ok
+CREATE TABLE dl.t_decimal(id INTEGER, v VARCHAR, f DOUBLE, d DATE, n DECIMAL(12,2), u UUID)
+
+statement ok
+CREATE TABLE dl.t_struct(s STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+CREATE TABLE dl.t_names(s STRUCT(a INTEGER, c VARCHAR))
+
+statement ok
+CREATE TABLE dl.t_ms(ts TIMESTAMP_MS)
+
+statement ok
+CREATE TABLE dl.t_list(l TIMESTAMP_S[])
+
+statement ok
+CREATE TABLE dl.t_struct_ms(s STRUCT(x TIMESTAMP_MS))
+
+statement ok
+CREATE TABLE dl.t_change(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.t_other(ts TIMESTAMPTZ, i INTEGER)
+
+statement ok
+CREATE TABLE dl.t_wider(ts TIMESTAMP_S, i INTEGER)
+
+statement ok
+CREATE TABLE dl.t_late(i INTEGER, ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.t_map(m MAP(TIMESTAMP_S, INTEGER))
+
+statement ok
+CREATE TABLE dl.t_parts(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.t_dropped(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.t_stats(ts TIMESTAMP_S)
+
+statement ok
+CREATE VIEW dl.v_rows AS SELECT 1 AS x
+
+# the streams of rows as a client writes them: one TIMESTAMP_S, nine rows of t_wide, one row of each other table
+statement ok
+SET VARIABLE seconds = 'FFFFFFFF680000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C0000001000000000000A010C000000040004000400000007000000636F6C756D6E300000000000FFFFFFFF8800000014000000000000000C001600140013000C0004000C0000000800000000000000140000000000000304000A0018000C00080004000A00000014000000380000000100000000000000000000000200000000000000000000000000000000000000000000000000000008000000000000000000000001000000010000000000000000000000000000008BC7556900000000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE wide = 'FFFFFFFF300200001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000006000000CC010000980100005C01000020010000E00000001800000000001200140010000F000E00080000000000040012000000100000002000000000000F019C00000002000000600000001C0000000000060008000400060000001000000008000C00080004000800000008000000140000000A0000006172726F772E757569640000140000004152524F573A657874656E73696F6E3A6E616D650000000008000C000800040008000000080000000C0000000000000000000000180000004152524F573A657874656E73696F6E3A6D657461646174610000000007000000636F6C756D6E35000C0010000C000B000A0004000C00000014000000000007011800000008000C000800040008000000020000000A00000007000000636F6C756D6E34000C0012000C000B000A0004000C0000001400000000000801140000000000060008000600060000000000000007000000636F6C756D6E33000C0012000C000B000A0004000C0000001400000000000301140000000000060008000600060000000000020007000000636F6C756D6E32000C0010000C000B000A0004000C00000010000000000005010C000000040004000400000007000000636F6C756D6E31000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E300000000000FFFFFFFF8801000014000000000000000C001600140013000C0004000C000000F801000000000000140000000000000304000A0018000C00080004000A00000014000000E80000000900000000000000000000000D0000000000000000000000000000000000000000000000000000002400000000000000280000000000000002000000000000003000000000000000280000000000000058000000000000000A000000000000006800000000000000000000000000000068000000000000004800000000000000B0000000000000000000000000000000B0000000000000002400000000000000D8000000000000000000000000000000D80000000000000090000000000000006801000000000000000000000000000068010000000000009000000000000000000000000600000009000000000000000000000000000000090000000000000001000000000000000900000000000000000000000000000009000000000000000000000000000000090000000000000000000000000000000900000000000000000000000000000001000000020000000300000004000000050000000600000007000000080000000900000000000000FDFF0000000000000000000003000000030000000400000005000000060000000700000008000000090000000A00000061626363646566676869000000000000000000000000F83F00000000000004400000000000000C40000000000000124000000000000016400000000000001A400000000000001E4000000000000021400000000000002340E64F0000E74F0000E84F0000E94F0000EA4F0000EB4F0000EC4F0000ED4F0000EE4F00000000000096000000000000000000000000000000FA0000000000000000000000000000005E010000000000000000000000000000C2010000000000000000000000000000260200000000000000000000000000008A020000000000000000000000000000EE02000000000000000000000000000052030000000000000000000000000000B6030000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000200000000000000000000000000000003000000000000000000000000000000040000000000000000000000000000000500000000000000000000000000000006000000000000000000000000000000070000000000000000000000000000000800000000000000000000000000000009FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE struct = 'FFFFFFFFE00000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000140000001000140010000F000E0008000000040010000000100000001C00000000000D017C00000002000000480000001800000004000400040000000C0010000C000B000A0004000C00000010000000000005010C000000040004000400000001000000620000000C0010000C000B000A0004000C00000014000000000002011800000008000C0008000700080000000000000120000000010000006100000007000000636F6C756D6E300000000000FFFFFFFFE800000014000000000000000C001600140013000C0004000C0000001800000000000000140000000000000304000A0018000C00080004000A0000001400000078000000010000000000000000000000060000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000000000000000800000000000000000000000000000008000000000000000800000000000000100000000000000001000000000000000000000003000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000010000007800000000000000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE millis = 'FFFFFFFF700000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0012000C000B000A0004000C0000001400000000000A01140000000000060008000600060000000000010007000000636F6C756D6E300000000000FFFFFFFF8800000014000000000000000C001600140013000C0004000C0000000800000000000000140000000000000304000A0018000C00080004000A0000001400000038000000010000000000000000000000020000000000000000000000000000000000000000000000000000000800000000000000000000000100000001000000000000000000000000000000EC7813779B010000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE list = 'FFFFFFFFA00000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000140000001000140010000F000E0008000000040010000000100000001800000000000C0140000000010000001800000004000400040000000C0010000C000B000A0004000C0000001000000000000A010C0000000400040004000000010000006C00000007000000636F6C756D6E3000FFFFFFFFB800000014000000000000000C001600140013000C0004000C0000001000000000000000140000000000000304000A0018000C00080004000A000000140000005800000001000000000000000000000004000000000000000000000000000000000000000000000000000000080000000000000008000000000000000000000000000000080000000000000008000000000000000000000002000000010000000000000000000000000000000100000000000000000000000000000000000000010000008BC7556900000000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE struct_millis = 'FFFFFFFFA80000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000140000001000140010000F000E0008000000040010000000100000001800000000000D0148000000010000001800000004000400040000000C0012000C000B000A0004000C0000001400000000000A011400000000000600080006000600000000000100010000007800000007000000636F6C756D6E3000FFFFFFFFA800000014000000000000000C001600140013000C0004000C0000000800000000000000140000000000000304000A0018000C00080004000A00000014000000480000000100000000000000000000000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000000000000020000000100000000000000000000000000000001000000000000000000000000000000EC7813779B010000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE two = 'FFFFFFFFA80000001000000000000A000C000A00090004000A0000001000000000010400080008000000040008000000040000000200000050000000100000000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E31000C0010000C000B000A0004000C0000001000000000000A010C000000040004000400000007000000636F6C756D6E300000000000FFFFFFFFB800000014000000000000000C001600140013000C0004000C0000001000000000000000140000000000000304000A0018000C00080004000A00000014000000580000000100000000000000000000000400000000000000000000000000000000000000000000000000000008000000000000000800000000000000000000000000000008000000000000000400000000000000000000000200000001000000000000000000000000000000010000000000000000000000000000008BC75569000000000700000000000000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE late = 'FFFFFFFFA80000001000000000000A000C000A00090004000A0000001000000000010400080008000000040008000000040000000200000044000000100000000C0010000C000B000A0004000C0000001000000000000A010C000000040004000400000007000000636F6C756D6E31000C0010000C000B000A0004000C00000014000000000002011800000008000C000800070008000000000000012000000007000000636F6C756D6E300000000000FFFFFFFFB800000014000000000000000C001600140013000C0004000C0000001000000000000000140000000000000304000A0018000C00080004000A000000140000005800000001000000000000000000000004000000000000000000000000000000000000000000000000000000040000000000000008000000000000000000000000000000080000000000000008000000000000000000000002000000010000000000000000000000000000000100000000000000000000000000000007000000000000008BC7556900000000FFFFFFFF00000000'
+
+statement ok
+SET VARIABLE map = 'FFFFFFFF200100001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000140000001000140010000F000E0008000000040010000000100000001800000000001101C0000000010000001C000000040004000400000010001400100000000F0008000000040010000000100000001C0000000000000D8000000002000000580000001800000004000400040000000C0010000C000B000A0004000C00000014000000000002011800000008000C00080007000800000000000001200000000500000076616C75650000000C0010000C0000000B0004000C000000100000000000000A0C0000000400040004000000030000006B65790007000000656E74726965730007000000636F6C756D6E3000FFFFFFFF0801000014000000000000000C001600140013000C0004000C0000001800000000000000140000000000000304000A0018000C00080004000A0000001400000088000000010000000000000000000000070000000000000000000000000000000000000000000000000000000800000000000000080000000000000000000000000000000800000000000000000000000000000008000000000000000800000000000000100000000000000000000000000000001000000000000000040000000000000000000000040000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000000000000010000008BC75569000000000100000000000000FFFFFFFF00000000'
+
+# a stream with the bytes at a position replaced
+statement ok
+CREATE MACRO patch(stream, pos, bytes) AS stream[:pos * 2] || bytes || stream[pos * 2 + length(bytes) + 1:]
+
+# the answer to a commit that inserts the rows of a stream into a table
+statement ok
+CREATE MACRO insert_rows(table_id, stream) AS TABLE SELECT status, response->'error'->>'type' AS type, response->'error'->>'message' AS message FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [{"insert_rows": {"table_id": ' || table_id || E'}}]}\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n') || from_hex(stream) || encode(E'\r\n--part--\r\n'), content_type := 'multipart/mixed; boundary=part')
+
+# the answer to a commit that changes the type of a column and then inserts the rows of a stream
+statement ok
+CREATE MACRO change_type_insert_rows(table_id, column_name, type_id, type_name, stream) AS TABLE SELECT status, response->'error'->>'type' AS type, response->'error'->>'message' AS message FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [{"alter": {"entry_id": ' || table_id || ', "alter": {"change_column_type": {"column_path": ["' || column_name || '"], "column_type": {"id": "' || type_id || '"}, "expression": "CAST(' || column_name || ' AS ' || type_name || ')"}}}}, {"insert_rows": {"table_id": ' || table_id || E'}}]}\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.1"\r\n\r\n') || from_hex(stream) || encode(E'\r\n--part--\r\n'), content_type := 'multipart/mixed; boundary=part')
+
+# the answer to a commit with the requests and two streams of rows, each the part of the request at a position
+statement ok
+CREATE MACRO commit_rows(requests, part_a, stream_a, part_b, stream_b) AS TABLE SELECT status, response->'error'->>'type' AS type, response->'error'->>'message' AS message FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [' || requests || E']}\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.' || part_a || E'"\r\n\r\n') || from_hex(stream_a) || encode(E'\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.' || part_b || E'"\r\n\r\n') || from_hex(stream_b) || encode(E'\r\n--part--\r\n'), content_type := 'multipart/mixed; boundary=part')
+
+# rows of another type than the column
+query ITT
+FROM insert_rows(1, getvariable('seconds'))
+----
+400	Invalid Input	The rows of insert_rows have the type TIMESTAMP_S for the column "ts" of the table "t_tz", which has the type TIMESTAMP WITH TIME ZONE
+
+# also with a value that the type of the column cannot hold
+query ITT
+FROM insert_rows(1, patch(getvariable('seconds'), 262, '10'))
+----
+400	Invalid Input	The rows of insert_rows have the type TIMESTAMP_S for the column "ts" of the table "t_tz", which has the type TIMESTAMP WITH TIME ZONE
+
+# fewer and more columns than the table
+query ITT
+FROM insert_rows(3, getvariable('seconds'))
+----
+400	Invalid Input	The rows of insert_rows have 1 columns, the table "t_two" has 2
+
+query ITT
+FROM insert_rows(2, getvariable('wide'))
+----
+400	Invalid Input	The rows of insert_rows have 6 columns, the table "t_s" has 1
+
+# a decimal of another width, a struct with another member
+query ITT
+FROM insert_rows(5, getvariable('wide'))
+----
+400	Invalid Input	The rows of insert_rows have the type DECIMAL(10,2) for the column "n" of the table "t_decimal", which has the type DECIMAL(12,2)
+
+query ITT
+FROM insert_rows(7, getvariable('struct'))
+----
+400	Invalid Input	The rows of insert_rows have the type STRUCT(a INTEGER, b VARCHAR) for the column "s" of the table "t_names", which has the type STRUCT(a INTEGER, c VARCHAR)
+
+# more seconds or milliseconds than a TIMESTAMP holds, in a column, in a list and in a struct
+query ITT
+FROM insert_rows(2, patch(getvariable('seconds'), 262, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "ts" of the table "t_s" that is out of the range of a TIMESTAMP
+
+query ITT
+FROM insert_rows(2, patch(getvariable('seconds'), 256, 'F75AD07B63080000'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "ts" of the table "t_s" that is out of the range of a TIMESTAMP
+
+query ITT
+FROM insert_rows(8, patch(getvariable('millis'), 271, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "ts" of the table "t_ms" that is out of the range of a TIMESTAMP
+
+query ITT
+FROM insert_rows(9, patch(getvariable('list'), 374, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "l" of the table "t_list" that is out of the range of a TIMESTAMP
+
+query ITT
+FROM insert_rows(10, patch(getvariable('struct_millis'), 359, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "s" of the table "t_struct_ms" that is out of the range of a TIMESTAMP
+
+# in a later column, in the key of a map, and in the second chunk of 3000 rows
+query ITT
+FROM insert_rows(14, patch(getvariable('late'), 382, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "ts" of the table "t_late" that is out of the range of a TIMESTAMP
+
+query ITT
+FROM insert_rows(15, patch(getvariable('map'), 582, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "m" of the table "t_map" that is out of the range of a TIMESTAMP
+
+statement ok
+SET VARIABLE many = patch(patch(patch(patch(getvariable('seconds'), 144, 'C05D000000000000'), 184, 'B80B000000000000'), 224, 'C05D000000000000'), 240, 'B80B000000000000')[:512] || repeat('8BC7556900000000', 2999) || 'F75AD07B63080000FFFFFFFF00000000'
+
+query ITT
+FROM insert_rows(2, getvariable('many'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "ts" of the table "t_s" that is out of the range of a TIMESTAMP
+
+# row ids that are not one for each row
+query ITT
+FROM commit_rows('{"insert_rows": {"table_id": 2, "row_ids": [1, 2, 3]}}', 0, getvariable('seconds'), 9, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has 3 row_ids for 1 rows
+
+query ITT
+FROM commit_rows('{"insert_rows": {"table_id": 4, "row_ids": [0]}}', 0, getvariable('wide'), 9, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has 1 row_ids for 9 rows
+
+# a second request for a table with rows of other types, or with statistics of a column that the first has none for
+query ITT
+FROM commit_rows('{"alter": {"entry_id": 16, "alter": {"change_column_type": {"column_path": ["ts"], "column_type": {"id": "timestamp_ms"}, "expression": "CAST(ts AS TIMESTAMP_MS)"}}}}, {"insert_rows": {"table_id": 16}}, {"insert_rows": {"table_id": 16}}', 1, patch(getvariable('millis'), 264, 'F753E3A59BC42000'), 2, getvariable('seconds'))
+----
+400	Invalid Input	The rows of insert_rows do not have the column types of the rows that the transaction already inserts into the table "t_parts"
+
+query ITT
+FROM commit_rows('{"alter": {"entry_id": 16, "alter": {"change_column_type": {"column_path": ["ts"], "column_type": {"id": "timestamp_ms"}, "expression": "CAST(ts AS TIMESTAMP_MS)"}}}}, {"insert_rows": {"table_id": 16}}, {"insert_rows": {"table_id": 16}}', 1, getvariable('seconds'), 2, getvariable('millis'))
+----
+400	Invalid Input	The rows of insert_rows do not have the column types of the rows that the transaction already inserts into the table "t_parts"
+
+query ITT
+FROM commit_rows('{"insert_rows": {"table_id": 16}}, {"insert_rows": {"table_id": 16, "column_stats": [{"column_id": 1, "type": {"id": "timestamp_s"}}]}}', 0, getvariable('seconds'), 1, getvariable('seconds'))
+----
+400	Invalid Input	The column_stats of insert_rows have the column 1, which the rows that the transaction already inserts into the table "t_parts" have no statistics for
+
+# a change of the type of a column of a view is answered by the catalog
+query ITT
+FROM commit_rows('{"alter": {"entry_id": 19, "alter": {"change_column_type": {"column_path": ["x"], "column_type": {"id": "int64"}, "expression": "CAST(x AS BIGINT)"}}}}', 8, getvariable('seconds'), 9, getvariable('seconds'))
+----
+400	Binder	Cannot use ALTER TABLE on entry "v_rows" - it is not a table
+
+# rows of the type that a column had before a change in the same commit still need a value that fits
+query ITT
+FROM change_type_insert_rows(11, 'ts', 'timestamptz', 'TIMESTAMPTZ', patch(getvariable('seconds'), 262, '10'))
+----
+400	Invalid Input	The rows of insert_rows have a value in the column "ts" of the table "t_change" that is out of the range of a TIMESTAMP
+
+# a change of another column in the same commit does not let a column have another type
+query ITT
+FROM change_type_insert_rows(12, 'i', 'int64', 'BIGINT', getvariable('two'))
+----
+400	Invalid Input	The rows of insert_rows have the type TIMESTAMP_S for the column "ts" of the table "t_other", which has the type TIMESTAMP WITH TIME ZONE
+
+# the server answers, and nothing was inserted
+query IIIIIIIIIIIIII
+SELECT (SELECT count(*) FROM dl.t_tz), (SELECT count(*) FROM dl.t_s), (SELECT count(*) FROM dl.t_two), (SELECT count(*) FROM dl.t_wide), (SELECT count(*) FROM dl.t_decimal), (SELECT count(*) FROM dl.t_names), (SELECT count(*) FROM dl.t_ms), (SELECT count(*) FROM dl.t_list), (SELECT count(*) FROM dl.t_struct_ms), (SELECT count(*) FROM dl.t_change), (SELECT count(*) FROM dl.t_other), (SELECT count(*) FROM dl.t_late), (SELECT count(*) FROM dl.t_map), (SELECT count(*) FROM dl.t_parts)
+----
+0	0	0	0	0	0	0	0	0	0	0	0	0	0
+
+# and no type was changed
+query TTT
+SELECT (SELECT column_type FROM (DESCRIBE dl.t_change)), (SELECT column_type FROM (DESCRIBE dl.t_other) WHERE column_name = 'i'), (SELECT column_type FROM (DESCRIBE dl.t_parts))
+----
+TIMESTAMP_S	INTEGER	TIMESTAMP_S
+
+# rows with the columns of the table are inserted
+query ITT
+FROM insert_rows(2, getvariable('seconds'))
+----
+200	NULL	NULL
+
+# the last second that a TIMESTAMP holds
+query ITT
+FROM insert_rows(2, patch(getvariable('seconds'), 256, 'F65AD07B63080000'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(4, getvariable('wide'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(6, getvariable('struct'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(8, getvariable('millis'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(9, getvariable('list'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(10, getvariable('struct_millis'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(14, getvariable('late'))
+----
+200	NULL	NULL
+
+query ITT
+FROM insert_rows(15, getvariable('map'))
+----
+200	NULL	NULL
+
+# two requests for a table, the second with infinity
+query ITT
+FROM commit_rows('{"insert_rows": {"table_id": 16}}, {"insert_rows": {"table_id": 16}}', 0, getvariable('seconds'), 1, patch(getvariable('seconds'), 256, 'FFFFFFFFFFFFFF7F'))
+----
+200	NULL	NULL
+
+# statistics in both requests, and in the first one only
+query ITT
+FROM commit_rows('{"insert_rows": {"table_id": 18, "column_stats": [{"column_id": 1, "type": {"id": "timestamp_s"}}]}}, {"insert_rows": {"table_id": 18, "column_stats": [{"column_id": 1, "type": {"id": "timestamp_s"}}]}}', 0, getvariable('seconds'), 1, getvariable('seconds'))
+----
+200	NULL	NULL
+
+query ITT
+FROM commit_rows('{"insert_rows": {"table_id": 18, "column_stats": [{"column_id": 1, "type": {"id": "timestamp_s"}}]}}, {"insert_rows": {"table_id": 18}}', 0, getvariable('seconds'), 1, getvariable('seconds'))
+----
+200	NULL	NULL
+
+query I
+SELECT count(*) FROM dl.t_stats
+----
+4
+
+# rows for a table that the commit dropped before it created a view with its name
+query ITT
+FROM commit_rows('{"drop": {"entry_id": 17, "entry_type": "table"}}, {"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "t_dropped", "sql": "SELECT 1 AS ts"}}, {"insert_rows": {"table_id": 17}}', 2, getvariable('seconds'), 9, getvariable('seconds'))
+----
+200	NULL	NULL
+
+query I
+SELECT ts FROM dl.t_dropped
+----
+1
+
+query I
+SELECT ts FROM dl.t_s ORDER BY ts
+----
+2026-01-01 01:02:03
+294247-01-10 04:00:54
+
+query ITTT
+SELECT (SELECT i FROM dl.t_late), (SELECT ts FROM dl.t_late), (SELECT m FROM dl.t_map), (SELECT list(ts ORDER BY ts) FROM dl.t_parts)
+----
+7	2026-01-01 01:02:03	{'2026-01-01 01:02:03'=1}	['2026-01-01 01:02:03', infinity]
+
+query II
+SELECT count(*), count(v) FROM dl.t_wide
+----
+9	8
+
+query IIII
+SELECT (SELECT s FROM dl.t_struct), (SELECT ts FROM dl.t_ms), (SELECT l FROM dl.t_list), (SELECT s FROM dl.t_struct_ms)
+----
+{'a': 1, 'b': x}	2026-01-01 01:02:03.5	['2026-01-01 01:02:03']	{'x': '2026-01-01 01:02:03.5'}
+
+# rows that a client inserted before it changed the type of the column have the type of before
+query ITT
+FROM change_type_insert_rows(11, 'ts', 'timestamptz', 'TIMESTAMPTZ', getvariable('seconds'))
+----
+200	NULL	NULL
+
+query ITT
+FROM change_type_insert_rows(13, 'i', 'int64', 'BIGINT', getvariable('two'))
+----
+200	NULL	NULL
+
+query TT
+SELECT ts, typeof(ts) FROM dl.t_change
+----
+2026-01-01 01:02:03+00	TIMESTAMP WITH TIME ZONE
+
+query ITT
+SELECT ts, i, typeof(i) FROM dl.t_wider
+----
+2026-01-01 01:02:03	7	BIGINT
+
+# in a later commit they are rows of another type
+query ITT
+FROM insert_rows(11, getvariable('seconds'))
+----
+400	Invalid Input	The rows of insert_rows have the type TIMESTAMP_S for the column "ts" of the table "t_change", which has the type TIMESTAMP WITH TIME ZONE
+
+# a client sends its rows last, with the columns that the table has at the end of the transaction
+statement ok
+CREATE TABLE dl.c_columns(ts TIMESTAMP_S, i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.c_columns VALUES ('2026-01-01 01:02:03', 1)
+
+statement ok
+ALTER TABLE dl.c_columns ADD COLUMN j VARCHAR
+
+statement ok
+ALTER TABLE dl.c_columns DROP COLUMN ts
+
+statement ok
+INSERT INTO dl.c_columns VALUES (2, 'x')
+
+statement ok
+COMMIT
+
+query IT
+SELECT * FROM dl.c_columns ORDER BY i
+----
+1	NULL
+2	x
+
+# and with the types that the columns had when it inserted them
+statement ok
+CREATE TABLE dl.c_types(ts TIMESTAMP_S, i TINYINT, s STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.c_types VALUES ('2026-01-01 01:02:03', 1, {'a': 1, 'b': 'x'})
+
+statement ok
+ALTER TABLE dl.c_types ALTER ts TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE dl.c_types ALTER i TYPE INTEGER
+
+statement ok
+ALTER TABLE dl.c_types ALTER i TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.c_types ALTER s TYPE STRUCT(a BIGINT, c DOUBLE)
+
+statement ok
+ALTER TABLE dl.c_types RENAME TO c_renamed
+
+statement ok
+COMMIT
+
+query TITTTT
+SELECT ts, i, s, typeof(ts), typeof(i), typeof(s) FROM dl.c_renamed
+----
+2026-01-01 01:02:03+00	1	{'a': 1, 'c': NULL}	TIMESTAMP WITH TIME ZONE	BIGINT	STRUCT(a BIGINT, c DOUBLE)
+
+# a table that the transaction creates
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.c_new(i INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.c_new VALUES (1, 'a')
+
+statement ok
+ALTER TABLE dl.c_new ADD COLUMN d DOUBLE
+
+statement ok
+COMMIT
+
+# rows in a group commit
+statement ok
+SET ducklake_rest_group_commit = true
+
+statement ok
+INSERT INTO dl.c_new VALUES (2, 'b', 0.5)
+
+statement ok
+RESET ducklake_rest_group_commit
+
+query ITR
+SELECT * FROM dl.c_new ORDER BY i
+----
+1	a	NULL
+2	b	0.5
+
+# a column that changed its type and its position, and rows of the type between two changes
+statement ok
+CREATE TABLE dl.c_shifted(a INTEGER, b TINYINT)
+
+statement ok
+CREATE TABLE dl.c_between(i TINYINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.c_shifted VALUES (1, 2)
+
+statement ok
+ALTER TABLE dl.c_shifted ALTER b TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.c_shifted DROP COLUMN a
+
+statement ok
+ALTER TABLE dl.c_between ALTER i TYPE INTEGER
+
+statement ok
+INSERT INTO dl.c_between VALUES (1000)
+
+statement ok
+ALTER TABLE dl.c_between ALTER i TYPE BIGINT
+
+statement ok
+COMMIT
+
+query ITIT
+SELECT b, typeof(b), i, typeof(i) FROM dl.c_shifted, dl.c_between
+----
+2	BIGINT	1000	BIGINT
+
+# updated rows keep their row ids next to rows that the transaction inserts
+statement ok
+CREATE TABLE dl.c_ids(i INTEGER)
+
+statement ok
+INSERT INTO dl.c_ids VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.c_ids VALUES (2)
+
+statement ok
+UPDATE dl.c_ids SET i = 10 WHERE i = 1
+
+statement ok
+INSERT INTO dl.c_ids VALUES (3)
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM dl.c_ids ORDER BY i
+----
+2
+3
+10
+
+# a struct member without a name has another name in the rows, no catalog reads such a column
+statement error
+CREATE TABLE dl.c_empty_name WITH (data_inlining_row_limit = 10) AS SELECT m FROM read_parquet('duckdb/data/parquet-testing/empty_field_names.parquet') LIMIT 1
+----
+<REGEX>:.*The rows of insert_rows have the type STRUCT\(element1 INTEGER, x VARCHAR\) for the column "m" of the table "c_empty_name", which has the type STRUCT\("" INTEGER, x VARCHAR\).*
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

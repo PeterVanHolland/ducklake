@@ -36,7 +36,7 @@ struct DuckLakePuffinWriter {
 	struct BlobInput {
 		optional_idx snapshot_id;
 		//! Complete deletion vector as of snapshot_id (cumulative, not a delta)
-		optional_ptr<const set<idx_t>> positions;
+		optional_ptr<const vector<idx_t>> positions;
 	};
 
 	static DuckLakePuffinWriteResult Write(FileSystem &fs, const string &path, const string &data_file_path,

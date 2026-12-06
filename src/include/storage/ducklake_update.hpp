@@ -27,6 +27,8 @@ public:
 	//! The row-id-index
 	idx_t row_id_index;
 	vector<unique_ptr<Expression>> expressions;
+	//! Keep the first occurrence of each input row
+	bool deduplicate_rows = true;
 
 	static constexpr uint8_t DELETION_INFO_SIZE = 3;
 

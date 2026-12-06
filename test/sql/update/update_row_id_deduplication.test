@@ -1,0 +1,142 @@
+# name: test/sql/update/update_row_id_deduplication.test
+# description: Only an UPDATE whose input can hold a row twice keeps track of the rows it has updated
+# group: [update]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/update_row_id_deduplication', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS id, range % 10 AS g FROM range(10000)
+
+statement ok
+CREATE TABLE ducklake.s AS SELECT unnest([1, 1, 2, 2, 3]) AS id, unnest([100, 100, 200, 200, 300]) AS v
+
+query I
+UPDATE ducklake.t SET g = g + 1
+----
+10000
+
+query III
+SELECT count(*), sum(g), count(DISTINCT id) FROM ducklake.t
+----
+10000	55000	10000
+
+query I
+UPDATE ducklake.t SET g = g + 1 WHERE id % 2 = 0 AND g < 5
+----
+2000
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+10000	57000
+
+query I
+UPDATE ducklake.t SET g = g + 1 WHERE id IN (SELECT id FROM ducklake.s)
+----
+3
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+10000	57003
+
+# the rows that match twice are updated once
+statement ok
+UPDATE ducklake.t SET g = s.v FROM ducklake.s WHERE t.id = s.id
+
+query II
+SELECT id, g FROM ducklake.t WHERE id BETWEEN 1 AND 3 ORDER BY id
+----
+1	100
+2	200
+3	300
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+10000	57590
+
+statement ok
+UPDATE ducklake.t SET g = (SELECT max(v) FROM ducklake.s WHERE s.id = t.id) + 1 WHERE id BETWEEN 1 AND 3
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+10000	57593
+
+# rows inserted in the transaction are updated once as well
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t SELECT range, 0 FROM range(10000, 10100)
+
+query I
+UPDATE ducklake.t SET g = g + 1
+----
+10100
+
+query III
+SELECT count(*), sum(g), count(DISTINCT id) FROM ducklake.t
+----
+10100	67693	10100
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(g), count(DISTINCT id) FROM ducklake.t
+----
+10100	67693	10100
+
+# the update of a MERGE
+statement ok
+MERGE INTO ducklake.t USING (SELECT 5 AS id, 1000 AS v) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET g = s.v
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+10100	68686
+
+# a MERGE refuses a source that matches a row twice, its update relies on that
+statement error
+MERGE INTO ducklake.t USING ducklake.s ON t.id = s.id WHEN MATCHED THEN UPDATE SET g = s.v
+----
+cannot affect the same target row more than once
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+10100	68686
+
+# an UPDATE without FROM gets every row once, also with subqueries
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE id IN (SELECT id FROM ducklake.s)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT max(v) FROM ducklake.s WHERE s.id = t.id) WHERE id BETWEEN 1 AND 3
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+# a row can match several rows of a FROM clause
+query II
+EXPLAIN UPDATE ducklake.t SET g = s.v FROM ducklake.s WHERE t.id = s.id
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*

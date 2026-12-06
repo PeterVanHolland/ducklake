@@ -1,0 +1,53 @@
+# name: test/sql/data_inlining/data_inlining_flush_variant_sparse_keys.test
+# description: Inlined VARIANT objects with sparse keys are flushed with those keys unshredded
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/data_inlining_flush_variant_sparse_keys', DATA_INLINING_ROW_LIMIT 100000)
+
+# the insert and the flush of 5000 keys stay within a small memory limit
+statement ok
+SET memory_limit = '500MB'
+
+statement ok
+CREATE TABLE ducklake.t (id BIGINT, v VARIANT)
+
+statement ok
+INSERT INTO ducklake.t
+SELECT i, json_object('common', i, 'k' || (i % 5000), i % 7)::VARIANT FROM range(40000) t(i)
+
+query III
+SELECT count(*), sum(v.common::BIGINT), count(v.k3) FROM ducklake.t
+----
+40000	799980000	8
+
+query II
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('ducklake', table_name => 't')
+----
+t	40000
+
+statement ok
+SET VARIABLE data_paths = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't'))
+
+# the rows are in data files without columns for the 5000 keys
+query II
+SELECT count(*) > 0, count(*) FILTER (regexp_matches(name, '^k[0-9]+$'))
+FROM parquet_schema(getvariable('data_paths'))
+----
+true	0
+
+query III
+SELECT count(*), sum(v.common::BIGINT), count(v.k3) FROM ducklake.t
+----
+40000	799980000	8

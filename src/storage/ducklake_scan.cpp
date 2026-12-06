@@ -269,6 +269,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 DuckLakeFunctionInfo::DuckLakeFunctionInfo(DuckLakeTableEntry &table, DuckLakeTransaction &transaction_p,
                                            DuckLakeSnapshot snapshot)
     : table(table), transaction(transaction_p.shared_from_this()), snapshot(snapshot) {
+	transaction_p.MarkTableScan();
 }
 
 shared_ptr<DuckLakeFunctionInfo>

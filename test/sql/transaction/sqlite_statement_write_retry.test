@@ -1,0 +1,346 @@
+# name: test/sql/transaction/sqlite_statement_write_retry.test
+# description: statements that write before their commit try again while a SQLite catalog is locked
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# lock errors are what this test is about
+set ignore_error_messages
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_statement_write_retry.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_statement_write_retry', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+statement ok
+DROP TABLE lake.u
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [3, 4])
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+----
+1
+
+statement ok
+ALTER TABLE lake.t SET (parquet_row_group_size = 5000)
+
+statement ok
+SET ducklake_max_retry_count = 2
+
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+# another client holds the write lock of the SQLite file
+statement ok con2
+ATTACH '{TEST_DIR}/sqlite_statement_write_retry.db' AS held (TYPE sqlite)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE TABLE held.other (i INTEGER)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# each statement writes three times, once and for its two retries
+statement error
+CALL lake.set_option('target_file_size', '1MB')
+----
+database is locked
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
+----
+3
+
+# the newest snapshot is read for the statement and again before each retry
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = (SELECT MAX(snapshot_id)%'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error
+ALTER TABLE lake.t SET (target_file_size = '2MB')
+----
+database is locked
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error
+ALTER TABLE lake.t RESET (parquet_row_group_size)
+----
+database is locked
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_metadata WHERE%parquet_row_group_size%'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error
+CALL ducklake_expire_snapshots('lake', versions => [1])
+----
+database is locked
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DELETE FROM%ducklake_snapshot WHERE%'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+database is locked
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_files_scheduled_for_deletion%'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a transaction of several statements is not started again, its earlier statements would go on with newer metadata
+statement ok
+BEGIN
+
+statement ok
+SELECT count(*) FROM lake.t
+
+statement error
+CALL lake.set_option('target_file_size', '1MB')
+----
+database is locked
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# neither is a statement that scans a table, the scan would read part of its metadata before and part after
+statement error
+SELECT * FROM ducklake_set_option('lake', 'target_file_size', '1MB'), lake.t
+----
+database is locked
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
+----
+1
+
+statement ok
+CALL disable_logging()
+
+statement ok con2
+ROLLBACK
+
+# without the other client the statements go through
+statement ok
+CALL lake.set_option('target_file_size', '1MB')
+
+statement ok
+ALTER TABLE lake.t SET (target_file_size = '2MB')
+
+query II
+SELECT scope, value FROM lake.options() WHERE option_name = 'target_file_size' ORDER BY scope
+----
+GLOBAL	1000000
+TABLE	2000000
+
+statement ok
+ALTER TABLE lake.t RESET (parquet_row_group_size)
+
+query I
+SELECT count(*) FROM lake.options() WHERE option_name = 'parquet_row_group_size' AND scope = 'TABLE'
+----
+0
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query I
+SELECT count(*) FROM lake.snapshots() WHERE snapshot_id = 1
+----
+0
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+----
+0
+
+query I
+SELECT count(*) FROM lake.t
+----
+1
+
+statement ok
+RESET ducklake_max_retry_count
+
+statement ok
+RESET ducklake_retry_wait_ms
+
+# four clients insert and set options at once
+concurrentloop i 0 4
+
+statement ok
+INSERT INTO lake.t VALUES ({i} + 10)
+
+statement ok
+CALL lake.set_option('target_file_size', '{i}1MB')
+
+statement ok
+ALTER TABLE lake.t SET (parquet_row_group_size = {i}1000)
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+5	47
+
+query II
+SELECT scope, option_name FROM lake.options()
+WHERE option_name IN ('target_file_size', 'parquet_row_group_size') ORDER BY ALL
+----
+GLOBAL	target_file_size
+TABLE	parquet_row_group_size
+TABLE	target_file_size
+
+statement ok con2
+CREATE TABLE held.other (i INTEGER)
+
+# a statement that finds the catalog locked goes through once the other client has committed
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO held.other VALUES (1)
+
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=1
+statement ok
+CALL lake.set_option('target_file_size', '3MB')
+
+endloop
+
+query I
+SELECT value FROM lake.options() WHERE option_name = 'target_file_size' AND scope = 'GLOBAL'
+----
+3000000
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# it fails when the other client committed a schema change meanwhile, here a snapshot row with a new schema version
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO held.ducklake_snapshot
+SELECT * REPLACE (snapshot_id + 1 AS snapshot_id, schema_version + 1 AS schema_version)
+FROM held.ducklake_snapshot WHERE snapshot_id = (SELECT max(snapshot_id) FROM held.ducklake_snapshot)
+
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(600)
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+# the retry comes after the commit of the other client
+onlyif threadid=1
+statement ok
+SET ducklake_retry_wait_ms = 1500
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(300)
+
+# with one test thread the statement runs before or after the other client and goes through
+onlyif threadid=1
+statement maybe
+CALL lake.set_option('target_file_size', '4MB')
+----
+another transaction has changed the schema
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the statement wrote once, not again after the schema change
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%UPDATE%SET value=%4000000%'
+----
+1

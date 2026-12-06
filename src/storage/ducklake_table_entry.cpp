@@ -1019,12 +1019,41 @@ bool IsSimpleCast(const ParsedExpression &expr) {
 	return true;
 }
 
+//! Finds a field of the source type that the target type lacks, at any depth
+static bool FindRemovedField(const LogicalType &source, const LogicalType &target, Identifier &removed_name) {
+	if (!DuckLakeTypes::IsNested(source) || source.id() != target.id()) {
+		return false;
+	}
+	identifier_map_t<LogicalType> target_children;
+	for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+		target_children.emplace(target_child.first, target_child.second);
+	}
+	for (auto &source_child : LogicalType::GetNamedChildTypes(source)) {
+		auto entry = target_children.find(source_child.first);
+		if (entry == target_children.end()) {
+			removed_name = source_child.first;
+			return true;
+		}
+		if (FindRemovedField(source_child.second, entry->second, removed_name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
                                                                    const LogicalType &target, ColumnChangeInfo &result,
                                                                    optional_idx parent_idx) {
 	auto &source_type = source_id.Type();
 	if (source_type.id() != target.id()) {
 		throw NotImplementedException("Type evolution is not supported from type %s to type %s", source_type, target);
+	}
+	Identifier removed_field;
+	if (source_type.id() == LogicalTypeId::MAP &&
+	    FindRemovedField(MapType::KeyType(source_type), MapType::KeyType(target), removed_field)) {
+		throw CatalogException("Cannot remove field %s - it is part of a map key, and keys that only differ in this "
+		                       "field would become equal",
+		                       removed_field);
 	}
 
 	auto source_child_types = LogicalType::GetNamedChildTypes(source_type);

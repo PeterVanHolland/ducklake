@@ -249,6 +249,12 @@ unique_ptr<DuckLakeFieldId> DuckLakeFieldId::RemoveField(const vector<Identifier
 		}
 		return child.RemoveField(column_path, depth + 1);
 	};
+	bool in_map_key = type.id() == LogicalTypeId::MAP && children[0]->Name() == column_path[depth];
+	if (in_map_key && depth + 1 < column_path.size()) {
+		throw CatalogException("Cannot drop field %s from column %s - it is part of a map key, and keys that only "
+		                       "differ in this field would become equal",
+		                       column_path.back(), column_path.front());
+	}
 	return ReplaceChild(*this, column_path[depth], "RemoveField", remove_child);
 }
 

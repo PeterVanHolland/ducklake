@@ -1456,10 +1456,25 @@ idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, DuckLakeTableEn
 	return GetTargetFileSize(context, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());
 }
 
+static void LogInliningObstacle(ClientContext &context, const Identifier &table_name, const string &obstacle) {
+	DUCKDB_LOG_WARNING(context, "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
+	                   table_name, obstacle);
+}
+
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table) {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
-	return GetInliningLimit(context, table.name, schema.GetSchemaId(), table.GetTableId(), table.GetColumns(),
-	                        &table.GetTableOptions());
+	auto limit = GetInliningLimit(context, table.name, schema.GetSchemaId(), table.GetTableId(), table.GetColumns(),
+	                              &table.GetTableOptions());
+	if (limit == 0) {
+		return 0;
+	}
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto obstacle = transaction.GetMetadataManager().GetInlinedTableObstacle(table);
+	if (!obstacle.empty()) {
+		LogInliningObstacle(context, table.name, obstacle);
+		return 0;
+	}
+	return limit;
 }
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name, SchemaIndex schema_id,
@@ -1472,9 +1487,7 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
 	if (!obstacle.empty()) {
-		DUCKDB_LOG_WARNING(context,
-		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
-		                   table_name, obstacle);
+		LogInliningObstacle(context, table_name, obstacle);
 		return 0;
 	}
 	return limit;

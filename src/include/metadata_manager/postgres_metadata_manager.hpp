@@ -50,6 +50,8 @@ public:
 	vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
 	                                          const vector<LogicalType> &types) override;
 	bool InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) override;
+	string GetInlinedTableObstacle(const DuckLakeTableEntry &table) override;
+	string DecodeInlinedVariants(const string &column, const string &stored, const LogicalType &type) override;
 	bool IsRetryableCommitError(const string &message) const override;
 	bool ProbeMetadataColumns() override;
 	string CommitErrorWithoutQuery(const string &message) const override;

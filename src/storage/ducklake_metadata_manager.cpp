@@ -5440,9 +5440,14 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	}
 	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 	if (storage_type != type) {
-		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
+		expression = DecodeInlinedVariants(column, expression, type);
 	}
 	return expression;
+}
+
+string DuckLakeMetadataManager::DecodeInlinedVariants(const string &column, const string &stored,
+                                                      const LogicalType &type) {
+	return DuckLakeUtil::InlinedVariantExpression(stored, type, false);
 }
 
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,
@@ -6483,6 +6488,8 @@ void DuckLakeMetadataManager::CheckInlinedDataReadError(QueryResult &result, con
 				    "reattach to pick up the new version: ");
 			}
 		}
+		result.GetErrorObject().Throw(
+		    StringUtil::Format("Failed to read inlined data from DuckLake (table %s): ", inlined_table_name));
 	}
 	result.GetErrorObject().Throw("Failed to read inlined data from DuckLake: ");
 }

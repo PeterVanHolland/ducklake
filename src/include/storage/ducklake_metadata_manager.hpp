@@ -351,6 +351,12 @@ public:
 	bool DecodesInlinedColumn(const LogicalType &type);
 	//! Reads an inlined column as its type, text as a blob or as older versions stored it
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! Decodes the VARIANT values of an inlined column, stored is the column in its storage type
+	virtual string DecodeInlinedVariants(const string &column, const string &stored, const LogicalType &type);
+	//! Why rows are not inlined into the inlined data table that the table has now, empty when they can be
+	virtual string GetInlinedTableObstacle(const DuckLakeTableEntry &table) {
+		return string();
+	}
 	//! The columns of an inlined table that are not stored as the storage type of their type, empty without any
 	virtual vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
 	                                                  const vector<LogicalType> &types) {

@@ -44,17 +44,22 @@ public:
 
 	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel) override;
 	void Initialize(ClientContext &context, const DuckLakeFileData &delete_file);
+	//! Reads only the rows deleted up to the snapshot (all rows if invalid), without the snapshot of each row
+	void InitializeAtSnapshot(ClientContext &context, const DuckLakeFileData &delete_file, optional_idx snapshot_id);
 	void Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes);
 	void Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan);
 	void SetSnapshotFilter(idx_t snapshot_filter);
 
+	//! Rows deleted in the snapshot range, with the snapshot of each row if need_snapshots is set and the file has them
 	static DeleteFileScanResult ScanDeleteFile(ClientContext &context, const DuckLakeFileData &delete_file,
 	                                           optional_idx snapshot_filter_min = optional_idx(),
-	                                           optional_idx snapshot_filter_max = optional_idx());
+	                                           optional_idx snapshot_filter_max = optional_idx(),
+	                                           bool need_snapshots = true);
 	//! Scan a puffin deletion vector file and return the deleted row positions
 	static DeleteFileScanResult ScanDeletionVectorFile(ClientContext &context, const DuckLakeFileData &delete_file,
 	                                                   optional_idx snapshot_filter_min = optional_idx(),
-	                                                   optional_idx snapshot_filter_max = optional_idx());
+	                                                   optional_idx snapshot_filter_max = optional_idx(),
+	                                                   bool need_snapshots = true);
 };
 
 } // namespace duckdb

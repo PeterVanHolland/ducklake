@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/delete_deletion_vector_file.benchmark
+# description: Delete 100000 rows of a data file whose delete file holds the deletion vectors of 20 earlier deletes
+# group: [write]
+
+name Delete Deletion Vector File
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_deletion_vector_work
+
+include benchmark/micro/fixtures/deletion_vector_deletes.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+DELETE FROM lake.t WHERE id % 100 = 20;
+
+# A missed reset leaves nothing to delete
+result_query III
+SELECT Count, (SELECT count(*) FROM lake.t),
+(SELECT max(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file)
+FROM __answer
+----
+100000	7900000	2100000

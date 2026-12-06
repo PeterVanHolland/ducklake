@@ -35,12 +35,13 @@ struct DuckLakePuffinWriteResult {
 struct DuckLakePuffinWriter {
 	struct BlobInput {
 		optional_idx snapshot_id;
-		//! Complete deletion vector as of snapshot_id (cumulative, not a delta)
-		optional_ptr<const vector<idx_t>> positions;
+		//! Serialized deletion vector as of snapshot_id (cumulative, not a delta)
+		vector<data_t> data;
+		idx_t cardinality = 0;
 	};
 
 	static DuckLakePuffinWriteResult Write(FileSystem &fs, const string &path, const string &data_file_path,
-	                                       const vector<BlobInput> &blobs);
+	                                       vector<BlobInput> blobs);
 };
 
 //! Reads deletion vectors from an Iceberg puffin container

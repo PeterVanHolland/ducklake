@@ -164,13 +164,12 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::WriteDeleteFileWithSnapshots(Client
 }
 
 template <typename InputType>
-static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input,
-                                                const vector<DuckLakePuffinWriter::BlobInput> &blobs) {
+static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input, vector<DuckLakePuffinWriter::BlobInput> blobs) {
 	auto delete_file_uuid = "ducklake-" + input.transaction.GenerateUUID() + "-delete.puffin";
 	string delete_file_path = DuckLakeUtil::JoinPath(input.fs, input.data_path, delete_file_uuid);
 
 	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
-	auto result = DuckLakePuffinWriter::Write(input.fs, delete_file_path, input.data_file_path, blobs);
+	auto result = DuckLakePuffinWriter::Write(input.fs, delete_file_path, input.data_file_path, std::move(blobs));
 
 	DuckLakeDeleteFile delete_file;
 	delete_file.data_file_path = input.data_file_path;
@@ -190,9 +189,10 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::WriteDeletionVectorFile(ClientConte
 	// single blob - its snapshot is the metadata begin_snapshot assigned at commit
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
 	DuckLakePuffinWriter::BlobInput blob;
-	blob.positions = &input.positions;
-	blobs.push_back(blob);
-	return WritePuffinDeleteFile(input, blobs);
+	blob.data = DuckLakeDeletionVectorData::ToBlob(input.positions);
+	blob.cardinality = input.positions.size();
+	blobs.push_back(std::move(blob));
+	return WritePuffinDeleteFile(input, std::move(blobs));
 }
 
 DuckLakeDeleteFile
@@ -208,29 +208,18 @@ DuckLakeDeleteFileWriter::WriteDeletionVectorFileWithSnapshots(ClientContext &co
 		return WriteDeleteFileInternal(context, input);
 	}
 	// one cumulative deletion vector per snapshot
-	vector<vector<idx_t>> cumulative;
-	cumulative.reserve(deltas.size());
-	for (auto &entry : deltas) {
-		vector<idx_t> running;
-		if (!cumulative.empty()) {
-			running.reserve(cumulative.back().size() + entry.second.size());
-			std::merge(cumulative.back().begin(), cumulative.back().end(), entry.second.begin(), entry.second.end(),
-			           std::back_inserter(running));
-		} else {
-			running = entry.second;
-		}
-		cumulative.push_back(std::move(running));
-	}
-	// snapshot ids are pre-commit values, matching the parquet writer
 	vector<DuckLakePuffinWriter::BlobInput> blobs;
-	idx_t blob_idx = 0;
+	roaring::Roaring64Map cumulative;
 	for (auto &entry : deltas) {
+		cumulative.addMany(entry.second.size(), entry.second.data());
 		DuckLakePuffinWriter::BlobInput blob;
+		// snapshot ids are pre-commit values, matching the parquet writer
 		blob.snapshot_id = entry.first;
-		blob.positions = &cumulative[blob_idx++];
-		blobs.push_back(blob);
+		blob.data = DuckLakeDeletionVectorData::ToBlob(cumulative);
+		blob.cardinality = cumulative.cardinality();
+		blobs.push_back(std::move(blob));
 	}
-	auto delete_file = WritePuffinDeleteFile(input, blobs);
+	auto delete_file = WritePuffinDeleteFile(input, std::move(blobs));
 	if (!deltas.empty()) {
 		delete_file.begin_snapshot = deltas.begin()->first;
 	}

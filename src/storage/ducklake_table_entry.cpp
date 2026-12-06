@@ -157,7 +157,7 @@ bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_cha
 // ALTER TABLE RENAME/SET COMMENT/ADD COLUMN/DROP COLUMN
 DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change)
     : DuckLakeTableEntry(parent.ParentCatalog(), parent.ParentSchema(), info, parent.GetTableId(),
-                         parent.GetTableUUID(), parent.DataPath(), parent.field_data, parent.next_column_id,
+                         parent.GetTableUUID(), parent.DataPath(), parent.field_data, parent.GetLoadedNextColumnId(),
                          parent.inlined_data_tables, local_change) {
 	oid = parent.oid;
 	if (parent.partition_data) {
@@ -843,18 +843,24 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 }
 
 void DuckLakeTableEntry::RequireNextColumnId(DuckLakeTransaction &transaction) {
+	GetNextColumnId(transaction);
+}
+
+optional_idx DuckLakeTableEntry::GetLoadedNextColumnId() const {
+	lock_guard<mutex> guard(next_column_id_lock);
+	return next_column_id;
+}
+
+idx_t DuckLakeTableEntry::GetNextColumnId(DuckLakeTransaction &transaction) {
+	lock_guard<mutex> guard(next_column_id_lock);
 	if (next_column_id.IsValid()) {
-		return;
+		return next_column_id.GetIndex();
 	}
 	// we need to fetch the next column id from the catalog
 	// you might think we can look at the columns of the table itself - but that is not true in case there are dropped
 	// columns the column id HAS to be unique globally
 	auto &metadata_manager = transaction.GetMetadataManager();
 	next_column_id = metadata_manager.GetNextColumnId(GetTableId());
-}
-
-idx_t DuckLakeTableEntry::GetNextColumnId(DuckLakeTransaction &transaction) {
-	RequireNextColumnId(transaction);
 	return next_column_id.GetIndex();
 }
 
@@ -1047,10 +1053,14 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 		if (entry == source_type_map.end()) {
 			// type not found - this is a new entry
 			// first construct a new field id for this entry
-			idx_t next_col = next_column_id.GetIndex();
-			auto field_id =
-			    DuckLakeFieldId::FieldIdFromType(target_name, target_type, nullptr, next_col, nullptr, false);
-			next_column_id = next_col;
+			unique_ptr<DuckLakeFieldId> field_id;
+			{
+				lock_guard<mutex> guard(next_column_id_lock);
+				idx_t next_col = next_column_id.GetIndex();
+				field_id =
+				    DuckLakeFieldId::FieldIdFromType(target_name, target_type, nullptr, next_col, nullptr, false);
+				next_column_id = next_col;
+			}
 
 			// add the column to the list of "to-be-added" columns
 			DuckLakeNewColumn new_col;
@@ -1249,10 +1259,14 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	}
 
 	// generate a new field id for the column
-	auto next_field_id = next_column_id.GetIndex();
-	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, context.get(), false,
-	                                                         transaction.TakeInitialDefault());
-	next_column_id = next_field_id;
+	unique_ptr<DuckLakeFieldId> child_field_id;
+	{
+		lock_guard<mutex> guard(next_column_id_lock);
+		auto next_field_id = next_column_id.GetIndex();
+		child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, context.get(), false,
+		                                                    transaction.TakeInitialDefault());
+		next_column_id = next_field_id;
+	}
 
 	ValidateAddedFieldsCanSkipStats(parent_id, *child_field_id);
 

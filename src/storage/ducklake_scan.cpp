@@ -22,6 +22,12 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
 namespace duckdb {
@@ -139,6 +145,46 @@ optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const Functio
 		return nullptr;
 	}
 	return &file_list.GetTable();
+}
+
+//! EXPLAIN (SQL) names the table of the scan, DuckDB adds the AT clause of an older version
+static TableFunctionToSQLResult DuckLakeScanToSQL(ClientContext &context, const LogicalGet &get) {
+	auto &read_info = get.function.function_info->Cast<DuckLakeFunctionInfo>();
+	if (read_info.scan_type != DuckLakeScanType::SCAN_TABLE) {
+		return {};
+	}
+	auto table = make_uniq<BaseTableRef>();
+	table->SetQualifiedName(read_info.table.schema.GetQualifiedName(read_info.table.name));
+	return {std::move(table), {}};
+}
+
+static void HideTablesOfOlderVersions(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		if (get.function.GetName() == "ducklake_scan") {
+			auto &read_info = get.function.function_info->Cast<DuckLakeFunctionInfo>();
+			if (!read_info.include_local_changes) {
+				read_info.reports_table = false;
+			}
+		}
+	}
+	for (auto &child : op.children) {
+		HideTablesOfOlderVersions(*child);
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(op, [](unique_ptr<Expression> *expr) {
+		ExpressionIterator::EnumerateExpression(*expr, [](Expression &child) {
+			// DuckDB plans the subquery of an outer join condition after the statement is bound
+			if (child.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+				HideTablesOfOlderVersions(*child.Cast<BoundSubqueryExpression>().SubqueryMutable().plan);
+			}
+		});
+	});
+}
+
+void DuckLakeScanPostBind(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (statement.plan) {
+		HideTablesOfOlderVersions(*statement.plan);
+	}
 }
 
 virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr<FunctionData> bind_data_p) {
@@ -269,6 +315,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	function.deserialize = DuckLakeScanDeserialize;
 
 	function.to_string = DuckLakeFunctionToString;
+	function.to_sql = DuckLakeScanToSQL;
 	function.get_metrics = DuckLakeGetMetrics;
 
 	function.SetName("ducklake_scan");

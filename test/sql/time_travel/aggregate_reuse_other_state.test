@@ -1,5 +1,5 @@
 # name: test/sql/time_travel/aggregate_reuse_other_state.test
-# description: an aggregate over a table is not answered from a subquery that reads a change feed of the table
+# description: an aggregate over a table is not answered from a subquery that reads another state of the table
 # group: [time_travel]
 
 require ducklake
@@ -32,6 +32,9 @@ statement ok
 INSERT INTO ducklake.reuse_fact VALUES (1, 10, 1), (1, 20, 2), (2, 5, 3), (3, 40, 4), (3, 50, 5), (4, NULL, 6)
 
 statement ok
+SET VARIABLE inserted = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
 UPDATE ducklake.reuse_fact SET v = v * 100
 
 statement ok
@@ -42,6 +45,38 @@ INSERT INTO ducklake.reuse_fact VALUES (2, 7, 7), (4, 9, 8)
 
 statement ok
 SET VARIABLE appended = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+# the current sums of the keys whose sum was above 25 at the first version
+query ITI
+SELECT o.k, d.label, sum(f.v)
+FROM ducklake.reuse_owner o JOIN ducklake.reuse_dim d ON o.dim_id = d.id JOIN ducklake.reuse_fact f USING (k)
+WHERE o.k IN (SELECT k FROM ducklake.reuse_fact AT (VERSION => getvariable('inserted')) GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k, d.label ORDER BY ALL
+----
+1	x	3000
+3	x	9000
+
+# the sums of the first version for the keys whose current sum is above 2500
+query ITI
+SELECT o.k, d.label, sum(f.v)
+FROM ducklake.reuse_owner o JOIN ducklake.reuse_dim d ON o.dim_id = d.id
+JOIN ducklake.reuse_fact f AT (VERSION => getvariable('inserted')) USING (k)
+WHERE o.k IN (SELECT k FROM ducklake.reuse_fact GROUP BY k HAVING sum(v) > 2500)
+GROUP BY o.k, d.label ORDER BY ALL
+----
+1	x	30
+3	x	90
+
+# two older versions
+query ITI
+SELECT o.k, d.label, max(f.v)
+FROM ducklake.reuse_owner o JOIN ducklake.reuse_dim d ON o.dim_id = d.id
+JOIN ducklake.reuse_fact f AT (VERSION => getvariable('updated')) USING (k)
+WHERE o.k IN (SELECT k FROM ducklake.reuse_fact AT (VERSION => getvariable('inserted')) GROUP BY k HAVING max(v) > 15)
+GROUP BY o.k, d.label ORDER BY ALL
+----
+1	x	2000
+3	x	5000
 
 # the current sums of the keys of the rows that the last insert added
 query ITI
@@ -98,6 +133,41 @@ SELECT count(*) < 2 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE
 ----
 true
 
+# the older version in a subquery of an outer join condition
+query II
+SELECT r.i, x.j
+FROM range(1) r(i) LEFT JOIN range(1) x(j) ON r.i = x.j AND (SELECT sum(s) FROM (
+	SELECT o.k, sum(f.v) AS s
+	FROM ducklake.reuse_owner o JOIN ducklake.reuse_dim d ON o.dim_id = d.id JOIN ducklake.reuse_fact f USING (k)
+	WHERE o.k IN (SELECT k FROM ducklake.reuse_fact AT (VERSION => getvariable('inserted')) GROUP BY k
+	              HAVING sum(v) > 25)
+	GROUP BY o.k) q) = 12000
+----
+0	0
+
+# an inlined CTE that is read twice
+query ITI
+WITH q AS NOT MATERIALIZED (
+	SELECT o.k, d.label, sum(f.v) AS s
+	FROM ducklake.reuse_owner o JOIN ducklake.reuse_dim d ON o.dim_id = d.id JOIN ducklake.reuse_fact f USING (k)
+	WHERE o.k IN (SELECT k FROM ducklake.reuse_fact AT (VERSION => getvariable('inserted')) GROUP BY k
+	              HAVING sum(v) > 25)
+	GROUP BY o.k, d.label)
+SELECT * FROM q UNION ALL SELECT * FROM q ORDER BY ALL
+----
+1	x	3000
+1	x	3000
+3	x	9000
+3	x	9000
+
+# an older version still has its virtual columns and its qualified name
+query IIII
+SELECT rowid, ducklake.main.reuse_fact.k, reuse_fact.v, snapshot_id = getvariable('inserted')
+FROM ducklake.reuse_fact AT (VERSION => getvariable('inserted')) ORDER BY ALL LIMIT 2
+----
+0	1	10	true
+1	1	20	true
+
 # with the same state on both sides the aggregate of the subquery is used again
 statement ok
 SET explain_output = 'physical_only'
@@ -120,9 +190,40 @@ GROUP BY o.k, d.label ORDER BY ALL
 2	b	507
 3	x	9000
 
-# EXPLAIN (SQL) does not take a change feed for the table
+# EXPLAIN (SQL) names an older version by its AT clause
+query II
+EXPLAIN (SQL) SELECT k FROM ducklake.reuse_fact AT (VERSION => getvariable('inserted'))
+----
+sql	<REGEX>:(?s).*reuse_fact.* AT [(]VERSION => .*
+
+# and does not take a change feed for the table
 statement error
 EXPLAIN (SQL) SELECT k FROM ducklake_table_insertions('ducklake', 'main', 'reuse_fact', getvariable('appended'),
 getvariable('appended'))
 ----
 cannot render table function "ducklake_scan"
+
+# the minimum of the first version next to the current rows
+query III
+SELECT o.k, f.v,
+       (SELECT min(f2.v) FROM ducklake.reuse_fact f2 AT (VERSION => getvariable('inserted')) WHERE f2.k = o.k)
+FROM ducklake.reuse_owner o JOIN ducklake.reuse_fact f USING (k) WHERE o.dim_id < 40 ORDER BY ALL
+----
+1	1000	10
+1	2000	10
+2	7	5
+2	500	5
+3	4000	40
+3	5000	40
+
+# a delete of the rows above that minimum
+statement ok
+DELETE FROM ducklake.reuse_fact f USING ducklake.reuse_owner o
+WHERE o.k = f.k AND o.dim_id < 40
+AND f.v > (SELECT min(f2.v) FROM ducklake.reuse_fact f2 AT (VERSION => getvariable('inserted')) WHERE f2.k = o.k)
+
+query III
+SELECT * FROM ducklake.reuse_fact ORDER BY ALL
+----
+4	9	8
+4	NULL	6

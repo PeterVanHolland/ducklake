@@ -21,6 +21,8 @@ class DuckLakeTableEntry;
 class DuckLakeTransaction;
 class Serializer;
 class Deserializer;
+struct BoundStatement;
+struct PlannerExtensionInput;
 
 class DuckLakeFunctions {
 public:
@@ -37,6 +39,9 @@ public:
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
                            const BoundTableFunction &function);
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function);
+
+//! Stops the scans of an older version from reporting their table once the statement is bound
+void DuckLakeScanPostBind(PlannerExtensionInput &input, BoundStatement &statement);
 
 enum class DuckLakeScanType { SCAN_TABLE, SCAN_INSERTIONS, SCAN_DELETIONS, SCAN_FOR_FLUSH };
 

@@ -57,6 +57,8 @@ struct RESTInlinedRowsKey {
 	idx_t start_snapshot_id;
 	idx_t snapshot_id;
 	idx_t table_id;
+	//! The time zone that the server read the rows in
+	string time_zone;
 
 	bool operator<(const RESTInlinedRowsKey &other) const;
 };

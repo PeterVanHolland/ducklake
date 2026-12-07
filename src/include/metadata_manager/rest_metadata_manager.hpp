@@ -130,6 +130,9 @@ private:
 		bool fetch;
 		RESTInlinedProjection projection;
 	};
+	//! The key of the inlined rows of a table, which the server reads in the time zone of the session
+	RESTInlinedRowsKey InlinedRowsKey(RESTInlinedRowsKind kind, idx_t start_snapshot_id, idx_t snapshot_id,
+	                                  idx_t table_id);
 	InlinedRowsPlan PlanInlinedRows(const RESTInlinedRowsKey &key,
 	                                optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have

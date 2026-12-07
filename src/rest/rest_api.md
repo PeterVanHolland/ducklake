@@ -323,8 +323,8 @@ Returns the data files of the table that are visible in a snapshot, together wit
 inlined deletions, and the rows of the table that are inlined in the catalog. `inlined_data` holds the visible
 inlined rows, with the row id, the begin and end snapshot
 and the columns of the table at the snapshot, whatever the schema of the table was when the rows were written. Values of a
-column that was changed from `TIMESTAMP` to `TIMESTAMPTZ` are the timestamps in UTC. It is absent if the table has
-no inlined rows.
+column that was changed from `DATE` or `TIMESTAMP` to `TIMESTAMPTZ` are read in the `time_zone` of the request. It
+is absent if the table has no inlined rows.
 
 The files of a partitioned table have the `partition_id` of the partitioning they were written with and the values of
 their partition keys (`partition_values`), so clients can group the files by partition.
@@ -360,6 +360,7 @@ Request:
 | `filters` | [`ScanFilters`](#scanfilters) (optional) | Filters to prune files with. |
 | `known_column_mappings` | list of `uint64` (default `[]`) | The ids of the column mappings that the client has: the response only has the other column mappings that its files refer to. |
 | `columns` | list of [`ColumnIdentifier`](#columnidentifier) (optional) | The columns that the client reads. The inlined rows only have these columns, besides the row id and the begin and end snapshot. All columns of the table if absent. |
+| `time_zone` | `string` (optional) | The time zone of the session of the client, UTC if absent. Inlined values that were written without a time zone are read in it when their column has one now. A time zone that the server does not know is refused then. |
 
 Response:
 
@@ -403,6 +404,7 @@ Request:
 | `changes` | [`TableChangeType`](#tablechangetype) (optional) | The changes to return. Required, unless the request has a `page_token`. |
 | `known_column_mappings` | list of `uint64` (default `[]`) | The ids of the column mappings that the client has: the response only has the other column mappings that its files refer to. |
 | `columns` | list of [`ColumnIdentifier`](#columnidentifier) (optional) | The columns that the client reads. The inlined rows only have these columns, besides the row id and the begin and end snapshot. All columns of the table if absent. |
+| `time_zone` | `string` (optional) | The time zone of the session of the client, UTC if absent. Inlined values that were written without a time zone are read in it when their column has one now. A time zone that the server does not know is refused then. |
 
 Response:
 

@@ -126,6 +126,8 @@
         "test/sql/compaction/compaction_partition_spec_time_travel.test",
         "test/sql/compaction/compaction_per_thread_output.test",
         "test/sql/compaction/compaction_twice_in_transaction.test",
+        "test/sql/compaction/compaction_type_change_conflict.test",
+        "test/sql/compaction/compaction_type_name_conflict.test",
         "test/sql/compaction/merge_adjacent_after_add_files_schema_evolution.test",
         "test/sql/compaction/merge_adjacent_cross_schema_isolated.test",
         "test/sql/compaction/merge_adjacent_keeps_row_ids.test",

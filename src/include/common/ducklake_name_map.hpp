@@ -49,6 +49,10 @@ struct DuckLakeNameMap {
 	static unique_ptr<DuckLakeNameMap> FromColumnMapping(DuckLakeColumnMappingInfo column_mapping);
 	//! Pre-order, so parents precede children
 	vector<DuckLakeNameMapColumnInfo> FlattenColumns() const;
+	//! The fields that the files of this map take from their hive path, with the key of each
+	vector<pair<FieldIndex, string>> GetHiveColumns() const;
+	//! Whether a scan reads the hive value of a column of this type in the time zone of its session
+	static bool HiveValueUsesSessionTimeZone(const LogicalType &type, const string &hive_value);
 };
 
 struct NameMapHashFunction {

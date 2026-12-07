@@ -1,4 +1,7 @@
 #include "common/ducklake_name_map.hpp"
+#include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
@@ -158,6 +161,45 @@ vector<DuckLakeNameMapColumnInfo> DuckLakeNameMap::FlattenColumns() const {
 		FlattenNameMapEntry(*column, optional_idx(), result);
 	}
 	return result;
+}
+
+static void CollectHiveColumns(const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
+                               vector<pair<FieldIndex, string>> &hive_columns) {
+	for (auto &column_map : column_maps) {
+		if (column_map->hive_partition) {
+			hive_columns.emplace_back(column_map->target_field_id, column_map->source_name);
+		}
+		// older builds also mapped nested fields to hive keys
+		CollectHiveColumns(column_map->child_entries, hive_columns);
+	}
+}
+
+vector<pair<FieldIndex, string>> DuckLakeNameMap::GetHiveColumns() const {
+	vector<pair<FieldIndex, string>> hive_columns;
+	CollectHiveColumns(column_maps, hive_columns);
+	return hive_columns;
+}
+
+bool DuckLakeNameMap::HiveValueUsesSessionTimeZone(const LogicalType &type, const string &hive_value) {
+	bool is_time = type.id() == LogicalTypeId::TIME_TZ;
+	if (!is_time && type.id() != LogicalTypeId::TIMESTAMP_TZ && type.id() != LogicalTypeId::TIMESTAMP_TZ_NS) {
+		return false;
+	}
+	auto text = HivePartitioning::Unescape(hive_value);
+	bool has_offset;
+	if (is_time) {
+		idx_t position = 0;
+		dtime_tz_t time;
+		return Time::TryConvertTimeTZ(text.c_str(), text.size(), position, time, has_offset, false) && !has_offset;
+	}
+	timestamp_t timestamp;
+	// the conversion only sets a time zone that it finds
+	string_t time_zone(nullptr, 0);
+	auto cast_result =
+	    Timestamp::TryConvertTimestampTZ(text.c_str(), text.size(), timestamp, true, has_offset, time_zone);
+	// an infinity is the same in every time zone
+	return cast_result == TimestampCastResult::SUCCESS && timestamp.IsFinite() && !has_offset &&
+	       time_zone.GetSize() == 0;
 }
 
 } // namespace duckdb

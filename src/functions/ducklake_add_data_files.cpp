@@ -926,6 +926,12 @@ bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata,
 	if (hive_entry == hive_partitions.end()) {
 		return false;
 	}
+	// every scan parses the value again, in its own time zone when the value names none
+	if (DuckLakeNameMap::HiveValueUsesSessionTimeZone(field_id.Type(), hive_entry->second)) {
+		throw InvalidInputException("Column %s exists as a hive partition with value \"%s\", but this value has no "
+		                            "UTC offset, which the column type \"%s\" needs",
+		                            field_id.Name(), HivePartitioning::Unescape(hive_entry->second), field_id.Type());
+	}
 	auto hive_value = HivePartitioning::GetValue(context, hive_key, hive_entry->second, field_id.Type());
 	column_maps.push_back(MapHiveColumn(file_metadata, field_id, hive_key, hive_value));
 	return true;

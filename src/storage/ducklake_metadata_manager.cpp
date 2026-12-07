@@ -5123,6 +5123,128 @@ WHERE data.data_file_id IN (%s)
 	}
 }
 
+static bool HasTimeZoneField(const vector<unique_ptr<DuckLakeFieldId>> &fields) {
+	for (auto &field : fields) {
+		if (StatsBoundsRequireOffset(field->Type()) || HasTimeZoneField(field->Children())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether a bound was written for a type without a time zone, nothing for a bound that tells neither
+static optional<bool> BoundLacksTimeZone(const Value &bound, timestamp_t only_value) {
+	if (bound.IsNull()) {
+		return nullopt;
+	}
+	auto text = bound.GetValue<string>();
+	timestamp_t timestamp;
+	bool has_offset;
+	// the conversion only sets a time zone that it finds
+	string_t time_zone(nullptr, 0);
+	auto cast_result =
+	    Timestamp::TryConvertTimestampTZ(text.c_str(), text.size(), timestamp, true, has_offset, time_zone);
+	if (cast_result != TimestampCastResult::SUCCESS) {
+		return nullopt;
+	}
+	if (!timestamp.IsFinite()) {
+		// a lower bound of infinity or an upper bound of -infinity is every value, which no time zone changes
+		return timestamp == only_value ? optional<bool>(false) : nullopt;
+	}
+	return !has_offset && time_zone.GetSize() == 0;
+}
+
+//! The snapshot at which a column got its time zone, and whether it had a type without one before
+struct DuckLakeTimeZoneColumn {
+	idx_t zoned_at;
+	bool promoted;
+
+	//! Whether a file of this schema snapshot can hold the column without its time zone
+	bool CanLackTimeZone(idx_t file_snapshot) const {
+		// the file was written in the transaction of the change, or later by a compaction of an older file
+		return promoted ? file_snapshot >= zoned_at : file_snapshot == zoned_at;
+	}
+};
+
+//! The snapshot that gives a compaction candidate its schema version
+static idx_t SchemaSnapshot(const DuckLakeCompactionFileEntry &file) {
+	return file.max_partial_file_snapshot.IsValid() ? file.max_partial_file_snapshot.GetIndex()
+	                                                : file.file.begin_snapshot;
+}
+
+void DuckLakeMetadataManager::SetZonelessFields(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files) {
+	if (files.empty() || !HasTimeZoneField(table.GetFieldData().GetFieldIds())) {
+		return;
+	}
+	auto zoned_types = StringUtil::Format("'%s', '%s'", DuckLakeTypes::ToString(LogicalType::TIMESTAMP_TZ),
+	                                      DuckLakeTypes::ToString(LogicalType::TIMESTAMP_TZ_NS));
+	string main_branch = transaction.GetCatalog().SupportsRowVisibility() ? " AND col.branch_id = 0" : "";
+	auto result = Query(StringUtil::Format(R"(
+SELECT col.column_id, MIN(col.begin_snapshot), EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column zoneless
+	WHERE zoneless.table_id = %d AND zoneless.column_id = col.column_id AND zoneless.column_type NOT IN (%s)
+)
+FROM {METADATA_CATALOG}.ducklake_column col
+WHERE col.table_id = %d AND col.column_type IN (%s)%s
+GROUP BY col.column_id
+)",
+	                                       table.GetTableId().index, zoned_types, table.GetTableId().index, zoned_types,
+	                                       main_branch));
+	result->ThrowIfError("Failed to get the time zone columns of a table from DuckLake: ");
+	unordered_map<idx_t, DuckLakeTimeZoneColumn> columns;
+	set<FieldIndex> column_ids;
+	for (auto &row : *result) {
+		columns.emplace(row.GetValue<idx_t>(0), DuckLakeTimeZoneColumn {row.GetValue<idx_t>(1), row.GetValue<bool>(2)});
+		column_ids.insert(FieldIndex(row.GetValue<idx_t>(0)));
+	}
+	unordered_map<idx_t, idx_t> file_indexes;
+	set<DataFileIndex> file_ids;
+	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
+		auto file_snapshot = SchemaSnapshot(files[file_idx]);
+		for (auto &column : columns) {
+			if (column.second.CanLackTimeZone(file_snapshot)) {
+				file_indexes.emplace(files[file_idx].file.id.index, file_idx);
+				file_ids.insert(files[file_idx].file.id);
+				break;
+			}
+		}
+	}
+	if (file_ids.empty()) {
+		return;
+	}
+	// every row of a file counts as a value or a NULL, so zero counts of both are unknown
+	result = Query(StringUtil::Format(R"(
+SELECT stats.data_file_id, stats.column_id, stats.min_value, stats.max_value,
+	CASE WHEN stats.value_count = 0 AND stats.null_count = 0 THEN NULL ELSE stats.value_count END
+FROM {METADATA_CATALOG}.ducklake_file_column_stats stats
+WHERE stats.table_id = %d AND stats.column_id IN (%s) AND stats.data_file_id IN (%s)
+)",
+	                                  table.GetTableId().index, GenerateIDList(column_ids), GenerateIDList(file_ids)));
+	result->ThrowIfError("Failed to get the bounds of time zone columns of compaction files from DuckLake: ");
+	for (auto &row : *result) {
+		auto file_index = file_indexes.find(row.GetValue<idx_t>(0));
+		auto column = columns.find(row.GetValue<idx_t>(1));
+		if (file_index == file_indexes.end() || column == columns.end()) {
+			// LCOV_EXCL_START
+			continue;
+			// LCOV_EXCL_STOP
+		}
+		auto &file = files[file_index->second];
+		if (!column->second.CanLackTimeZone(SchemaSnapshot(file))) {
+			continue;
+		}
+		auto lacks_time_zone = BoundLacksTimeZone(row.GetValue<Value>(2), timestamp_t::infinity());
+		if (!lacks_time_zone) {
+			lacks_time_zone = BoundLacksTimeZone(row.GetValue<Value>(3), timestamp_t::ninfinity());
+		}
+		// bounds that tell neither only matter for a column that holds values
+		bool has_values = row.IsNull(4) || row.GetValue<idx_t>(4) > 0;
+		if (lacks_time_zone ? *lacks_time_zone : has_values) {
+			file.zoneless_fields.push_back(FieldIndex(column->first));
+		}
+	}
+}
+
 vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompaction(DuckLakeTableEntry &table,
                                                                                    CompactionType type,
                                                                                    double deletion_threshold,
@@ -5304,6 +5426,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 	}
 
 	SetPartitionSchemaVersions(table, files);
+	SetZonelessFields(table, files);
 
 	if (type == CompactionType::REWRITE_DELETES) {
 		vector<DuckLakeCompactionFileEntry> rewrite_candidates;

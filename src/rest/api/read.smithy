@@ -199,6 +199,31 @@ operation Select {
     }
 }
 
+/// Returns the columns that a table had when a snapshot added a data file to it.
+///
+/// A data file without field ids and without a column mapping has the columns of the table at that time. The
+/// snapshot that added a file is the `snapshot_id` of its entry in a file list, and the `insert_snapshot` of an entry
+/// with deleted rows. `by_name` tells how the client pairs the columns of the file with the returned columns. They
+/// are taken in order for a snapshot that also wrote columns of the table, its file can be older or newer than a
+/// rename.
+@http(method: "GET", uri: "/v1/tables/{table_id}/columns-when-added")
+@readonly
+operation GetColumnsWhenAdded {
+    input := {
+        /// The table of the file.
+        @required
+        @httpLabel
+        table_id: UInt64
+
+        /// The snapshot that added the file.
+        @required
+        @httpQuery("snapshot_id")
+        snapshot_id: UInt64
+    }
+
+    output: ColumnsWhenAdded
+}
+
 /// Returns the snapshots, optionally filtered.
 @http(method: "GET", uri: "/v1/snapshots")
 @readonly

@@ -606,6 +606,20 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	return NumericCast<idx_t>(result.value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
 }
 
+DuckLakeColumnsWhenAdded RESTMetadataManager::GetColumnsWhenAdded(TableIndex table_id, idx_t added_snapshot) {
+	auto &client = GetClient();
+	if (!client.Supports("get_columns_when_added")) {
+		// LCOV_EXCL_START
+		// the files of a server that does not name this request are read with the columns of the scan
+		return DuckLakeColumnsWhenAdded();
+		// LCOV_EXCL_STOP
+	}
+	RESTGetColumnsWhenAddedRequest request;
+	request.table_id = table_id.index;
+	request.snapshot_id = added_snapshot;
+	return client.GetColumnsWhenAdded(request);
+}
+
 vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                            DuckLakeSnapshot snapshot) {
 	auto table_id = table.GetTableId();

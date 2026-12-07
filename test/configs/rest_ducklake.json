@@ -513,6 +513,8 @@
         "test/sql/add_files/add_files_after_reset_partitioned_by.test",
         "test/sql/add_files/add_files_finer_timestamp_retype.test",
         "test/sql/add_files/add_files_hive_key_missing_from_path.test",
+        "test/sql/add_files/add_files_missing_mapping_adding_snapshot.test",
+        "test/sql/add_files/add_files_missing_mapping_schema_changes.test",
         "test/sql/add_files/add_files_name_map_cleanup_after_reattach.test",
         "test/sql/add_files/add_files_name_map_missing_parent.test",
         "test/sql/add_files/add_files_repeated_columns.test",

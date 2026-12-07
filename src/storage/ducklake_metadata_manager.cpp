@@ -2131,6 +2131,71 @@ vector<DuckLakeMacroImplementation> DuckLakeMetadataManager::LoadMacroImplementa
 	return result;
 }
 
+map<idx_t, idx_t> DuckLakeMetadataManager::GetSchemaVersionBeginSnapshots(TableIndex table_id) {
+	auto query = StringUtil::Format("SELECT begin_snapshot, MAX(schema_version) FROM "
+	                                "{METADATA_CATALOG}.ducklake_schema_versions "
+	                                "WHERE table_id = %d GROUP BY begin_snapshot",
+	                                table_id.index);
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get the schema versions of a table from DuckLake: ");
+	map<idx_t, idx_t> begin_snapshots;
+	for (auto &row : *result) {
+		begin_snapshots[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
+	}
+	return begin_snapshots;
+}
+
+bool DuckLakeMetadataManager::SnapshotWroteColumns(TableIndex table_id, idx_t snapshot_id) {
+	auto query = StringUtil::Format("SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_column "
+	                                "WHERE table_id = %d AND begin_snapshot = %d",
+	                                table_id.index, snapshot_id);
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get the columns that a snapshot wrote from DuckLake: ");
+	bool wrote_columns = false;
+	for (auto &row : *result) {
+		wrote_columns = row.GetValue<idx_t>(0) > 0;
+	}
+	return wrote_columns;
+}
+
+DuckLakeColumnsWhenAdded DuckLakeMetadataManager::GetColumnsWhenAdded(TableIndex table_id, idx_t added_snapshot) {
+	DuckLakeColumnsWhenAdded result;
+	unique_lock<mutex> guard(schema_versions_lock);
+	auto table_versions = schema_versions.find(table_id.index);
+	if (table_versions == schema_versions.end()) {
+		table_versions = schema_versions.emplace(table_id.index, GetSchemaVersionBeginSnapshots(table_id)).first;
+	}
+	auto &versions = table_versions->second;
+	guard.unlock();
+	// the schema version that began last before the file was added
+	auto next_version = versions.upper_bound(added_snapshot);
+	if (next_version != versions.end()) {
+		result.last_snapshot = next_version->first - 1;
+	}
+	if (next_version == versions.begin()) {
+		return result;
+	}
+	auto version = std::prev(next_version);
+	result.first_snapshot = version->first + 1;
+	bool by_name = true;
+	if (version->first == added_snapshot) {
+		result.first_snapshot = added_snapshot;
+		// a snapshot that wrote columns, as the one that created the table did, can have added the file around a rename
+		if (version == versions.begin() || SnapshotWroteColumns(table_id, added_snapshot)) {
+			result.last_snapshot = added_snapshot;
+			by_name = false;
+		}
+	}
+	auto &catalog = transaction.GetCatalog();
+	catalog.CacheSchemaVersionBeginSnapshot(table_id, version->second, version->first);
+	auto table = catalog.GetTableAtSchemaVersion(transaction, table_id, version->second);
+	if (table) {
+		result.columns = table->GetTableColumns();
+		result.by_name = by_name;
+	}
+	return result;
+}
+
 idx_t DuckLakeMetadataManager::GetBeginSnapshotForTable(TableIndex table_id) {
 	string query = R"(
 SELECT begin_snapshot

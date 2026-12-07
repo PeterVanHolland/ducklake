@@ -113,6 +113,11 @@ void DuckLakeRESTClient::SetPathMapping(string client_path, string server_path) 
 	path_mapper = make_uniq<RESTPathMapper>(std::move(client_path), std::move(server_path));
 }
 
+bool DuckLakeRESTClient::Supports(const string &endpoint) const {
+	auto &route = DuckLakeRESTAPI::GetRoute(endpoint);
+	return endpoints.find(route.method + " " + route.path) != endpoints.end();
+}
+
 void DuckLakeRESTClient::Discover(const string &catalog_name) {
 	RESTConfigRequest request;
 	// the name in the URL is the name of the catalog if there is none
@@ -145,7 +150,7 @@ string DuckLakeRESTClient::GetProperty(const string &name, const string &client_
 RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &json, bool idempotent,
                                           const vector<RESTBodyPart> &parts) {
 	auto &route = DuckLakeRESTAPI::GetRoute(endpoint);
-	if (!endpoints.empty() && endpoints.find(route.method + " " + route.path) == endpoints.end()) {
+	if (!endpoints.empty() && !Supports(endpoint)) {
 		throw NotImplementedException("The DuckLake REST server does not support \"%s %s\"", route.method, route.path);
 	}
 	string body;

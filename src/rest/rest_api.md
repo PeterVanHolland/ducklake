@@ -232,6 +232,29 @@ Response:
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
 
+### `get_columns_when_added`
+
+Returns the columns that a table had when a snapshot added a data file to it.
+
+A data file without field ids and without a column mapping has the columns of the table at that time. The
+snapshot that added a file is the `snapshot_id` of its entry in a file list, and the `insert_snapshot` of an entry
+with deleted rows. `by_name` tells how the client pairs the columns of the file with the returned columns. They
+are taken in order for a snapshot that also wrote columns of the table, its file can be older or newer than a
+rename.
+
+`GET /v1/tables/{table_id}/columns-when-added`
+
+Parameters in the URL (the other fields of the request are the JSON body):
+
+| Parameter | In | Type | Description |
+|-----------|----|------|-------------|
+| `table_id` | path | `uint64` | The table of the file. |
+| `snapshot_id` | query | `uint64` | The snapshot that added the file. |
+
+Request: no body.
+
+Response: [`ColumnsWhenAdded`](#columnswhenadded).
+
 ### `get_latest_snapshot`
 
 Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
@@ -838,6 +861,17 @@ The statistics of a column of a file or of inserted rows.
 | `min_is_exact` | `bool` (default `false`) | Whether the minimum is exact. |
 | `max_is_exact` | `bool` (default `false`) | Whether the maximum is exact. |
 | `extra_stats` | `string` (optional) | Type-specific statistics. |
+
+### `ColumnsWhenAdded`
+
+The columns that a data file without field ids and without a column mapping is read with.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `columns` | list of [`ColumnInfo`](#columninfo) (default `[]`) | The columns of the table when the file was added. Empty if the catalog does not know them, the client then takes the columns of its scan in order. |
+| `by_name` | `bool` (default `false`) | Whether the columns of the file are paired with the columns by name, they are taken in order otherwise. |
+| `first_snapshot` | `uint64` | The first snapshot whose files get this answer. |
+| `last_snapshot` | `uint64` (optional) | The last snapshot whose files get this answer, absent if there is no later answer yet. |
 
 ### `CommitInfo`
 

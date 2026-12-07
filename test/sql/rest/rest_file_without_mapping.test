@@ -1,0 +1,180 @@
+# name: test/sql/rest/rest_file_without_mapping.test
+# description: a REST client reads a file without field ids and name mapping with the columns of its table when added
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+require json
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO old_a
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO a
+
+# a later snapshot drops a column
+statement ok
+CREATE TABLE lake.dropped (a INTEGER, b INTEGER, c VARCHAR)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b, 'x' AS c UNION ALL SELECT 2, 20, 'y') TO '{TEST_DIR}/{BASE_TEST_NAME}_dropped.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'dropped', '{TEST_DIR}/{BASE_TEST_NAME}_dropped.parquet')
+
+statement ok
+ALTER TABLE lake.dropped DROP COLUMN a
+
+# the transaction that adds the file drops a column afterwards
+statement ok
+CREATE TABLE lake.dropped_with (a INTEGER, b INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('lake', 'dropped_with', '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+ALTER TABLE lake.dropped_with DROP COLUMN a
+
+statement ok
+COMMIT
+
+# the transaction that adds the file renames a column afterwards
+statement ok
+CREATE TABLE lake.renamed_with (a INTEGER, b INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('lake', 'renamed_with', '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+ALTER TABLE lake.renamed_with RENAME COLUMN a TO a2
+
+statement ok
+COMMIT
+
+# two files of the same columns and one that was added after a change of the table
+statement ok
+CREATE TABLE lake.several (a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 2 AS a, 20 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_second.parquet'
+
+statement ok
+COPY (SELECT 30 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_third.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'several', '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'several', '{TEST_DIR}/{BASE_TEST_NAME}_second.parquet')
+
+statement ok
+ALTER TABLE lake.several DROP COLUMN a
+
+statement ok
+CALL ducklake_add_data_files('lake', 'several', '{TEST_DIR}/{BASE_TEST_NAME}_third.parquet')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_data_file SET mapping_id = NULL
+
+query II
+SELECT old_a, a FROM lake.t
+----
+1	10
+
+query II
+SELECT b, c FROM lake.dropped ORDER BY b
+----
+10	x
+20	y
+
+query I
+SELECT count(*) FROM lake.dropped WHERE b = 10
+----
+1
+
+query I
+SELECT b FROM lake.dropped_with
+----
+10
+
+query I
+SELECT b FROM lake.several ORDER BY b
+----
+10
+20
+30
+
+# a snapshot that renamed a column can have added the file before or after the rename, so its file is read in order
+query II
+SELECT a2, b FROM lake.renamed_with
+----
+1	10
+
+statement ok
+DELETE FROM lake.dropped WHERE b = 10
+
+query II
+SELECT b, c FROM lake.dropped
+----
+20	y
+
+# the answer of the server for a file that a snapshot between two changes of the table added
+query IIIII
+SELECT status, response->>'$.by_name', response->>'$.first_snapshot', response->>'$.last_snapshot',
+       response->>'$.columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/tables/2/columns-when-added?snapshot_id=6', '')
+----
+200	true	6	6	[a, b, c]
+
+# for a file of a snapshot that also renamed a column
+query IIIII
+SELECT status, response->>'$.by_name', response->>'$.first_snapshot', response->>'$.last_snapshot',
+       response->>'$.columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/tables/4/columns-when-added?snapshot_id=11', '')
+----
+200	false	11	11	[a2, b]
+
+# and for a snapshot from before the table
+query IIIII
+SELECT status, response->>'$.by_name', response->>'$.first_snapshot', response->>'$.last_snapshot',
+       response->>'$.columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/tables/2/columns-when-added?snapshot_id=1', '')
+----
+200	false	0	4	[]
+
+# the server still knows the earlier columns when the snapshots are expired
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query II
+SELECT b, c FROM lake.dropped
+----
+20	y
+
+query I
+SELECT b FROM lake.dropped_with
+----
+10
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

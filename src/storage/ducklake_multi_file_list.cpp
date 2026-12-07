@@ -828,6 +828,10 @@ bool DuckLakeMultiFileList::SupportsFilterPushdown() const {
 	return read_info.scan_type == DuckLakeScanType::SCAN_TABLE && !read_info.table.ChangedColumnType();
 }
 
+bool DuckLakeMultiFileList::ReportsTable() const {
+	return read_info.reports_table;
+}
+
 bool DuckLakeMultiFileList::IsDeleteScan() const {
 	return read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS;
 }

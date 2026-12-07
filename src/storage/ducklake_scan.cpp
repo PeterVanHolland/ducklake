@@ -127,9 +127,17 @@ unique_ptr<BaseStatistics> DuckLakeStatisticsExtended(ClientContext &context, Ta
 	return DuckLakeStatistics(context, input.bind_data.get(), input.column_index.GetPrimaryIndex());
 }
 
+//! DuckDB asks a scan without a table whether it reads the same rows each time a statement runs it
+static bool DuckLakeScanIsRepeatable(optional_ptr<const FunctionData> bind_data) {
+	return true;
+}
+
 optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const FunctionData> bind_data) {
 	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
 	auto &file_list = multi_file_data.file_list->Cast<DuckLakeMultiFileList>();
+	if (!file_list.ReportsTable()) {
+		return nullptr;
+	}
 	return &file_list.GetTable();
 }
 
@@ -252,6 +260,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	function.statistics = DuckLakeStatistics;
 	function.statistics_extended = DuckLakeStatisticsExtended;
 	function.get_table_entry = DuckLakeGetTableEntry;
+	function.is_repeatable = DuckLakeScanIsRepeatable;
 	function.get_virtual_columns = DuckLakeVirtualColumns;
 	function.get_row_id_columns = DuckLakeGetRowIdColumn;
 	function.get_partition_stats = DuckLakeGetPartitionStats;
@@ -318,6 +327,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionDa
 	serializer.WriteProperty(107, "qualified_name",
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
+	serializer.WritePropertyWithDefault<bool>(109, "reports_table", func_info.reports_table, true);
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -342,6 +352,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		// LCOV_EXCL_STOP
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
+	auto reports_table = deserializer.ReadPropertyWithExplicitDefault<bool>(109, "reports_table", true);
 
 	// If ducklake_scan was registered before parquet was loaded, we set it now
 	if (!function.bind) {
@@ -368,6 +379,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.scan_type = scan_type;
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
+	func_info.reports_table = reports_table;
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }

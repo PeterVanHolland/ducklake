@@ -60,6 +60,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	string flush_sort_order_sql;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
+	//! Whether DuckDB is told the table of the scan, its rewrites take two scans of one table for the same rows
+	bool reports_table = true;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();

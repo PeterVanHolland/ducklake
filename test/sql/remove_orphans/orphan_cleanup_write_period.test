@@ -1,0 +1,440 @@
+# name: test/sql/remove_orphans/orphan_cleanup_write_period.test
+# description: Without an argument an orphan is a file from between the first snapshot and the last write of the catalog
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/orphan_cleanup_write_period', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL lake.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+CREATE TABLE lake.t (k BIGINT)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+COPY (SELECT 1 AS k) TO '{DATA_PATH}/orphan_cleanup_write_period/main/t/orphan.parquet'
+
+# the time of the file in seconds, it has no fraction
+statement ok
+SET VARIABLE orphan_time = (SELECT epoch_us(last_modified) / 1000000
+FROM read_blob('{DATA_PATH}/orphan_cleanup_write_period/main/t/orphan.parquet'))
+
+# the age guard passes
+statement ok
+SELECT sleep_ms(50)
+
+# the snapshot times are set next to the time of the file: the first snapshot before it, the writes after it
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') - 10) WHERE snapshot_id = 0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+# a file can be up to a second younger than its time: the last write has to be over a second later
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 0.5) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 1) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 1.5) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+# a file of the second of the first snapshot can be older than the catalog
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 0.5) WHERE snapshot_id = 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time')) WHERE snapshot_id = 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') - 0.5) WHERE snapshot_id = 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+# the newest write by its time counts, here the snapshot that created the table and not the insert after it
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 0.5) WHERE snapshot_id > 0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id = (
+    SELECT snapshot_id FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+    WHERE changes_made LIKE 'created_table:%')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+# an argument asks for every file that the catalog does not know
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id = 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', older_than => now(), dry_run => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') - 10) WHERE snapshot_id = 0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+# snapshots without changes are no writes
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+# each change of a user that writes rows or changes a table is a write
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+# the name of a change in upper case, as the reader of the changes takes it
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot_changes SET changes_made = upper(changes_made)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+statement ok
+CREATE TABLE lake.inlined (k BIGINT)
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+# an option is no write
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+statement ok
+INSERT INTO lake.inlined VALUES (1), (2)
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+statement ok
+DELETE FROM lake.inlined WHERE k = 1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+statement ok
+ALTER TABLE lake.inlined ADD COLUMN v VARCHAR
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+statement ok
+DROP TABLE lake.inlined
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+# a delete that writes a delete file is recorded like the flush of inlined deletions, it does not count
+statement ok
+DELETE FROM lake.t WHERE k = 1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+# the name of a change inside the name of an object is no write
+statement ok
+CREATE VIEW lake.",inserted_into_table:1" AS SELECT 1 AS k
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+# the changes of this snapshot as text: maintenance and every other change are no writes
+foreach change merge_adjacent:1 rewrite_delete:1 compacted_table:1 inline_flush:1 flushed_inlined:1 expired_snapshot:1 deleted_from_table:1 created_schema:"s" dropped_schema:1 dropped_view:1 altered_view:1 created_table_macro:"main"."m" dropped_table_macro:1 created_scalar_macro:"main"."m" dropped_scalar_macro:1 created_tag:"t" dropped_tag:"t" created_branch:"b" dropped_branch:"b" not_inserted_into_table:1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot_changes SET changes_made = '{change}'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+endloop
+
+foreach change inserted_into_table:1 inlined_insert:1 inlined_delete:1 created_table:"main"."x" dropped_table:1 altered_table:1 merge_adjacent:1,ALTERED_TABLE:1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot_changes SET changes_made = '{change}'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+endloop
+
+# quoted names: a doubled quote, a line break, and a write between two names
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot_changes SET changes_made = 'created_view:"main"."a"",inserted_into_table:1,b"'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot_changes SET changes_made = 'created_view:"main"."a' || chr(10) || ',inserted_into_table:1"'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot_changes SET changes_made = 'created_view:"main"."a",inserted_into_table:1,created_view:"main"."b"'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+# once the first snapshot is expired there is no lower bound
+statement ok
+CREATE TABLE lake.late (k BIGINT)
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id > 0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(getvariable('orphan_time') + 10) WHERE snapshot_id = 0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [0])
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+# a CHECKPOINT looks for orphans before its flush adds a snapshot and its expiry takes the snapshot of the last write
+statement ok
+CALL lake.set_option('expire_older_than', '1 millisecond')
+
+statement ok
+CREATE TABLE lake.flushed (k BIGINT)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'flushed')
+
+# the table is no write for this part
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_snapshot_changes
+
+# the insert is over a second younger than the file
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+INSERT INTO lake.flushed VALUES (1)
+
+statement ok
+SELECT sleep_ms(50)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_write_period/main/t/orphan.parquet')
+----
+1
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_write_period/main/t/orphan.parquet')
+----
+0
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_snapshot s
+JOIN __ducklake_metadata_lake.ducklake_snapshot_changes c USING (snapshot_id)
+WHERE c.changes_made LIKE '%inlined_insert%'
+----
+0
+
+query I
+SELECT sum(k) FROM lake.t
+----
+5
+
+query I
+SELECT sum(k) FROM lake.flushed
+----
+1

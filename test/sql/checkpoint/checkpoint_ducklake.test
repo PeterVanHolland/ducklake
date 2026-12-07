@@ -51,16 +51,23 @@ insert into t values (4)
 statement ok
 create table t_2 (a integer )
 
+# Create orphan file
+# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+COPY t_2 to '{DATA_PATH}/checkpoint_ducklake/main/t/bla.parquet';
+
+statement ok
+SELECT sleep_ms(1100)
+
 statement ok
 INSERT INTO t_2  SELECT i FROM range(100) t(i)
 
 statement ok
 DELETE FROM t_2
 WHERE a < 98;
-
-# Create orphan file
-statement ok
-COPY t_2 to '{DATA_PATH}/checkpoint_ducklake/main/t/bla.parquet';
 
 query II
 SELECT data_file_id, table_id FROM __ducklake_metadata_ducklake.ducklake_data_file

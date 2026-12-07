@@ -1,0 +1,33 @@
+# name: benchmark/micro/maintenance/delete_orphaned_files_default.benchmark
+# description: Dry run of ducklake_delete_orphaned_files without an argument that finds 100 orphans among 1006 snapshots
+# group: [maintenance]
+
+name Delete Orphaned Files Default
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work orphan_default_work
+
+include benchmark/micro/fixtures/snap1000.benchmark.in
+
+run
+SELECT count(*) AS orphans FROM ducklake_delete_orphaned_files('lake', dry_run => true);
+
+# The fixture sweeps orphans when it is restored, so they are written after the untimed first run
+# Without an argument they count when the lake was created before them and wrote after them: the snapshot times say so
+# The negative age lets every file pass the age guard, file times have whole seconds
+cleanup
+COPY (SELECT i, 1 AS v FROM range(100) t(i)) TO '${BENCHMARK_DIR}/${lake}_files/orphans'
+(FORMAT PARQUET, PARTITION_BY (i), OVERWRITE);
+CALL lake.set_option('delete_older_than', '-1 second');
+UPDATE __ducklake_metadata_lake.ducklake_snapshot
+SET snapshot_time = to_timestamp(epoch_us(now()) / 1000000 + CASE WHEN snapshot_id = 0 THEN -3600 ELSE 3600 END);
+
+result_query I
+SELECT orphans FROM __answer
+----
+100

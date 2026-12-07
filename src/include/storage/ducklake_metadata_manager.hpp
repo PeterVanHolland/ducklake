@@ -598,9 +598,12 @@ public:
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than);
-	//! The files in the data path that are not referenced by the metadata
-	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
-	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type);
+	//! The files in the data path that are not referenced by the metadata, on request only those from between the
+	//! first snapshot of the catalog and its last one in which a user wrote rows or changed a table
+	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
+	                                                                bool in_write_period = false);
+	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type,
+	                                                          bool in_write_period = false);
 	//! The paths of all files the metadata refers to
 	virtual vector<string> GetKnownFilePaths();
 	//! The names of the tables of the metadata catalog
@@ -1231,6 +1234,9 @@ protected:
 private:
 	template <class T>
 	static string FlushDrop(const string &metadata_table_name, const string &id_name, const set<T> &dropped_entries);
+	//! Limits a filter on the files of the data path to the time in which this catalog wrote
+	//! Returns false when no snapshot of a write is left
+	bool AddWritePeriodFilter(string &filter);
 	DuckLakeFileData ReadFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx, bool is_encrypted);
 	DuckLakeFileData ReadDataFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx,
 	                              bool is_encrypted);

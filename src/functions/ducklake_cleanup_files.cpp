@@ -63,12 +63,15 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		    result->GetFunctionName());
 	}
 
+	// without an argument only files that this catalog can have written are orphans
+	bool in_write_period = false;
 	if (has_timestamp) {
 		auto from_timestamp = older_than.GetValue<timestamp_tz_t>();
 		result->timestamp_filter = DuckLakeTableFunctionUtil::FormatTimestampISO8601(timestamp_t(from_timestamp.value));
 	} else if (!cleanup_all && !older_than_default.empty()) {
 		result->timestamp_filter =
 		    DuckLakeTableFunctionUtil::FormatTimestampOlderThan("delete_older_than", older_than_default);
+		in_write_period = true;
 	}
 
 	// orphans belong to no table, so only the global auto_compact option can turn their cleanup off
@@ -82,7 +85,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            result->GetFunctionName());
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
+		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type, in_write_period);
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}

@@ -85,10 +85,13 @@
       "reason": "The NULL column type was added in 1.1 and is not available when ducklake_default_version is pinned to 1.0",
       "paths": [
         "test/sql/types/null_type.test",
+        "test/sql/types/null_type_nested_list.test",
         "test/sql/alter/promote_null_type.test",
         "test/sql/partitioning/partition_null_type.test",
         "test/sql/data_inlining/data_inlining_null_type.test",
+        "test/sql/data_inlining/data_inlining_null_type_nested_list.test",
         "test/sql/add_files/add_files_null_type.test",
+        "test/sql/add_files/add_files_null_type_nested_list.test",
         "test/sql/macros/test_null_default.test",
         "test/sql/macros/typed_null_default.test",
         "test/sql/geo/null_to_geometry_promotion_stats.test",

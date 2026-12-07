@@ -229,20 +229,28 @@ void ConflictCheck(const case_insensitive_map_t<reference_set_t<CatalogEntry>> &
 
 } // namespace
 
-static set<TableIndex> GetRenamedAfterSnapshot(const string &metadata_table_name, const string &id_name,
-                                               const set<TableIndex> &ids, const DuckLakeCommitContext &context) {
+//! The ids a query returns for what other transactions changed after the snapshot of this one
+static set<TableIndex> GetChangedAfterSnapshot(const set<TableIndex> &ids, const string &query, const string &changed,
+                                               const DuckLakeCommitContext &context) {
 	set<TableIndex> result;
 	if (ids.empty()) {
 		return result;
 	}
-	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(
-	    metadata_table_name, id_name, ids, context.supports_row_visibility));
-	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get renamed tables and views for "
-	                           "conflict resolution:");
+	auto query_result = context.conflict_query_executor(query);
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get " + changed +
+	                           " for conflict resolution:");
 	for (auto &row : *query_result) {
 		result.insert(TableIndex(row.GetValue<idx_t>(0)));
 	}
 	return result;
+}
+
+static set<TableIndex> GetRenamedAfterSnapshot(const string &metadata_table_name, const string &id_name,
+                                               const set<TableIndex> &ids, const DuckLakeCommitContext &context) {
+	return GetChangedAfterSnapshot(ids,
+	                               DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(
+	                                   metadata_table_name, id_name, ids, context.supports_row_visibility),
+	                               "renamed tables and views", context);
 }
 
 void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
@@ -345,8 +353,20 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		ConflictCheck(table_id, other_changes.tables_deleted_inlined, "flush inline data", "deleted from it");
 		ConflictCheck(table_id, other_changes.tables_flushed_inlined, "flush inline data", "flushed it");
 	}
+	// a merge writes the default of a column in the type the column has at the snapshot of the transaction
+	set<TableIndex> merged_altered_tables;
 	for (auto &table_id : changes.tables_merge_adjacent) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
+		if (other_changes.altered_tables.find(table_id) != other_changes.altered_tables.end()) {
+			merged_altered_tables.insert(table_id);
+		}
+	}
+	auto tables_retyped_by_others = GetChangedAfterSnapshot(
+	    merged_altered_tables,
+	    DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(merged_altered_tables, context.supports_row_visibility),
+	    "tables with a changed column type", context);
+	for (auto &table_id : merged_altered_tables) {
+		ConflictCheck(table_id, tables_retyped_by_others, "compact table", "changed the type of a column");
 	}
 	for (auto &table_id : changes.tables_rewrite_delete) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");

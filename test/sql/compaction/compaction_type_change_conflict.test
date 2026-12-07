@@ -1,0 +1,89 @@
+# name: test/sql/compaction/compaction_type_change_conflict.test
+# description: A merge conflicts with a concurrent change of a column type of its table
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/compaction_type_change_conflict', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN x FLOAT DEFAULT 0.1
+
+# the merge writes the default of x as a FLOAT for the rows of the two files without the column
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+2	1
+
+statement ok con2
+ALTER TABLE ducklake.t ALTER x TYPE DOUBLE
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*compact table.*changed the type of a column.*
+
+# values are compared as text, the test runner takes two DOUBLE values within one percent as equal
+query IT
+SELECT id, x::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	0.1
+2	0.1
+
+# a merge that starts after the type change writes the default as a DOUBLE
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+2	1
+
+statement ok
+INSERT INTO ducklake.t VALUES (3, 0.5)
+
+statement ok
+INSERT INTO ducklake.t VALUES (4, 0.5)
+
+# changes that leave the types of the columns alone commit next to an open merge, also after a type change
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.t ADD COLUMN y INTEGER DEFAULT 5
+
+statement ok con2
+ALTER TABLE ducklake.t RENAME COLUMN x TO z
+
+statement ok con1
+COMMIT
+
+query ITI
+SELECT id, z::VARCHAR, y FROM ducklake.t ORDER BY id
+----
+1	0.1	5
+2	0.1	5
+3	0.5	5
+4	0.5	5

@@ -706,6 +706,8 @@ public:
 	//! Selects the given tables or views renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
 	                                         const set<TableIndex> &ids, bool row_visibility);
+	//! Selects the given tables with a column whose type changed after the snapshot
+	static string GetRetypedAfterSnapshotSql(const set<TableIndex> &table_ids, bool row_visibility);
 	//! Caller supplies one resolved path per overwritten file, in the same order.
 	static string DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &overwritten_files,
 	                                           const vector<DuckLakePath> &resolved_paths, bool file_events);

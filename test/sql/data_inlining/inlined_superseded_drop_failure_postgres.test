@@ -54,6 +54,24 @@ ducklake_inlined_data_1_2
 statement ok
 CALL postgres_execute('pg', 'DROP VIEW sdrop.blocker')
 
+# a transaction that sets an option and flushes nothing drops the table
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_option('parquet_compression', 'zstd', table_name => 't')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+COMMIT
+
+query I
+SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
+----
+ducklake_inlined_data_1_2
+
 statement ok
 INSERT INTO dl.t VALUES (4, 4)
 

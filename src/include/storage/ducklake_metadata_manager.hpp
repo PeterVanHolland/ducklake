@@ -303,9 +303,7 @@ public:
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
-	virtual string ConfigOptionLockSql() const {
-		return string();
-	}
+	virtual string ConfigOptionLockSql() const;
 
 	//! Run the commit retry loop with the metadata server handling retries.
 	virtual void FlushChangesServerSide(DuckLakeTransaction &transaction, DuckLakeSnapshot transaction_snapshot,

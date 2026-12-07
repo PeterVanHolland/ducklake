@@ -8808,6 +8808,17 @@ WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_metadata WHERE key=%
 	return count == 0 ? 1 : count;
 }
 
+string DuckLakeMetadataManager::ConfigOptionLockSql() const {
+	if (CommitsEachStatement() || !IsDuckDBMetadataType(transaction.GetCatalog().MetadataType())) {
+		return string();
+	}
+	// DuckDB skips an update that keeps the value, so the version row is changed and changed back
+	return R"(
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value || ' ' WHERE key = 'version' AND scope IS NULL;
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = rtrim(value) WHERE key = 'version' AND scope IS NULL;
+)";
+}
+
 bool DuckLakeMetadataManager::IsEncrypted() const {
 	return transaction.GetCatalog().Encryption() == DuckLakeEncryption::ENCRYPTED;
 }

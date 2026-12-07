@@ -357,6 +357,19 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 	}
 }
 
+string PostgresMetadataManager::ReadInlinedVariants(const string &column, const LogicalType &type,
+                                                    const LogicalType &storage_type) {
+	if (type.id() != LogicalTypeId::MAP) {
+		return DuckLakeMetadataManager::ReadInlinedVariants(column, type, storage_type);
+	}
+	// the metadata of an encoded VARIANT always holds a zero byte
+	auto bytes = "CASE WHEN contains(" + column + ", '\\x00') THEN " + column + " END";
+	// the cast is in the first WHEN so that CSE can share it
+	return "CASE WHEN CAST(" + bytes + " AS " + storage_type.ToString() + ") IS NOT NULL THEN " +
+	       DuckLakeMetadataManager::ReadInlinedVariants(bytes, type, storage_type) + " ELSE CAST(" + column + " AS " +
+	       type.ToString() + ") END";
+}
+
 optional_idx PostgresMetadataManager::BatchServerErrorStart(const string &message) const {
 	// the batch and the server error can contain any text, so the batch is found by its size
 	const string failed_batch = "Failed to execute query \"";

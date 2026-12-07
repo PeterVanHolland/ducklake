@@ -347,6 +347,8 @@ public:
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! Reads an inlined column whose type holds a VARIANT on a catalog that stores it as bytes
+	virtual string ReadInlinedVariants(const string &column, const LogicalType &type, const LogicalType &storage_type);
 	//! The inlined rows to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table);
 	//! The order of the rows in a flushed file

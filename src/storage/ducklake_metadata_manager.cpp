@@ -5656,11 +5656,16 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 		// Postgres stores VARCHAR and JSON as BYTEA.
 		expression = "decode(" + expression + ")";
 	}
-	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 	if (storage_type != type) {
-		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
+		return ReadInlinedVariants(expression, type, storage_type);
 	}
-	return expression;
+	return "CAST(" + expression + " AS " + storage_type.ToString() + ")";
+}
+
+string DuckLakeMetadataManager::ReadInlinedVariants(const string &column, const LogicalType &type,
+                                                    const LogicalType &storage_type) {
+	return DuckLakeUtil::InlinedVariantExpression("CAST(" + column + " AS " + storage_type.ToString() + ")", type,
+	                                              false);
 }
 
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,

@@ -544,6 +544,10 @@ public:
 	//! The snapshots of the range that rewrote data files of the table without changing its rows
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
 	                                    DuckLakeSnapshot snapshot);
+	//! The schema versions of a table by their begin snapshots
+	virtual map<idx_t, idx_t> GetSchemaVersionBeginSnapshots(TableIndex table_id);
+	//! Whether a snapshot wrote columns of a table, as it does for a column that it adds, renames or changes
+	virtual bool SnapshotWroteColumns(TableIndex table_id, idx_t snapshot_id);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,

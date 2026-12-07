@@ -42,9 +42,6 @@ struct DuckLakeNameMap {
 	hash_t GetHash() const;
 	bool IsCompatibleWith(const DuckLakeNameMap &other) const;
 
-	//! Create a positional name mapping from source column names to target field IDs.
-	static vector<unique_ptr<DuckLakeNameMapEntry>> CreatePositionalMapping(const vector<string> &source_names,
-	                                                                        const vector<FieldIndex> &target_field_ids);
 	//! Requires parents before children
 	static unique_ptr<DuckLakeNameMap> FromColumnMapping(DuckLakeColumnMappingInfo column_mapping);
 	//! Pre-order, so parents precede children

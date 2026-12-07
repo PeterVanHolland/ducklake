@@ -2622,6 +2622,33 @@ vector<DuckLakeMacroImplementation> DuckLakeMetadataManager::LoadMacroImplementa
 	return result;
 }
 
+map<idx_t, idx_t> DuckLakeMetadataManager::GetSchemaVersionBeginSnapshots(TableIndex table_id) {
+	auto query = StringUtil::Format("SELECT begin_snapshot, MAX(schema_version) FROM "
+	                                "{METADATA_CATALOG}.ducklake_schema_versions "
+	                                "WHERE table_id = %d GROUP BY begin_snapshot",
+	                                table_id.index);
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get the schema versions of a table from DuckLake: ");
+	map<idx_t, idx_t> begin_snapshots;
+	for (auto &row : *result) {
+		begin_snapshots[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
+	}
+	return begin_snapshots;
+}
+
+bool DuckLakeMetadataManager::SnapshotWroteColumns(TableIndex table_id, idx_t snapshot_id) {
+	auto query = StringUtil::Format("SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_column "
+	                                "WHERE table_id = %d AND begin_snapshot = %d",
+	                                table_id.index, snapshot_id);
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get the columns that a snapshot wrote from DuckLake: ");
+	bool wrote_columns = false;
+	for (auto &row : *result) {
+		wrote_columns = row.GetValue<idx_t>(0) > 0;
+	}
+	return wrote_columns;
+}
+
 idx_t DuckLakeMetadataManager::GetBeginSnapshotForTable(TableIndex table_id) {
 	string query = R"(
 SELECT begin_snapshot

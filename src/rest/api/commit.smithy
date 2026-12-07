@@ -244,7 +244,9 @@ structure InsertRowsRequest {
     @arrowOnly("rows.<n>")
     rows: Rows
 
-    /// The row ids of the rows (for updates that keep the row ids of the updated rows).
+    /// The row ids of the rows, for updates that keep the row ids of the updated rows.
+    /// Each one is the row id of a row that the transaction deletes, or a value from 1000000000000000000 on for a row
+    /// that gets a new row id.
     row_ids: LongList = []
 
     /// The statistics of the rows per column.

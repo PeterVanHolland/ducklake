@@ -506,6 +506,8 @@ public:
 	                                                            const vector<TableIndex> &table_ids = {});
 	//! Get the record count of every table that has global stats
 	virtual map<TableIndex, idx_t> GetTableRecordCounts(DuckLakeSnapshot snapshot);
+	//! The next row id of a table, 0 if it has no global stats
+	idx_t GetNextRowId(TableIndex table_id);
 	//! The projection lists the top-level columns that the scan reads, all of them if it is not set
 	virtual vector<DuckLakeFileListEntry>
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,

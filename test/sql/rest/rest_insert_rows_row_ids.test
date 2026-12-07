@@ -1,0 +1,445 @@
+# name: test/sql/rest/rest_insert_rows_row_ids.test
+# description: The row ids of the rows of a commit are new ones or those of rows that the commit deletes
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.f(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.e(ts TIMESTAMP_S)
+
+statement ok
+CREATE TABLE dl.g(i INTEGER)
+
+# the ids that the requests below use
+query IT
+SELECT table_id, table_name FROM ducklake_table_info('dl') ORDER BY table_id
+----
+1	t
+2	f
+3	e
+4	g
+
+include test/template/rest_insert_rows.test_template
+
+# a request that inserts rows with row ids and one that deletes inlined rows
+statement ok
+CREATE MACRO inserts(table_id, row_ids) AS
+'{"insert_rows": {"table_id": ' || table_id || ', "row_ids": ' || row_ids || '}}'
+
+statement ok
+CREATE MACRO deletes(table_id, row_ids) AS
+'{"delete_data": {"table_id": ' || table_id || ', "inlined_row_ids": ' || row_ids || '}}'
+
+# the rows 2026-01-01 01:02:03 and 2026-01-01 01:02:04 of a TIMESTAMP_S column
+statement ok
+SET VARIABLE two_rows = 'FFFFFFFF680000001000000000000A000C000A00090004000A00000010000000000104000800080000000400080000000400000001000000100000000C0010000C000B000A0004000C0000001000000000000A010C000000040004000400000007000000636F6C756D6E300000000000FFFFFFFF8800000014000000000000000C001600140013000C0004000C0000001000000000000000140000000000000304000A0018000C00080004000A00000014000000380000000200000000000000000000000200000000000000000000000000000000000000000000000000000010000000000000000000000001000000020000000000000000000000000000008BC75569000000008CC7556900000000FFFFFFFF00000000'
+
+# a row id for two rows, row ids of a table without rows and negative row ids
+query ITT
+FROM commit_stream(inserts(3, '[0, 0]'), 0, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the row id 0 more than once for the table "e"
+
+query ITT
+FROM commit_stream(inserts(3, '[0, 1]'), 0, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the row id 0, but the transaction deletes no row with it from the table "e"
+
+query ITT
+FROM commit_stream(inserts(3, '[-5, -6]'), 0, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the negative row id -5
+
+query I
+SELECT count(*) FROM dl.e
+----
+0
+
+# two inlined rows with the row ids 0 and 1
+query ITT
+FROM insert_rows(1, getvariable('two_rows'))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:04
+
+# row ids that no row of the table has
+query ITT
+FROM commit_stream(inserts(1, '[2, 3]'), 0, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the row id 2, but the transaction deletes no row with it from the table "t"
+
+# the row id of a row that stays
+query ITT
+FROM commit_stream(inserts(1, '[0, 1]'), 0, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the row id 0, but the transaction deletes no row with it from the table "t"
+
+query ITT
+FROM commit_stream(deletes(1, '[0]') || ', ' || inserts(1, '[0, 1]'), 1, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the row id 1, but the transaction deletes no row with it from the table "t"
+
+# a row id for two rows of a request, and of two requests
+query ITT
+FROM commit_stream(deletes(1, '[0]') || ', ' || inserts(1, '[0, 0]'), 1, getvariable('two_rows'))
+----
+400	Invalid Input	insert_rows has the row id 0 more than once for the table "t"
+
+query ITT
+FROM commit_parts(deletes(1, '[0]') || ', ' || inserts(1, '[0]') || ', ' || inserts(1, '[0]'),
+                  rows_part(1, getvariable('seconds')) || rows_part(2, getvariable('seconds')))
+----
+400	Invalid Input	insert_rows has the row id 0 more than once for the table "t"
+
+# the row id of a row of another table
+query ITT
+FROM commit_stream(deletes(1, '[0]') || ', ' || inserts(3, '[0]'), 1, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has the row id 0, but the transaction deletes no row with it from the table "e"
+
+# nothing was stored
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:04
+
+# an update deletes the rows and inserts them with their row ids
+query ITT
+FROM commit_stream(deletes(1, '[0, 1]') || ', ' || inserts(1, '[1, 0]'), 1, getvariable('two_rows'))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:04
+1	2026-01-01 01:02:03
+
+# the delete can follow the insert
+query ITT
+FROM commit_stream(inserts(1, '[0]') || ', ' || deletes(1, '[0]'), 0, getvariable('seconds'))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:03
+
+# a row id from 1000000000000000000 on stands for a new row id
+query ITT
+FROM commit_stream(inserts(1, '[1000000000000000000, 1000000000000000000]'), 0, getvariable('two_rows'))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:03
+2	2026-01-01 01:02:03
+3	2026-01-01 01:02:04
+
+# the largest row id stands for a new row as well, also in front of rows without row ids
+query ITT
+FROM commit_parts(inserts(3, '[9223372036854775807]') || ', {"insert_rows": {"table_id": 3}}',
+                  rows_part(0, getvariable('seconds')) || rows_part(1, getvariable('two_rows')))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.e ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:03
+2	2026-01-01 01:02:04
+
+# an updated row next to new rows, in one request and in two
+query ITT
+FROM commit_stream(deletes(1, '[3]') || ', ' || inserts(1, '[3, 1000000000000000007]'), 1, getvariable('two_rows'))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:03
+2	2026-01-01 01:02:03
+3	2026-01-01 01:02:03
+4	2026-01-01 01:02:04
+
+query ITT
+FROM commit_parts('{"insert_rows": {"table_id": 1}}, ' || deletes(1, '[4]') || ', ' || inserts(1, '[4]'),
+                  rows_part(0, getvariable('two_rows')) || rows_part(2, getvariable('seconds')))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:03
+2	2026-01-01 01:02:03
+3	2026-01-01 01:02:03
+4	2026-01-01 01:02:03
+5	2026-01-01 01:02:03
+6	2026-01-01 01:02:04
+
+# the row id of a row that an earlier commit deleted
+statement ok
+DELETE FROM dl.t WHERE rowid = 6
+
+query ITT
+FROM commit_stream(deletes(1, '[6]') || ', ' || inserts(1, '[6]'), 1, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has the row id 6, but the transaction deletes no row with it from the table "t"
+
+# three rows of a data file with the row ids 0 to 2 and an inlined row with the row id 3
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+INSERT INTO dl.f VALUES (TIMESTAMP_S '2025-01-01 00:00:00'), (TIMESTAMP_S '2025-01-02 00:00:00'),
+                        (TIMESTAMP_S '2025-01-03 00:00:00')
+
+query ITT
+FROM insert_rows(2, getvariable('seconds'))
+----
+200	NULL	NULL
+
+statement ok
+SET VARIABLE file_id = (
+SELECT response->>'$.files[0].file_id' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{}'))
+
+# a request that deletes rows of the data file by their positions
+statement ok
+CREATE MACRO file_deletes(positions) AS '{"delete_data": {"table_id": 2, "file_row_deletes": [{"data_file_id": ' ||
+getvariable('file_id') || ', "row_ids": ' || positions || '}]}}'
+
+# a delete of rows of a data file does not cover the row id of an inlined row that stays, or one that no row has
+query ITT
+FROM commit_stream(file_deletes('[0]') || ', ' || inserts(2, '[3]'), 1, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has the row id 3, but the transaction deletes no row with it from the table "f"
+
+query ITT
+FROM commit_stream(file_deletes('[0]') || ', ' || inserts(2, '[4]'), 1, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has the row id 4, but the transaction deletes no row with it from the table "f"
+
+# an update of a row of a data file
+query ITT
+FROM commit_stream(file_deletes('[0]') || ', ' || inserts(2, '[0]'), 1, getvariable('seconds'))
+----
+200	NULL	NULL
+
+# a server that passes its commits on leaves these row ids to the server of the lake
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+SET VARIABLE commit_server = '{relay_server}'
+
+# the refusal of that server is the reason why the commit of the relay fails
+query ITI
+SELECT status, type, contains(message, 'has the row id 3, but the transaction deletes no row with it')::INTEGER
+FROM commit_stream(file_deletes('[2]') || ', ' || inserts(2, '[3]'), 1, getvariable('seconds'))
+----
+409	TransactionContext	1
+
+query ITT
+FROM commit_stream(file_deletes('[2]') || ', ' || inserts(2, '[2]'), 1, getvariable('seconds'))
+----
+200	NULL	NULL
+
+statement ok
+SET VARIABLE commit_server = '{rest_server}'
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+query IT
+SELECT rowid, ts FROM dl.f ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2025-01-02 00:00:00
+2	2026-01-01 01:02:03
+3	2026-01-01 01:02:03
+
+# the updates of a client keep the row ids of inlined rows and of rows of data files
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'f')
+
+statement ok
+UPDATE dl.f SET ts = TIMESTAMP_S '2025-02-01 00:00:00' WHERE rowid IN (1, 3)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.f VALUES (TIMESTAMP_S '2025-03-01 00:00:00')
+
+statement ok
+UPDATE dl.f SET ts = ts + INTERVAL 1 HOUR
+
+statement ok
+COMMIT
+
+query IT
+SELECT rowid, ts FROM dl.f ORDER BY rowid
+----
+0	2026-01-01 02:02:03
+1	2025-02-01 01:00:00
+2	2026-01-01 02:02:03
+3	2025-02-01 01:00:00
+4	2025-03-01 01:00:00
+
+# a row of a data file whose earlier versions are ended inlined rows
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+UPDATE dl.f SET ts = TIMESTAMP_S '2025-04-01 00:00:00' WHERE rowid = 0
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'f')
+
+statement ok
+UPDATE dl.f SET ts = TIMESTAMP_S '2025-05-01 00:00:00' WHERE rowid = 0
+
+# a row that was flushed to a data file keeps its row id in an update
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'f')
+
+statement ok
+UPDATE dl.f SET ts = TIMESTAMP_S '2025-06-01 00:00:00' WHERE rowid = 0
+
+query IT
+SELECT rowid, ts FROM dl.f ORDER BY rowid
+----
+0	2025-06-01 00:00:00
+1	2025-02-01 01:00:00
+2	2026-01-01 02:02:03
+3	2025-02-01 01:00:00
+4	2025-03-01 01:00:00
+
+# a delete file for a row of a data file
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+DELETE FROM dl.f WHERE rowid = 4
+
+# a request that registers the delete file of the newest data file again, as a commit with a delete file does
+statement ok
+SET VARIABLE delete_file = (
+SELECT '{"delete_data": {"table_id": 2, "delete_files": [' || json_object('data_file_id', (file->>'file_id')::BIGINT,
+       'data_file_path', file->'file'->>'path', 'path', file->'delete_file'->>'path', 'delete_count', 1,
+       'format', file->'delete_file'->>'format',
+       'file_size_bytes', (file->'delete_file'->>'file_size_bytes')::BIGINT) || ']}}'
+FROM (SELECT unnest(from_json(response->'files', '["JSON"]')) AS file
+      FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{}'))
+WHERE (file->'delete_file'->>'path') IS NOT NULL ORDER BY (file->>'file_id')::BIGINT DESC LIMIT 1)
+
+# a delete file counts as a delete of rows of its data file
+query ITT
+FROM commit_stream(getvariable('delete_file') || ', ' || inserts(2, '[4]'), 1, getvariable('seconds'))
+----
+200	NULL	NULL
+
+query IT
+SELECT rowid, ts FROM dl.f ORDER BY rowid
+----
+0	2025-06-01 00:00:00
+1	2025-02-01 01:00:00
+2	2026-01-01 02:02:03
+3	2025-02-01 01:00:00
+4	2026-01-01 01:02:03
+
+# a data file of 20 rows and one of 3 rows
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'g')
+
+statement ok
+INSERT INTO dl.g SELECT i FROM range(20) t(i)
+
+statement ok
+INSERT INTO dl.g SELECT i FROM range(20, 23) t(i)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'g')
+
+# an update whose transaction wrote a delete file for the data file
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.g WHERE i < 12
+
+statement ok
+UPDATE dl.g SET i = i + 100 WHERE i = 15
+
+statement ok
+COMMIT
+
+# an update of all rows of a data file, which drops the file
+statement ok
+UPDATE dl.g SET i = i + 100 WHERE i >= 20 AND i < 100
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 'g')
+----
+1	1
+
+query II
+SELECT rowid, i FROM dl.g ORDER BY rowid
+----
+12	12
+13	13
+14	14
+15	115
+16	16
+17	17
+18	18
+19	19
+20	120
+21	121
+22	122
+
+# the rows of the refused commits are not in the way of a delete
+statement ok
+DELETE FROM dl.t WHERE rowid = 0
+
+query I
+SELECT count(*) FROM dl.t
+----
+5
+
+include test/template/rest_teardown.test_template

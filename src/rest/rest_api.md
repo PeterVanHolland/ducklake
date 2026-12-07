@@ -622,7 +622,7 @@ Request:
 |-------|------|-------------|
 | `table_id` | `int64` | The table. |
 | `rows` | Arrow table | Sent as the Arrow IPC stream of the part `rows.<n>`, see [Arrow](#arrow). The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`. |
-| `row_ids` | list of `int64` (default `[]`) | The row ids of the rows (for updates that keep the row ids of the updated rows). |
+| `row_ids` | list of `int64` (default `[]`) | The row ids of the rows, for updates that keep the row ids of the updated rows. Each one is the row id of a row that the transaction deletes, or a value from 1000000000000000000 on for a row that gets a new row id. |
 | `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. |
 
 Response: as for [`commit_transaction`](#commit_transaction).

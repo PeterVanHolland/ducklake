@@ -1,0 +1,35 @@
+# name: ${FILE_PATH}
+# description: 100 autocommit UPDATEs of 10 rows through a REST server, which checks the row ids that the rows keep
+# group: [write]
+
+name ${title}
+group micro
+subgroup write
+
+require ducklake
+
+argument work ${work_name}
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+# Every UPDATE is a commit that deletes 10 rows and inserts their new versions as inlined rows with their row ids
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+CREATE TABLE rest.u (a BIGINT, b BIGINT);
+ALTER TABLE rest.u SET (data_inlining_row_limit = ${first_row_limit});
+INSERT INTO rest.u SELECT i, 0 FROM range(1000) t(i);
+ALTER TABLE rest.u SET (data_inlining_row_limit = 100000);
+@for k in range(100)
+UPDATE rest.u SET b = b + 1 WHERE a >= @{k * 10} AND a < @{k * 10 + 10};
+@end
+SELECT count(*) AS row_count, sum(b) AS b_sum, count(DISTINCT rowid) AS row_ids, max(rowid) AS last_row_id,
+(SELECT count(*) FROM ducklake_list_files('rest', 'u')) AS data_files FROM rest.u;
+
+include benchmark/micro/fixtures/rest_cleanup.benchmark.in
+
+# Every commit updated its rows, which kept their row ids, and the first rows were inlined or went to a data file
+result_query IIIII
+SELECT row_count, b_sum, row_ids, last_row_id, data_files FROM __answer
+----
+1000	1000	1000	999	${data_files}

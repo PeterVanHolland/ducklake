@@ -807,6 +807,16 @@ private:
 	void CheckRowNotNull(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
 	//! The rows of a request can be added to the rows that the transaction already holds for the table
 	void CheckHeldRows(const DuckLakeTableEntry &table, const RESTInsertRowsRequest &parameters);
+	//! The row ids of a request are not negative and name a row of the table once
+	void CheckRowIds(const DuckLakeTableEntry &table, vector<int64_t> &row_ids);
+	//! One of the row ids that no row of the table has or that an inlined row has, if any
+	optional_idx GetRowIdOutsideFiles(const DuckLakeTableEntry &table,
+	                                  const vector<DuckLakeInlinedTableInfo> &inlined_tables,
+	                                  const set<idx_t> &row_ids);
+	//! Refuses the kept row ids that cannot be those of rows that the requests delete
+	void CheckKeptRowIds();
+	//! The row ids that have a row in an inlined data table, a live row or one of any version
+	set<idx_t> GetInlinedRows(const Identifier &inlined_table_name, const set<idx_t> &row_ids, bool live);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
@@ -851,6 +861,8 @@ private:
 	map<TableIndex, SchemaIndex> local_table_schemas;
 	//! The types that the columns of a table had before a type change of this transaction, per field
 	map<TableIndex, map<FieldIndex, vector<LogicalType>>> earlier_column_types;
+	//! The row ids of rows of a table that the inserted rows keep
+	map<TableIndex, set<idx_t>> kept_row_ids;
 	//! The name maps of the client transaction, by their id in the client transaction
 	map<idx_t, MappingIndex> name_map_ids;
 	//! The partitionings set by the client transaction, by their id in the client transaction
@@ -1193,41 +1205,51 @@ bool DuckLakeRESTCommit::NextRequestReplaces(const RESTEntryName &name) {
 	return create.macro.macro_name == name.name && GetSchemaPath(create.schema_id) == name.schema_path;
 }
 
-void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids) {
+set<idx_t> DuckLakeRESTCommit::GetInlinedRows(const Identifier &inlined_table_name, const set<idx_t> &row_ids,
+                                              bool live) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto col_names = metadata_manager.InlinedColNames();
-	for (auto &inlined_table : table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false)) {
-		set<idx_t> deleted_row_ids;
-		vector<string> batch;
-		auto flush_batch = [&]() {
-			if (batch.empty()) {
-				return;
-			}
-			// an update can leave an ended version of a row in the payload of an older schema version
-			auto result = metadata_manager.Query(
-			    transaction.GetSnapshot(),
-			    StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s) AND {SNAPSHOT_ID} >= %s AND "
-			                       "({SNAPSHOT_ID} < %s OR %s IS NULL)",
-			                       SQLIdentifier::ToString(col_names.row_id),
-			                       metadata_manager.InlinedRowSource(inlined_table.table_name),
-			                       SQLIdentifier::ToString(col_names.row_id), StringUtil::Join(batch, ", "),
-			                       SQLIdentifier::ToString(col_names.begin_snapshot),
-			                       SQLIdentifier::ToString(col_names.end_snapshot),
-			                       SQLIdentifier::ToString(col_names.end_snapshot)));
-			result->ThrowIfError("Failed to find the inlined rows to delete: ");
-			for (auto &row : *result) {
-				deleted_row_ids.insert(row.GetValue<idx_t>(0));
-			}
-			batch.clear();
-		};
-		for (auto row_id : row_ids) {
-			batch.push_back(to_string(row_id));
-			if (batch.size() >= 1000) {
-				flush_batch();
-			}
+	auto row_id_column = SQLIdentifier::ToString(col_names.row_id);
+	string source = "{METADATA_CATALOG}." + inlined_table_name;
+	string filter;
+	if (live) {
+		// an update can leave an ended version of a row in the payload of an older schema version
+		source = metadata_manager.InlinedRowSource(inlined_table_name);
+		filter = StringUtil::Format(" AND {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)",
+		                            SQLIdentifier::ToString(col_names.begin_snapshot),
+		                            SQLIdentifier::ToString(col_names.end_snapshot),
+		                            SQLIdentifier::ToString(col_names.end_snapshot));
+	}
+	set<idx_t> inlined_row_ids;
+	vector<string> batch;
+	auto flush_batch = [&]() {
+		if (batch.empty()) {
+			return;
 		}
-		flush_batch();
-		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table.table_name, std::move(deleted_row_ids));
+		auto result = metadata_manager.Query(transaction.GetSnapshot(),
+		                                     StringUtil::Format("SELECT %s FROM %s inlined_data WHERE %s IN (%s)%s",
+		                                                        row_id_column, source, row_id_column,
+		                                                        StringUtil::Join(batch, ", "), filter));
+		result->ThrowIfError("Failed to find the inlined rows: ");
+		for (auto &row : *result) {
+			inlined_row_ids.insert(row.GetValue<idx_t>(0));
+		}
+		batch.clear();
+	};
+	for (auto row_id : row_ids) {
+		batch.push_back(to_string(row_id));
+		if (batch.size() >= 1000) {
+			flush_batch();
+		}
+	}
+	flush_batch();
+	return inlined_row_ids;
+}
+
+void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids) {
+	for (auto &inlined_table : table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false)) {
+		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table.table_name,
+		                                 GetInlinedRows(inlined_table.table_name, row_ids, true));
 	}
 }
 
@@ -1426,6 +1448,82 @@ void DuckLakeRESTCommit::CheckHeldRows(const DuckLakeTableEntry &table, const RE
 	}
 }
 
+void DuckLakeRESTCommit::CheckRowIds(const DuckLakeTableEntry &table, vector<int64_t> &row_ids) {
+	for (auto &row_id : row_ids) {
+		if (row_id < 0) {
+			throw InvalidInputException("insert_rows has the negative row id %lld", row_id);
+		}
+		if (DuckLakeConstants::IsTransactionLocalRowId(row_id)) {
+			// the commit numbers the new rows, whatever their placeholders are
+			row_id = NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START);
+			continue;
+		}
+		if (!kept_row_ids[table.GetTableId()].insert(NumericCast<idx_t>(row_id)).second) {
+			throw InvalidInputException("insert_rows has the row id %lld more than once for the table \"%s\"", row_id,
+			                            table.name.GetIdentifierName());
+		}
+	}
+}
+
+optional_idx DuckLakeRESTCommit::GetRowIdOutsideFiles(const DuckLakeTableEntry &table,
+                                                      const vector<DuckLakeInlinedTableInfo> &inlined_tables,
+                                                      const set<idx_t> &row_ids) {
+	auto last_row_id = *row_ids.rbegin();
+	if (last_row_id >= transaction.GetMetadataManager().GetNextRowId(table.GetTableId())) {
+		return last_row_id;
+	}
+	for (auto &inlined_table : inlined_tables) {
+		// few rows of data files have an earlier version among the inlined rows
+		auto inlined_rows = GetInlinedRows(inlined_table.table_name, row_ids, false);
+		if (inlined_rows.empty()) {
+			continue;
+		}
+		auto live_rows = GetInlinedRows(inlined_table.table_name, inlined_rows, true);
+		if (!live_rows.empty()) {
+			return *live_rows.begin();
+		}
+	}
+	return optional_idx();
+}
+
+void DuckLakeRESTCommit::CheckKeptRowIds() {
+	if (catalog.IsREST()) {
+		// the server that the commit is passed on to checks them
+		return;
+	}
+	for (auto &entry : kept_row_ids) {
+		auto table_id = entry.first;
+		auto &table = GetTable(table_id);
+		auto inlined_tables = table.GetInlinedDataTables(transaction, transaction.GetSnapshot(), false);
+		// the row ids that are not those of inlined rows that the requests delete
+		auto other_row_ids = entry.second;
+		for (auto &inlined_table : inlined_tables) {
+			auto deletes = transaction.GetInlinedDeletes(table_id, inlined_table.table_name);
+			if (!deletes) {
+				continue;
+			}
+			for (auto row_id : deletes->rows) {
+				other_row_ids.erase(row_id);
+			}
+		}
+		if (other_row_ids.empty()) {
+			continue;
+		}
+		optional_idx refused_row_id = *other_row_ids.begin();
+		auto &deleted_from = transaction.GetTablesDeletedFrom();
+		if (transaction.HasLocalDeletes(table_id) || transaction.HasLocalInlinedFileDeletes(table_id) ||
+		    deleted_from.find(table_id) != deleted_from.end()) {
+			// the server does not read the row ids of the rows of data files
+			refused_row_id = GetRowIdOutsideFiles(table, inlined_tables, other_row_ids);
+		}
+		if (refused_row_id.IsValid()) {
+			throw InvalidInputException("insert_rows has the row id %llu, but the transaction deletes no row with it "
+			                            "from the table \"%s\"",
+			                            refused_row_id.GetIndex(), table.name.GetIdentifierName());
+		}
+	}
+}
+
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	auto table_id = GetTableId(parameters.table_id);
 	auto &table = GetTable(table_id);
@@ -1442,6 +1540,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	CheckRowTimestamps(current_table, rows);
 	CheckRowNotNull(current_table, rows);
 	CheckHeldRows(current_table, parameters);
+	CheckRowIds(current_table, parameters.row_ids);
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);
@@ -1489,6 +1588,7 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		}
 		Apply(*requests[i]);
 	}
+	CheckKeptRowIds();
 	if (!dropped_macros.empty()) {
 		DuckLakeSchemaEntry::ThrowIfTablesCallMacros(context, catalog, dropped_macros);
 	}

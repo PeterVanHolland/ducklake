@@ -2943,6 +2943,15 @@ map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSna
 	return record_counts;
 }
 
+idx_t DuckLakeMetadataManager::GetNextRowId(TableIndex table_id) {
+	auto result = Query(TableStatsQuery("next_row_id", false, {table_id}));
+	result->ThrowIfError("Failed to get the next row id of a table from DuckLake: ");
+	for (auto &row : *result) {
+		return row.GetValue<idx_t>(0);
+	}
+	return 0;
+}
+
 string DuckLakeMetadataManager::GetFileSelectList(const string &prefix) {
 	static const vector<string> column_list {
 	    "path", "path_is_relative", "file_size_bytes", "footer_size", "encryption_key",

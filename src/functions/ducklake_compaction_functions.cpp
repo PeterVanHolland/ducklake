@@ -419,7 +419,14 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 
 			if (start_idx < compaction_idx) {
 				idx_t compaction_file_count = compaction_idx - start_idx;
-				if (type == CompactionType::MERGE_ADJACENT_TABLES && compaction_file_count == 1) {
+				// below the delete threshold a file is only rewritten with others
+				bool rewrite_alone = type == CompactionType::REWRITE_DELETES &&
+				                     files[candidate_list[start_idx]].delete_ratio >= delete_threshold;
+				if (compaction_file_count == 1 && !rewrite_alone) {
+					if (type == CompactionType::REWRITE_DELETES) {
+						// a file that stays does not count towards the limit
+						continue;
+					}
 					// If we only have one file to merge, we have nothing to compact
 					compacted_files++;
 					if (compacted_files >= max_files) {
@@ -844,8 +851,8 @@ static double GetDeleteThreshold(DuckLakeTableEntry &table_entry, const DuckLake
                                  const TableFunctionBindInput &input) {
 	auto schema_id = table_entry.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
 	// By default, our delete threshold is 0.95 unless it was set in the global rewrite_delete_threshold
-	double delete_threshold =
-	    ducklake_catalog.GetConfigOption<double>("rewrite_delete_threshold", schema_id, table_entry.GetTableId(), 0.95);
+	double delete_threshold = ducklake_catalog.GetConfigOption<double>(
+	    "rewrite_delete_threshold", schema_id, table_entry.GetTableId(), DEFAULT_REWRITE_DELETE_THRESHOLD);
 	Value delete_threshold_value;
 	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "delete_threshold", "double", delete_threshold_value)) {
 		// If the user manually sets the parameter, this has priority

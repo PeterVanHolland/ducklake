@@ -1,0 +1,57 @@
+# name: test/sql/rest/rest_rewrite_small_files.test
+# description: A rewrite of a REST client without a threshold rewrites small files with deletions together
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id BIGINT)
+
+loop i 0 3
+
+statement ok
+INSERT INTO dl.t SELECT {i} * 100 + range FROM range(100)
+
+endloop
+
+statement ok
+DELETE FROM dl.t WHERE id % 100 = 7
+
+# another threshold is taken as it is
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.9)
+----
+0
+
+# also one next to the default, the server gets the value as the client gave it
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 't', delete_threshold => 0.9500001)
+----
+0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+3	3
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('dl', 't')
+----
+t	3	1
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('dl', 't')
+----
+1	0
+
+query II
+SELECT count(*), sum(id) FROM dl.t
+----
+297	44529
+
+include test/template/rest_teardown.test_template

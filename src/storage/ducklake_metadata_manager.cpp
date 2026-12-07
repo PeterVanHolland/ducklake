@@ -2960,6 +2960,7 @@ SELECT inlined.table_name, col.column_name, col.column_type, col.column_id
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
+ORDER BY inlined.table_name, col.column_id
 )",
 	    BirthChainFilter(row_visibility, chain, "t"), InlinedTableRegistrations(row_visibility, chain, table_id),
 	    BirthChainFilter(row_visibility && schema_versions_branch, chain, "sv"), table_filter, column_filter,
@@ -3005,6 +3006,177 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 		}
 	}
 	return result;
+}
+
+struct LiveColumnRow {
+	FieldIndex column_id;
+	optional_idx parent_column;
+	Identifier name;
+	idx_t begin_snapshot;
+	//! Whether an ALTER of the table added the column id in the snapshot of the row
+	bool added_by_alter = false;
+};
+
+//! The live column rows of the tables at the snapshot, by table id
+static map<idx_t, vector<LiveColumnRow>>
+ReadLiveColumnRows(DuckLakeSnapshot snapshot,
+                   const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
+                   const set<TableIndex> &tables, bool row_visibility) {
+	auto result = query_executor(
+	    snapshot,
+	    StringUtil::Format(
+	        "SELECT t.table_id, t.column_id, t.parent_column, t.column_name, t.begin_snapshot, NOT EXISTS (SELECT 1 "
+	        "FROM {METADATA_CATALOG}.ducklake_column e WHERE e.table_id = t.table_id AND e.column_id = t.column_id AND "
+	        "e.begin_snapshot < t.begin_snapshot) AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table b WHERE "
+	        "b.table_id = t.table_id AND b.begin_snapshot < t.begin_snapshot) "
+	        "FROM {METADATA_CATALOG}.ducklake_column t WHERE t.table_id IN (%s) AND %s",
+	        GenerateIDList(tables),
+	        LiveRowFilter(row_visibility, "t", "column",
+	                      "{SNAPSHOT_ID} >= t.begin_snapshot AND ({SNAPSHOT_ID} < t.end_snapshot OR t.end_snapshot IS "
+	                      "NULL)")));
+	result->ThrowIfError("Failed to get the column rows of one name from DuckLake: ");
+	map<idx_t, vector<LiveColumnRow>> table_rows;
+	for (auto &row : *result) {
+		LiveColumnRow column_row;
+		column_row.column_id = FieldIndex(row.GetValue<idx_t>(1));
+		if (!row.IsNull(2)) {
+			column_row.parent_column = row.GetValue<idx_t>(2);
+		}
+		column_row.name = row.GetValue<Identifier>(3);
+		column_row.begin_snapshot = row.GetValue<idx_t>(4);
+		column_row.added_by_alter = row.GetValue<bool>(5);
+		table_rows[row.GetValue<idx_t>(0)].push_back(std::move(column_row));
+	}
+	return table_rows;
+}
+
+//! The columns of a table that their transaction added and dropped before it added the column of that name
+static set<FieldIndex> FindShadowedColumns(const vector<LiveColumnRow> &rows) {
+	identifier_map_t<vector<reference<const LiveColumnRow>>> rows_by_name;
+	// the names that a column id got in one snapshot
+	map<pair<idx_t, idx_t>, identifier_set_t> names_of_column;
+	for (auto &row : rows) {
+		rows_by_name[row.name].push_back(row);
+		names_of_column[make_pair(row.column_id.index, row.begin_snapshot)].insert(row.name);
+	}
+	set<FieldIndex> shadowed;
+	for (auto &named : rows_by_name) {
+		// the rows of the name under one parent that began together
+		map<pair<idx_t, idx_t>, vector<reference<const LiveColumnRow>>> siblings;
+		for (auto &row : named.second) {
+			auto &parent = row.get().parent_column;
+			auto parent_id = parent.IsValid() ? parent.GetIndex() : DConstants::INVALID_INDEX;
+			siblings[make_pair(parent_id, row.get().begin_snapshot)].push_back(row);
+		}
+		for (auto &entry : siblings) {
+			auto &group = entry.second;
+			// only columns that the transaction added under one name tell which of them it added last
+			bool added_once = true;
+			set<FieldIndex> column_ids;
+			for (auto &row : group) {
+				auto &column_row = row.get();
+				auto names = names_of_column[make_pair(column_row.column_id.index, column_row.begin_snapshot)].size();
+				added_once = added_once && column_row.added_by_alter && names == 1;
+				column_ids.insert(column_row.column_id);
+			}
+			if (!added_once || column_ids.size() != group.size()) {
+				continue;
+			}
+			column_ids.erase(std::prev(column_ids.end()));
+			shadowed.insert(column_ids.begin(), column_ids.end());
+		}
+	}
+	// include the fields of such columns
+	for (bool found = !shadowed.empty(); found;) {
+		found = false;
+		for (auto &row : rows) {
+			if (row.parent_column.IsValid() && shadowed.count(FieldIndex(row.parent_column.GetIndex())) &&
+			    shadowed.insert(row.column_id).second) {
+				found = true;
+			}
+		}
+	}
+	return shadowed;
+}
+
+//! Whether two sibling columns with different ids have one name
+static bool HasSiblingsOfOneName(const vector<DuckLakeColumnInfo> &columns) {
+	if (columns.size() > 1) {
+		identifier_map_t<idx_t> names;
+		for (auto &column : columns) {
+			auto entry = names.emplace(column.name, column.id.index);
+			if (!entry.second && entry.first->second != column.id.index) {
+				return true;
+			}
+		}
+	}
+	for (auto &column : columns) {
+		if (HasSiblingsOfOneName(column.children)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void KeepColumns(vector<DuckLakeColumnInfo> &columns, const set<FieldIndex> &kept) {
+	columns.erase(std::remove_if(columns.begin(), columns.end(),
+	                             [&](const DuckLakeColumnInfo &column) { return kept.count(column.id) == 0; }),
+	              columns.end());
+	for (auto &column : columns) {
+		KeepColumns(column.children, kept);
+	}
+}
+
+map<TableIndex, set<FieldIndex>> DuckLakeMetadataManager::GetShadowedColumns(
+    DuckLakeSnapshot snapshot, const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
+    const set<TableIndex> &tables, bool row_visibility) {
+	map<TableIndex, set<FieldIndex>> shadowed_columns;
+	for (auto &entry : ReadLiveColumnRows(snapshot, query_executor, tables, row_visibility)) {
+		auto shadowed = FindShadowedColumns(entry.second);
+		if (!shadowed.empty()) {
+			shadowed_columns[TableIndex(entry.first)] = std::move(shadowed);
+		}
+	}
+	return shadowed_columns;
+}
+
+string DuckLakeMetadataManager::DeleteShadowedColumns(
+    DuckLakeSnapshot snapshot, const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
+    const set<TableIndex> &tables, bool row_visibility) {
+	if (tables.empty()) {
+		return {};
+	}
+	auto open_row = [&](const string &alias) {
+		return LiveRowFilter(row_visibility, alias, "column", alias + ".end_snapshot IS NULL");
+	};
+	// identifiers fold the case of ASCII letters only
+	auto folded = [](const string &name) {
+		return DuckLakeUtil::WithBinaryCollation("translate(" + name +
+		                                         ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')");
+	};
+	auto result = query_executor(
+	    snapshot,
+	    StringUtil::Format(
+	        "SELECT DISTINCT t.table_id FROM {METADATA_CATALOG}.ducklake_column t WHERE t.table_id IN (%s) AND %s AND "
+	        "EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_column n WHERE n.table_id = t.table_id AND n.column_id "
+	        "<> t.column_id AND n.begin_snapshot = t.begin_snapshot AND %s = %s AND (n.parent_column = "
+	        "t.parent_column OR (n.parent_column IS NULL AND t.parent_column IS NULL)) AND %s)",
+	        GenerateIDList(tables), open_row("t"), folded("n.column_name"), folded("t.column_name"), open_row("n")));
+	result->ThrowIfError("Failed to get the tables with two columns of one name from DuckLake: ");
+	set<TableIndex> shadowed_tables;
+	for (auto &row : *result) {
+		shadowed_tables.insert(TableIndex(row.GetValue<idx_t>(0)));
+	}
+	if (shadowed_tables.empty()) {
+		return {};
+	}
+	auto shadowed_columns = GetShadowedColumns(snapshot, query_executor, shadowed_tables, row_visibility);
+	if (shadowed_columns.empty()) {
+		return {};
+	}
+	return StringUtil::Format(
+	    "DELETE FROM {METADATA_CATALOG}.ducklake_column AS t WHERE %s AND (t.table_id, t.column_id) IN (%s);",
+	    open_row("t"), WriteColumnIdPairs(shadowed_columns));
 }
 
 identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_id) {
@@ -3260,6 +3432,33 @@ WHERE %s
 			view_info.column_tags = LoadViewColumnTags(row.GetValue<Value>(8));
 		}
 		views.push_back(std::move(view_info));
+	}
+
+	set<TableIndex> tables_with_one_name;
+	for (auto &table : tables) {
+		if (HasSiblingsOfOneName(table.columns)) {
+			tables_with_one_name.insert(table.id);
+		}
+	}
+	if (!tables_with_one_name.empty()) {
+		// a column that its transaction added and dropped can have an open row
+		auto live_rows = ReadLiveColumnRows(snapshot, query_executor, tables_with_one_name, row_visibility);
+		for (auto &table : tables) {
+			auto entry = live_rows.find(table.id.index);
+			if (entry == live_rows.end()) {
+				continue;
+			}
+			// a row that another commit deleted since the columns were read is left out as well
+			auto shadowed = FindShadowedColumns(entry->second);
+			table.has_shadowed_columns = !shadowed.empty();
+			set<FieldIndex> kept;
+			for (auto &row : entry->second) {
+				if (!shadowed.count(row.column_id)) {
+					kept.insert(row.column_id);
+				}
+			}
+			KeepColumns(table.columns, kept);
+		}
 	}
 
 	static const vector<pair<string, string>> MACRO_PARAM_FIELDS = {{"parameter_name", "parameter_name"},

@@ -745,11 +745,29 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		                                      table_id, supports_row_visibility, DuckLakeBranchChain::Main()),
 		                                  transaction_snapshot);
 		auto result = RunQuery(sql, "read table column schema");
+		map<int64_t, identifier_set_t> sibling_names;
+		bool siblings_of_one_name = false;
 		for (auto &row : *result) {
 			// parent_column IS NULL => top-level root; otherwise a nested leaf carrying its own leaf type.
 			bool is_root = row.IsNull(3);
 			schema.push_back({FieldIndex(static_cast<idx_t>(row.GetValue<int64_t>(0))), row.GetValue<Identifier>(1),
 			                  DuckLakeTypes::FromString(row.GetValue<string>(2)), is_root});
+			auto &names = sibling_names[is_root ? -1 : row.GetValue<int64_t>(3)];
+			siblings_of_one_name = !names.insert(schema.back().column_name).second || siblings_of_one_name;
+		}
+		if (siblings_of_one_name) {
+			// the catalog load leaves these columns out as well
+			auto shadowed = DuckLakeMetadataManager::GetShadowedColumns(
+			    transaction_snapshot,
+			    [this](DuckLakeSnapshot snapshot, string q) {
+				    return fresh_conn.Query(SubstitutePlaceholders(std::move(q), snapshot));
+			    },
+			    {table_id}, supports_row_visibility)[table_id];
+			schema.erase(std::remove_if(schema.begin(), schema.end(),
+			                            [&](const DuckLakeColumnSchemaEntry &column) {
+				                            return shadowed.count(column.field_index) > 0;
+			                            }),
+			             schema.end());
 		}
 		return schema;
 	};

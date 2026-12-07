@@ -853,6 +853,24 @@ structure NameMapColumn {
     parent_column: UInt64
 }
 
+/// The columns that a data file without field ids and without a column mapping is read with.
+@cppClass("DuckLakeColumnsWhenAdded")
+structure ColumnsWhenAdded {
+    /// The columns of the table when the file was added. Empty if the catalog does not know them, the client then
+    /// takes the columns of its scan in order.
+    columns: ColumnInfoList = []
+
+    /// Whether the columns of the file are paired with the columns by name, they are taken in order otherwise.
+    by_name: Boolean = false
+
+    /// The first snapshot whose files get this answer.
+    @required
+    first_snapshot: UInt64
+
+    /// The last snapshot whose files get this answer, absent if there is no later answer yet.
+    last_snapshot: UInt64
+}
+
 /// A name map (`ducklake_column_mapping` / `ducklake_name_mapping`) of files that were added with
 /// `ducklake_add_data_files`.
 @cppClass("DuckLakeColumnMappingInfo")

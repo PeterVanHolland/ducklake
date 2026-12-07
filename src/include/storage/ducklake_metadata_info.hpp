@@ -94,6 +94,17 @@ struct DuckLakeInlinedTableInfo {
 	idx_t schema_version;
 };
 
+//! The columns that a data file without field ids and without a name mapping is read with
+struct DuckLakeColumnsWhenAdded {
+	//! The columns of the table when the file was added, empty if the catalog does not know them
+	vector<DuckLakeColumnInfo> columns;
+	//! Whether the columns of the file are paired with them by name, they are taken in order otherwise
+	bool by_name = false;
+	//! The snapshots whose files get this answer
+	idx_t first_snapshot = 0;
+	optional_idx last_snapshot;
+};
+
 //! The schema versions of the creation and the last schema change of a table
 struct DuckLakeTableSchemaVersions {
 	optional_idx creation;

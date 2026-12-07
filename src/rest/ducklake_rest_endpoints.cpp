@@ -620,6 +620,12 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	return result;
 }
 
+DuckLakeColumnsWhenAdded DuckLakeRESTEndpoints::GetColumnsWhenAdded(DuckLakeRESTRequest &request,
+                                                                    const RESTGetColumnsWhenAddedRequest &parameters) {
+	auto &metadata_manager = request.GetMetadataManager();
+	return metadata_manager.GetColumnsWhenAdded(TableIndex(parameters.table_id), parameters.snapshot_id);
+}
+
 RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTRequest &request,
                                                                const RESTListSnapshotsRequest &parameters) {
 	DuckLakeSnapshotFilter filter;

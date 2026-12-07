@@ -1,0 +1,208 @@
+# name: test/sql/add_files/add_files_missing_mapping_row_ids.test
+# description: a file without a name mapping is read with the row ids and snapshot ids it holds next to columns by name
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/add_files_missing_mapping_row_ids', METADATA_CATALOG 'ducklake_meta',
+ DATA_INLINING_ROW_LIMIT 0)
+
+# the file of an update holds the row ids of its rows
+statement ok
+CREATE TABLE ducklake.updated (x INTEGER, y VARCHAR)
+
+statement ok
+INSERT INTO ducklake.updated SELECT range, 'v' || range FROM range(10)
+
+statement ok
+UPDATE ducklake.updated SET x = x + 100 WHERE x >= 5
+
+statement ok
+SET VARIABLE updated_dir = '{DATA_PATH}/add_files_missing_mapping_row_ids/main/updated/'
+
+statement ok
+SET VARIABLE updated_file = (
+	SELECT getvariable('updated_dir') || path FROM ducklake_meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+)
+
+# the same file again, the row id column keeps its field id and the columns of the table get none
+statement ok
+COPY (SELECT x, y, _ducklake_internal_row_id FROM read_parquet(getvariable('updated_file')))
+TO '{DATA_PATH}/add_files_missing_mapping_row_ids/main/updated/rewritten.parquet'
+(FORMAT parquet, FIELD_IDS {_ducklake_internal_row_id: 2147483540})
+
+statement ok
+UPDATE ducklake_meta.ducklake_data_file
+SET path = 'rewritten.parquet', footer_size = NULL,
+    file_size_bytes = (SELECT size FROM read_blob(getvariable('updated_dir') || 'rewritten.parquet'))
+WHERE data_file_id = (SELECT max(data_file_id) FROM ducklake_meta.ducklake_data_file)
+
+query II
+SELECT rowid, x FROM ducklake.updated ORDER BY x
+----
+0	0
+1	1
+2	2
+3	3
+4	4
+5	105
+6	106
+7	107
+8	108
+9	109
+
+query II
+SELECT x, y FROM ducklake.updated WHERE rowid = 7
+----
+107	v7
+
+statement ok
+DELETE FROM ducklake.updated WHERE x = 105
+
+statement ok
+UPDATE ducklake.updated SET y = 'new' WHERE x = 106
+
+query III
+SELECT rowid, x, y FROM ducklake.updated WHERE x > 100 ORDER BY x
+----
+6	106	new
+7	107	v7
+8	108	v8
+9	109	v9
+
+# the transaction of an update also renames a column, so the columns of its file are taken in order
+statement ok
+CREATE TABLE ducklake.renamed (x INTEGER, y VARCHAR)
+
+statement ok
+INSERT INTO ducklake.renamed SELECT range, 'v' || range FROM range(4)
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE ducklake.renamed SET x = x + 100 WHERE x >= 2
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME COLUMN y TO y2
+
+statement ok
+COMMIT
+
+statement ok
+SET VARIABLE renamed_dir = '{DATA_PATH}/add_files_missing_mapping_row_ids/main/renamed/'
+
+statement ok
+SET VARIABLE renamed_file = (
+	SELECT getvariable('renamed_dir') || path FROM ducklake_meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+)
+
+# the row id column comes first in the file
+statement ok
+COPY (SELECT _ducklake_internal_row_id, x, y FROM read_parquet(getvariable('renamed_file')))
+TO '{DATA_PATH}/add_files_missing_mapping_row_ids/main/renamed/rewritten.parquet'
+(FORMAT parquet, FIELD_IDS {_ducklake_internal_row_id: 2147483540})
+
+statement ok
+UPDATE ducklake_meta.ducklake_data_file
+SET path = 'rewritten.parquet', footer_size = NULL,
+    file_size_bytes = (SELECT size FROM read_blob(getvariable('renamed_dir') || 'rewritten.parquet'))
+WHERE data_file_id = (SELECT max(data_file_id) FROM ducklake_meta.ducklake_data_file)
+
+query III
+SELECT rowid, x, y2 FROM ducklake.renamed ORDER BY x
+----
+0	0	v0
+1	1	v1
+2	102	v2
+3	103	v3
+
+# a merged file holds the row id and the snapshot of each row
+statement ok
+CREATE TABLE ducklake.merged (x INTEGER, y VARCHAR)
+
+statement ok
+INSERT INTO ducklake.merged VALUES (1, 'a')
+
+statement ok
+INSERT INTO ducklake.merged VALUES (2, 'b')
+
+statement ok
+INSERT INTO ducklake.merged VALUES (3, 'c')
+
+statement ok
+SET VARIABLE first_insert = (SELECT min(snapshot_id) FROM ducklake.merged)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'merged')
+
+statement ok
+SET VARIABLE merged_dir = '{DATA_PATH}/add_files_missing_mapping_row_ids/main/merged/'
+
+statement ok
+SET VARIABLE merged_file = (
+	SELECT getvariable('merged_dir') || path FROM ducklake_meta.ducklake_data_file ORDER BY data_file_id DESC LIMIT 1
+)
+
+# the same file again with the two columns in front, which keep their field ids
+statement ok
+COPY (
+	SELECT _ducklake_internal_snapshot_id, _ducklake_internal_row_id, x, y
+	FROM read_parquet(getvariable('merged_file'))
+) TO '{DATA_PATH}/add_files_missing_mapping_row_ids/main/merged/rewritten.parquet'
+(FORMAT parquet, FIELD_IDS {_ducklake_internal_row_id: 2147483540, _ducklake_internal_snapshot_id: 2147483539})
+
+statement ok
+UPDATE ducklake_meta.ducklake_data_file
+SET path = 'rewritten.parquet', footer_size = NULL,
+    file_size_bytes = (SELECT size FROM read_blob(getvariable('merged_dir') || 'rewritten.parquet'))
+WHERE data_file_id = (SELECT max(data_file_id) FROM ducklake_meta.ducklake_data_file)
+
+query II
+SELECT x, y FROM ducklake.merged ORDER BY x
+----
+1	a
+2	b
+3	c
+
+query IIII
+SELECT snapshot_id - getvariable('first_insert'), rowid, x, y FROM ducklake.merged ORDER BY x
+----
+0	0	1	a
+1	1	2	b
+2	2	3	c
+
+# the snapshot filter of a read at an earlier snapshot uses the stored snapshots
+query II
+SELECT rowid, x FROM ducklake.merged AT (VERSION => getvariable('first_insert') + 1) ORDER BY x
+----
+0	1
+1	2
+
+statement ok
+DELETE FROM ducklake.merged WHERE x = 2
+
+statement ok
+SET VARIABLE delete_snapshot = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+query II
+SELECT rowid, x FROM ducklake.merged ORDER BY x
+----
+0	1
+2	3
+
+# a scan of the deleted rows gives the snapshot of the delete
+query III
+SELECT snapshot_id - getvariable('delete_snapshot'), rowid, x
+FROM ducklake_table_deletions('ducklake', 'main', 'merged', getvariable('delete_snapshot'),
+                              getvariable('delete_snapshot'))
+----
+0	1	2

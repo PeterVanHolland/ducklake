@@ -11,6 +11,7 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_inlined_data.hpp"
+#include "storage/ducklake_field_data.hpp"
 
 namespace duckdb {
 class DuckLakeMultiFileList;
@@ -32,6 +33,18 @@ struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	const optional_idx deletion_scan_snapshot_col;
 	//! Position of the appended file_row_number expression, which looks up the snapshot of each deleted row
 	const optional_idx deletion_scan_file_row_number_col;
+};
+
+//! The fields that data files without field ids and without a name mapping are read with
+struct FieldsWhenAdded {
+	//! Those of the scan if the catalog does not know the earlier ones
+	optional_ptr<const DuckLakeFieldData> fields;
+	shared_ptr<DuckLakeFieldData> catalog_fields;
+	//! Whether the columns of a file are paired with the fields by name, they are taken in order otherwise
+	bool by_name = false;
+	//! The last snapshot whose files are read with these fields
+	optional_idx last_snapshot;
+	identifier_map_t<idx_t> field_indices_by_name;
 };
 
 struct DuckLakeMultiFileReader : public MultiFileReader {
@@ -111,6 +124,7 @@ public:
 
 private:
 	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file);
+	const FieldsWhenAdded &GetFieldsWhenAdded(optional_idx added_snapshot);
 	//! Gather per-row snapshot_id values using the file positions of the scanned rows
 	void GatherDeletionScanSnapshots(BaseFileReader &reader, const Vector &file_row_numbers, Vector &snapshot_vector,
 	                                 idx_t count) const;
@@ -120,6 +134,11 @@ private:
 	unique_ptr<MultiFileColumnDefinition> snapshot_id_column;
 	//! Inlined transaction-local data
 	shared_ptr<DuckLakeInlinedData> transaction_local_data;
+	//! The fields of files without field ids and without a name mapping, by the first snapshot they hold for
+	mutex fields_when_added_lock;
+	map<idx_t, FieldsWhenAdded> fields_when_added;
+	//! The same for a file that is not of a snapshot
+	unique_ptr<FieldsWhenAdded> scan_fields;
 };
 
 } // namespace duckdb

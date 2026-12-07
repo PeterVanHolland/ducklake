@@ -1,0 +1,128 @@
+# name: test/sql/catalog/macro_unparsable_text.test
+# description: A macro whose stored text does not parse cannot be called and the lake stays usable
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+CREATE MACRO lake.plus_one(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.numbers(n) AS TABLE SELECT * FROM range(n)
+
+statement ok
+CREATE MACRO lake.add(a) AS a + 1, (a, b) AS a + b
+
+statement ok
+CREATE MACRO lake.with_default(x, y := 5) AS x + y
+
+statement ok
+CREATE MACRO lake.kept(x) AS x * 2
+
+# another writer or a later DuckDB stores texts that this DuckDB cannot parse
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET sql = 'x +' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'plus_one')
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET sql = 'SELECT * FROM' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'numbers')
+
+# one of the two implementations of add
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET sql = 'a +' WHERE impl_id = 1 AND macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'add')
+
+# the default of a parameter
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_parameters SET default_value = '2 +', default_value_type = 'expression'
+WHERE parameter_name = 'y' AND macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'with_default')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT lake.kept(id) FROM lake.t ORDER BY ALL
+----
+2
+4
+6
+
+statement error
+SELECT lake.plus_one(1)
+----
+<REGEX>:.*Binder Error.*plus_one has no implementation.*one that DuckDB cannot parse \(syntax error at or near "\+"\).*
+
+statement error
+SELECT * FROM lake.numbers(3)
+----
+<REGEX>:.*Binder Error.*numbers has no implementation.*one that DuckDB cannot parse \(syntax error at or near "FROM"\).*
+
+# the implementation of add that parses is still called
+query I
+SELECT lake.add(1)
+----
+2
+
+statement error
+SELECT lake.add(1, 2)
+----
+<REGEX>:.*Binder Error.*does not support the supplied arguments.*
+
+statement error
+SELECT lake.with_default(1)
+----
+<REGEX>:.*Binder Error.*with_default has no implementation.*one that DuckDB cannot parse \(syntax error.*
+
+# the macros can be replaced and dropped
+statement ok
+CREATE OR REPLACE MACRO lake.plus_one(x) AS x + 2
+
+query I
+SELECT lake.plus_one(1)
+----
+3
+
+statement ok
+DROP MACRO lake.with_default
+
+statement ok
+DROP MACRO TABLE lake.numbers
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+query III
+SELECT lake.plus_one(1), lake.add(1), (SELECT count(*) FROM lake.t)
+----
+3	2	3

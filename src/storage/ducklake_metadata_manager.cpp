@@ -2153,6 +2153,53 @@ WHERE t.table_id = {TABLE_ID} AND t.branch_id = 0)";
 	throw InternalException("Table %llu does not exist", table_id.index);
 }
 
+unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshotBeforeFirstSchemaVersion(TableIndex table_id,
+                                                                                          DuckLakeSnapshot snapshot) {
+	auto schema_versions = transaction.GetCatalog().GetTableSchemaVersions(transaction, table_id);
+	if (!schema_versions.creation.IsValid()) {
+		// a table without a schema version still has the columns of its creation
+		return make_uniq<DuckLakeSnapshot>(snapshot);
+	}
+	// the creation of the table and the begin of its first schema version
+	auto main_rows = transaction.GetCatalog().SupportsRowVisibility() ? " AND branch_id = 0" : "";
+	auto bounds = Query(StringUtil::Format(R"(
+SELECT MIN(begin_snapshot), (
+	SELECT MIN(begin_snapshot)
+	FROM {METADATA_CATALOG}.ducklake_schema_versions
+	WHERE table_id = %d
+)
+FROM {METADATA_CATALOG}.ducklake_table
+WHERE table_id = %d%s)",
+	                                       table_id.index, table_id.index, main_rows));
+	bounds->ThrowIfError("Failed to get the creation of a table from DuckLake: ");
+	idx_t creation_snapshot = 0;
+	idx_t first_version_snapshot = 0;
+	for (auto &row : *bounds) {
+		if (row.IsNull(0) || row.IsNull(1)) {
+			// LCOV_EXCL_START
+			// another transaction removed the table and its history
+			return nullptr;
+			// LCOV_EXCL_STOP
+		}
+		creation_snapshot = row.GetValue<idx_t>(0);
+		first_version_snapshot = row.GetValue<idx_t>(1);
+	}
+	// the first snapshot left that reads the table as it was before its first schema version
+	auto result = Query(StringUtil::Format(R"(
+SELECT snapshot_id, schema_version
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE snapshot_id >= %llu AND snapshot_id < %llu%s
+ORDER BY snapshot_id
+LIMIT 1)",
+	                                       creation_snapshot, first_version_snapshot, MainSnapshotFilter()));
+	result->ThrowIfError("Failed to get the snapshots before the first schema version of a table from DuckLake: ");
+	for (auto &row : *result) {
+		return make_uniq<DuckLakeSnapshot>(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+	}
+	// no snapshot reads the table as it was then any more
+	return nullptr;
+}
+
 DuckLakeTableSchemaVersions DuckLakeMetadataManager::GetTableSchemaVersions(TableIndex table_id,
                                                                             DuckLakeSnapshot snapshot) {
 	auto query = StringUtil::Format("SELECT MIN(schema_version), MAX(schema_version) FROM "
@@ -2167,6 +2214,15 @@ DuckLakeTableSchemaVersions DuckLakeMetadataManager::GetTableSchemaVersions(Tabl
 		schema_versions.last_change = OptIdx(row, 1);
 	}
 	return schema_versions;
+}
+
+//! The begin snapshot of the last change of a table before a schema version
+static string LastChangeBeforeSchemaVersionSql(const string &table_id, const string &schema_version) {
+	return StringUtil::Format(R"(
+SELECT MAX(begin_snapshot)
+FROM {METADATA_CATALOG}.ducklake_schema_versions
+WHERE table_id = %s AND schema_version < %s)",
+	                          table_id, schema_version);
 }
 
 idx_t DuckLakeMetadataManager::GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version) {
@@ -2190,6 +2246,14 @@ WHERE table_id = {TABLE_ID} AND schema_version = {SCHEMA_VERSION})";
 			catalog.CacheSchemaVersionBeginSnapshot(table_id, schema_version, begin_snapshot);
 		}
 		return begin_snapshot;
+	}
+	// a version without a row of its own has the columns of the last change of the table before it
+	auto last_change = Query(LastChangeBeforeSchemaVersionSql(to_string(table_id.index), to_string(schema_version)));
+	last_change->ThrowIfError("Failed to get the last schema change of a table from DuckLake: ");
+	for (auto &row : *last_change) {
+		if (!row.IsNull(0)) {
+			return row.GetValue<idx_t>(0);
+		}
 	}
 	// We need to fallback to GetBeginSnapshotForTable if this table doesnt have an alter yet
 	return GetBeginSnapshotForTable(table_id);
@@ -2362,7 +2426,8 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
 	return StringUtil::Format(R"(
 WITH inlined AS (
-	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (
+	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (%s
+	), (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
@@ -2374,6 +2439,7 @@ FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
+	                          LastChangeBeforeSchemaVersionSql("idt.table_id", "idt.schema_version"),
 	                          row_visibility ? " AND t.branch_id = 0" : "", table_filter, column_filter,
 	                          row_visibility
 	                              ? RowVisibility("col", RowKind("column"), "inlined.snapshot_id")
@@ -4500,6 +4566,8 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get compaction file list from DuckLake: ");
 	vector<DuckLakeCompactionFileEntry> files;
+	bool read_first_schema_snapshot = false;
+	unique_ptr<DuckLakeSnapshot> first_schema_snapshot;
 	for (auto &row : *result) {
 		idx_t col_idx = 0;
 		DuckLakeCompactionFileEntry new_entry;
@@ -4513,7 +4581,22 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 			new_entry.file.mapping_id = MappingIndex(row.GetValue<idx_t>(col_idx));
 		}
 		col_idx++;
-		new_entry.schema_version = row.GetValue<idx_t>(col_idx++);
+		if (row.IsNull(col_idx)) {
+			// a writer that records no schema version at the creation of a table leaves files without one
+			if (!read_first_schema_snapshot) {
+				first_schema_snapshot = GetSnapshotBeforeFirstSchemaVersion(table_id, snapshot);
+				read_first_schema_snapshot = true;
+			}
+			if (!first_schema_snapshot) {
+				// with a later schema version the file could store other values, it is left as it is
+				continue;
+			}
+			new_entry.schema_version = first_schema_snapshot->schema_version;
+			new_entry.schema_snapshot = first_schema_snapshot->snapshot_id;
+		} else {
+			new_entry.schema_version = row.GetValue<idx_t>(col_idx);
+		}
+		col_idx++;
 		new_entry.max_partial_file_snapshot = OptIdx(row, col_idx++);
 		new_entry.file.partition_id = OptIdx(row, col_idx++);
 		if (!row.IsNull(col_idx)) {

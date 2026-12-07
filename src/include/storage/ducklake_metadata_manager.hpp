@@ -532,6 +532,9 @@ public:
 	                                                                  DuckLakeSnapshot snapshot,
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
+	//! The snapshot to read the table at for the files that are older than every schema version of the table, if
+	//! one is left
+	unique_ptr<DuckLakeSnapshot> GetSnapshotBeforeFirstSchemaVersion(TableIndex table_id, DuckLakeSnapshot snapshot);
 	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id

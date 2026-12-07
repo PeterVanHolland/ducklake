@@ -803,6 +803,8 @@ private:
 	void CheckRowColumns(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
 	//! The rows of a request have no TIMESTAMP_S or TIMESTAMP_MS out of the range of a TIMESTAMP
 	void CheckRowTimestamps(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
+	//! The rows of a request have no NULL in a NOT NULL column
+	void CheckRowNotNull(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
 	//! The rows of a request can be added to the rows that the transaction already holds for the table
 	void CheckHeldRows(const DuckLakeTableEntry &table, const RESTInsertRowsRequest &parameters);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
@@ -1385,6 +1387,21 @@ void DuckLakeRESTCommit::CheckRowTimestamps(const DuckLakeTableEntry &table, con
 	}
 }
 
+void DuckLakeRESTCommit::CheckRowNotNull(const DuckLakeTableEntry &table, const ColumnDataCollection &rows) {
+	auto not_null_fields = table.GetNotNullFields();
+	idx_t col_idx = 0;
+	for (auto &column : table.GetColumns().Physical()) {
+		if (not_null_fields.count(column.Name())) {
+			for (auto &chunk : rows.Chunks({col_idx})) {
+				if (VectorOperations::HasNull(chunk.data[0])) {
+					table.ThrowNotNullViolation(column.Name());
+				}
+			}
+		}
+		col_idx++;
+	}
+}
+
 void DuckLakeRESTCommit::CheckHeldRows(const DuckLakeTableEntry &table, const RESTInsertRowsRequest &parameters) {
 	for (auto &entry : transaction.GetLocalChanges().Changes()) {
 		if (entry.first != table.GetTableId() || !entry.second.new_inlined_data ||
@@ -1423,6 +1440,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	auto &current_table = GetCurrentTable(table_id);
 	CheckRowColumns(current_table, rows);
 	CheckRowTimestamps(current_table, rows);
+	CheckRowNotNull(current_table, rows);
 	CheckHeldRows(current_table, parameters);
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);

@@ -709,6 +709,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	auto files_per_page_val = GetNamedParameter(input, "files_per_page");
 	auto page_size_val = GetNamedParameter(input, "page_size");
 	// the arguments are checked before a server starts
+	if (port > NumericLimits<uint16_t>::Maximum()) {
+		throw BinderException("ducklake_rest_serve: port has to be at most %d", NumericLimits<uint16_t>::Maximum());
+	}
 	if (!page_size_val.IsNull() && page_size_val.GetValue<idx_t>() == 0) {
 		throw BinderException("ducklake_rest_serve: page_size has to be larger than 0");
 	}

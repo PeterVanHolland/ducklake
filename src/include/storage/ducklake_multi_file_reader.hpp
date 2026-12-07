@@ -111,6 +111,8 @@ public:
 
 private:
 	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file);
+	//! The table at the snapshot that added a file, by_name is set when the file has the names of its columns
+	const DuckLakeTableEntry &GetTableWhenAdded(optional_idx added_snapshot, bool &by_name);
 	//! Gather per-row snapshot_id values using the file positions of the scanned rows
 	void GatherDeletionScanSnapshots(BaseFileReader &reader, const Vector &file_row_numbers, Vector &snapshot_vector,
 	                                 idx_t count) const;
@@ -120,6 +122,12 @@ private:
 	unique_ptr<MultiFileColumnDefinition> snapshot_id_column;
 	//! Inlined transaction-local data
 	shared_ptr<DuckLakeInlinedData> transaction_local_data;
+	//! The schema versions of the table by their begin snapshots
+	mutex schema_versions_lock;
+	bool schema_versions_loaded = false;
+	map<idx_t, idx_t> schema_versions;
+	//! The table at each schema version that a file without a mapping was added at
+	unordered_map<idx_t, optional_ptr<DuckLakeTableEntry>> schema_version_tables;
 };
 
 } // namespace duckdb

@@ -623,8 +623,8 @@ vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileRe
 			source_name = "list";
 		}
 		result_col.identifier = Value(source_name);
-		// recursively process any child nodes
-		if (!column_map->child_entries.empty()) {
+		// recursively process any child nodes, the file can lack all of them
+		if (!result_col.children.empty()) {
 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
 			result_col.children =
 			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
@@ -637,6 +637,69 @@ vector<MultiFileColumnDefinition> CreateNewMapping(ClientContext &context, Multi
                                                    const vector<MultiFileColumnDefinition> &global_map,
                                                    const DuckLakeNameMap &name_map) {
 	return MapColumns(context, reader_data, global_map, name_map.column_maps);
+}
+
+const DuckLakeTableEntry &DuckLakeMultiFileReader::GetTableWhenAdded(optional_idx added_snapshot, bool &by_name) {
+	by_name = false;
+	auto transaction = read_info.GetTransaction();
+	if (!added_snapshot.IsValid() || transaction->GetMetadataManager().IsRemote()) {
+		return read_info.table;
+	}
+	auto &catalog = transaction->GetCatalog();
+	lock_guard<mutex> guard(schema_versions_lock);
+	if (!schema_versions_loaded) {
+		schema_versions = transaction->GetMetadataManager().GetSchemaVersionBeginSnapshots(read_info.table_id);
+		for (auto &version : schema_versions) {
+			catalog.CacheSchemaVersionBeginSnapshot(read_info.table_id, version.second, version.first);
+		}
+		schema_versions_loaded = true;
+	}
+	// the schema version that began last before the file was added
+	auto version = schema_versions.upper_bound(added_snapshot.GetIndex());
+	if (version == schema_versions.begin()) {
+		return read_info.table;
+	}
+	version--;
+	auto table_entry = schema_version_tables.find(version->second);
+	if (table_entry == schema_version_tables.end()) {
+		auto version_table = catalog.GetTableAtSchemaVersion(*transaction, read_info.table_id, version->second);
+		table_entry = schema_version_tables.emplace(version->second, version_table).first;
+	}
+	auto table = table_entry->second;
+	if (!table) {
+		return read_info.table;
+	}
+	// a snapshot that changed the table can have added the file before or after any rename
+	by_name = version->first != added_snapshot.GetIndex();
+	return *table;
+}
+
+//! Maps a column of a file without field ids to a field, and the columns inside it by name or in order
+static unique_ptr<DuckLakeNameMapEntry> MapColumnWithoutFieldId(const MultiFileColumnDefinition &file_column,
+                                                                const DuckLakeFieldId &field, bool by_name,
+                                                                bool in_map = false) {
+	auto entry = make_uniq<DuckLakeNameMapEntry>();
+	// the key and value of a map are read under these names, whatever the file calls them
+	entry->source_name = in_map ? field.Name().GetIdentifierName() : file_column.name.GetIdentifierName();
+	entry->target_field_id = field.GetFieldIndex();
+	auto field_type = field.Type().id();
+	// skip the key_value wrapper of a map
+	bool is_map = field_type == LogicalTypeId::MAP && file_column.children.size() == 1;
+	auto &file_children = is_map ? file_column.children[0].children : file_column.children;
+	for (idx_t child_idx = 0; child_idx < file_children.size(); child_idx++) {
+		auto &file_child = file_children[child_idx];
+		optional_ptr<const DuckLakeFieldId> child;
+		if (by_name && field_type == LogicalTypeId::STRUCT) {
+			child = field.GetChildByName(file_child.name);
+		} else if (child_idx < field.Children().size()) {
+			// the element of a list and the key and value of a map are known by their place
+			child = field.GetChildByIndex(child_idx);
+		}
+		if (child) {
+			entry->child_entries.push_back(MapColumnWithoutFieldId(file_child, *child, by_name, is_map));
+		}
+	}
+	return entry;
 }
 
 // LCOV_EXCL_START
@@ -678,16 +741,26 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 	}
 	// Check if file columns have field_id identifiers
 	if (!ColumnsHaveFieldIds(reader_data.reader->columns)) {
-		// Legacy external file without field_ids and no mapping
+		// a file without field ids and without a mapping has the columns the table had when it was added
+		auto &file_list = multi_file_list.Cast<DuckLakeMultiFileList>();
+		auto file_idx = reader_data.reader->file_list_idx.GetIndex();
+		auto added_snapshot = file_list.IsDeleteScan() ? file_list.GetDeleteScanEntry(file_idx).insert_snapshot
+		                                               : file_list.GetFileEntry(file_idx).snapshot_id;
+		bool by_name;
+		auto &table_when_added = GetTableWhenAdded(added_snapshot, by_name);
+		auto &columns = table_when_added.GetColumns();
 		auto &file_columns = reader_data.reader->columns;
-		vector<string> source_names;
-		vector<FieldIndex> target_field_ids;
-		for (idx_t i = 0; i < MinValue(file_columns.size(), global_columns.size()); i++) {
-			source_names.push_back(file_columns[i].name.GetIdentifierName());
-			target_field_ids.emplace_back(global_columns[i].identifier.GetValue<idx_t>());
+		vector<unique_ptr<DuckLakeNameMapEntry>> column_maps;
+		for (idx_t column_idx = 0; column_idx < file_columns.size(); column_idx++) {
+			auto &file_column = file_columns[column_idx];
+			if (by_name ? !columns.ColumnExists(file_column.name) : column_idx >= columns.PhysicalColumnCount()) {
+				continue;
+			}
+			auto column_index = by_name ? columns.GetColumn(file_column.name).Physical() : PhysicalIndex(column_idx);
+			column_maps.push_back(
+			    MapColumnWithoutFieldId(file_column, table_when_added.GetFieldId(column_index), by_name));
 		}
-		auto positional_map = DuckLakeNameMap::CreatePositionalMapping(source_names, target_field_ids);
-		auto mapped_columns = MapColumns(context, reader_data, global_columns, positional_map);
+		auto mapped_columns = MapColumns(context, reader_data, global_columns, column_maps);
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);

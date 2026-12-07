@@ -38,13 +38,16 @@ DuckLakeUpdate::DuckLakeUpdate(PhysicalPlan &physical_plan, DuckLakeTableEntry &
 //===--------------------------------------------------------------------===//
 class DuckLakeUpdateGlobalState : public GlobalOperatorState {
 public:
-	explicit DuckLakeUpdateGlobalState(ClientContext &context)
-	    : seen_rows(context, {LogicalType::UBIGINT, LogicalType::BIGINT}) {
+	DuckLakeUpdateGlobalState(ClientContext &context, bool deduplicate_rows) {
+		if (deduplicate_rows) {
+			vector<LogicalType> row_id_types {LogicalType::UBIGINT, LogicalType::BIGINT};
+			seen_rows = make_uniq<RowIdDeduplicator>(context, row_id_types);
+		}
 	}
 
 	//! Duplicate row detection (first-write-wins)
 	mutex seen_rows_lock;
-	RowIdDeduplicator seen_rows;
+	unique_ptr<RowIdDeduplicator> seen_rows;
 };
 
 class DuckLakeUpdateLocalState : public OperatorState {
@@ -58,7 +61,7 @@ public:
 };
 
 unique_ptr<GlobalOperatorState> DuckLakeUpdate::GetGlobalOperatorState(ClientContext &context) const {
-	auto result = make_uniq<DuckLakeUpdateGlobalState>(context);
+	auto result = make_uniq<DuckLakeUpdateGlobalState>(context, deduplicate_rows);
 	// init delete_op sink state
 	delete_op.sink_state = delete_op.GetGlobalSinkState(context);
 	return std::move(result);
@@ -94,22 +97,24 @@ OperatorResultType DuckLakeUpdate::Execute(ExecutionContext &context, DataChunk 
 	auto &gstate = gstate_p.Cast<DuckLakeUpdateGlobalState>();
 	auto &lstate = state_p.Cast<DuckLakeUpdateLocalState>();
 
-	// filter duplicate row IDs using deletion info (last 3 columns)
 	idx_t delete_idx_start = input.ColumnCount() - DELETION_INFO_SIZE;
-	SelectionVector sel(input.size());
-	idx_t sel_count;
-	{
-		lock_guard<mutex> guard(gstate.seen_rows_lock);
-		sel_count = gstate.seen_rows.Register(input, delete_idx_start + 1, sel);
-	}
+	if (gstate.seen_rows) {
+		// filter duplicate row IDs using deletion info (last 3 columns)
+		SelectionVector sel(input.size());
+		idx_t sel_count;
+		{
+			lock_guard<mutex> guard(gstate.seen_rows_lock);
+			sel_count = gstate.seen_rows->Register(input, delete_idx_start + 1, sel);
+		}
 
-	if (sel_count == 0) {
-		// all rows were duplicates
-		return OperatorResultType::NEED_MORE_INPUT;
-	}
+		if (sel_count == 0) {
+			// all rows were duplicates
+			return OperatorResultType::NEED_MORE_INPUT;
+		}
 
-	// slice to non-duplicate rows only
-	input.Slice(sel, sel_count);
+		// slice to non-duplicate rows only
+		input.Slice(sel, sel_count);
+	}
 
 	// evaluate update expressions
 	auto &update_expression_chunk = lstate.update_expression_chunk;
@@ -174,6 +179,7 @@ string DuckLakeUpdate::GetName() const {
 InsertionOrderPreservingMap<string> DuckLakeUpdate::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["Table Name"] = table.name.GetIdentifierName();
+	result["Deduplicate Rows"] = deduplicate_rows ? "true" : "false";
 	return result;
 }
 
@@ -202,6 +208,7 @@ DuckLakeUpdate &DuckLakeUpdate::PlanUpdateOperator(ClientContext &context, Physi
 
 	auto &update_op =
 	    planner.Make<DuckLakeUpdate>(table, op.columns, child_plan, delete_op, expressions).Cast<DuckLakeUpdate>();
+	update_op.deduplicate_rows = op.row_id_handling != RowIdHandling::ASSUME_UNIQUE;
 
 	// set output types we use physical column types + BIGINT row_id
 	vector<LogicalType> update_output_types;

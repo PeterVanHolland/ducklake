@@ -216,6 +216,10 @@ public:
 	bool IsInitialized() const {
 		return initialized;
 	}
+	//! Removes this DuckLake from the registry
+	void OnAttachRollback() {
+		UnregisterCatalog();
+	}
 	idx_t DataInliningRowLimit(ClientContext &context, SchemaIndex schema_index, TableIndex table_index,
 	                           optional_ptr<const map<string, string>> table_options = nullptr) const;
 	idx_t DataInliningRowLimit(ClientContext &context, DuckLakeTableEntry &table) const;

@@ -858,6 +858,25 @@ LocalTableChangeIterationHelper LocalTableChanges::Changes() const {
 	return LocalTableChangeIterationHelper(lock, changes);
 }
 
+//! Takes a DuckLake out of the registry when DuckDB undoes its ATTACH, which calls no detach
+class DuckLakeAttachState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_attach";
+
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
+		auto &db_manager = DatabaseManager::Get(context);
+		for (auto &opened : transaction.OpenedTransactions()) {
+			auto &database = opened.get();
+			auto &catalog = database.GetCatalog();
+			// a failed commit keeps an ATTACH that was committed before the failure
+			if (catalog.GetCatalogType() == "ducklake" &&
+			    db_manager.GetDatabase(database.GetName()).get() != &database) {
+				catalog.Cast<DuckLakeCatalog>().OnAttachRollback();
+			}
+		}
+	}
+};
+
 DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager,
                                          ClientContext &context)
     : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(*context.db),
@@ -867,6 +886,10 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
 	start_time = timestamp_tz_t(MetaTransaction::Get(context).start_timestamp);
+	if (!ducklake_catalog.IsInitialized()) {
+		// the transaction of the ATTACH
+		context.registered_state->GetOrCreate<DuckLakeAttachState>(DuckLakeAttachState::KEY);
+	}
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {

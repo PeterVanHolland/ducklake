@@ -1,0 +1,355 @@
+# name: test/sql/compaction/compaction_stored_type_retyped.test
+# description: A merge or a rewrite leaves a file alone that stores an older type than its snapshot and was retyped again
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_stored_type_retyped', DATA_INLINING_ROW_LIMIT 0)
+
+# the files of a table that is created, filled and retyped in one transaction store INTEGER below a FLOAT snapshot
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.created (v INTEGER)
+
+statement ok
+INSERT INTO dl.created VALUES (16777217)
+
+statement ok
+INSERT INTO dl.created VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.created ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.created ALTER v TYPE DOUBLE
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'created')
+----
+0
+
+query I
+SELECT v::BIGINT FROM dl.created ORDER BY ALL
+----
+16777217
+16777219
+
+# the same for a rewrite
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.created_rewrite (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.created_rewrite VALUES (1, 16777217), (2, 0)
+
+statement ok
+ALTER TABLE dl.created_rewrite ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.created_rewrite ALTER v TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.created_rewrite WHERE id = 2
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'created_rewrite', delete_threshold => 0)
+----
+0
+
+query II
+SELECT id, v::BIGINT FROM dl.created_rewrite
+----
+1	16777217
+
+# a rewrite between two type changes writes INTEGER into a file of a FLOAT snapshot
+statement ok
+CREATE TABLE dl.between (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.between VALUES (1, 16777217), (2, 0), (3, 0)
+
+statement ok
+ALTER TABLE dl.between ALTER v TYPE FLOAT
+
+statement ok
+DELETE FROM dl.between WHERE id = 2
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'between', delete_threshold => 0)
+----
+1
+
+statement ok
+INSERT INTO dl.between VALUES (4, 1.5)
+
+statement ok
+INSERT INTO dl.between VALUES (5, 2.5)
+
+statement ok
+ALTER TABLE dl.between ALTER v TYPE DOUBLE
+
+# the two files that store FLOAT are merged, the rewritten file stays
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'between')
+----
+2	1
+
+statement ok
+DELETE FROM dl.between WHERE id = 3
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'between', delete_threshold => 0)
+----
+0
+
+query II
+SELECT id, v::DECIMAL(18,1) FROM dl.between ORDER BY id
+----
+1	16777217.0
+4	1.5
+5	2.5
+
+# a rewritten file that stores INTEGER lies between two files that store FLOAT, which are merged around it
+statement ok
+CREATE TABLE dl.around (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.around VALUES (1, 16777217), (2, 0)
+
+statement ok
+ALTER TABLE dl.around ALTER v TYPE FLOAT
+
+statement ok
+INSERT INTO dl.around VALUES (3, 1.5)
+
+statement ok
+DELETE FROM dl.around WHERE id = 2
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'around', delete_threshold => 0)
+----
+1
+
+statement ok
+INSERT INTO dl.around VALUES (4, 2.5)
+
+statement ok
+ALTER TABLE dl.around ALTER v TYPE DOUBLE
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl', 'around')
+----
+2	1
+
+query II
+SELECT id, v::DECIMAL(18,1) FROM dl.around ORDER BY id
+----
+1	16777217.0
+3	1.5
+4	2.5
+
+# files that store the type of their snapshot are still merged below a later type
+statement ok
+CREATE TABLE dl.plain (v INTEGER)
+
+statement ok
+INSERT INTO dl.plain VALUES (16777217)
+
+statement ok
+INSERT INTO dl.plain VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.plain ALTER v TYPE FLOAT
+
+statement ok
+ALTER TABLE dl.plain ALTER v TYPE DOUBLE
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'plain')
+----
+1
+
+query I
+SELECT v::BIGINT FROM dl.plain ORDER BY ALL
+----
+16777217
+16777219
+
+# a HUGEINT is stored as a DOUBLE, which is no older type of the column
+statement ok
+CREATE TABLE dl.huge (v HUGEINT)
+
+statement ok
+INSERT INTO dl.huge VALUES (16777217)
+
+statement ok
+INSERT INTO dl.huge VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.huge ALTER v TYPE DOUBLE
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'huge')
+----
+1
+
+query I
+SELECT v::BIGINT FROM dl.huge ORDER BY ALL
+----
+16777217
+16777219
+
+# an older type below a column that kept its type passes when another column was retyped
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.other_column (v INTEGER, w INTEGER)
+
+statement ok
+INSERT INTO dl.other_column VALUES (16777217, 1)
+
+statement ok
+INSERT INTO dl.other_column VALUES (16777219, 2)
+
+statement ok
+ALTER TABLE dl.other_column ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.other_column ALTER w TYPE BIGINT
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'other_column')
+----
+1
+
+query II
+SELECT v::BIGINT, w FROM dl.other_column ORDER BY ALL
+----
+16777216	1
+16777220	2
+
+# a HUGEINT that became a FLOAT in its creating transaction is stored as a DOUBLE, wider than its snapshot
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.huge_float (v HUGEINT)
+
+statement ok
+INSERT INTO dl.huge_float VALUES (16777217)
+
+statement ok
+INSERT INTO dl.huge_float VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.huge_float ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.huge_float ALTER v TYPE DOUBLE
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'huge_float')
+----
+0
+
+query I
+SELECT v::BIGINT FROM dl.huge_float ORDER BY ALL
+----
+16777217
+16777219
+
+# without a later type change the files are merged as before
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.once (v INTEGER)
+
+statement ok
+INSERT INTO dl.once VALUES (16777217)
+
+statement ok
+INSERT INTO dl.once VALUES (16777219)
+
+statement ok
+ALTER TABLE dl.once ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'once')
+----
+1
+
+query I
+SELECT v::BIGINT FROM dl.once ORDER BY ALL
+----
+16777216
+16777220
+
+# two CHECKPOINT calls with a rewrite threshold of zero take the same route
+statement ok
+CREATE TABLE dl.checkpointed (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.checkpointed VALUES (1, 16777217), (90, 0), (93, 0)
+
+statement ok
+INSERT INTO dl.checkpointed VALUES (2, 16777219), (91, 0)
+
+statement ok
+ALTER TABLE dl.checkpointed ALTER v SET DATA TYPE FLOAT
+
+statement ok
+DELETE FROM dl.checkpointed WHERE id = 90
+
+statement ok
+CALL dl.set_option('rewrite_delete_threshold', 0)
+
+statement ok
+CHECKPOINT dl
+
+statement ok
+INSERT INTO dl.checkpointed VALUES (3, 0.5), (92, 0)
+
+statement ok
+ALTER TABLE dl.checkpointed ALTER v SET DATA TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.checkpointed WHERE id = 91
+
+statement ok
+CHECKPOINT dl
+
+query II
+SELECT id, v::DECIMAL(18,1) FROM dl.checkpointed WHERE id < 90 ORDER BY id
+----
+1	16777217.0
+2	16777219.0
+3	0.5

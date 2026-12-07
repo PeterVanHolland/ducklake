@@ -1,4 +1,5 @@
 #include "duckdb/common/bind_helpers.hpp"
+#include "common/parquet_file_scanner.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -292,6 +293,79 @@ static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &
 	return false;
 }
 
+//! The leaf fields of a schema version that the latest schema has in another type or no longer has: an older
+//! snapshot can still read a dropped field in a later type
+static void GetFieldsChangedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                     const DuckLakeFieldData &latest,
+                                     vector<reference<const DuckLakeFieldId>> &changed_fields) {
+	for (auto &older_field : older_fields) {
+		if (older_field->HasChildren()) {
+			GetFieldsChangedInLatest(older_field->Children(), latest, changed_fields);
+			continue;
+		}
+		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
+		if (!latest_field || older_field->Type() != latest_field->Type()) {
+			changed_fields.push_back(*older_field);
+		}
+	}
+}
+
+static void GetStoredTypes(const vector<MultiFileColumnDefinition> &columns,
+                           unordered_map<idx_t, LogicalType> &stored_types) {
+	for (auto &column : columns) {
+		// a nested field without an id of its own has the id of its parent, which is in the map by then
+		if (!column.identifier.IsNull() && column.identifier.type().id() == LogicalTypeId::INTEGER) {
+			auto field_id = column.identifier.GetValue<int32_t>();
+			if (field_id >= 0) {
+				stored_types.emplace(NumericCast<idx_t>(field_id), column.type);
+			}
+		}
+		GetStoredTypes(column.children, stored_types);
+	}
+}
+
+//! The type that the Parquet reader returns for a column of the type in a data file: DOUBLE for a HUGEINT, and
+//! TIMESTAMP for a timestamp in seconds or milliseconds
+static LogicalType GetStoredType(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+		return LogicalType::DOUBLE;
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+		return LogicalType::TIMESTAMP;
+	default:
+		return type;
+	}
+}
+
+//! Whether the file stores each of the fields it has as a file of their schema version does, and not as an older
+//! type of the field left it
+static bool StoresFieldsOfVersion(ClientContext &context, const DuckLakeFileData &file,
+                                  const vector<reference<const DuckLakeFieldId>> &fields) {
+	ParquetFileScanner scanner(context, file, true);
+	auto &columns = scanner.GetColumns();
+	if (!DuckLakeMultiFileReader::ColumnsHaveFieldIds(columns)) {
+		// such a file is read by the position of its columns
+		return false;
+	}
+	unordered_map<idx_t, LogicalType> stored_types;
+	GetStoredTypes(columns, stored_types);
+	for (auto &field : fields) {
+		auto stored_type = stored_types.find(field.get().GetFieldIndex().index);
+		if (stored_type == stored_types.end()) {
+			continue;
+		}
+		auto type = GetStoredType(field.get().Type());
+		// a file keeps the coordinate system of a GEOMETRY, the catalog does not
+		bool geometry = type.id() == LogicalTypeId::GEOMETRY && stored_type->second.id() == LogicalTypeId::GEOMETRY;
+		if (stored_type->second != type && !geometry) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
                                             vector<unique_ptr<LogicalOperator>> &compactions) {
 	auto &metadata_manager = transaction.GetMetadataManager();
@@ -395,52 +469,85 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		}
 		// groups with an unset schema_version contain files that must be rewritten under the latest schema
 		const bool bind_to_latest = !entry.first.schema_version.IsValid();
-		for (idx_t start_idx = 0; start_idx < candidate_list.size(); start_idx++) {
-			// check if we can merge this file with subsequent files
-			idx_t current_file_size = 0;
-			idx_t compaction_idx;
-			for (compaction_idx = start_idx; compaction_idx < candidate_list.size(); compaction_idx++) {
-				auto candidate_idx = candidate_list[compaction_idx];
-				auto &candidate = files[candidate_idx];
-				idx_t file_size = candidate.file.data.file_size_bytes;
-				if (type == CompactionType::REWRITE_DELETES) {
-					// estimate size of remaining rows
-					file_size *= (1 - candidate.delete_ratio);
-				}
-				const int64_t current_size_diff = NumericCast<int64_t>(current_file_size) - target_file_size;
-				const int64_t merged_size_diff = NumericCast<int64_t>(current_file_size + file_size) - target_file_size;
-				if (current_file_size > 0 && std::abs(merged_size_diff) >= std::abs(current_size_diff)) {
-					// adding this file would move away from target_file_size - stop
-					break;
-				}
-				// this file can be compacted along with the neighbors
-				current_file_size += file_size;
+		// the fields that the group is read in and that the latest schema has changed
+		vector<reference<const DuckLakeFieldId>> changed_fields;
+		if (!bind_to_latest && entry.first.schema_version.GetIndex() != latest_schema_version) {
+			auto version_table =
+			    catalog.GetTableAtSchemaVersion(transaction, table_id, entry.first.schema_version.GetIndex());
+			if (version_table) {
+				GetFieldsChangedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data,
+				                         changed_fields);
 			}
-
-			if (start_idx < compaction_idx) {
-				idx_t compaction_file_count = compaction_idx - start_idx;
-				if (type == CompactionType::MERGE_ADJACENT_TABLES && compaction_file_count == 1) {
-					// If we only have one file to merge, we have nothing to compact
-					compacted_files++;
-					if (compacted_files >= max_files) {
-						break;
-					}
-					continue;
-				}
+		}
+		// a merge writes a batch of two files or more, a rewrite every batch
+		const idx_t written_batch_size = type == CompactionType::MERGE_ADJACENT_TABLES ? 2 : 1;
+		// the files of the batch that is being formed
+		vector<idx_t> batch;
+		idx_t current_file_size = 0;
+		// the first file of a merge batch is only opened once a second file joins it
+		bool first_file_unopened = false;
+		auto close_batch = [&]() {
+			if (batch.size() >= written_batch_size) {
 				vector<DuckLakeCompactionFileEntry> compaction_files;
-				for (idx_t i = start_idx; i < compaction_idx; i++) {
-					compaction_files.push_back(std::move(files[candidate_list[i]]));
+				for (auto file_idx : batch) {
+					compaction_files.push_back(std::move(files[file_idx]));
 				}
 				auto command = GenerateCompactionCommand(std::move(compaction_files), bind_to_latest);
 				if (command) {
 					compactions.push_back(std::move(command));
 				}
-				start_idx += compaction_file_count - 1;
 			}
+			// a batch of one file, which a merge does not write, counts as well
 			compacted_files++;
-			if (compacted_files >= max_files) {
-				break;
+			batch.clear();
+			current_file_size = 0;
+			first_file_unopened = false;
+		};
+		auto stores_fields_of_version = [&](idx_t file_idx) {
+			return StoresFieldsOfVersion(context, files[file_idx].file.data, changed_fields);
+		};
+		for (auto candidate_idx : candidate_list) {
+			auto &candidate = files[candidate_idx];
+			if (!changed_fields.empty() && candidate.file.mapping_id.IsValid()) {
+				// an added file is left out unopened: its columns are found by name, not by the field ids
+				continue;
 			}
+			idx_t file_size = candidate.file.data.file_size_bytes;
+			if (type == CompactionType::REWRITE_DELETES) {
+				// estimate size of remaining rows
+				file_size *= (1 - candidate.delete_ratio);
+			}
+			const int64_t current_size_diff = NumericCast<int64_t>(current_file_size) - target_file_size;
+			const int64_t merged_size_diff = NumericCast<int64_t>(current_file_size + file_size) - target_file_size;
+			if (current_file_size > 0 && std::abs(merged_size_diff) >= std::abs(current_size_diff)) {
+				// adding this file would move away from target_file_size - the batch is complete
+				close_batch();
+				if (compacted_files >= max_files) {
+					break;
+				}
+			}
+			if (!changed_fields.empty()) {
+				// read as the type of its version and then as a later type, a value can differ from a direct read:
+				// such a file is left out. A file is opened when the batch it joins is one that is written
+				if (first_file_unopened) {
+					first_file_unopened = false;
+					if (!stores_fields_of_version(batch[0])) {
+						batch.clear();
+						current_file_size = 0;
+					}
+				}
+				if (batch.size() + 1 < written_batch_size) {
+					first_file_unopened = true;
+				} else if (!stores_fields_of_version(candidate_idx)) {
+					continue;
+				}
+			}
+			// this file can be compacted along with the neighbors
+			batch.push_back(candidate_idx);
+			current_file_size += file_size;
+		}
+		if (!batch.empty() && compacted_files < max_files) {
+			close_batch();
 		}
 		if (compacted_files >= max_files) {
 			break;

@@ -1,0 +1,271 @@
+# name: test/sql/rewrite_data_files/test_rewrite_small_files_with_deletes.test
+# description: at the default delete threshold small files with deletions are rewritten together
+# group: [rewrite_data_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/rewrite_small_files_with_deletes', DATA_INLINING_ROW_LIMIT 0)
+
+# five files of 100 rows, one row of each file is deleted
+statement ok
+CREATE TABLE lake.t (id BIGINT, v BIGINT)
+
+loop i 0 5
+
+statement ok
+INSERT INTO lake.t SELECT {i} * 100 + range, 0 FROM range(100)
+
+endloop
+
+statement ok
+DELETE FROM lake.t WHERE id % 100 = 7
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+5	5
+
+statement ok
+SET VARIABLE before_rewrite = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+# one percent of each file is deleted, far below the default threshold of 0.95
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', 't')
+----
+t	5	1
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 't')
+----
+1	0
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+495	123715
+
+query II
+SELECT count(*), sum(id) FROM lake.t AT (VERSION => getvariable('before_rewrite'))
+----
+495	123715
+
+query I
+SELECT count(*) FROM lake.t AT (VERSION => getvariable('before_rewrite') - 1)
+----
+500
+
+# a single small file below the threshold stays as it is
+statement ok
+CREATE TABLE lake.single (id BIGINT)
+
+statement ok
+INSERT INTO lake.single SELECT range FROM range(100)
+
+statement ok
+DELETE FROM lake.single WHERE id = 7
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('lake', 'single')
+----
+0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'single')
+----
+1	1
+
+# another threshold of the call or of an option is taken as it is, also for small files
+statement ok
+CREATE TABLE lake.explicit (id BIGINT)
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake.explicit SELECT {i} * 100 + range FROM range(100)
+
+endloop
+
+statement ok
+DELETE FROM lake.explicit WHERE id % 100 = 7
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('lake', 'explicit', delete_threshold => 0.9)
+----
+0
+
+statement ok
+CALL lake.set_option('rewrite_delete_threshold', 0.9, table_name => 'explicit')
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('lake', 'explicit')
+----
+0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'explicit')
+----
+3	3
+
+# the default value counts as the default also when the call gives it
+query III
+SELECT table_name, files_processed, files_created
+FROM ducklake_rewrite_data_files('lake', 'explicit', delete_threshold => 0.95)
+----
+explicit	3	1
+
+# a file that reaches the threshold is rewritten together with a small file below it
+statement ok
+CREATE TABLE lake.mixed (id BIGINT)
+
+statement ok
+INSERT INTO lake.mixed SELECT range FROM range(100)
+
+statement ok
+INSERT INTO lake.mixed SELECT 100 + range FROM range(100)
+
+statement ok
+DELETE FROM lake.mixed WHERE id < 96 OR id = 150
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'mixed')
+----
+mixed	2	1
+
+query II
+SELECT count(*), sum(id) FROM lake.mixed
+----
+103	15190
+
+# files of the target size or more are only rewritten at the threshold
+statement ok
+CREATE TABLE lake.large (id BIGINT)
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake.large SELECT {i} * 10000 + range FROM range(10000)
+
+endloop
+
+statement ok
+DELETE FROM lake.large WHERE id % 10000 = 7
+
+statement ok
+CALL lake.set_option('target_file_size', '1KB', table_name => 'large')
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('lake', 'large')
+----
+0
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'large')
+----
+3	3
+
+# a small file that stays does not use up the limit of the call
+statement ok
+CREATE TABLE lake.limited (id BIGINT)
+
+statement ok
+INSERT INTO lake.limited SELECT range FROM range(100)
+
+statement ok
+INSERT INTO lake.limited SELECT 1000 + range FROM range(500000)
+
+statement ok
+DELETE FROM lake.limited WHERE id = 7 OR (id >= 1000 AND id % 100 < 96)
+
+# the rows that stay of the second file do not fit in a file of 4KB with the first one
+statement ok
+CALL lake.set_option('target_file_size', '4KB', table_name => 'limited')
+
+query II
+SELECT table_name, files_processed FROM ducklake_rewrite_data_files('lake', 'limited', max_compacted_files => 1)
+----
+limited	1
+
+query II
+SELECT count(delete_file), count(*) FILTER (WHERE delete_file IS NULL) > 0 FROM ducklake_list_files('lake', 'limited')
+----
+1	true
+
+query I
+SELECT count(*) FROM lake.limited
+----
+20099
+
+# deletions that are inlined count as well
+statement ok
+CREATE TABLE lake.inlined (id BIGINT)
+
+loop i 0 4
+
+statement ok
+INSERT INTO lake.inlined SELECT {i} * 100 + range FROM range(100)
+
+endloop
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+statement ok
+DELETE FROM lake.inlined WHERE id % 100 = 7
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'inlined')
+----
+4	0
+
+query III
+SELECT table_name, files_processed, files_created FROM ducklake_rewrite_data_files('lake', 'inlined')
+----
+inlined	4	1
+
+query II
+SELECT count(*), sum(id) FROM lake.inlined
+----
+396	79172
+
+# CHECKPOINT compacts small files with an updated row, the rows of the update are merged by the next one
+statement ok
+CREATE TABLE lake.updated (id BIGINT, v BIGINT)
+
+loop i 0 4
+
+statement ok
+INSERT INTO lake.updated SELECT {i} * 100 + range, 0 FROM range(100)
+
+endloop
+
+statement ok
+UPDATE lake.updated SET v = 1 WHERE id % 100 = 7
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'updated')
+----
+2	0
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('lake', 'updated')
+----
+1	0
+
+query II
+SELECT count(*), sum(v) FROM lake.updated
+----
+400	4

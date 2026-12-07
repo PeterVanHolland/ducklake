@@ -124,7 +124,7 @@ private:
 	Binder &binder;
 	TableIndex table_id;
 	uint64_t max_files;
-	double delete_threshold = 0.95;
+	double delete_threshold = DEFAULT_REWRITE_DELETE_THRESHOLD;
 	DuckLakeMergeAdjacentOptions options;
 
 	CompactionType type;

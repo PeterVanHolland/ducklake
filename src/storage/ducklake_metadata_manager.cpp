@@ -5319,6 +5319,9 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 			}
 			if (total_delete_count > 0 && file.delete_ratio >= deletion_threshold) {
 				rewrite_candidates.push_back(std::move(file));
+			} else if (total_delete_count > 0 && deletion_threshold == DEFAULT_REWRITE_DELETE_THRESHOLD &&
+			           file.file.data.file_size_bytes < options.target_file_size) {
+				rewrite_candidates.push_back(std::move(file));
 			}
 		}
 		return rewrite_candidates;

@@ -38,6 +38,9 @@ inline const char *CompactionTypeToString(CompactionType type) {
 	return type == CompactionType::REWRITE_DELETES ? "rewrite_delete" : "merge_adjacent";
 }
 
+//! The default delete threshold of a rewrite, at which small files are also rewritten together
+static constexpr double DEFAULT_REWRITE_DELETE_THRESHOLD = 0.95;
+
 inline CompactionType CompactionTypeFromString(const string &str) {
 	return str == "rewrite_delete" ? CompactionType::REWRITE_DELETES : CompactionType::MERGE_ADJACENT_TABLES;
 }

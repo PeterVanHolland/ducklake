@@ -1365,6 +1365,48 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	    *this, table_info, SetDefaultLocalChange::SetDefault(field_id.GetFieldIndex(), new_column), *context);
 }
 
+static void StripCatalogFromFunctions(ParsedExpression &expr, const Identifier &catalog_name, bool is_schema_name) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &path = function.GetQualifiedName().Path();
+		if (path.size() == 3 && path[0] == catalog_name && !(path[1] == catalog_name)) {
+			// deeper names are not looked up in the lake without its name
+			function.SetQualifiedName(function.GetQualifiedName().WithCatalog(Identifier()));
+		} else if (path.size() == 2 && path[0] == catalog_name && !is_schema_name) {
+			function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { StripCatalogFromFunctions(child, catalog_name, is_schema_name); });
+}
+
+void DuckLakeTableEntry::StripCatalogFromSortKeys(ClientContext &context, Catalog &catalog, CreateTableInfo &info) {
+	if (info.sort_keys.empty()) {
+		return;
+	}
+	auto &catalog_name = catalog.GetName();
+	// a schema named like the lake reads as the lake in a name of two parts
+	bool is_schema_name = catalog.CheckAmbiguousCatalogOrSchema(context, catalog_name);
+	for (auto &sort_key : info.sort_keys) {
+		StripCatalogFromFunctions(*sort_key, catalog_name, is_schema_name);
+	}
+}
+
+void DuckLakeTableEntry::StripCatalogFromSortKeys(ClientContext &context, Catalog &catalog, AlterInfo &info) {
+	if (info.type != AlterType::ALTER_TABLE) {
+		return;
+	}
+	auto &table_info = info.Cast<AlterTableInfo>();
+	if (table_info.alter_table_type != AlterTableType::SET_SORTED_BY) {
+		return;
+	}
+	auto &catalog_name = catalog.GetName();
+	bool is_schema_name = catalog.CheckAmbiguousCatalogOrSchema(context, catalog_name);
+	for (auto &order : table_info.Cast<SetSortedByInfo>().orders) {
+		StripCatalogFromFunctions(*order.expression, catalog_name, is_schema_name);
+	}
+}
+
 static bool SortFieldsMatch(optional_ptr<DuckLakeSort> current_sort, const DuckLakeSort &requested_sort) {
 	if (!current_sort) {
 		return requested_sort.fields.empty();

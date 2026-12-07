@@ -18,6 +18,77 @@
 
 namespace duckdb {
 
+//! How long a database keeps the answer of a finished commit, and how many of them at most
+static constexpr int64_t COMMIT_ANSWER_SECONDS = 600;
+static constexpr idx_t MAX_COMMIT_ANSWERS = 65536;
+
+shared_ptr<DuckLakeCommitRegistry> DuckLakeCommitRegistry::Get(ClientContext &context) {
+	return ObjectCache::GetObjectCache(context).GetOrCreate<DuckLakeCommitRegistry>(ObjectType());
+}
+
+bool DuckLakeCommitRegistry::GetAnswer(ClientContext &context, const commit_key_t &key,
+                                       DuckLakeServerSideCommitResult &result) {
+	unique_lock<mutex> guard(lock);
+	auto entry = answers.find(key);
+	if (entry == answers.end()) {
+		EvictAnswers();
+		auto answer = make_shared_ptr<Answer>();
+		running.push_back(key);
+		answer->position = std::prev(running.end());
+		answers.emplace(key, std::move(answer));
+		return false;
+	}
+	// the answer stays with this request while it waits
+	auto answer = entry->second;
+	while (answer->running) {
+		finished.wait_for(guard, std::chrono::milliseconds(100));
+		try {
+			context.BlockingInterruptCheck();
+		} catch (std::exception &ex) {
+			// the request that runs the commit goes on
+			ErrorOfUnknownPublication(ErrorData(ex)).Throw();
+		}
+	}
+	if (answer->error.HasError()) {
+		answer->error.Throw();
+	}
+	result = answer->result;
+	return true;
+}
+
+void DuckLakeCommitRegistry::EvictAnswers() {
+	auto now = std::chrono::steady_clock::now();
+	while (!finished_commits.empty()) {
+		auto &answer = *answers[finished_commits.front()];
+		bool expired = now - answer.finished_at > std::chrono::seconds(COMMIT_ANSWER_SECONDS);
+		if (!expired && finished_commits.size() < MAX_COMMIT_ANSWERS) {
+			break;
+		}
+		answers.erase(finished_commits.front());
+		finished_commits.pop_front();
+	}
+}
+
+void DuckLakeCommitRegistry::Finish(const commit_key_t &key, const DuckLakeServerSideCommitResult &result,
+                                    const ErrorData &error) {
+	lock_guard<mutex> guard(lock);
+	auto &answer = *answers[key];
+	answer.running = false;
+	answer.finished_at = std::chrono::steady_clock::now();
+	answer.result = result;
+	answer.error = error;
+	finished_commits.splice(finished_commits.end(), running, answer.position);
+	finished.notify_all();
+}
+
+void DuckLakeCommitRegistry::SetAnswer(const commit_key_t &key, const DuckLakeServerSideCommitResult &result) {
+	Finish(key, result, ErrorData());
+}
+
+void DuckLakeCommitRegistry::SetError(const commit_key_t &key, const ErrorData &error) {
+	Finish(key, DuckLakeServerSideCommitResult(), error);
+}
+
 template <class CONTAINER>
 static string JoinIds(const CONTAINER &ids) {
 	return StringUtil::Join(ids, ",", [](const idx_t &id) { return to_string(id); });

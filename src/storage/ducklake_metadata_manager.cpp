@@ -7542,6 +7542,21 @@ string DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(const string &metadat
 	    metadata_table_name, id_name, GenerateIDList(ids));
 }
 
+string DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(const set<TableIndex> &table_ids, bool row_visibility) {
+	// a column version born after the snapshot of the transaction with another type name than the version live at it
+	auto ids = GenerateIDList(table_ids);
+	return StringUtil::Format(R"(
+SELECT DISTINCT col.table_id, old.column_type, col.column_type
+FROM {METADATA_CATALOG}.ducklake_column col
+JOIN {METADATA_CATALOG}.ducklake_column old
+	ON old.table_id = col.table_id AND old.column_id = col.column_id AND old.column_type <> col.column_type
+WHERE col.table_id IN (%s) AND old.table_id IN (%s) AND col.begin_snapshot > {SNAPSHOT_ID}%s AND %s)",
+	                          ids, ids, row_visibility ? " AND col.branch_id = 0" : "",
+	                          LiveRowFilter(row_visibility, DuckLakeBranchChain::Main(), "old", "column",
+	                                        "old.begin_snapshot <= {SNAPSHOT_ID} AND (old.end_snapshot IS NULL OR "
+	                                        "old.end_snapshot > {SNAPSHOT_ID})"));
+}
+
 string DuckLakeMetadataManager::GetColumnsWithRecordedValuesSql(TableIndex table_id, const set<FieldIndex> &column_ids,
                                                                 bool file_events) {
 	auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);

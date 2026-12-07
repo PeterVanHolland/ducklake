@@ -272,6 +272,26 @@ static set<TableIndex> GetRenamedAfterSnapshot(const string &metadata_table_name
 	return result;
 }
 
+//! The tables with a column whose type other transactions changed after the snapshot of this one
+static set<TableIndex> GetRetypedAfterSnapshot(const set<TableIndex> &ids, const DuckLakeCommitContext &context) {
+	set<TableIndex> result;
+	if (ids.empty()) {
+		return result;
+	}
+	auto query_result = context.conflict_query_executor(
+	    DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(ids, context.supports_row_visibility));
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get changed column types for "
+	                           "conflict resolution:");
+	for (auto &row : *query_result) {
+		// two names of one type are no change
+		auto old_type = DuckLakeTypes::FromString(row.GetValue<string>(1));
+		if (old_type != DuckLakeTypes::FromString(row.GetValue<string>(2))) {
+			result.insert(TableIndex(row.GetValue<idx_t>(0)));
+		}
+	}
+	return result;
+}
+
 void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformation &changes,
                                                  const SnapshotChangeInformation &other_changes,
                                                  DuckLakeSnapshot transaction_snapshot,
@@ -372,11 +392,19 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		ConflictCheck(table_id, other_changes.tables_deleted_inlined, "flush inline data", "deleted from it");
 		ConflictCheck(table_id, other_changes.tables_flushed_inlined, "flush inline data", "flushed it");
 	}
-	for (auto &table_id : changes.tables_merge_adjacent) {
+	// a type change since the snapshot changes how the values a compaction wrote are read
+	set<TableIndex> compacted_tables = changes.tables_merge_adjacent;
+	compacted_tables.insert(changes.tables_rewrite_delete.begin(), changes.tables_rewrite_delete.end());
+	set<TableIndex> compacted_altered_tables;
+	for (auto &table_id : compacted_tables) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
+		if (other_changes.altered_tables.find(table_id) != other_changes.altered_tables.end()) {
+			compacted_altered_tables.insert(table_id);
+		}
 	}
-	for (auto &table_id : changes.tables_rewrite_delete) {
-		ConflictCheck(table_id, other_changes.dropped_tables, "compact table", "dropped it");
+	auto tables_retyped_by_others = GetRetypedAfterSnapshot(compacted_altered_tables, context);
+	for (auto &table_id : compacted_altered_tables) {
+		ConflictCheck(table_id, tables_retyped_by_others, "compact table", "changed the type of a column");
 	}
 	for (auto &table_id : changes.altered_tables) {
 		ConflictCheck(table_id, other_changes.dropped_tables, "alter table", "dropped it");

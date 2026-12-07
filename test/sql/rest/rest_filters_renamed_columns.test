@@ -1,0 +1,186 @@
+# name: test/sql/rest/rest_filters_renamed_columns.test
+# description: The filters of a REST scan name the columns as the snapshot does, not as the transaction renamed them
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT i, 100 + i FROM range(1, 11) r(i)
+
+# the transaction swaps the names of the two columns, a filter on a name is one on the column that has it now
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t RENAME a TO tmp
+
+statement ok
+ALTER TABLE dl.t RENAME b TO a
+
+statement ok
+ALTER TABLE dl.t RENAME tmp TO b
+
+query III
+SELECT (SELECT count(*) FROM dl.t WHERE a = 105), (SELECT count(*) FROM dl.t WHERE a > 100),
+       (SELECT count(*) FROM dl.t WHERE b = 5)
+----
+1	10	1
+
+# a scan of the version before the transaction names the columns as that version does
+query II
+SELECT (SELECT count(*) FROM dl.t AT (VERSION => 2) WHERE a = 5),
+       (SELECT count(*) FROM dl.t AT (VERSION => 2) WHERE a = 105)
+----
+1	0
+
+statement ok
+UPDATE dl.t SET b = -1 WHERE a = 105
+
+statement ok
+DELETE FROM dl.t WHERE a > 105
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*) FILTER (WHERE a > 105), count(*) FILTER (WHERE b = -1), count(*) FROM dl.t
+----
+0	1	5
+
+# two files whose bounds exclude the value in one column each
+statement ok
+CREATE TABLE dl.two (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.two SELECT i, 100 + i FROM range(1, 11) r(i)
+
+statement ok
+INSERT INTO dl.two SELECT 100 + i, i FROM range(1, 11) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.two RENAME a TO tmp
+
+statement ok
+ALTER TABLE dl.two RENAME b TO a
+
+statement ok
+ALTER TABLE dl.two RENAME tmp TO b
+
+query III
+SELECT (SELECT count(*) FROM dl.two WHERE a = 105), (SELECT count(*) FROM dl.two WHERE a > 100),
+       (SELECT count(*) FROM dl.two WHERE a = 105 OR b = 5)
+----
+1	10	1
+
+statement ok
+ROLLBACK
+
+# a column that takes the name of a dropped one
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.two DROP COLUMN a
+
+statement ok
+ALTER TABLE dl.two RENAME b TO a
+
+query I
+SELECT count(*) FROM dl.two WHERE a = 105
+----
+1
+
+statement ok
+ROLLBACK
+
+# a column that the transaction added under the name of a dropped one is in no file
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.two DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.two ADD COLUMN b INTEGER
+
+query II
+SELECT (SELECT count(*) FROM dl.two WHERE b IS NULL), (SELECT count(*) FROM dl.two WHERE b IS NULL OR a = 3)
+----
+20	20
+
+statement ok
+ROLLBACK
+
+# a filter on a name that the snapshot does not have still prunes the files of the renamed column
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.two RENAME a TO c
+
+query I
+SELECT count(*) FROM dl.two WHERE c = 105
+----
+1
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.two WHERE c = 105
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+statement ok
+ROLLBACK
+
+# a MERGE and an INSERT with NOT EXISTS find the row of a key under the name that the transaction gave its column
+statement ok
+CREATE TABLE dl.m (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.m SELECT i, 100 + i FROM range(1, 11) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.m RENAME a TO tmp
+
+statement ok
+ALTER TABLE dl.m RENAME b TO a
+
+statement ok
+ALTER TABLE dl.m RENAME tmp TO b
+
+statement ok
+MERGE INTO dl.m USING (SELECT 105 AS k) s ON (dl.m.a = s.k)
+WHEN MATCHED THEN UPDATE SET b = -1 WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.k, -2)
+
+statement ok
+INSERT INTO dl.m (a, b) SELECT 106, -3 WHERE NOT EXISTS (SELECT 1 FROM dl.m WHERE a = 106)
+
+statement ok
+COMMIT
+
+query II
+SELECT a, b FROM dl.m WHERE a IN (105, 106) ORDER BY ALL
+----
+105	-1
+106	6
+
+query II
+SELECT count(*), count(DISTINCT a) FROM dl.m
+----
+10	10
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

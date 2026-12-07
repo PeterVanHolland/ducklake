@@ -746,9 +746,16 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 		auto &fields = when_added.fields->GetFieldIds();
 		auto &file_columns = reader_data.reader->columns;
 		vector<unique_ptr<DuckLakeNameMapEntry>> column_maps;
+		// the row id and snapshot id columns of a file are no columns of the table
+		auto stored_row_ids = FindColumnByFieldId(file_columns, ROW_ID_FIELD_ID);
+		auto stored_snapshot_ids = FindColumnByFieldId(file_columns, LAST_UPDATED_SEQUENCE_NUMBER_ID);
+		idx_t table_column_idx = 0;
 		for (idx_t column_idx = 0; column_idx < file_columns.size(); column_idx++) {
+			if (stored_row_ids == optional_idx(column_idx) || stored_snapshot_ids == optional_idx(column_idx)) {
+				continue;
+			}
 			auto &file_column = file_columns[column_idx];
-			auto place = column_idx;
+			auto place = table_column_idx++;
 			if (when_added.by_name) {
 				auto entry = when_added.field_indices_by_name.find(file_column.name);
 				place = entry == when_added.field_indices_by_name.end() ? fields.size() : entry->second;
@@ -758,7 +765,29 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 			}
 		}
 		auto mapped_columns = MapColumns(context, reader_data, global_columns, column_maps);
-		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
+		// a row id or snapshot id column of this file is found by its name as well
+		auto named_column_ids = column_ids_to_use;
+		for (auto &column_id : named_column_ids) {
+			auto virtual_column = column_id.GetPrimaryIndex();
+			optional_idx stored_column;
+			if (virtual_column == COLUMN_IDENTIFIER_ROW_ID) {
+				stored_column = stored_row_ids;
+			} else if (virtual_column == COLUMN_IDENTIFIER_SNAPSHOT_ID) {
+				stored_column = stored_snapshot_ids;
+			}
+			if (!stored_column.IsValid()) {
+				continue;
+			}
+			// a scan of deleted rows gives the snapshot of the delete instead of the stored one
+			auto binding = GetVirtualColumnExpression(context, reader_data, file_columns, virtual_column,
+			                                          LogicalType::BIGINT, MultiFileLocalIndex(0));
+			if (binding.GetType() == MultiFileReaderVirtualColumnBinding::VirtualColumnBindingType::COLUMN_REFERENCE) {
+				column_id = ColumnIndex(mapped_columns.size());
+				mapped_columns.emplace_back(file_columns[stored_column.GetIndex()].name,
+				                            binding.global_column_reference->type);
+			}
+		}
+		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, named_column_ids, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);
 	}

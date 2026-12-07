@@ -17,6 +17,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_types.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/appender.hpp"
@@ -269,6 +270,8 @@ string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::AttachMetadata(const string &attach_query) {
 	auto query = attach_query;
+	// the statement is logged, so it reads the values of a secret from variables of the connection
+	DuckLakeSecretVariables variables(*transaction.GetConnection().context, transaction.GetCatalog(), query);
 	SubstituteCatalogPlaceholders(query);
 	return transaction.ExecuteRaw(query);
 }

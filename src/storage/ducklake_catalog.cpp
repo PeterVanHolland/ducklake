@@ -21,6 +21,7 @@
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -396,7 +397,16 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	}
 	RegisterCatalog();
 	DuckLakeInitializer initializer(*context, *this, options);
-	initializer.Initialize();
+	try {
+		initializer.Initialize();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto message = DuckLakeSecret::MaskValues(options, error.RawMessage());
+		if (message == error.RawMessage()) {
+			throw;
+		}
+		throw Exception(error.ExtraInfo(), error.Type(), message);
+	}
 	db.tags["data_path"] = DataPath();
 	if (con) {
 		// only reached when a lake opens as the main database, see pdet/ducklake_internal#115

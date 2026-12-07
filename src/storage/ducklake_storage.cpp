@@ -87,7 +87,7 @@ static void CheckRESTPath(const DuckLakeOptions &options) {
 	if (!StringUtil::StartsWith(url, "http://") && !StringUtil::StartsWith(url, "https://")) {
 		throw InvalidInputException("ducklake:rest: requires the URL of a DuckLake REST server (http:// or https://), "
 		                            "but got \"%s\". Use ducklake_rest_serve to start a server.",
-		                            url);
+		                            DuckLakeSecret::MaskValues(options, url));
 	}
 }
 
@@ -127,6 +127,7 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		for (auto &entry : kv_secret.secret_map) {
 			HandleDuckLakeOption(context, options, entry.first.GetIdentifierName(), entry.second);
 		}
+		options.secret_name = kv_secret.GetName().GetIdentifierName();
 	}
 	options.access_mode = attach_options.access_mode;
 	options.on_conflict = info.on_conflict;

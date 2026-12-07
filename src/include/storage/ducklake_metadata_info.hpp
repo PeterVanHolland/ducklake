@@ -624,6 +624,8 @@ struct DuckLakeCompactionFileEntry {
 	optional_idx partition_schema_version;
 	//! Inlined file deletions stored in the metadata database rather than delete files.
 	set<idx_t> inlined_file_deletions;
+	//! Fields that the file holds, or may hold, without the time zone that the column got.
+	vector<FieldIndex> zoneless_fields;
 	//! Whether this file has any inlined deletions (cheap flag; set for all compaction types).
 	bool has_inlined_deletions = false;
 	double delete_ratio = 0;

@@ -29,6 +29,12 @@ inline bool StatsBoundsRequireOffset(const LogicalType &type) {
 	return type.id() == LogicalTypeId::TIMESTAMP_TZ || type.id() == LogicalTypeId::TIMESTAMP_TZ_NS;
 }
 
+//! Whether a column that a file holds without a time zone is cast to this type in the time zone of the session.
+//! The cast to TIMESTAMPTZ_NS takes UTC, except from the TIMESTAMP_NS that only an added file can hold.
+inline bool CastUsesSessionTimeZone(const LogicalType &type, bool added_file) {
+	return type.id() == LogicalTypeId::TIMESTAMP_TZ || (added_file && type.id() == LogicalTypeId::TIMESTAMP_TZ_NS);
+}
+
 //! The file statistics of a nested column are per field, and the Parquet writer collects none for INTERVAL
 inline bool FileStatsShowNulls(const LogicalType &type) {
 	return !type.IsNested() && type.id() != LogicalTypeId::INTERVAL;

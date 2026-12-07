@@ -1,0 +1,162 @@
+# name: test/sql/compaction/merge_adjacent_promoted_default_files.test
+# description: which files a merge takes when the default of a column that was added after them changed its type
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/promoted_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+# a default that reads the same in both types, all files merge into the latest schema
+statement ok
+CREATE TABLE ducklake.i (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.i VALUES (1)
+
+statement ok
+INSERT INTO ducklake.i VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.i ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.i ALTER COLUMN c TYPE BIGINT
+
+statement ok
+INSERT INTO ducklake.i VALUES (3, 8)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'i')
+----
+3	1
+
+query II
+SELECT id, c FROM ducklake.i ORDER BY id
+----
+1	7
+2	7
+3	8
+
+# a default promoted to a time zone type, the files written before the column merge without it
+statement ok
+CREATE TABLE ducklake.d (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.d VALUES (1)
+
+statement ok
+INSERT INTO ducklake.d VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.d ADD COLUMN c DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+ALTER TABLE ducklake.d ALTER COLUMN c TYPE TIMESTAMPTZ
+
+statement ok
+INSERT INTO ducklake.d VALUES (3, TIMESTAMPTZ '2024-01-02 00:00:00+00')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'd')
+----
+2	1
+
+# a file that stores the default of the earlier type stays out of the next merge
+statement ok
+CREATE TABLE ducklake.h (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.h VALUES (1)
+
+statement ok
+INSERT INTO ducklake.h VALUES (2)
+
+statement ok
+CREATE TABLE ducklake.marker (i INTEGER)
+
+statement ok
+SET VARIABLE boundary = (SELECT snapshot_time FROM ducklake_snapshots('ducklake') ORDER BY snapshot_id DESC LIMIT 1)
+
+statement ok
+INSERT INTO ducklake.h VALUES (3)
+
+statement ok
+INSERT INTO ducklake.h VALUES (4)
+
+statement ok
+ALTER TABLE ducklake.h ADD COLUMN c DATE DEFAULT DATE '2024-01-01'
+
+query II
+SELECT files_processed, files_created
+FROM ducklake_merge_adjacent_files('ducklake', 'h', older_than => getvariable('boundary'))
+----
+2	1
+
+statement ok
+ALTER TABLE ducklake.h ALTER COLUMN c TYPE TIMESTAMPTZ
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'h')
+----
+2	1
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('ducklake', 'h')
+----
+0
+
+# a rewrite leaves a file with a stored default of the earlier type alone until the column is dropped
+statement ok
+CREATE TABLE ducklake.g (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.g VALUES (1)
+
+statement ok
+INSERT INTO ducklake.g VALUES (2)
+
+statement ok
+INSERT INTO ducklake.g VALUES (3)
+
+statement ok
+ALTER TABLE ducklake.g ADD COLUMN c DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'g')
+
+statement ok
+ALTER TABLE ducklake.g ALTER COLUMN c TYPE TIMESTAMPTZ
+
+statement ok
+DELETE FROM ducklake.g WHERE id = 3
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('ducklake', 'g', delete_threshold => 0)
+----
+0
+
+statement ok
+ALTER TABLE ducklake.g DROP COLUMN c
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 'g', delete_threshold => 0)
+----
+1	1
+
+query I
+SELECT id FROM ducklake.g ORDER BY id
+----
+1
+2

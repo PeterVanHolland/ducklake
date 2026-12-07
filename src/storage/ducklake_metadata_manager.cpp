@@ -5327,6 +5327,45 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 	return files;
 }
 
+set<DataFileIndex> DuckLakeMetadataManager::GetFilesWithColumns(TableIndex table_id,
+                                                                const set<FieldIndex> &column_ids) {
+	// the statistics of a column that a file does not hold have no size
+	auto result = Query(StringUtil::Format(R"(
+SELECT data_file_id
+FROM {METADATA_CATALOG}.ducklake_file_column_stats
+WHERE table_id = %d AND column_id IN (%s) AND column_size_bytes > 0
+GROUP BY data_file_id
+HAVING COUNT(DISTINCT column_id) = %d)",
+	                                       table_id.index, GenerateIDList(column_ids), column_ids.size()));
+	result->ThrowIfError("Failed to get the files that hold columns of a table from DuckLake: ");
+	set<DataFileIndex> files;
+	for (auto &row : *result) {
+		files.insert(DataFileIndex(row.GetValue<idx_t>(0)));
+	}
+	return files;
+}
+
+map<FieldIndex, vector<Value>> DuckLakeMetadataManager::GetPromotedInitialDefaults(TableIndex table_id) {
+	auto result = Query(StringUtil::Format(R"(
+SELECT DISTINCT column_id, column_type, initial_default
+FROM {METADATA_CATALOG}.ducklake_column
+WHERE table_id = %d AND parent_column IS NULL AND initial_default IS NOT NULL AND column_id IN (
+	SELECT column_id
+	FROM {METADATA_CATALOG}.ducklake_column
+	WHERE table_id = %d
+	GROUP BY column_id
+	HAVING COUNT(DISTINCT column_type) > 1))",
+	                                       table_id.index, table_id.index));
+	result->ThrowIfError("Failed to get the defaults of the columns that changed their type from DuckLake: ");
+	map<FieldIndex, vector<Value>> defaults;
+	for (auto &row : *result) {
+		auto column_type = DuckLakeTypes::FromString(row.GetValue<string>(1));
+		defaults[FieldIndex(row.GetValue<idx_t>(0))].push_back(
+		    Value(row.GetValue<string>(2)).DefaultCastAs(column_type));
+	}
+	return defaults;
+}
+
 template <class T>
 string DuckLakeMetadataManager::FlushDrop(const string &metadata_table_name, const string &id_name,
                                           const set<T> &dropped_entries) {

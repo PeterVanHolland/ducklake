@@ -157,7 +157,8 @@
       "paths": [
         "test/sql/compaction/compaction_alter_table.test",
         "test/sql/compaction/compaction_schema_version_per_table.test",
-        "test/sql/compaction/merge_adjacent_cross_schema.test"
+        "test/sql/compaction/merge_adjacent_cross_schema.test",
+        "test/sql/compaction/merge_adjacent_promoted_default_files.test"
       ]
     },
     {

@@ -683,6 +683,7 @@
     {
       "reason": "Explains the plan of a compaction, which a REST client sends to the REST server",
       "paths": [
+        "test/sql/compaction/compaction_many_groups.test",
         "test/sql/compaction/explain_compaction_and_flush.test"
       ]
     },

@@ -17,6 +17,7 @@
 #include "storage/ducklake_multi_file_list.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "rest/ducklake_rest_client.hpp"
 #include "fmt/format.h"
 
@@ -664,6 +665,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	for (auto &source : source_files) {
 		DuckLakeFileListEntry result;
 		result.file = source.file.data;
+		result.file.row_count = source.file.row_count;
 		result.file_id = source.file.id;
 		result.row_id_start = source.file.row_id_start;
 		result.snapshot_id = source.file.begin_snapshot;
@@ -779,6 +781,10 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		copy->preserve_order = PreserveOrderType::PRESERVE_ORDER;
 	}
 	copy->per_thread_output = false;
+	if (root->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		// the optimizer inserts this projection otherwise, with a walk of the whole plan per copy
+		root = LogicalProjection::CreateIdentity(binder.GenerateTableIndex(), std::move(root));
+	}
 	copy->children.push_back(std::move(root));
 
 	optional_idx target_row_id_start;
@@ -798,7 +804,33 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 //===--------------------------------------------------------------------===//
 // Function
 //===--------------------------------------------------------------------===//
-static unique_ptr<LogicalOperator> GenerateCompactionOperator(TableFunctionBindInput &input, TableIndex bind_index,
+//! Maximum compactions that run side by side
+static constexpr idx_t COMPACTIONS_PER_BATCH = 64;
+
+static idx_t CompactionRowCount(const LogicalOperator &compaction) {
+	idx_t row_count = 0;
+	for (auto &source : compaction.Cast<DuckLakeLogicalCompaction>().source_files) {
+		row_count += source.file.row_count;
+	}
+	return row_count;
+}
+
+//! Sorts the rows of a batch, the sort takes them in any order and ends the pipelines of the batch
+static unique_ptr<LogicalOperator> CollectBatch(unique_ptr<LogicalOperator> batch) {
+	auto bindings = batch->GetColumnBindings();
+	auto types = DuckLakeLogicalCompaction::GetResultTypes();
+	vector<BoundOrderByNode> orders;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                    make_uniq<BoundColumnRefExpression>(types[i], bindings[i]));
+	}
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(std::move(batch));
+	return std::move(order);
+}
+
+static unique_ptr<LogicalOperator> GenerateCompactionOperator(ClientContext &context, TableFunctionBindInput &input,
+                                                              TableIndex bind_index,
                                                               vector<unique_ptr<LogicalOperator>> &compactions) {
 	if (compactions.empty()) {
 		// nothing to compact - generate an empty result
@@ -810,11 +842,42 @@ static unique_ptr<LogicalOperator> GenerateCompactionOperator(TableFunctionBindI
 		compactions[0]->Cast<DuckLakeLogicalCompaction>().table_index = bind_index;
 		return std::move(compactions[0]);
 	}
-	auto result = input.binder->UnionOperators(std::move(compactions),
-	                                           DuckLakeLogicalCompaction::GetResultTypes().size(), bind_index);
-	// the compactions are independent, so their pipelines may run concurrently
-	result->Cast<LogicalSetOperation>().allow_out_of_order = true;
-	return result;
+	// a batch holds the compactions whose rows keep the threads busy
+	auto thread_count = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	auto max_batch_rows = thread_count * DEFAULT_ROW_GROUP_SIZE * 2;
+	vector<vector<unique_ptr<LogicalOperator>>> batches;
+	idx_t batch_rows = 0;
+	for (auto &compaction : compactions) {
+		auto row_count = CompactionRowCount(*compaction);
+		if (batches.empty() || batches.back().size() == COMPACTIONS_PER_BATCH ||
+		    batch_rows + row_count > max_batch_rows) {
+			batches.emplace_back();
+			batch_rows = 0;
+		}
+		batches.back().push_back(std::move(compaction));
+		batch_rows += row_count;
+	}
+	auto column_count = DuckLakeLogicalCompaction::GetResultTypes().size();
+	if (batches.size() == 1) {
+		auto result = input.binder->UnionOperators(std::move(batches[0]), column_count, bind_index);
+		// the compactions are independent, so their pipelines may run concurrently
+		result->Cast<LogicalSetOperation>().allow_out_of_order = true;
+		return result;
+	}
+	vector<unique_ptr<LogicalOperator>> batch_operators;
+	for (auto &batch : batches) {
+		for (auto &compaction : batch) {
+			// the optimizer inserts this projection otherwise, with a walk of the whole plan per child
+			compaction = LogicalProjection::CreateIdentity(input.binder->GenerateTableIndex(), std::move(compaction));
+		}
+		auto batch_operator = input.binder->UnionOperators(std::move(batch), column_count);
+		if (batch_operator->type == LogicalOperatorType::LOGICAL_UNION) {
+			batch_operator->Cast<LogicalSetOperation>().allow_out_of_order = true;
+		}
+		batch_operators.push_back(CollectBatch(std::move(batch_operator)));
+	}
+	// the batches run one after another
+	return input.binder->UnionOperators(std::move(batch_operators), column_count, bind_index);
 }
 
 static void GenerateCompaction(ClientContext &context, DuckLakeTransaction &transaction,
@@ -1063,7 +1126,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		GenerateCompaction(context, transaction, ducklake_catalog, input, cur_table, type, delete_threshold, max_files,
 		                   merge_options, compactions);
 	}
-	return GenerateCompactionOperator(input, bind_index, compactions);
+	return GenerateCompactionOperator(context, input, bind_index, compactions);
 }
 
 static unique_ptr<LogicalOperator> MergeAdjacentFilesBind(ClientContext &context, TableFunctionBindInput &input,

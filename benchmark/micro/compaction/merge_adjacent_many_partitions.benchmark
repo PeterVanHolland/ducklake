@@ -1,0 +1,28 @@
+# name: benchmark/micro/compaction/merge_adjacent_many_partitions.benchmark
+# description: Merge 5000 files across 2500 identity partitions into 2500 files on a freshly attached lake, with commit
+# group: [compaction]
+
+name Merge Adjacent Many Partitions
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument work many_partitions_merge_work
+
+include benchmark/micro/fixtures/many_partitions.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_merge_adjacent_files('lake', 'events');
+
+# A missed reset finds nothing to merge
+result_query IIII
+SELECT processed, created, (SELECT count(*) FROM ducklake_list_files('lake', 'events')),
+(SELECT count(*) FROM lake.events) FROM __answer;
+----
+5000	2500	2500	500000

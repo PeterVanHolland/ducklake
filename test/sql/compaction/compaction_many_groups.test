@@ -1,0 +1,163 @@
+# name: test/sql/compaction/compaction_many_groups.test
+# description: A merge of many groups of files counts the rows of each group for its scan and runs the groups in batches
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/compaction_many_groups', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE ducklake.few (id BIGINT, p INTEGER)
+
+statement ok
+ALTER TABLE ducklake.few SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO ducklake.few SELECT range, range % 3 FROM range(3000)
+
+statement ok
+INSERT INTO ducklake.few SELECT range + 3000, range % 3 FROM range(3000)
+
+# the scan of a group reads two files of 1000 rows, not the 6000 rows of the table
+query II
+EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'few')
+----
+physical_plan	<REGEX>:.*~2,000 rows.*
+
+query II
+EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'few')
+----
+physical_plan	<!REGEX>:.*~6,000 rows.*
+
+# three groups are one batch
+query II
+EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'few')
+----
+physical_plan	<!REGEX>:.*Union.*Union.*
+
+statement ok
+CREATE TABLE ducklake.many (id BIGINT, p INTEGER)
+
+statement ok
+ALTER TABLE ducklake.many SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO ducklake.many SELECT range, range % 1000 FROM range(2000)
+
+statement ok
+INSERT INTO ducklake.many SELECT range + 2000, range % 1000 FROM range(2000)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'many')
+----
+2000
+
+# more groups than a batch holds run as a union of batches
+query II
+EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'many')
+----
+physical_plan	<REGEX>:.*Union.*Order By.*Union.*
+
+# the copies of one batch are open at a time, not the copies of all groups
+statement ok
+SET memory_limit='50MB'
+
+query I
+SELECT sum(files_created) FROM ducklake_merge_adjacent_files('ducklake', 'many')
+----
+1000
+
+statement ok
+RESET memory_limit
+
+query IIII
+SELECT count(*), sum(id), count(DISTINCT p), (SELECT count(*) FROM ducklake_list_files('ducklake', 'many'))
+FROM ducklake.many
+----
+4000	7998000	1000	1000
+
+# a rewrite of one file with a deleted row in each of the 1000 partitions runs in batches as well
+statement ok
+DELETE FROM ducklake.many WHERE id < 1000
+
+query II
+EXPLAIN CALL ducklake_rewrite_data_files('ducklake', 'many', delete_threshold => 0)
+----
+physical_plan	<REGEX>:.*Union.*Order By.*Union.*
+
+query I
+SELECT sum(files_created) FROM ducklake_rewrite_data_files('ducklake', 'many', delete_threshold => 0)
+----
+1000
+
+query III
+SELECT count(*), sum(id), count(DISTINCT p) FROM ducklake.many
+----
+3000	7498500	1000
+
+query II
+SELECT count(*), count(delete_file) FROM ducklake_list_files('ducklake', 'many')
+----
+1000	0
+
+statement ok
+CREATE TABLE ducklake.mid (id BIGINT, p INTEGER)
+
+statement ok
+ALTER TABLE ducklake.mid SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO ducklake.mid SELECT range, range % 5 FROM range(250000)
+
+statement ok
+INSERT INTO ducklake.mid SELECT range + 250000, range % 5 FROM range(250000)
+
+# four threads take the five groups of 100000 rows in one batch
+query II
+EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'mid')
+----
+physical_plan	<!REGEX>:.*Union.*Union.*
+
+statement ok
+SET threads=1
+
+# a batch for one thread ends at 245760 rows, two of these groups
+query II
+EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'mid')
+----
+physical_plan	<REGEX>:.*Union.*Order By.*Union.*
+
+query I
+SELECT sum(files_created) FROM ducklake_merge_adjacent_files('ducklake', 'mid')
+----
+5
+
+query IIII
+SELECT count(*), sum(id), count(DISTINCT p), (SELECT count(*) FROM ducklake_list_files('ducklake', 'mid'))
+FROM ducklake.mid
+----
+500000	124999750000	5	5
+
+statement ok
+SET threads=4
+
+query I
+SELECT sum(files_created) FROM ducklake_merge_adjacent_files('ducklake', 'few')
+----
+3
+
+query II
+SELECT count(*), sum(id) FROM ducklake.few
+----
+6000	17997000

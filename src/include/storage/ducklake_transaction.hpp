@@ -317,6 +317,8 @@ public:
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
+	void RegisterStatementScan(TableIndex table_id);
+	bool StatementScans(TableIndex table_id);
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
@@ -512,6 +514,10 @@ private:
 	unique_ptr<Connection> connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
+	//! The tables that the statement with this query number scans
+	mutex statement_scans_lock;
+	idx_t statement_scans_query = DConstants::INVALID_INDEX;
+	unordered_set<idx_t> statement_scans;
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel

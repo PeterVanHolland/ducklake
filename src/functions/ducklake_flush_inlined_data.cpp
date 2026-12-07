@@ -214,6 +214,11 @@ string DuckLakeFlushData::GetName() const {
 //===--------------------------------------------------------------------===//
 // Logical Operator
 //===--------------------------------------------------------------------===//
+//! A flush returns the schema, the table and the number of rows flushed
+static vector<LogicalType> FlushResultTypes() {
+	return {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT};
+}
+
 class DuckLakeLogicalFlush : public LogicalExtensionOperator {
 public:
 	DuckLakeLogicalFlush(TableIndex table_index, DuckLakeTableEntry &table, DuckLakeInlinedTableInfo inlined_table_p,
@@ -243,11 +248,11 @@ public:
 		return "ducklake";
 	}
 	vector<ColumnBinding> GetColumnBindings() override {
-		return GenerateColumnBindings(table_index, 3);
+		return GenerateColumnBindings(table_index, FlushResultTypes().size());
 	}
 
 	void ResolveTypes() override {
-		types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT};
+		types = FlushResultTypes();
 	}
 };
 
@@ -467,6 +472,79 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 }
 
+struct FlushFileDeletionsBindData : public TableFunctionData {
+	FlushFileDeletionsBindData(DuckLakeCatalog &catalog, vector<reference<DuckLakeTableEntry>> tables)
+	    : catalog(catalog), tables(std::move(tables)) {
+	}
+
+	DuckLakeCatalog &catalog;
+	vector<reference<DuckLakeTableEntry>> tables;
+};
+
+//! Flushes when the statement is scheduled, before its scans and writes read the deletions
+static unique_ptr<GlobalTableFunctionState> FlushFileDeletionsInit(ClientContext &context,
+                                                                   TableFunctionInitInput &input) {
+	auto &data = input.bind_data->Cast<FlushFileDeletionsBindData>();
+	auto &transaction = DuckLakeTransaction::Get(context, data.catalog);
+	for (auto &table : data.tables) {
+		// a scan of the statement can have listed the files before the flush, the deletions then stay inlined
+		if (transaction.StatementScans(table.get().GetTableId())) {
+			continue;
+		}
+		FlushInlinedFileDeletions(context, data.catalog, transaction, table.get());
+	}
+	return make_uniq<GlobalTableFunctionState>();
+}
+
+static void FlushFileDeletionsExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+}
+
+//! Plans the flush of inlined file deletions, a copy of the plan is refused
+class DuckLakeLogicalFlushFileDeletions : public LogicalExtensionOperator {
+public:
+	DuckLakeLogicalFlushFileDeletions(TableIndex table_index, DuckLakeCatalog &catalog,
+	                                  vector<reference<DuckLakeTableEntry>> tables_p)
+	    : table_index(table_index), catalog(catalog), tables(std::move(tables_p)) {
+	}
+
+	TableIndex table_index;
+	DuckLakeCatalog &catalog;
+	vector<reference<DuckLakeTableEntry>> tables;
+
+public:
+	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
+		TableFunction function("ducklake_flush_file_deletions", {}, FlushFileDeletionsExecute, nullptr,
+		                       FlushFileDeletionsInit);
+		function.global_initialization = TableFunctionInitialization::INITIALIZE_ON_SCHEDULE;
+		auto bind_data = make_uniq<FlushFileDeletionsBindData>(catalog, tables);
+		vector<Identifier> names {Identifier("schema_name"), Identifier("table_name"), Identifier("rows_flushed")};
+		auto get =
+		    PlanExecutedFunction(table_index, std::move(function), std::move(bind_data), types, std::move(names));
+		get->ResolveOperatorTypes();
+		return planner.CreatePlan(*get);
+	}
+
+	void Serialize(Serializer &serializer) const override {
+		throw NotImplementedException("The flush of inlined file deletions cannot be copied");
+	}
+
+	string GetName() const override {
+		return "DUCKLAKE_FLUSH_FILE_DELETIONS";
+	}
+
+	string GetExtensionName() const override {
+		return "ducklake";
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return GenerateColumnBindings(table_index, FlushResultTypes().size());
+	}
+
+	void ResolveTypes() override {
+		types = FlushResultTypes();
+	}
+};
+
 //===--------------------------------------------------------------------===//
 // Function
 //===--------------------------------------------------------------------===//
@@ -482,6 +560,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		return BindRESTCompaction(context, input, bind_index, ducklake_catalog, RESTCompactionKind::FLUSH_INLINED_DATA);
 	}
 
+	vector<reference<DuckLakeTableEntry>> deletion_tables;
 	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema_name");
 	auto table = DuckLakeTableFunctionUtil::GetStringOption(input, "table_name");
 	vector<unique_ptr<LogicalOperator>> flushes;
@@ -495,22 +574,27 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 			                            inlined_table);
 			flushes.push_back(flusher.GenerateFlushCommand());
 		}
-		FlushInlinedFileDeletions(context, ducklake_catalog, transaction, table_entry);
+		auto &metadata_manager = transaction.GetMetadataManager();
+		auto snapshot = transaction.GetSnapshot();
+		if (!metadata_manager.GetInlinedDeletionTableName(table_entry.GetTableId(), snapshot).empty()) {
+			deletion_tables.push_back(table_entry);
+		}
+	}
+	if (!deletion_tables.empty()) {
+		flushes.push_back(make_uniq<DuckLakeLogicalFlushFileDeletions>(input.binder->GenerateTableIndex(),
+		                                                               ducklake_catalog, std::move(deletion_tables)));
 	}
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");
 	return_names.push_back("rows_flushed");
 	if (flushes.empty()) {
 		// nothing to write - generate empty result
-		vector<LogicalType> return_types;
-		return_types.emplace_back(LogicalType::VARCHAR);
-		return_types.emplace_back(LogicalType::VARCHAR);
-		return_types.emplace_back(LogicalType::BIGINT);
+		auto return_types = FlushResultTypes();
 		auto bindings = LogicalOperator::GenerateColumnBindings(bind_index, return_types.size());
 		return make_uniq<LogicalEmptyResult>(std::move(return_types), std::move(bindings));
 	}
 
-	auto child = input.binder->UnionOperators(std::move(flushes), 3);
+	auto child = input.binder->UnionOperators(std::move(flushes), FlushResultTypes().size());
 	if (child->type == LogicalOperatorType::LOGICAL_UNION) {
 		// the flushes are independent, so their pipelines may run concurrently
 		child->Cast<LogicalSetOperation>().allow_out_of_order = true;

@@ -36,6 +36,10 @@ class DuckLakeCatalog;
 unique_ptr<LogicalOperator> BindRESTCompaction(ClientContext &context, TableFunctionBindInput &input,
                                                TableIndex bind_index, DuckLakeCatalog &catalog,
                                                RESTCompactionKind kind);
+//! Plans a function that does its work when it is executed, as a scan of all its columns
+unique_ptr<LogicalOperator> PlanExecutedFunction(TableIndex table_index, TableFunction function,
+                                                 unique_ptr<FunctionData> bind_data, vector<LogicalType> types,
+                                                 vector<Identifier> names);
 //===--------------------------------------------------------------------===//
 // Logical Operator
 //===--------------------------------------------------------------------===//

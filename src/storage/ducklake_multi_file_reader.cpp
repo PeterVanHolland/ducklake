@@ -5,6 +5,7 @@
 #include "storage/ducklake_delete_filter.hpp"
 
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -84,6 +85,65 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns, 
 		if (!col.children.empty()) {
 			bool is_list = col.type.id() == LogicalTypeId::LIST;
 			NormalizeListChildNames(col.children, is_list);
+		}
+	}
+}
+
+static bool IsNullList(const LogicalType &type) {
+	return type.id() == LogicalTypeId::LIST && ListType::GetChildType(type).id() == LogicalTypeId::SQLNULL;
+}
+
+static bool IsNullKeyMap(const LogicalType &type) {
+	return type.id() == LogicalTypeId::MAP && MapType::KeyType(type).id() == LogicalTypeId::SQLNULL;
+}
+
+//! DuckDB 2.0 cannot remap a list whose elements have the type NULL in a file, or a map whose key has it
+static bool IsCastAsWhole(const LogicalType &type) {
+	return IsNullList(type) || IsNullKeyMap(type);
+}
+
+//! The columns of the file, at one level, that hold such a list or map
+static vector<reference<MultiFileColumnDefinition>> ColumnsToCastAsWhole(vector<MultiFileColumnDefinition> &columns) {
+	vector<reference<MultiFileColumnDefinition>> result;
+	for (auto &col : columns) {
+		if (TypeVisitor::Contains(col.type, IsCastAsWhole)) {
+			result.push_back(col);
+		}
+	}
+	return result;
+}
+
+static bool TryMapAsWhole(MultiFileColumnDefinition &global_column, MultiFileColumnDefinition &local_column) {
+	if (!IsCastAsWhole(local_column.type)) {
+		return false;
+	}
+	// without the children on both sides the mapper references the column and casts it
+	global_column.children.clear();
+	local_column.children.clear();
+	return true;
+}
+
+//! The children of a column of the file, for a MAP those of its key_value entry
+static vector<MultiFileColumnDefinition> &LocalChildren(MultiFileColumnDefinition &local_column) {
+	bool is_map = local_column.type.id() == LogicalTypeId::MAP && local_column.children.size() == 1;
+	return is_map ? local_column.children[0].children : local_column.children;
+}
+
+static void MapAsWholeByFieldId(vector<MultiFileColumnDefinition> &global_columns,
+                                const vector<reference<MultiFileColumnDefinition>> &whole_columns) {
+	for (auto &entry : whole_columns) {
+		auto &local_column = entry.get();
+		auto &identifier = local_column.identifier;
+		if (identifier.IsNull() || identifier.type().id() != LogicalTypeId::INTEGER) {
+			continue;
+		}
+		auto global_idx = FindColumnByFieldId(global_columns, IntegerValue::Get(identifier));
+		if (!global_idx.IsValid()) {
+			continue;
+		}
+		auto &global_column = global_columns[global_idx.GetIndex()];
+		if (!TryMapAsWhole(global_column, local_column)) {
+			MapAsWholeByFieldId(global_column.children, ColumnsToCastAsWhole(LocalChildren(local_column)));
 		}
 	}
 }
@@ -573,6 +633,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileReaderData &reader_data,
                                              const vector<MultiFileColumnDefinition> &global_map,
                                              const vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps,
+                                             const vector<reference<MultiFileColumnDefinition>> &whole_columns = {},
                                              bool parent_is_list = false) {
 	// create a map of field id -> column map index for the mapping at this level
 	unordered_map<idx_t, idx_t> field_id_map;
@@ -623,11 +684,22 @@ vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileRe
 			source_name = "list";
 		}
 		result_col.identifier = Value(source_name);
+		vector<reference<MultiFileColumnDefinition>> whole_children;
+		for (auto &entry : whole_columns) {
+			auto &local_column = entry.get();
+			if (!StringUtil::CIEquals(local_column.name.GetIdentifierName(), source_name)) {
+				continue;
+			}
+			if (!TryMapAsWhole(result_col, local_column)) {
+				whole_children = ColumnsToCastAsWhole(LocalChildren(local_column));
+			}
+			break;
+		}
 		// recursively process any child nodes
 		if (!column_map->child_entries.empty()) {
 			bool is_list = result_col.type.id() == LogicalTypeId::LIST;
-			result_col.children =
-			    MapColumns(context, reader_data, result_col.children, column_map->child_entries, is_list);
+			result_col.children = MapColumns(context, reader_data, result_col.children, column_map->child_entries,
+			                                 whole_children, is_list);
 		}
 	}
 	return result;
@@ -636,7 +708,8 @@ vector<MultiFileColumnDefinition> MapColumns(ClientContext &context, MultiFileRe
 vector<MultiFileColumnDefinition> CreateNewMapping(ClientContext &context, MultiFileReaderData &reader_data,
                                                    const vector<MultiFileColumnDefinition> &global_map,
                                                    const DuckLakeNameMap &name_map) {
-	return MapColumns(context, reader_data, global_map, name_map.column_maps);
+	return MapColumns(context, reader_data, global_map, name_map.column_maps,
+	                  ColumnsToCastAsWhole(reader_data.reader->columns));
 }
 
 // LCOV_EXCL_START
@@ -691,6 +764,13 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
 		                                      multi_file_list, bind_data, virtual_columns,
 		                                      MultiFileColumnMappingMode::BY_NAME);
+	}
+	auto whole_columns = ColumnsToCastAsWhole(reader_data.reader->columns);
+	if (!whole_columns.empty()) {
+		auto mapped_columns = global_columns;
+		MapAsWholeByFieldId(mapped_columns, whole_columns);
+		return MultiFileReader::CreateMapping(context, reader_data, mapped_columns, column_ids_to_use, filters,
+		                                      multi_file_list, bind_data, virtual_columns);
 	}
 	return MultiFileReader::CreateMapping(context, reader_data, global_columns, column_ids_to_use, filters,
 	                                      multi_file_list, bind_data, virtual_columns);

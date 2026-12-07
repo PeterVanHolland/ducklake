@@ -1,0 +1,180 @@
+# name: test/sql/retry/postgres_idle_metadata_transaction.test
+# description: a transaction that outlasts the idle transaction timeout of the Postgres server still commits
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS idle_transaction CASCADE')
+
+statement ok
+DETACH pg
+
+# the server closes a session that stays idle in a transaction for half a second
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c idle_in_transaction_session_timeout=500''' AS lake
+(DATA_PATH '{DATA_PATH}/idle_transaction', METADATA_SCHEMA 'idle_transaction', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# an insert whose row takes a second
+statement ok
+INSERT INTO lake.t SELECT COALESCE(sleep_ms(1000), 3)
+
+# a pause between the statements of a transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+sleep 1 second
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+3
+4
+
+statement ok
+CREATE TABLE lake.c AS SELECT COALESCE(sleep_ms(1000), 5) AS i
+
+query I
+SELECT i FROM lake.c
+----
+5
+
+# every row of the scan takes 300 ms
+statement ok
+DELETE FROM lake.t WHERE i = COALESCE(sleep_ms(300), 1)
+
+statement ok
+UPDATE lake.t SET i = i + COALESCE(sleep_ms(300), 10)
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+12
+13
+14
+
+# a read gives its result, its metadata transaction has nothing to commit
+query I
+SELECT sum(COALESCE(sleep_ms(300), i)) FROM lake.t
+----
+39
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM lake.t
+----
+3
+
+sleep 1 second
+
+query I
+SELECT count(*) FROM lake.t
+----
+3
+
+statement ok
+INSERT INTO lake.t VALUES (20)
+
+statement ok
+COMMIT
+
+# a transaction that only read ends without an error, by commit and by rollback
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM lake.t
+----
+4
+
+sleep 1 second
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM lake.t
+----
+4
+
+sleep 1 second
+
+statement ok
+ROLLBACK
+
+# a flush that finds nothing to flush ends without an error too
+statement ok
+CREATE TABLE lake.e (i INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'e')
+
+statement ok
+INSERT INTO lake.e VALUES (1)
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+main	e	1
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_flush_inlined_data('lake')
+----
+0
+
+sleep 1 second
+
+statement ok
+COMMIT
+
+# the commits that ran again wrote no file twice, the catalog names every file of the data path
+query I
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/idle_transaction/**/*.parquet')) =
+       (SELECT count(*) FROM __ducklake_metadata_lake.idle_transaction.ducklake_data_file) +
+       (SELECT count(*) FROM __ducklake_metadata_lake.idle_transaction.ducklake_delete_file)
+----
+true
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA idle_transaction CASCADE')

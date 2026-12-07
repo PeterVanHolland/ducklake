@@ -207,6 +207,8 @@ public:
 
 	//! Returns true if `message` indicates a retryable conflict (PK/unique/conflict/concurrent).
 	static bool RetryOnError(const string &message);
+	//! Returns true if `message` says that the metadata catalog ended the session
+	static bool ConnectionClosed(const string &message);
 
 	DuckLakeCatalog &GetCatalog() {
 		return ducklake_catalog;
@@ -442,6 +444,8 @@ private:
 	void FlushChanges();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
+	//! Commits or rolls back the metadata transaction, whose session the catalog may have ended if it wrote nothing
+	void EndMetadataTransaction(bool commit);
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
 	void UndoConfigOptions();

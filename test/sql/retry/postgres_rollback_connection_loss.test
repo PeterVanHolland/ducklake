@@ -52,10 +52,9 @@ WHERE datname = current_database() AND application_name = ''rollback_connection_
 ----
 true
 
-statement error
+# the server rolled the metadata transaction back with the session, to which the transaction wrote nothing
+statement ok
 ROLLBACK
-----
-<REGEX>:.*(connection|server closed).*
 
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/rollback_connection_loss/**/*.parquet')

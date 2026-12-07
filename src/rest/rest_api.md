@@ -861,6 +861,7 @@ Has the fields of [`SnapshotReference`](#snapshotreference), and:
 | `commit_info` | [`CommitInfo`](#commitinfo) (optional) | The commit information of the snapshot. |
 | `retry` | [`RetryConfig`](#retryconfig) (optional) | How the server retries the commit on conflicts. |
 | `requests` | list of `commit_request` (default `[]`) | The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`. |
+| `commit_id` | `string` (optional) | An id that the client chooses for the commit, e.g. a UUID. A request with an id that the server has answered, or that it still runs, is not run again. It gets the answer of the first request with that id, also if that request failed. The server remembers the ids of its last commits for ten minutes at most, and not across a restart. |
 
 ### `CommitTransactionResponse`
 

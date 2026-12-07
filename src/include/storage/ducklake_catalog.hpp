@@ -437,6 +437,13 @@ public:
 	void SetRetrialsServerSide(bool value) {
 		retrials_server_side = value;
 	}
+	//! Whether the metadata server deduplicates commits by their id
+	bool ServerSideCommitIds() const {
+		return server_side_commit_ids;
+	}
+	void SetServerSideCommitIds(bool value) {
+		server_side_commit_ids = value;
+	}
 	//! Whether the metadata backend clears the cache of the metadata catalog alone
 	bool ScopedCacheClear() const {
 		return scoped_cache_clear;
@@ -609,6 +616,7 @@ private:
 	bool initialized = false;
 	//! Whether or not the metadata server can execute the commit retry loop server-side.
 	bool retrials_server_side = false;
+	bool server_side_commit_ids = false;
 	atomic<bool> scoped_cache_clear {true};
 	//! Cache for inlined deletion table existence checks
 	mutex inlined_deletion_cache_lock;

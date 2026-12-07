@@ -95,15 +95,17 @@ bool QuackMetadataManager::ProbeMetadataColumns() {
 void QuackMetadataManager::ProbeServerCapabilities() {
 	// Check whether the quack server has the ducklake_commit function loaded (i.e. the ducklake
 	// extension is available server-side).
-	string probe = "SELECT 1 FROM duckdb_functions() WHERE function_name = 'ducklake_commit' LIMIT 1";
+	string probe = "SELECT list_contains(parameters, 'commit_id') FROM duckdb_functions() "
+	               "WHERE function_name = 'ducklake_commit' LIMIT 1";
 	auto result = Query(probe);
 	if (!result || result->HasError()) {
 		// LCOV_EXCL_START
 		return;
 		// LCOV_EXCL_STOP
 	}
-	if (result->RowCount() > 0) {
+	for (auto &row : *result) {
 		transaction.GetCatalog().SetRetrialsServerSide(true);
+		transaction.GetCatalog().SetServerSideCommitIds(row.GetValue<bool>(0));
 	}
 }
 

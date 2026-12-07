@@ -63,6 +63,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "server before they run, for tests that need their commits to wait together",
 	                          LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
 
+	config.AddExtensionOption("ducklake_debug_rest_commit_twice",
+	                          "DEBUG SETTING: a DuckLake REST server handles every commit request twice and answers "
+	                          "with the result of the second copy, for tests of requests that arrive twice",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
+
 	DuckLakeRESTServeFunction rest_serve;
 	loader.RegisterFunction(rest_serve);
 

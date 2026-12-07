@@ -294,6 +294,13 @@ static string ErrorBody(ExceptionType type, const string &message, int32_t statu
 	return DuckLakeRESTSerializer::ToJSON(response);
 }
 
+//! Whether a test lets every commit request arrive twice
+static bool CommitTwice(DatabaseInstance &db) {
+	Value twice;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_rest_commit_twice"), twice);
+	return !twice.IsNull() && twice.GetValue<bool>();
+}
+
 //! The number of commits that a test holds back until they all wait in the queue
 static idx_t CommitHold(DatabaseInstance &db) {
 	Value hold;
@@ -339,32 +346,15 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		    accept.empty() || accept.find("multipart/mixed") != string::npos || accept.find("*/*") != string::npos;
 		bool group_commit = route.endpoint == "group_commit_transaction";
 		if (group_commit || route.endpoint == "commit_transaction") {
-			// the commit runs after the queued ones, so that its metadata transaction sees what they published
-			DuckLakeRESTPendingCommit commit;
-			commit.endpoint = route.endpoint;
-			commit.shares_snapshot = group_commit && DuckLakeRESTCommitGroup::IsAppendOnly(request_json);
-			commit.request_json = std::move(request_json);
-			commit.request_data = std::move(request_data);
-			commit.request_parts = std::move(request_parts);
-			commit.server = this;
-			commit.prefix = served.prefix;
-			commit.accepts_arrow = accepts_arrow;
-			served.commit_queue->Submit(
-			    commit, CommitHold(*served.db),
-			    [&](vector<reference<DuckLakeRESTPendingCommit>> &commits) { RunCommits(served, commits); });
-			if (commit.interrupted) {
-				// LCOV_EXCL_START: only the failure of the queue itself interrupts a commit
-				// an IO error, as for a lost response: the client must not remove the files of the transaction
-				throw IOException("The commit did not run to its end, it is unknown whether it was published");
-			} // LCOV_EXCL_STOP
-			if (commit.error.HasError()) {
-				auto status = StatusCodeForError(commit.error.Type());
-				response = ErrorBody(commit.error.Type(), commit.error.RawMessage(), status);
-				return status;
+			if (CommitTwice(*served.db)) {
+				// a test lets the request arrive twice, the answer to its first copy is lost
+				AnswerCommit(served, route.endpoint, request_json, request_data, request_parts, accepts_arrow);
 			}
-			response = std::move(commit.response);
-			content_type = commit.content_type;
-			return 200;
+			auto answer = AnswerCommit(served, route.endpoint, std::move(request_json), std::move(request_data),
+			                           std::move(request_parts), accepts_arrow);
+			response = std::move(answer.response);
+			content_type = std::move(answer.content_type);
+			return answer.status;
 		}
 		DuckLakeRESTRequest request(*served.db, served.catalog_name);
 		request.request_data = std::move(request_data);
@@ -391,6 +381,65 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		response = ErrorBody(error.Type(), error.RawMessage(), status);
 		return status;
 	}
+}
+
+DuckLakeRESTCommitAnswer DuckLakeRESTServer::AnswerCommit(const ServedCatalog &served, const string &endpoint,
+                                                          string request_json, shared_ptr<const string> request_data,
+                                                          vector<RESTMultipartPart> request_parts, bool accepts_arrow) {
+	auto &answers = served.commit_queue->answers;
+	auto commit_id = RESTJsonReader(request_json).Root().Str("commit_id", string());
+	DuckLakeRESTCommitAnswer answer;
+	if (!commit_id.empty() && answers.GetAnswer(nullptr, commit_id, answer)) {
+		return answer;
+	}
+	try {
+		answer = SubmitCommit(served, endpoint, std::move(request_json), std::move(request_data),
+		                      std::move(request_parts), accepts_arrow);
+	} catch (...) {
+		// a commit that did not run to its end has no answer for the other copies of its request
+		if (!commit_id.empty()) {
+			answers.SetLost(commit_id);
+		}
+		throw;
+	}
+	if (!commit_id.empty()) {
+		answers.SetAnswer(commit_id, answer, commit_id.size() + answer.response.size() + answer.content_type.size());
+	}
+	return answer;
+}
+
+DuckLakeRESTCommitAnswer DuckLakeRESTServer::SubmitCommit(const ServedCatalog &served, const string &endpoint,
+                                                          string request_json, shared_ptr<const string> request_data,
+                                                          vector<RESTMultipartPart> request_parts, bool accepts_arrow) {
+	// the commit runs after the queued ones, so that its metadata transaction sees what they published
+	DuckLakeRESTPendingCommit commit;
+	commit.endpoint = endpoint;
+	commit.shares_snapshot =
+	    endpoint == "group_commit_transaction" && DuckLakeRESTCommitGroup::IsAppendOnly(request_json);
+	commit.request_json = std::move(request_json);
+	commit.request_data = std::move(request_data);
+	commit.request_parts = std::move(request_parts);
+	commit.server = this;
+	commit.prefix = served.prefix;
+	commit.accepts_arrow = accepts_arrow;
+	served.commit_queue->Submit(
+	    commit, CommitHold(*served.db),
+	    [&](vector<reference<DuckLakeRESTPendingCommit>> &commits) { RunCommits(served, commits); });
+	if (commit.interrupted) {
+		// LCOV_EXCL_START: only the failure of the queue itself interrupts a commit
+		// an IO error, as for a lost response: the client must not remove the files of the transaction
+		throw IOException("The commit did not run to its end, it is unknown whether it was published");
+	} // LCOV_EXCL_STOP
+	DuckLakeRESTCommitAnswer answer;
+	if (commit.error.HasError()) {
+		answer.status = StatusCodeForError(commit.error.Type());
+		answer.response = ErrorBody(commit.error.Type(), commit.error.RawMessage(), answer.status);
+		answer.content_type = "application/json";
+		return answer;
+	}
+	answer.response = std::move(commit.response);
+	answer.content_type = std::move(commit.content_type);
+	return answer;
 }
 
 static void InitializeCommitRequest(DuckLakeRESTRequest &request, const DuckLakeRESTPendingCommit &commit) {

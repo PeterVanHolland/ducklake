@@ -888,12 +888,17 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	DuckLakeRESTClient client(*context.db, StringValue::Get(input.inputs[0]),
 	                          token.IsNull() ? string() : StringValue::Get(token));
 	auto accept = GetNamedParameter(input, "accept");
+	auto request_content_type = GetNamedParameter(input, "content_type");
 	string response;
 	string content_type;
 	auto method = StringUtil::Upper(StringValue::Get(input.inputs[1]));
 	auto &path = StringValue::Get(input.inputs[2]);
-	auto status = client.SendRaw(method, path, StringValue::Get(input.inputs[3]), response, content_type,
-	                             accept.IsNull() ? "application/json" : StringValue::Get(accept));
+	// a BLOB is sent as it is, e.g. a multipart message with Arrow tables
+	const auto &body = input.inputs[3];
+	auto status =
+	    client.SendRaw(method, path, body.type().id() == LogicalTypeId::BLOB ? StringValue::Get(body) : body.ToString(),
+	                   response, content_type, accept.IsNull() ? "application/json" : StringValue::Get(accept),
+	                   request_content_type.IsNull() ? "application/json" : StringValue::Get(request_content_type));
 	ValidateResponse(method, path, status, content_type, response);
 	names.emplace_back("status");
 	return_types.emplace_back(LogicalType::INTEGER);
@@ -938,10 +943,12 @@ DuckLakeRESTRequestFunction::DuckLakeRESTRequestFunction()
                         .AddPositionalOnly("listen_uri", LogicalType::VARCHAR)
                         .AddPositionalOnly("method", LogicalType::VARCHAR)
                         .AddPositionalOnly("path", LogicalType::VARCHAR)
-                        .AddPositionalOnly("body", LogicalType::VARCHAR),
+                        .AddPositionalOnly("body", LogicalType::ANY),
                     DuckLakeRESTExecute, DuckLakeRESTRequestBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("token", LogicalType::VARCHAR).Add("accept", LogicalType::VARCHAR);
+		options.Add("token", LogicalType::VARCHAR)
+		    .Add("accept", LogicalType::VARCHAR)
+		    .Add("content_type", LogicalType::VARCHAR);
 	});
 }
 

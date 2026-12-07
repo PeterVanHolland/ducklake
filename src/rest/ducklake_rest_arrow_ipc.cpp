@@ -1,8 +1,13 @@
 #include "rest/ducklake_rest_arrow_ipc.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
+#include "duckdb/common/types.hpp"
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/value.hpp"
 
 #include <cstring>
 
@@ -203,8 +208,12 @@ public:
 
 	void Check(idx_t position, idx_t length) const {
 		if (position > size || length > size - position) {
-			throw InvalidInputException("Failed to read the Arrow IPC stream: the metadata is corrupt");
+			ThrowCorrupt();
 		}
+	}
+
+	[[noreturn]] static void ThrowCorrupt() {
+		throw InvalidInputException("Failed to read the Arrow IPC stream: the metadata is corrupt");
 	}
 
 	//! The table that the root offset refers to
@@ -221,6 +230,10 @@ class FlatTable {
 public:
 	FlatTable(const FlatBufferReader &reader, idx_t position) : reader(reader), position(position) {
 		auto offset = reader.Read<int32_t>(position);
+		if (offset > 0 && NumericCast<idx_t>(offset) > position) {
+			// the vtable would be in front of the buffer
+			FlatBufferReader::ThrowCorrupt();
+		}
 		vtable = NumericCast<idx_t>(NumericCast<int64_t>(position) - offset);
 		vtable_size = reader.Read<uint16_t>(vtable);
 	}
@@ -318,6 +331,9 @@ enum class ArrowIPCHeader : uint8_t { NONE = 0, SCHEMA = 1, DICTIONARY_BATCH = 2
 
 constexpr int16_t ARROW_METADATA_VERSION_V5 = 4;
 constexpr uint32_t ARROW_CONTINUATION = 0xFFFFFFFF;
+//! The deepest nesting of the fields of a schema that is read, the reader recurses once per level. The default
+//! max_expression_depth of DuckDB: a server cannot create a table with a deeper type
+constexpr idx_t ARROW_MAX_NESTING = 1000;
 
 //! The buffers of the array with the format
 idx_t ArrowBufferCount(const string &format) {
@@ -768,11 +784,50 @@ struct ArrowIPCReader {
 		return result;
 	}
 
-	static ArrowSchema *ReadField(const FlatBufferReader &reader, const FlatTable &field, ArrowSchemaHolder &holder) {
+	//! Throws unless the field has the children of its type: DuckDB reads them without a check
+	static void CheckChildren(ArrowIPCType type, const ArrowSchema &node) {
+		int64_t expected = 0;
+		switch (type) {
+		case ArrowIPCType::STRUCT:
+			if (node.n_children == 0) {
+				throw InvalidInputException("Failed to read the Arrow IPC stream: a struct has no fields");
+			}
+			return;
+		case ArrowIPCType::LIST:
+		case ArrowIPCType::LARGE_LIST:
+		case ArrowIPCType::FIXED_SIZE_LIST:
+		case ArrowIPCType::MAP:
+			expected = 1;
+			break;
+		default:
+			break;
+		}
+		if (node.n_children != expected) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: a field has %lld children instead of %lld", node.n_children,
+			    expected);
+		}
+		// only a struct has two children
+		if (type == ArrowIPCType::MAP && node.children[0]->n_children != 2) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the entries of a map are not a struct of a key and a value");
+		}
+	}
+
+	static ArrowSchema *ReadField(const FlatBufferReader &reader, const FlatTable &field, ArrowSchemaHolder &holder,
+	                              idx_t depth = 0) {
+		if (depth > ARROW_MAX_NESTING) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the schema is nested deeper than %llu levels", ARROW_MAX_NESTING);
+		}
 		holder.nodes.push_back(make_uniq<ArrowSchema>());
 		auto &node = *holder.nodes.back();
 		node.Init();
-		node.name = holder.AddString(field.GetString(0));
+		auto name = field.GetString(0);
+		if (!Value::StringIsValid(name)) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: a field name is not valid UTF-8");
+		}
+		node.name = holder.AddString(std::move(name));
 		node.flags = field.Get<uint8_t>(1, 0) ? ARROW_FLAG_NULLABLE : 0;
 		node.metadata = nullptr;
 		node.dictionary = nullptr;
@@ -829,14 +884,22 @@ struct ArrowIPCReader {
 				node.flags |= ARROW_FLAG_MAP_KEYS_SORTED; // LCOV_EXCL_LINE
 			}
 			break;
-		// LCOV_EXCL_START: only other Arrow producers write this type
-		case ArrowIPCType::FIXED_SIZE_LIST:
-			format = "+w:" + to_string(type_table.Get<int32_t>(0, 0));
+		case ArrowIPCType::FIXED_SIZE_LIST: {
+			auto size = type_table.Get<int32_t>(0, 0);
+			if (size <= 0 || NumericCast<idx_t>(size) > ArrayType::MAX_ARRAY_SIZE) {
+				throw InvalidInputException("Failed to read the Arrow IPC stream: invalid size of a fixed size list");
+			}
+			format = "+w:" + to_string(size);
 			break;
-		// LCOV_EXCL_STOP
-		case ArrowIPCType::FIXED_SIZE_BINARY:
-			format = "w:" + to_string(type_table.Get<int32_t>(0, 0));
+		}
+		case ArrowIPCType::FIXED_SIZE_BINARY: {
+			auto size = type_table.Get<int32_t>(0, 0);
+			if (size < 0) {
+				throw InvalidInputException("Failed to read the Arrow IPC stream: invalid size of a fixed size binary");
+			}
+			format = "w:" + to_string(size);
 			break;
+		}
 		case ArrowIPCType::INT: {
 			auto bits = type_table.Get<int32_t>(0, 0);
 			auto is_signed = type_table.Get<uint8_t>(1, 0) != 0;
@@ -851,20 +914,37 @@ struct ArrowIPCReader {
 		}
 		case ArrowIPCType::FLOATING_POINT: {
 			auto precision = type_table.Get<int16_t>(0, 0);
+			if (precision < 0 || precision > 2) {
+				throw InvalidInputException("Failed to read the Arrow IPC stream: invalid floating point precision");
+			}
 			format = precision == 0 ? "e" : (precision == 1 ? "f" : "g");
 			break;
 		}
 		case ArrowIPCType::DECIMAL: {
-			format = "d:" + to_string(type_table.Get<int32_t>(0, 0)) + "," + to_string(type_table.Get<int32_t>(1, 0));
+			auto precision = type_table.Get<int32_t>(0, 0);
+			auto scale = type_table.Get<int32_t>(1, 0);
 			auto bits = type_table.Get<int32_t>(2, 128);
+			if (precision < 1 || precision > Decimal::MAX_WIDTH_DECIMAL || scale < 0 || scale > precision) {
+				throw InvalidInputException(
+				    "Failed to read the Arrow IPC stream: invalid precision or scale of a decimal");
+			}
+			if (bits != 32 && bits != 64 && bits != 128) {
+				throw NotImplementedException("Arrow IPC: decimals of %d bits are not supported", bits);
+			}
+			format = "d:" + to_string(precision) + "," + to_string(scale);
 			if (bits != 128) {
-				format += "," + to_string(bits); // LCOV_EXCL_LINE
+				format += "," + to_string(bits);
 			}
 			break;
 		}
-		case ArrowIPCType::DATE:
-			format = type_table.Get<int16_t>(0, 1) == 0 ? "tdD" : "tdm";
+		case ArrowIPCType::DATE: {
+			auto unit = type_table.Get<int16_t>(0, 1);
+			if (unit < 0 || unit > 1) {
+				throw InvalidInputException("Failed to read the Arrow IPC stream: invalid date unit");
+			}
+			format = unit == 0 ? "tdD" : "tdm";
 			break;
+		}
 		case ArrowIPCType::TIME: {
 			const char *units[] = {"tts", "ttm", "ttu", "ttn"};
 			auto unit = type_table.Get<int16_t>(0, 1);
@@ -903,12 +983,13 @@ struct ArrowIPCReader {
 			auto list = make_uniq<vector<ArrowSchema *>>();
 			for (idx_t i = 0; i < count; i++) {
 				auto child = field.GetTableAt(first + i * 4);
-				list->push_back(ReadField(reader, child, holder));
+				list->push_back(ReadField(reader, child, holder, depth + 1));
 			}
 			node.n_children = NumericCast<int64_t>(count);
 			node.children = list->data();
 			holder.child_lists.push_back(std::move(list));
 		}
+		CheckChildren(type, node);
 		// metadata
 		count = field.GetVector(6, first);
 		if (count > 0) {
@@ -958,7 +1039,8 @@ struct ArrowIPCReader {
 		ArrowArrayHolder &holder;
 	};
 
-	static const void *NextBuffer(BatchState &state, bool validity) {
+	//! The next buffer of the batch and its size in bytes
+	static const void *NextBuffer(BatchState &state, bool validity, idx_t &size) {
 		if (state.buffer_index >= state.buffer_count) {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: the batch has too few buffers");
 		}
@@ -970,12 +1052,142 @@ struct ArrowIPCReader {
 		    NumericCast<idx_t>(length) > state.body_size - NumericCast<idx_t>(offset)) {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: a buffer is out of the body");
 		}
+		size = NumericCast<idx_t>(length);
 		if (length == 0) {
 			// buffers of arrays without values are not null, except for the validity
 			static const uint64_t EMPTY[2] = {0, 0};
 			return validity ? nullptr : EMPTY;
 		}
 		return state.body + offset;
+	}
+
+	//! Throws unless a buffer of the size holds the values of the width
+	static void CheckBufferSize(idx_t size, idx_t values, idx_t width) {
+		if (width > 0 && values > size / width) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: a buffer is too small for its array");
+		}
+	}
+
+	//! The last offset of the offsets of an array. Throws unless they start at 0 or above and never decrease
+	template <class T>
+	static idx_t CheckOffsets(const void *buffer, idx_t size, idx_t length) {
+		if (length == 0) {
+			return 0;
+		}
+		CheckBufferSize(size, length + 1, sizeof(T));
+		auto offsets = reinterpret_cast<const_data_ptr_t>(buffer);
+		auto last = Load<T>(offsets);
+		bool ascending = last >= 0;
+		for (idx_t i = 1; i <= length; i++) {
+			auto next = Load<T>(offsets + i * sizeof(T));
+			ascending = ascending && last <= next;
+			last = next;
+		}
+		if (!ascending) {
+			throw InvalidInputException(
+			    "Failed to read the Arrow IPC stream: the offsets of an array are not ascending");
+		}
+		return NumericCast<idx_t>(last);
+	}
+
+	static bool IsNull(const void *validity, idx_t row) {
+		return validity && !(reinterpret_cast<const uint8_t *>(validity)[row / 8] & (1 << (row % 8)));
+	}
+
+	//! Throws unless the decimals of an array that are not NULL fit the precision of their type
+	static void CheckDecimals(const string &format, const void *validity, const vector<const void *> &buffers,
+	                          idx_t length) {
+		auto limit = Hugeint::POWERS_OF_TEN[std::stoull(format.substr(2))];
+		auto width = ArrowValueWidth(format);
+		auto values = reinterpret_cast<const_data_ptr_t>(buffers[1]);
+		for (idx_t i = 0; i < length; i++) {
+			if (IsNull(validity, i)) {
+				continue;
+			}
+			hugeint_t value;
+			if (width == sizeof(hugeint_t)) {
+				value = Load<hugeint_t>(values + i * width);
+			} else {
+				// LCOV_EXCL_START: only other Arrow producers write these widths
+				value =
+				    width == sizeof(int64_t) ? Load<int64_t>(values + i * width) : Load<int32_t>(values + i * width);
+				// LCOV_EXCL_STOP
+			}
+			if (value >= limit || value <= -limit) {
+				throw InvalidInputException(
+				    "Failed to read the Arrow IPC stream: a decimal does not fit its precision");
+			}
+		}
+	}
+
+	//! Throws unless the strings of an array that are not NULL are valid UTF-8, as every string of DuckDB is
+	template <class T>
+	static void CheckStrings(const void *validity, const vector<const void *> &buffers, idx_t length) {
+		auto offsets = reinterpret_cast<const_data_ptr_t>(buffers[1]);
+		auto data = reinterpret_cast<const char *>(buffers[2]);
+		for (idx_t i = 0; i < length; i++) {
+			if (IsNull(validity, i)) {
+				continue;
+			}
+			auto start = Load<T>(offsets + i * sizeof(T));
+			auto end = Load<T>(offsets + (i + 1) * sizeof(T));
+			if (!Value::StringIsValid(data + start, NumericCast<idx_t>(end - start))) {
+				throw InvalidInputException("Failed to read the Arrow IPC stream: a string is not valid UTF-8");
+			}
+		}
+	}
+
+	//! The rows that the children of an array have to hold. Throws unless the buffers hold the values of the array
+	static idx_t CheckBuffers(const string &format, idx_t length, int64_t null_count,
+	                          const vector<const void *> &buffers, const vector<idx_t> &sizes) {
+		if (buffers.empty()) {
+			return 0;
+		}
+		// DuckDB reads the validity of an array that has NULL values
+		auto validity = null_count > 0 ? buffers[0] : nullptr;
+		if (validity) {
+			CheckBufferSize(sizes[0], (length + 7) / 8, 1);
+		}
+		if (format == "+s") {
+			return length;
+		}
+		// LCOV_EXCL_START: only other Arrow producers write this type
+		if (StringUtil::StartsWith(format, "+w:")) {
+			auto list_size = std::stoull(format.substr(3));
+			if (length > NumericLimits<idx_t>::Maximum() / list_size) {
+				throw InvalidInputException(
+				    "Failed to read the Arrow IPC stream: a child array is too short for its parent");
+			}
+			return length * list_size;
+		}
+		// LCOV_EXCL_STOP
+		if (format == "+l" || format == "+m") {
+			return CheckOffsets<int32_t>(buffers[1], sizes[1], length);
+		}
+		if (format == "+L") {
+			return CheckOffsets<int64_t>(buffers[1], sizes[1], length); // LCOV_EXCL_LINE
+		}
+		if (format == "u" || format == "z") {
+			CheckBufferSize(sizes[2], CheckOffsets<int32_t>(buffers[1], sizes[1], length), 1);
+			if (format == "u") {
+				CheckStrings<int32_t>(validity, buffers, length);
+			}
+		} else if (format == "U" || format == "Z") {
+			// LCOV_EXCL_START: only other Arrow producers write this type
+			CheckBufferSize(sizes[2], CheckOffsets<int64_t>(buffers[1], sizes[1], length), 1);
+			if (format == "U") {
+				CheckStrings<int64_t>(validity, buffers, length);
+			}
+			// LCOV_EXCL_STOP
+		} else if (format == "b") {
+			CheckBufferSize(sizes[1], (length + 7) / 8, 1); // LCOV_EXCL_LINE
+		} else {
+			CheckBufferSize(sizes[1], length, ArrowValueWidth(format));
+			if (StringUtil::StartsWith(format, "d:")) {
+				CheckDecimals(format, validity, buffers, length);
+			}
+		}
+		return 0;
 	}
 
 	static ArrowArray *ReadArray(const ArrowSchema &schema, BatchState &state) {
@@ -996,12 +1208,21 @@ struct ArrowIPCReader {
 		if (array.length < 0) {
 			throw InvalidInputException("Failed to read the Arrow IPC stream: negative length");
 		}
+		if (array.null_count < 0 || array.null_count > array.length) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: invalid null count");
+		}
 		string format = schema.format;
 		auto buffer_count = ArrowBufferCount(format);
 		auto buffers = make_uniq<vector<const void *>>();
+		vector<idx_t> sizes(buffer_count, 0);
 		for (idx_t i = 0; i < buffer_count; i++) {
-			buffers->push_back(NextBuffer(state, i == 0));
+			buffers->push_back(NextBuffer(state, i == 0, sizes[i]));
 		}
+		if (buffer_count > 0 && array.null_count > 0 && !buffers->front()) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: NULL values without a validity buffer");
+		}
+		// DuckDB reads the arrays without a check: an array cannot have more rows than its buffers and children hold
+		auto child_rows = CheckBuffers(format, NumericCast<idx_t>(array.length), array.null_count, *buffers, sizes);
 		array.n_buffers = NumericCast<int64_t>(buffer_count);
 		array.buffers = buffers->empty() ? nullptr : buffers->data();
 		state.holder.buffer_lists.push_back(std::move(buffers));
@@ -1009,6 +1230,10 @@ struct ArrowIPCReader {
 			auto children = make_uniq<vector<ArrowArray *>>();
 			for (int64_t i = 0; i < schema.n_children; i++) {
 				children->push_back(ReadArray(*schema.children[i], state));
+				if (NumericCast<idx_t>(children->back()->length) < child_rows) {
+					throw InvalidInputException(
+					    "Failed to read the Arrow IPC stream: a child array is too short for its parent");
+				}
 			}
 			array.n_children = schema.n_children;
 			array.children = children->data();
@@ -1033,6 +1258,9 @@ struct ArrowIPCReader {
 		auto &root = *holder->nodes.back();
 		root.Init();
 		root.length = batch.Get<int64_t>(0, 0);
+		if (root.length < 0) {
+			throw InvalidInputException("Failed to read the Arrow IPC stream: negative length");
+		}
 		root.null_count = 0;
 		root.offset = 0;
 		root.dictionary = nullptr;
@@ -1044,6 +1272,10 @@ struct ArrowIPCReader {
 		auto children = make_uniq<vector<ArrowArray *>>();
 		for (int64_t i = 0; i < stream.schema.n_children; i++) {
 			children->push_back(ReadArray(*stream.schema.children[i], state));
+			if (children->back()->length != root.length) {
+				throw InvalidInputException(
+				    "Failed to read the Arrow IPC stream: a column does not have the length of its batch");
+			}
 		}
 		root.n_children = stream.schema.n_children;
 		root.children = children->data();

@@ -268,6 +268,8 @@ public:
 	string CommitChanges(DuckLakeCommitState &commit_state, TransactionChangeInformation &transaction_changes,
 	                     optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats, const DuckLakeCommitContext &context,
 	                     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
+	//! Finds the FLOAT columns of the new files that another transaction widened to DOUBLE since they were written
+	void FindFloatColumnsWidenedByOthers(DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context) const;
 
 	vector<DuckLakeSchemaInfo> GetNewSchemas(DuckLakeCommitState &commit_state);
 	NewTableInfo GetNewTables(DuckLakeCommitState &commit_state, TransactionChangeInformation &transaction_changes);

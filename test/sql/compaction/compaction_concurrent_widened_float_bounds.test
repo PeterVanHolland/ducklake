@@ -1,0 +1,161 @@
+# name: test/sql/compaction/compaction_concurrent_widened_float_bounds.test
+# description: a compaction or flush that commits after another transaction widened a FLOAT column gets the bounds of the DOUBLE
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/compaction_concurrent_widened_float_bounds', DATA_INLINING_ROW_LIMIT 0)
+
+# a merge prepared before the type change
+statement ok
+CREATE TABLE ducklake.m (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.m VALUES (1, 0.1)
+
+statement ok
+INSERT INTO ducklake.m VALUES (2, 3.14)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_adjacent_files('ducklake', 'm')
+
+statement ok con2
+ALTER TABLE ducklake.m ALTER COLUMN b TYPE DOUBLE
+
+statement ok con1
+COMMIT
+
+query I
+SELECT id FROM ducklake.m WHERE b > 3.14
+----
+2
+
+query I
+SELECT count(*) FROM ducklake.m WHERE b <= 0.1
+----
+0
+
+query I
+SELECT max(b)::VARCHAR FROM ducklake.m
+----
+3.140000104904175
+
+# a rewrite prepared before the type change
+statement ok
+CREATE TABLE ducklake.c (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.c VALUES (1, 0.1), (2, 3.14), (3, 0.1)
+
+statement ok
+DELETE FROM ducklake.c WHERE id = 3
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_rewrite_data_files('ducklake', 'c', delete_threshold => 0)
+
+statement ok con2
+ALTER TABLE ducklake.c ALTER COLUMN b TYPE DOUBLE
+
+statement ok con1
+COMMIT
+
+query I
+SELECT id FROM ducklake.c WHERE b > 3.14
+----
+2
+
+query I
+SELECT count(*) FROM ducklake.c WHERE b <= 0.1
+----
+0
+
+query I
+SELECT max(b)::VARCHAR FROM ducklake.c
+----
+3.140000104904175
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+# a flush prepared before the type change
+statement ok
+CREATE TABLE ducklake.f (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.f VALUES (1, 0.1), (2, 3.14)
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT * FROM ducklake_flush_inlined_data('ducklake', table_name => 'f')
+----
+main	f	2
+
+statement ok con2
+ALTER TABLE ducklake.f ALTER COLUMN b TYPE DOUBLE
+
+statement ok con1
+COMMIT
+
+query I
+SELECT id FROM ducklake.f WHERE b > 3.14
+----
+2
+
+query I
+SELECT count(*) FROM ducklake.f WHERE b <= 0.1
+----
+0
+
+query I
+SELECT max(b)::VARCHAR FROM ducklake.f
+----
+3.140000104904175
+
+# a column that is still FLOAT keeps its bounds when the flush commits after an insert of another transaction
+statement ok
+CREATE TABLE ducklake.k (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.k VALUES (1, 0.1), (2, 3.14)
+
+statement ok con1
+BEGIN
+
+query III con1
+SELECT * FROM ducklake_flush_inlined_data('ducklake', table_name => 'k')
+----
+main	k	2
+
+statement ok con2
+INSERT INTO ducklake.k VALUES (3, 0.2)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT DISTINCT s.min_value, s.max_value
+FROM __ducklake_metadata_ducklake.ducklake_table_column_stats s
+JOIN __ducklake_metadata_ducklake.ducklake_table t USING (table_id)
+WHERE t.table_name = 'k' AND s.column_id = 2
+----
+0.1	3.14
+
+query I
+SELECT id FROM ducklake.k WHERE b >= 3.14::FLOAT
+----
+2

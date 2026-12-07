@@ -920,11 +920,12 @@ void DuckLakeTransaction::Commit() {
 			FlushChanges();
 		} else if (!state->flushed_inlined_tables.empty()) {
 			// flushes of only empty inlined tables drop the superseded tables
-			GetConnection().Commit();
+			GetConnection();
+			EndMetadataTransaction(true);
 			DropEmptySupersededInlinedTablesClientSide();
 		} else if (connection) {
 			try {
-				connection->Commit();
+				EndMetadataTransaction(true);
 			} catch (std::exception &ex) {
 				ErrorData error(ex);
 				error.Throw(GetMetadataManager().CommitErrorHint(error.Message()));
@@ -965,7 +966,7 @@ void DuckLakeTransaction::Rollback() {
 		// rollback any changes made to the metadata catalog
 		try {
 			if (connection->HasActiveTransaction()) {
-				connection->Rollback();
+				EndMetadataTransaction(false);
 			}
 		} catch (std::exception &) {
 			// nothing references the written files, so they are removed also when the rollback fails
@@ -1558,6 +1559,33 @@ DuckLakeDeleteFileInfo DuckLakeTransaction::GetNewDeleteFile(TableIndex table_id
 	return delete_file;
 }
 
+void DuckLakeTransaction::EndMetadataTransaction(bool commit) {
+	try {
+		if (commit) {
+			connection->Commit();
+		} else {
+			connection->Rollback();
+		}
+	} catch (std::exception &ex) {
+		// the catalog rolled back a session that it ended, which only loses what was written before the commit
+		bool lost_writes = commit && (metadata_written || !config_option_undo.empty());
+		if (lost_writes || !ConnectionClosed(ErrorData(ex).RawMessage())) {
+			throw;
+		}
+	}
+}
+
+bool DuckLakeTransaction::ConnectionClosed(const string &message) {
+	// what libpq reports when a Postgres server ended the session, as its timeouts of a transaction do
+	for (auto text : {"server closed the connection", "no connection to the server", "terminating connection due to",
+	                  "connection has been closed unexpectedly"}) {
+		if (StringUtil::Contains(message, text)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool DuckLakeTransaction::RetryOnError(const string &original_message) {
 	auto message = StringUtil::Lower(original_message);
 	// retry on primary key errors
@@ -1785,7 +1813,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	};
 	context.try_rollback = [&]() {
 		if (connection->context->transaction.HasActiveTransaction()) {
-			connection->Rollback();
+			EndMetadataTransaction(false);
 		}
 		// Rollback can remove tables that were cached while binding inlined INSERTs.
 		metadata_manager->ClearCache();

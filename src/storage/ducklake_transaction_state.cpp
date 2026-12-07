@@ -3437,6 +3437,7 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 	optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats;
 	bool flushed_inlined = false;
 	bool wrote_snapshot = true;
+	bool reconnected = false;
 	if (context.supports_v2_0_metadata) {
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
@@ -3548,6 +3549,11 @@ void DuckLakeTransactionState::Commit(DuckLakeSnapshot transaction_snapshot,
 			if (commit_sent && (!rejected || CommitMayHaveBeenPublished(error))) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				context.report_commit_outcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			}
+			if (!commit_sent && !reconnected && DuckLakeTransaction::ConnectionClosed(error_without_query)) {
+				// the catalog ended the session before the commit was sent, a new one repeats the attempt once
+				reconnected = true;
+				retryable = true;
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not

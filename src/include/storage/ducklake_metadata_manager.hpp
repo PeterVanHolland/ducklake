@@ -554,6 +554,8 @@ public:
 	                                                                  double deletion_threshold,
 	                                                                  DuckLakeSnapshot snapshot,
 	                                                                  DuckLakeFileSizeOptions options);
+	//! The data files of a table that hold every one of the given columns
+	virtual set<DataFileIndex> GetFilesWithColumns(TableIndex table_id, const set<FieldIndex> &column_ids);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	virtual idx_t GetBeginSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone

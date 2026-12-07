@@ -34,7 +34,7 @@
 
 namespace duckdb {
 
-static bool ColumnsHaveFieldIds(const vector<MultiFileColumnDefinition> &columns) {
+bool DuckLakeMultiFileReader::ColumnsHaveFieldIds(const vector<MultiFileColumnDefinition> &columns) {
 	for (auto &col : columns) {
 		if (col.identifier.IsNull()) {
 			return false;

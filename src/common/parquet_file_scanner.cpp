@@ -1,6 +1,7 @@
 #include "common/parquet_file_scanner.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
@@ -36,6 +37,8 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 
 	// ducklake-managed paths may contain incidental key=value segments
 	named_params["hive_partitioning"] = Value::BOOLEAN(false);
+	// the types of the file, whatever the session reads a BLOB as
+	named_params["binary_as_string"] = Value::BOOLEAN(false);
 
 	if (!file.encryption_key.empty()) {
 		named_params["encryption_config"] = EncryptionConfig(file.encryption_key);
@@ -65,6 +68,16 @@ const vector<LogicalType> &ParquetFileScanner::GetTypes() const {
 
 const vector<Identifier> &ParquetFileScanner::GetNames() const {
 	return return_names;
+}
+
+const vector<MultiFileColumnDefinition> &ParquetFileScanner::GetColumns() const {
+	auto &initial_reader = bind_data->Cast<MultiFileBindData>().initial_reader;
+	if (!initial_reader) {
+		// LCOV_EXCL_START
+		throw InternalException("ParquetFileScanner: the bind kept no reader of the file");
+		// LCOV_EXCL_STOP
+	}
+	return initial_reader->GetColumns();
 }
 
 optional_idx ParquetFileScanner::FindColumn(const Identifier &name) const {

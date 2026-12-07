@@ -213,7 +213,9 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
-        "test/sql/transaction/drop_altered_table_local_changes.test"
+        "test/sql/transaction/drop_altered_table_local_changes.test",
+        "test/sql/compaction/compaction_stored_type_retyped.test",
+        "test/sql/compaction/compaction_stored_type_routes.test"
       ]
     },
     {
@@ -607,7 +609,8 @@
         "test/sql/migration/v20_inlined_dropped_table_rows.test",
         "test/sql/migration/v20_inlined_orphan_deletions.test",
         "test/sql/migration/v20_inlined_rows_after_first_batch.test",
-        "test/sql/migration/v20_inlined_interrupted_step.test"
+        "test/sql/migration/v20_inlined_interrupted_step.test",
+        "test/sql/compaction/compaction_stored_type_legacy_file.test"
       ]
     },
     {
@@ -759,7 +762,8 @@
         "test/sql/encryption/partitioning_encryption.test",
         "test/sql/list_files/list_files_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",
-        "test/sql/transaction/transaction_conflict_inlining.test"
+        "test/sql/transaction/transaction_conflict_inlining.test",
+        "test/sql/compaction/compaction_stored_type_retyped_encrypted.test"
       ]
     }
   ]

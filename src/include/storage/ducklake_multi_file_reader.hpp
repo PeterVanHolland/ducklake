@@ -103,6 +103,8 @@ public:
 	                   const MultiFileReaderData &reader_data, DataChunk &input_chunk, DataChunk &output_chunk,
 	                   ExpressionExecutor &executor, optional_ptr<MultiFileReaderGlobalState> global_state) override;
 
+	//! Whether every column of a file has a field id, a file without them is read by the position of its columns
+	static bool ColumnsHaveFieldIds(const vector<MultiFileColumnDefinition> &columns);
 	static vector<MultiFileColumnDefinition> ColumnsFromFieldData(const DuckLakeFieldData &field_data,
 	                                                              bool emit_key_value = false);
 	//! The columns an inlined data reader reads from a committed inlined table, false if its schema is gone

@@ -2782,7 +2782,8 @@ bool DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const
 	return state->local_changes.TryDropTransactionLocalFile(*context_ref, table_id, path);
 }
 
-static vector<string> GetFileNames(const vector<DuckLakeDataFile> &files) {
+template <class T>
+static vector<string> GetFileNames(const vector<T> &files) {
 	vector<string> file_names;
 	file_names.reserve(files.size());
 	for (auto &file : files) {
@@ -2791,11 +2792,22 @@ static vector<string> GetFileNames(const vector<DuckLakeDataFile> &files) {
 	return file_names;
 }
 
+//! The names of the data files and of the delete files that come with them
+static vector<string> GetFileNamesWithDeletes(const vector<DuckLakeDataFile> &files) {
+	auto file_names = GetFileNames(files);
+	for (auto &file : files) {
+		for (auto &delete_file : file.delete_files) {
+			file_names.push_back(delete_file.file_name);
+		}
+	}
+	return file_names;
+}
+
 void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
 	if (files.empty()) {
 		return;
 	}
-	auto file_names = GetFileNames(files);
+	auto file_names = GetFileNamesWithDeletes(files);
 	state->local_changes.AppendFiles(table_id, std::move(files));
 	auto context_ref = context.lock();
 	DuckLakePendingFiles::Release(*context_ref, file_names);
@@ -2852,8 +2864,10 @@ void DuckLakeTransaction::AddNewInlinedFileDeletes(TableIndex table_id, idx_t fi
 }
 
 void DuckLakeTransaction::AddDeletes(TableIndex table_id, vector<DuckLakeDeleteFile> files) {
+	auto file_names = GetFileNames(files);
 	auto context_ref = context.lock();
 	state->local_changes.AddDeletes(*context_ref, table_id, std::move(files));
+	DuckLakePendingFiles::Release(*context_ref, file_names);
 }
 
 bool DuckLakeTransaction::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
@@ -2906,8 +2920,10 @@ void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id,
 
 void DuckLakeTransaction::TransactionLocalDelete(TableIndex table_id, const string &data_file_path,
                                                  DuckLakeDeleteFile delete_file) {
+	vector<string> file_names {delete_file.file_name};
 	auto context_ref = context.lock();
 	state->local_changes.TransactionLocalDelete(*context_ref, table_id, data_file_path, std::move(delete_file));
+	DuckLakePendingFiles::Release(*context_ref, file_names);
 }
 
 DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &catalog) {

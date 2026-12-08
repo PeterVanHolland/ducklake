@@ -87,6 +87,9 @@
         "test/sql/remove_orphans/concurrent_insert_orphan_cleanup.test",
         "test/sql/remove_orphans/mixed_paths.test",
         "test/sql/remove_orphans/non_canonical_data_path.test",
+        "test/sql/remove_orphans/orphan_cleanup_created_in_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_migrating_transaction.test",
+        "test/sql/remove_orphans/orphan_cleanup_old_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
         "test/sql/remove_orphans/remove_orphaned_files.test",
         "test/sql/rewrite_data_files/last_snapshot_multiple_inserts.test",
@@ -809,7 +812,8 @@
         "test/sql/quack/id_counter_concurrent.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
-        "test/sql/branches/branchless_commit_texts_sqlite.test"
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
+        "test/sql/remove_orphans/orphan_cleanup_postgres_lock_wait.test"
       ]
     },
     {

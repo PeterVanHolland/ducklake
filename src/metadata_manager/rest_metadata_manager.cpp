@@ -692,6 +692,10 @@ vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(const 
 	ThrowMaintenanceOnServer("cleaning up files");
 }
 
+vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+	ThrowMaintenanceOnServer("deleting orphaned files");
+}
+
 unique_ptr<QueryResult> RESTMetadataManager::ReadMetadataTable(const string &table_name) {
 	throw NotImplementedException("DuckLake REST catalogs do not have metadata tables to read");
 }

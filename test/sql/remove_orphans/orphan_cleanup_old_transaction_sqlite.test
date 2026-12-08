@@ -1,0 +1,19 @@
+# name: test/sql/remove_orphans/orphan_cleanup_old_transaction_sqlite.test
+# description: On a SQLite catalog in WAL mode the orphan cleanup of a transaction keeps the files committed after it began
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which would hide a failure here
+set ignore_error_messages
+
+# the WAL journal mode lets a commit run while another transaction is open
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, META_JOURNAL_MODE 'wal', META_BUSY_TIMEOUT 100)
+
+include test/template/orphan_cleanup_old_transaction.test_template

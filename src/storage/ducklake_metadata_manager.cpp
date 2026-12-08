@@ -2741,10 +2741,10 @@ LIMIT 1)",
 
 DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedRowsSnapshot(TableIndex table_id, idx_t schema_version,
                                                                  DuckLakeSnapshot created) {
-	auto tables =
-	    Query(GetInlinedTableNamesSql(table_id) + StringUtil::Format(" AND schema_version = %d", schema_version));
-	tables->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
 	auto &catalog = transaction.GetCatalog();
+	auto tables = Query(GetInlinedTableNamesSql(table_id, catalog.SupportsRowVisibility(), catalog.AttachedChain()) +
+	                    StringUtil::Format(" AND schema_version = %d", schema_version));
+	tables->ThrowIfError("Failed to get inlined data tables from DuckLake: ");
 	auto col_names = InlinedColNames();
 	auto created_entry = catalog.GetEntryById(transaction, created, table_id);
 	for (auto &table : *tables) {

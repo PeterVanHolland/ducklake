@@ -288,6 +288,29 @@ optional_idx DuckLakeTableStatsCacheEntry::GetEstimatedCacheMemory() const {
 	return estimate;
 }
 
+optional_idx DuckLakeComparedBoundsCacheEntry::GetEstimatedCacheMemory() const {
+	// the bounds of a string column can be long, and a cleared bound keeps its buffer
+	idx_t estimate = sizeof(DuckLakeComparedBoundsCacheEntry);
+	for (auto &column : columns) {
+		auto &bounds = column.second.bounds;
+		estimate += DuckLakeTableStatsCacheEntry::ESTIMATED_BYTES_PER_COLUMN_STATS + bounds.min.capacity() +
+		            bounds.max.capacity();
+	}
+	if (without_narrow_bounds) {
+		for (auto &column : without_narrow_bounds->column_stats) {
+			auto &stats = column.second;
+			estimate += DuckLakeTableStatsCacheEntry::ESTIMATED_BYTES_PER_COLUMN_STATS + stats.min.capacity() +
+			            stats.max.capacity();
+		}
+	}
+	return estimate;
+}
+
+optional_idx DuckLakeTablesWithFilesCacheEntry::GetEstimatedCacheMemory() const {
+	return sizeof(DuckLakeTablesWithFilesCacheEntry) +
+	       tables.size() * DuckLakeTableRecordCountCacheEntry::ESTIMATED_BYTES_PER_TABLE;
+}
+
 optional_idx DuckLakeTableRecordCountCacheEntry::GetEstimatedCacheMemory() const {
 	return sizeof(DuckLakeTableRecordCountCacheEntry) + record_counts.size() * ESTIMATED_BYTES_PER_TABLE;
 }
@@ -1116,13 +1139,256 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 	return lake_stats;
 }
 
-shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id) {
-	return GetTableStats(transaction, transaction.GetSnapshot(), table_id);
+//! Adds the bounds of a column whose statistics are built from them
+static void AddTableBounds(TableIndex table_id, FieldIndex column_id, const LogicalType &type, bool has_min,
+                           const string &min, bool has_max, const string &max, idx_t table_size_bytes,
+                           vector<DuckLakeTableBounds> &bounds) {
+	if ((!has_min && !has_max) || !DuckLakeColumnStats::StatsFromBounds(type)) {
+		return;
+	}
+	DuckLakeTableBounds bound;
+	bound.table_id = table_id;
+	bound.column_id = column_id;
+	bound.type = type;
+	bound.has_min = has_min;
+	bound.min = min;
+	bound.has_max = has_max;
+	bound.max = max;
+	bound.has_file_size = table_size_bytes > 0;
+	bounds.push_back(std::move(bound));
 }
 
-shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransaction &transaction,
-                                                              DuckLakeSnapshot snapshot, TableIndex table_id,
-                                                              optional_ptr<const vector<TableIndex>> load_tables) {
+//! Adds the bounds of the columns of a table
+static void AddTableBounds(TableIndex table_id, const DuckLakeTableStats &stats, vector<DuckLakeTableBounds> &bounds) {
+	for (auto &entry : stats.column_stats) {
+		auto &column = entry.second;
+		AddTableBounds(table_id, entry.first, column.type, column.has_min, column.min, column.has_max, column.max,
+		               stats.table_size_bytes, bounds);
+	}
+}
+
+bool DuckLakeCatalog::GetMetadataIsolation(idx_t database_oid, bool &read_committed) {
+	lock_guard<mutex> guard(metadata_isolation_lock);
+	if (!metadata_isolation_oid.IsValid() || metadata_isolation_oid.GetIndex() != database_oid) {
+		return false;
+	}
+	read_committed = metadata_read_committed;
+	return true;
+}
+
+void DuckLakeCatalog::SetMetadataIsolation(idx_t database_oid, bool read_committed) {
+	lock_guard<mutex> guard(metadata_isolation_lock);
+	metadata_isolation_oid = database_oid;
+	metadata_read_committed = read_committed;
+}
+
+void DuckLakeCatalog::CompareTableBounds(DuckLakeTransaction &transaction, const set<TableIndex> &tables) {
+	auto snapshot = transaction.GetSnapshot();
+	vector<DuckLakeTableBounds> bounds;
+	for (auto &table_id : tables) {
+		auto stats = GetStoredTableStats(transaction, snapshot, table_id);
+		if (stats) {
+			AddTableBounds(table_id, *stats, bounds);
+		}
+	}
+	GetNarrowBounds(transaction, snapshot, bounds);
+}
+
+shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id) {
+	auto snapshot = transaction.GetSnapshot();
+	auto stats = GetStoredTableStats(transaction, snapshot, table_id);
+	if (!stats) {
+		return nullptr;
+	}
+	auto compared = GetObjectCacheInstance().Get<DuckLakeComparedBoundsCacheEntry>(ComparedBoundsCacheKey(table_id));
+	if (compared && compared->stored.lock() == stats &&
+	    (compared->snapshot_id == snapshot.snapshot_id || ComparisonHoldsLater(compared->snapshot_id, snapshot))) {
+		return compared->without_narrow_bounds ? compared->without_narrow_bounds : stats;
+	}
+	vector<DuckLakeTableBounds> bounds;
+	AddTableBounds(table_id, *stats, bounds);
+	auto narrow = GetNarrowBounds(transaction, snapshot, bounds);
+	shared_ptr<DuckLakeTableStats> without_narrow_bounds;
+	if (!narrow.empty()) {
+		// releases before 1.1 could store bounds that are too narrow, they are unknown
+		without_narrow_bounds = make_shared_ptr<DuckLakeTableStats>(*stats);
+		for (auto &column : narrow) {
+			auto &column_stats = without_narrow_bounds->column_stats.find(FieldIndex(column.second))->second;
+			column_stats.ClearBounds();
+			column_stats.bounds_unknown = true;
+		}
+	}
+	UpdateComparedBounds(transaction, table_id, [&](DuckLakeComparedBoundsCacheEntry &entry) {
+		entry.stored = stats;
+		entry.snapshot_id = snapshot.snapshot_id;
+		entry.without_narrow_bounds = without_narrow_bounds;
+	});
+	return without_narrow_bounds ? without_narrow_bounds : stats;
+}
+
+void DuckLakeCatalog::UpdateComparedBounds(DuckLakeTransaction &transaction, TableIndex table_id,
+                                           const std::function<void(DuckLakeComparedBoundsCacheEntry &)> &update) {
+	if (transaction.ExpiredSnapshotsInMetadataTransaction()) {
+		// its expiry removed files that the other transactions still read
+		return;
+	}
+	auto key = ComparedBoundsCacheKey(table_id);
+	auto compared = GetObjectCacheInstance().Get<DuckLakeComparedBoundsCacheEntry>(key);
+	// readers keep the entry they have
+	auto entry = compared ? make_shared_ptr<DuckLakeComparedBoundsCacheEntry>(*compared)
+	                      : make_shared_ptr<DuckLakeComparedBoundsCacheEntry>();
+	update(*entry);
+	PutCacheEntry(std::move(key), std::move(entry));
+}
+
+bool DuckLakeCatalog::ComparisonHoldsLater(idx_t compared_snapshot_id, DuckLakeSnapshot snapshot) const {
+	// no release from 1.1 on narrows bounds, so a later snapshot only adds files within the stored bounds
+	return compared_snapshot_id < snapshot.snapshot_id && SupportsV1_1Metadata();
+}
+
+//! Whether a side of the bounds is the compared one or wider
+static bool BoundNotTighter(const LogicalType &type, bool has_bound, const string &bound, bool compared_has_bound,
+                            const string &compared_bound, bool is_min) {
+	if (!has_bound) {
+		return true;
+	}
+	int32_t comparison;
+	if (!compared_has_bound || !TryCompareBounds(type, bound, compared_bound, comparison)) {
+		return false;
+	}
+	return is_min ? comparison <= 0 : comparison >= 0;
+}
+
+bool DuckLakeCatalog::ComparisonHolds(const DuckLakeComparedBounds &compared, const DuckLakeTableBounds &bounds,
+                                      DuckLakeSnapshot snapshot) const {
+	auto &kept = compared.bounds;
+	if (kept.type != bounds.type) {
+		return false;
+	}
+	bool later = ComparisonHoldsLater(compared.snapshot_id, snapshot);
+	if (kept.has_min == bounds.has_min && kept.min == bounds.min && kept.has_max == bounds.has_max &&
+	    kept.max == bounds.max) {
+		return later || compared.snapshot_id == snapshot.snapshot_id;
+	}
+	// bounds that no file exceeded are not exceeded once they are wider
+	return later && !compared.narrow &&
+	       BoundNotTighter(bounds.type, bounds.has_min, bounds.min, kept.has_min, kept.min, true) &&
+	       BoundNotTighter(bounds.type, bounds.has_max, bounds.max, kept.has_max, kept.max, false);
+}
+
+void DuckLakeCatalog::DropNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                       vector<DuckLakeGlobalStatsInfo> &stats) {
+	auto &schema = GetSchemaForSnapshot(transaction, snapshot);
+	vector<DuckLakeTableBounds> bounds;
+	for (auto &table_stats : stats) {
+		// the statistics are not versioned, a table of a later snapshot is compared when its snapshot is read
+		auto table_entry = schema.GetEntryById(table_stats.table_id);
+		if (!table_entry) {
+			continue;
+		}
+		auto &table = table_entry->Cast<DuckLakeTableEntry>();
+		for (auto &column : table_stats.column_stats) {
+			auto field = table.GetFieldId(column.column_id);
+			if (field) {
+				AddTableBounds(table_stats.table_id, column.column_id, field->Type(), column.has_min, column.min_val,
+				               column.has_max, column.max_val, table_stats.table_size_bytes, bounds);
+			}
+		}
+	}
+	auto narrow = GetNarrowBounds(transaction, snapshot, bounds);
+	for (auto &table_stats : stats) {
+		for (auto &column : table_stats.column_stats) {
+			if (narrow.count(make_pair(table_stats.table_id.index, column.column_id.index))) {
+				column.has_min = column.has_max = false;
+			}
+		}
+	}
+}
+
+set<pair<idx_t, idx_t>> DuckLakeCatalog::GetNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                                         const vector<DuckLakeTableBounds> &bounds) {
+	set<pair<idx_t, idx_t>> narrow;
+	if (bounds.empty()) {
+		return narrow;
+	}
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// the server of a REST catalog compares the bounds before it sends them
+		return narrow;
+	}
+	if (snapshot.snapshot_id != transaction.GetSnapshot().snapshot_id) {
+		// the statistics are not versioned, so their comparison with the files of another snapshot is not kept
+		return metadata_manager.GetNarrowTableBounds(snapshot, bounds);
+	}
+	auto &cache = GetObjectCacheInstance();
+	map<TableIndex, shared_ptr<DuckLakeComparedBoundsCacheEntry>> compared_tables;
+	vector<DuckLakeTableBounds> uncompared;
+	for (auto &bound : bounds) {
+		auto table = compared_tables.emplace(bound.table_id, nullptr);
+		if (table.second) {
+			table.first->second = cache.Get<DuckLakeComparedBoundsCacheEntry>(ComparedBoundsCacheKey(bound.table_id));
+		}
+		auto &compared = table.first->second;
+		if (compared) {
+			auto column = compared->columns.find(bound.column_id);
+			if (column != compared->columns.end() && ComparisonHolds(column->second, bound, snapshot)) {
+				if (column->second.narrow) {
+					narrow.emplace(bound.table_id.index, bound.column_id.index);
+				}
+				continue;
+			}
+		}
+		uncompared.push_back(bound);
+	}
+	if (uncompared.empty()) {
+		return narrow;
+	}
+	vector<DuckLakeTableBounds> with_files;
+	if (SupportsV1_1Metadata()) {
+		// a table without a data file gets its first one from a writer that merges the bounds of the file
+		shared_ptr<DuckLakeTablesWithFilesCacheEntry> tables_with_files;
+		for (auto &bound : uncompared) {
+			if (!bound.has_file_size) {
+				// only a table with a stored size of 0 can be without a data file
+				if (!tables_with_files) {
+					tables_with_files = GetTablesWithDataFiles(transaction, snapshot);
+				}
+				if (!tables_with_files->tables.count(bound.table_id)) {
+					continue;
+				}
+			}
+			with_files.push_back(bound);
+		}
+	} else {
+		with_files = uncompared;
+	}
+	set<pair<idx_t, idx_t>> exceeded;
+	if (!with_files.empty()) {
+		exceeded = metadata_manager.GetNarrowTableBounds(snapshot, with_files);
+	}
+	// the bounds of a table follow each other
+	for (idx_t start = 0; start < uncompared.size();) {
+		auto table_id = uncompared[start].table_id;
+		idx_t end = start;
+		while (end < uncompared.size() && uncompared[end].table_id == table_id) {
+			end++;
+		}
+		UpdateComparedBounds(transaction, table_id, [&](DuckLakeComparedBoundsCacheEntry &entry) {
+			for (idx_t i = start; i < end; i++) {
+				auto &bound = uncompared[i];
+				bool is_narrow = exceeded.count(make_pair(bound.table_id.index, bound.column_id.index)) > 0;
+				entry.columns[bound.column_id] = DuckLakeComparedBounds {bound, snapshot.snapshot_id, is_narrow};
+			}
+		});
+		start = end;
+	}
+	narrow.insert(exceeded.begin(), exceeded.end());
+	return narrow;
+}
+
+shared_ptr<DuckLakeTableStats>
+DuckLakeCatalog::GetStoredTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, TableIndex table_id,
+                                     optional_ptr<const vector<TableIndex>> load_tables) {
 	auto &cache = GetObjectCacheInstance();
 	auto key = StatsCacheKey(snapshot.next_file_id, table_id);
 	auto cached = cache.Get<DuckLakeTableStatsCacheEntry>(key);
@@ -1702,6 +1968,30 @@ string DuckLakeCatalog::StatsCacheKey(idx_t next_file_id, TableIndex table_id) c
 
 string DuckLakeCatalog::RecordCountCacheKey(idx_t snapshot_id) const {
 	return StringUtil::Format("ducklake:%s:record_counts:%llu", instance_id, snapshot_id);
+}
+
+shared_ptr<DuckLakeTablesWithFilesCacheEntry> DuckLakeCatalog::GetTablesWithDataFiles(DuckLakeTransaction &transaction,
+                                                                                      DuckLakeSnapshot snapshot) {
+	auto key = TablesWithFilesCacheKey();
+	auto tables = GetObjectCacheInstance().Get<DuckLakeTablesWithFilesCacheEntry>(key);
+	// an older transaction can still see files that left the catalog since
+	if (!tables || tables->snapshot_id > snapshot.snapshot_id) {
+		tables = make_shared_ptr<DuckLakeTablesWithFilesCacheEntry>(
+		    transaction.GetMetadataManager().GetTablesWithDataFiles(), snapshot.snapshot_id);
+		// the expiry of a transaction removes files that the other transactions still read
+		if (!transaction.ExpiredSnapshotsInMetadataTransaction()) {
+			PutCacheEntry(std::move(key), tables);
+		}
+	}
+	return tables;
+}
+
+string DuckLakeCatalog::TablesWithFilesCacheKey() const {
+	return StringUtil::Format("ducklake:%s:tables_with_files", instance_id);
+}
+
+string DuckLakeCatalog::ComparedBoundsCacheKey(TableIndex table_id) const {
+	return StringUtil::Format("ducklake:%s:compared_bounds:table:%llu", instance_id, table_id.index);
 }
 
 string DuckLakeCatalog::NetRowCountCacheKey(TableIndex table_id) const {

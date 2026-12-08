@@ -118,7 +118,10 @@
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/stats/postgres_narrow_table_bounds_expiry.test",
+        "test/sql/stats/postgres_narrow_table_bounds_isolation.test",
+        "test/sql/stats/postgres_narrow_table_bounds_read_committed.test"
       ]
     },
     {
@@ -211,6 +214,12 @@
       "paths": [
         "test/sql/compaction/rewrite_narrow_older_transaction.test",
         "test/sql/remove_files/remove_data_files_concurrent.test"
+      ]
+    },
+    {
+      "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so a reader that began before an expiry no longer finds the files of its snapshot.",
+      "paths": [
+        "test/sql/stats/narrow_table_bounds_cleanup.test"
       ]
     },
     {

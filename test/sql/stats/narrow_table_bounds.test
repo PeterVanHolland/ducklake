@@ -1,0 +1,229 @@
+# name: test/sql/stats/narrow_table_bounds.test
+# description: Table bounds that a live file exceeds are not used, releases before 1.1 could leave them too narrow
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, d DOUBLE, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1.0, 'b'), (2, 2.0, 'c')
+
+statement ok
+INSERT INTO dl.t VALUES (4, 9.0, 'm')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1',
+AUTOMATIC_MIGRATION TRUE)
+
+# a migrated catalog with what DuckDB 1.5.5 left after an insert without bounds: the bounds of the last insert
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = max_value WHERE column_id IN (2, 3)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5
+----
+[1, 2]
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE s < 'd'
+----
+[1, 2]
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE d <> 9
+----
+[1, 2]
+
+query II
+SELECT min(d), min(s) FROM dl.t
+----
+1.0	b
+
+# a table with a stored size is compared without the list of the tables with data files
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT DISTINCT table_id FROM%'
+----
+0
+
+# the bounds of id were not touched
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE id > 1
+----
+[2, 4]
+
+# the next snapshot has new statistics, the comparison of d still holds for them
+statement ok
+INSERT INTO dl.t VALUES (7, 9.0, 'm')
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5), (SELECT list(id ORDER BY id) FROM dl.t WHERE id > 5)
+----
+[1, 2]	[7]
+
+# the bounds were compared once: all file statistics, then the ones of the files of the snapshot
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+2
+
+# a comparison that was evicted from the object cache is made again. The limit evicts the object cache when the
+# buffer pool counts memory in use after it evicted its blocks, which is not certain
+statement ok
+PRAGMA database_size
+
+statement maybe
+SET memory_limit = '0B'
+----
+Failed to change memory limit
+
+statement ok
+RESET memory_limit
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5
+----
+[1, 2]
+
+query I
+SELECT count(*) IN (2, 4) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the bounds of a column with another type are compared again
+statement ok
+ALTER TABLE dl.t ALTER id TYPE BIGINT
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE id > 5
+----
+[7]
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+1
+
+# a table without a data file has no file beyond its bounds
+statement ok
+CREATE TABLE dl.inlined (i INTEGER) WITH (data_inlining_row_limit = 10)
+
+statement ok
+INSERT INTO dl.inlined VALUES (1), (2)
+
+query I
+SELECT stats(i) FROM dl.inlined LIMIT 1
+----
+<REGEX>:.*'max': 2, 'min': 1.*
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_id FROM%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CREATE TABLE dl.half (s VARCHAR)
+
+statement ok
+INSERT INTO dl.half VALUES ('a')
+
+statement ok
+INSERT INTO dl.half VALUES ('b')
+
+# a merged file is a file of the migrated catalog, and the table bounds stay as they were
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds', DATA_INLINING_ROW_LIMIT 0)
+
+# the bounds of half have no lower side when they are compared
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = NULL WHERE table_id = 3
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5), (SELECT count(*) FROM dl.half WHERE s > 'a')
+----
+[1, 2]	1
+
+# bounds that are wide enough again are used again
+statement ok
+INSERT INTO dl.t VALUES (8, 0.5, 'a'), (9, 10.0, 'z')
+
+query I
+SELECT stats(d) FROM dl.t LIMIT 1
+----
+<REGEX>:.*'max': 10.0, 'min': 0.5.*
+
+# and compared again once they are tighter than they were
+statement ok
+INSERT INTO dl.t VALUES (10, 9.5, 'n')
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = '9.0' WHERE table_id = 1 AND column_id = 2
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5
+----
+[1, 2, 8]
+
+# a bound on a side that had none when the bounds were compared is compared as well
+statement ok
+INSERT INTO dl.half VALUES ('b')
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = 'b' WHERE table_id = 3
+
+query I
+SELECT count(*) FROM dl.half WHERE s < 'b'
+----
+1
+
+statement ok
+DELETE FROM dl.t WHERE d <> 2
+
+query I
+SELECT list(id ORDER BY id) FROM (FROM dl.t LIMIT 100)
+----
+[2]

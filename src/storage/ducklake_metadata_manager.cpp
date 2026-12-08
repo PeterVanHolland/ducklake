@@ -6994,8 +6994,38 @@ WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL);
 	                          col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
 }
 
+//! The data files of a table that are live at the snapshot and committed before its next file id, as `data`,
+//! joined to their column stats that pass the filter when a join type is given
+static string LiveDataFilesSql(TableIndex table_id, bool file_events, const string &stats_join = string(),
+                               const string &stats_filter = string()) {
+	string stats;
+	if (!stats_join.empty()) {
+		stats = StringUtil::Format(R"(
+%s JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
+    ON stats.data_file_id = data.data_file_id AND stats.table_id = %d%s)",
+		                           stats_join, table_id.index, stats_filter);
+	}
+	return StringUtil::Format(
+	    R"(
+FROM %s data%s
+WHERE data.table_id = %d
+  AND data.data_file_id < {NEXT_FILE_ID}
+  AND {SNAPSHOT_ID} >= data.begin_snapshot
+  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
+	    DuckLakeMetadataManager::DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index), stats,
+	    table_id.index);
+}
+
+static string SkippedFilesFilter(const set<DataFileIndex> &skipped_files) {
+	if (skipped_files.empty()) {
+		return string();
+	}
+	return StringUtil::Format("\n  AND data.data_file_id NOT IN (%s)", GenerateIDList(skipped_files));
+}
+
 string DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness,
-                                                               bool file_events) {
+                                                               bool file_events,
+                                                               optional_ptr<const set<DataFileIndex>> only_files) {
 	string select_list = "data.data_file_id, data.record_count, data.file_size_bytes,\n"
 	                     "       stats.column_id, stats.value_count, stats.null_count, stats.min_value, "
 	                     "stats.max_value,\n"
@@ -7003,18 +7033,42 @@ string DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(TableIndex table_
 	if (include_exactness) {
 		select_list += ", stats.min_is_exact, stats.max_is_exact";
 	}
-	return StringUtil::Format("\nSELECT " + select_list + R"(
-FROM %s data
-LEFT JOIN {METADATA_CATALOG}.ducklake_file_column_stats stats
-    ON stats.data_file_id = data.data_file_id AND stats.table_id = %d
-WHERE data.table_id = %d
-  AND data.data_file_id < {NEXT_FILE_ID}
-  AND {SNAPSHOT_ID} >= data.begin_snapshot
-  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
-ORDER BY data.data_file_id ASC;
+	string stats_filter;
+	string file_filter;
+	if (only_files) {
+		auto file_ids = GenerateIDList(*only_files);
+		stats_filter = StringUtil::Format(" AND stats.data_file_id IN (%s)", file_ids);
+		file_filter = StringUtil::Format("\n  AND data.data_file_id IN (%s)", file_ids);
+	}
+	return "\nSELECT " + select_list + LiveDataFilesSql(table_id, file_events, "LEFT", stats_filter) + file_filter +
+	       "\nORDER BY data.data_file_id ASC;\n";
+}
+
+string DuckLakeMetadataManager::ReadMergedFileColumnStatsSql(TableIndex table_id, bool include_exactness,
+                                                             bool file_events, const set<DataFileIndex> &skipped_files,
+                                                             const set<FieldIndex> &fields) {
+	string exactness = include_exactness ? ", stats.min_is_exact, stats.max_is_exact" : "";
+	auto fields_filter = StringUtil::Format(" AND stats.column_id IN (%s)", GenerateIDList(fields));
+	// bounds are told apart byte for byte whatever the collation of the session
+	auto bounds = DuckLakeUtil::WithBinaryCollation("stats.min_value") + ", " +
+	              DuckLakeUtil::WithBinaryCollation("stats.max_value");
+	// files merge into one row when they add up to the same stats, extra stats are merged per file
+	return StringUtil::Format(R"(
+SELECT COUNT(*), stats.column_id, CAST(SUM(stats.value_count) AS BIGINT), CAST(SUM(stats.null_count) AS BIGINT),
+       %s, stats.contains_nan, stats.extra_stats%s%s%s
+GROUP BY stats.column_id, %s, stats.contains_nan, stats.extra_stats%s,
+         stats.value_count IS NULL, stats.null_count IS NULL, stats.value_count > 0,
+         CASE WHEN stats.extra_stats IS NULL THEN NULL ELSE data.data_file_id END;
 )",
-	                          DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index), table_id.index,
-	                          table_id.index);
+	                          bounds, exactness, LiveDataFilesSql(table_id, file_events, "INNER", fields_filter),
+	                          SkippedFilesFilter(skipped_files), bounds, exactness);
+}
+
+string DuckLakeMetadataManager::ReadDataFileTotalsSql(TableIndex table_id, bool file_events,
+                                                      const set<DataFileIndex> &skipped_files) {
+	return "\nSELECT COUNT(*), CAST(COALESCE(SUM(data.record_count), 0) AS BIGINT),\n"
+	       "       CAST(COALESCE(SUM(data.file_size_bytes), 0) AS BIGINT)" +
+	       LiveDataFilesSql(table_id, file_events) + SkippedFilesFilter(skipped_files) + ";\n";
 }
 
 //! The schema and table paths of the listed tables, read by ReadTablePath

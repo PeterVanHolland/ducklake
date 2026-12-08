@@ -202,6 +202,7 @@ void DuckLakeServerSideCommit::ReadStagedDroppedFileEntries() {
 			auto &stats = staged_dropped_file_stats[TableIndex(AsIdx(row, 0))];
 			stats.row_count += AsIdx(row, 1);
 			stats.file_size_bytes += AsIdx(row, 2);
+			stats.file_count++;
 		}
 	}
 	staged_dropped_files_read = true;

@@ -54,7 +54,8 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_statements.test"
+        "test/sql/alter/column_id_statements.test",
+        "test/sql/stats/whole_file_drop_stats_reads.test"
       ]
     },
     {
@@ -633,7 +634,8 @@
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test",
-        "test/sql/retry/id_counter_failed_reads.test"
+        "test/sql/retry/id_counter_failed_reads.test",
+        "test/sql/stats/whole_file_drop_stats_collation.test"
       ]
     },
     {

@@ -1343,12 +1343,95 @@ static set<FieldIndex> ReadSkippedStatsFields(TableIndex table_id, const DuckLak
 	return result;
 }
 
+//! The column stats in a row of ReadFileColumnStatsForTableSql or ReadMergedFileColumnStatsSql, which start at `base`
+static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, idx_t base, const LogicalType &type,
+                                               bool has_exactness) {
+	DuckLakeColumnStats col_stats(type);
+	if (!row.IsNull(base) && !row.IsNull(base + 1)) {
+		col_stats.has_num_values = true;
+		col_stats.num_values = AsIdx(row, base) + AsIdx(row, base + 1);
+		col_stats.has_null_count = true;
+		col_stats.null_count = AsIdx(row, base + 1);
+	}
+	col_stats.has_min = TryReadValue(row, base + 2, col_stats.min);
+	col_stats.has_max = TryReadValue(row, base + 3, col_stats.max);
+	col_stats.has_contains_nan = TryReadValue(row, base + 4, col_stats.contains_nan);
+	if (!row.IsNull(base + 5) && col_stats.extra_stats) {
+		col_stats.extra_stats->Deserialize(row.GetValue<string>(base + 5));
+	}
+	if (has_exactness) {
+		col_stats.min_is_exact = OptBoolFalse(row, base + 6);
+		col_stats.max_is_exact = OptBoolFalse(row, base + 7);
+	}
+	return col_stats;
+}
+
+//! Erases the fields whose table stats the removal of the files cannot change. Every removed file holds values of
+//! such a field that lie strictly inside its bounds, and neither NULL nor NaN.
+static void EraseFieldsUntouchedByRemoval(TableIndex table_id, DuckLakeSnapshot snapshot,
+                                          const set<DataFileIndex> &removed_ids, const DuckLakeTableStats &table_stats,
+                                          const map<FieldIndex, LogicalType> &type_by_field,
+                                          const DuckLakeCommitContext &context, set<FieldIndex> &fields) {
+	auto result = context.query_metadata_with_snapshot(
+	    snapshot, DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(
+	                  table_id, context.supports_v1_1_metadata, context.supports_file_visibility_events, &removed_ids));
+	result->ThrowIfError("Failed to read the column stats of dropped files from DuckLake: ");
+	bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*result, "min_is_exact");
+	DuckLakeTableStats removed_stats;
+	set<idx_t> removed_files;
+	map<FieldIndex, idx_t> files_with_stats;
+	for (auto &row : *result) {
+		removed_files.insert(AsIdx(row, 0));
+		if (row.IsNull(3)) {
+			continue;
+		}
+		FieldIndex field_idx(AsIdx(row, 3));
+		auto type_it = type_by_field.find(field_idx);
+		if (type_it == type_by_field.end()) {
+			continue;
+		}
+		files_with_stats[field_idx]++;
+		removed_stats.MergeStats(field_idx, ReadFileColumnStats(row, 4, type_it->second, has_exactness));
+	}
+	for (auto &entry : removed_stats.column_stats) {
+		auto table_entry = table_stats.column_stats.find(entry.first);
+		if (table_entry == table_stats.column_stats.end() || files_with_stats[entry.first] != removed_files.size()) {
+			continue;
+		}
+		auto &field_stats = table_entry->second;
+		auto &stats = entry.second;
+		// extra stats, unknown stats and the bounds of a field with NaN values are merged again
+		if (field_stats.extra_stats || field_stats.bounds_unknown || !field_stats.has_null_count ||
+		    field_stats.contains_nan) {
+			continue;
+		}
+		// the NULL and NaN values of the removed files can be the last ones of the table
+		if (!stats.has_null_count || stats.null_count > 0 || stats.contains_nan ||
+		    stats.has_contains_nan != field_stats.has_contains_nan) {
+			continue;
+		}
+		// a bound of the table that a removed file reaches can go with that file
+		int32_t min_comparison;
+		int32_t max_comparison;
+		if (!stats.has_min || !stats.has_max || !field_stats.has_min || !field_stats.has_max ||
+		    !TryCompareBounds(stats.type, stats.min, field_stats.min, min_comparison) ||
+		    !TryCompareBounds(stats.type, stats.max, field_stats.max, max_comparison)) {
+			continue;
+		}
+		if (min_comparison > 0 && max_comparison < 0) {
+			fields.erase(entry.first);
+		}
+	}
+}
+
 bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, DuckLakeSnapshot snapshot,
                                                        const CompactionInformation &rewrite_changes,
                                                        const set<DataFileIndex> &removed_source_ids,
                                                        const DuckLakeCommitContext &context, bool &deleted_rows_remain,
-                                                       idx_t dropped_row_count, DuckLakeTableStats &new_stats) {
+                                                       idx_t dropped_row_count, DuckLakeTableStats &new_stats,
+                                                       idx_t dropped_file_count) {
 	deleted_rows_remain = false;
+	bool keep_untouched_stats = dropped_file_count > 0;
 	if (tables_changed_by_others.find(table_id) != tables_changed_by_others.end()) {
 		return false; // the stats below are read at the transaction snapshot, which misses the other commits
 	}
@@ -1380,64 +1463,50 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	idx_t parquet_gross_rows = 0;
 
 	// 1. Merge the per-file stats of the post-rewrite parquet files = (pre-commit visible files - removed) + new files.
-	auto result = context.query_metadata_with_snapshot(
-	    snapshot, DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(table_id, context.supports_v1_1_metadata,
-	                                                                      context.supports_file_visibility_events));
-	result->ThrowIfError("Failed to read per-file column stats for rewrite from DuckLake: ");
-	bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*result, "min_is_exact");
-	idx_t last_file_id = 0;
 	idx_t file_count = 0;
 	map<FieldIndex, idx_t> files_with_stats;
-	for (auto &row : *result) {
-		auto data_file_id = static_cast<idx_t>(row.GetValue<int64_t>(0));
-		if (removed_source_ids.find(DataFileIndex(data_file_id)) != removed_source_ids.end()) {
-			continue; // this file is being rewritten away
+	if (keep_untouched_stats) {
+		// the files are only counted here, their stats are merged once the gate below has passed
+		auto totals = context.query_metadata_with_snapshot(
+		    snapshot, DuckLakeMetadataManager::ReadDataFileTotalsSql(table_id, context.supports_file_visibility_events,
+		                                                             removed_source_ids));
+		totals->ThrowIfError("Failed to read the data file totals of a table from DuckLake: ");
+		for (auto &row : *totals) {
+			file_count = AsIdx(row, 0);
+			new_stats.record_count = AsIdx(row, 1);
+			new_stats.table_size_bytes = AsIdx(row, 2);
+			parquet_gross_rows = new_stats.record_count;
 		}
-		if (file_count == 0 || data_file_id != last_file_id) {
-			last_file_id = data_file_id;
-			file_count++;
-			new_stats.record_count += static_cast<idx_t>(row.GetValue<int64_t>(1));
-			new_stats.table_size_bytes += static_cast<idx_t>(row.GetValue<int64_t>(2));
-			parquet_gross_rows += static_cast<idx_t>(row.GetValue<int64_t>(1));
+	} else {
+		auto result = context.query_metadata_with_snapshot(
+		    snapshot, DuckLakeMetadataManager::ReadFileColumnStatsForTableSql(table_id, context.supports_v1_1_metadata,
+		                                                                      context.supports_file_visibility_events));
+		result->ThrowIfError("Failed to read per-file column stats for rewrite from DuckLake: ");
+		bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*result, "min_is_exact");
+		idx_t last_file_id = 0;
+		for (auto &row : *result) {
+			auto data_file_id = static_cast<idx_t>(row.GetValue<int64_t>(0));
+			if (removed_source_ids.find(DataFileIndex(data_file_id)) != removed_source_ids.end()) {
+				continue; // this file is being rewritten away
+			}
+			if (file_count == 0 || data_file_id != last_file_id) {
+				last_file_id = data_file_id;
+				file_count++;
+				new_stats.record_count += static_cast<idx_t>(row.GetValue<int64_t>(1));
+				new_stats.table_size_bytes += static_cast<idx_t>(row.GetValue<int64_t>(2));
+				parquet_gross_rows += static_cast<idx_t>(row.GetValue<int64_t>(1));
+			}
+			if (row.IsNull(3)) {
+				continue; // file without column stats
+			}
+			FieldIndex field_idx(static_cast<idx_t>(row.GetValue<int64_t>(3)));
+			auto type_it = type_by_field.find(field_idx);
+			if (type_it == type_by_field.end()) {
+				continue; // column no longer exists or is nested
+			}
+			files_with_stats[field_idx]++;
+			new_stats.MergeStats(field_idx, ReadFileColumnStats(row, 4, type_it->second, has_exactness));
 		}
-		if (row.IsNull(3)) {
-			continue; // file without column stats
-		}
-		FieldIndex field_idx(static_cast<idx_t>(row.GetValue<int64_t>(3)));
-		auto type_it = type_by_field.find(field_idx);
-		if (type_it == type_by_field.end()) {
-			continue; // column no longer exists or is nested
-		}
-		files_with_stats[field_idx]++;
-		DuckLakeColumnStats col_stats(type_it->second);
-		if (!row.IsNull(4) && !row.IsNull(5)) {
-			auto value_count = static_cast<idx_t>(row.GetValue<int64_t>(4));
-			auto null_count = static_cast<idx_t>(row.GetValue<int64_t>(5));
-			col_stats.has_num_values = true;
-			col_stats.num_values = value_count + null_count;
-			col_stats.has_null_count = true;
-			col_stats.null_count = null_count;
-		}
-		if (!row.IsNull(6)) {
-			col_stats.has_min = true;
-			col_stats.min = row.GetValue<string>(6);
-		}
-		if (!row.IsNull(7)) {
-			col_stats.has_max = true;
-			col_stats.max = row.GetValue<string>(7);
-		}
-		if (!row.IsNull(8)) {
-			col_stats.has_contains_nan = true;
-			col_stats.contains_nan = row.GetValue<bool>(8);
-		}
-		if (!row.IsNull(9) && col_stats.extra_stats) {
-			col_stats.extra_stats->Deserialize(row.GetValue<string>(9));
-		}
-		if (has_exactness) {
-			col_stats.min_is_exact = !row.IsNull(10) && row.GetValue<bool>(10);
-			col_stats.max_is_exact = !row.IsNull(11) && row.GetValue<bool>(11);
-		}
-		new_stats.MergeStats(field_idx, col_stats);
 	}
 
 	// add the new (rewritten, delete-free) files - their stats are available in memory
@@ -1459,7 +1528,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	//    That holds iff the gross row count of the post-rewrite files equals the net (delete-adjusted) data-file count.
 	//    (Covers partial rewrites with delete_threshold > 0, leftover delete files, and inlined file deletions.)
 	//    The net count still includes the rows of the files dropped by this commit.
-	if (parquet_gross_rows + dropped_row_count != context.get_net_data_file_row_count(table_id)) {
+	auto net_data_file_rows = context.get_net_data_file_row_count(table_id);
+	if (parquet_gross_rows + dropped_row_count != net_data_file_rows) {
 		deleted_rows_remain = true;
 		return false;
 	}
@@ -1473,17 +1543,49 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 		return false;
 	}
 
+	// A field that the dropped files cannot have changed keeps the stats of the table, unless deleted rows left them
+	// wider than the live rows or the dropped files outnumber the ones that remain
+	set<FieldIndex> merged_fields;
+	for (auto &entry : type_by_field) {
+		merged_fields.insert(entry.first);
+	}
+	if (keep_untouched_stats && current_stats->record_count == net_data_file_rows + net_inlined &&
+	    dropped_file_count <= file_count) {
+		EraseFieldsUntouchedByRemoval(table_id, snapshot, removed_source_ids, *current_stats, type_by_field, context,
+		                              merged_fields);
+	}
+	if (keep_untouched_stats && !merged_fields.empty()) {
+		auto result = context.query_metadata_with_snapshot(
+		    snapshot, DuckLakeMetadataManager::ReadMergedFileColumnStatsSql(table_id, context.supports_v1_1_metadata,
+		                                                                    context.supports_file_visibility_events,
+		                                                                    removed_source_ids, merged_fields));
+		result->ThrowIfError("Failed to read merged column stats of the remaining files from DuckLake: ");
+		bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*result, "min_is_exact");
+		for (auto &row : *result) {
+			FieldIndex field_idx(AsIdx(row, 1));
+			auto type_it = type_by_field.find(field_idx);
+			if (type_it == type_by_field.end()) {
+				// LCOV_EXCL_START
+				continue;
+				// LCOV_EXCL_STOP
+			}
+			files_with_stats[field_idx] += AsIdx(row, 0);
+			new_stats.MergeStats(field_idx, ReadFileColumnStats(row, 2, type_it->second, has_exactness));
+		}
+	}
+
 	// 3. Fold in committed inlined data (REWRITE_DELETES does not rewrite inlined data). Pass only the top-level
 	//    roots: TryMergeInlinedStats references each column by name against the inlined table and bails on any
 	//    non-scalar root; feeding it nested leaves would emit MIN("<leaf>") against a column that does not exist.
 	if (net_inlined > 0) {
 		vector<DuckLakeColumnSchemaEntry> root_columns;
 		for (auto &col : columns) {
-			if (col.is_root) {
+			if (col.is_root && merged_fields.count(col.field_index) > 0) {
 				root_columns.push_back(col);
 			}
 		}
-		if (!TryMergeInlinedStats(table_id, root_columns, inlined_table_names, snapshot, new_stats, context)) {
+		if (!root_columns.empty() &&
+		    !TryMergeInlinedStats(table_id, root_columns, inlined_table_names, snapshot, new_stats, context)) {
 			return false; // inlined data cannot be accounted for exactly, so the existing stats stay
 		}
 		new_stats.record_count += net_inlined;
@@ -1491,6 +1593,11 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 	for (auto &entry : new_stats.column_stats) {
 		if (files_with_stats[entry.first] != file_count) {
 			return false; // a file written before a column was added has no stats for it
+		}
+	}
+	for (auto &col : columns) {
+		if (merged_fields.count(col.field_index) == 0) {
+			new_stats.column_stats.insert(*current_stats->column_stats.find(col.field_index));
 		}
 	}
 
@@ -1570,9 +1677,10 @@ static bool DeletesRemainingFiles(const LocalTableDataChanges &table_changes,
 	return false;
 }
 
-static idx_t GetDroppedRowCount(TableIndex table_id, const map<TableIndex, DroppedDataFileStats> &dropped_file_stats) {
+static DroppedDataFileStats GetDroppedFileStats(TableIndex table_id,
+                                                const map<TableIndex, DroppedDataFileStats> &dropped_file_stats) {
 	auto entry = dropped_file_stats.find(table_id);
-	return entry == dropped_file_stats.end() ? 0 : entry->second.row_count;
+	return entry == dropped_file_stats.end() ? DroppedDataFileStats() : entry->second;
 }
 
 static string DeleteTableColumnStatsSql(TableIndex table_id) {
@@ -1684,7 +1792,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 
 		DuckLakeNewGlobalStats new_globals;
 		InitializeGlobalStats(table_id, *current_stats, new_globals);
-		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
+		auto dropped = GetDroppedFileStats(table_id, attempt_dropped_file_stats);
 		bool delete_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
 		bool deletes_remaining_files = false;
 		for (auto &entry : local_changes.Changes()) {
@@ -1694,7 +1802,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		}
 		DuckLakeTableStats recomputed;
 		if (delete_column_stats && !current_stats->record_count_unknown && !deletes_remaining_files &&
-		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
+		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped, context, recomputed)) {
 			// the remaining files are delete-free, so their stats describe the live rows exactly
 			result += RecomputedGlobalStatsSql(table_id, std::move(recomputed), context);
 			recomputed_stats = true;
@@ -1705,7 +1813,8 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 	return result;
 }
 
-bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table_id, idx_t dropped_row_count,
+bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table_id,
+                                                                const DroppedDataFileStats &dropped,
                                                                 const DuckLakeCommitContext &context,
                                                                 DuckLakeTableStats &result) {
 	set<DataFileIndex> dropped_ids;
@@ -1731,7 +1840,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	for (auto &row : *query_result) {
 		dropped_delete_count = static_cast<idx_t>(row.GetValue<int64_t>(0));
 	}
-	if (dropped_delete_count > dropped_row_count) {
+	if (dropped_delete_count > dropped.row_count) {
 		// LCOV_EXCL_START
 		return false;
 		// LCOV_EXCL_STOP
@@ -1739,7 +1848,7 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table
 	CompactionInformation no_rewrite;
 	bool deleted_rows_remain;
 	return TryRecomputeGlobalStats(table_id, snapshot, no_rewrite, dropped_ids, context, deleted_rows_remain,
-	                               dropped_row_count - dropped_delete_count, result);
+	                               dropped.row_count - dropped_delete_count, result, dropped.file_count);
 }
 
 string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAddedFields> &added_fields,
@@ -2007,14 +2116,14 @@ NewDataInfo DuckLakeTransactionState::GetNewDataFiles(
 		if (current_stats) {
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
-		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
+		auto dropped = GetDroppedFileStats(table_id, attempt_dropped_file_stats);
 		bool clear_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
 		bool adds_fields = added_field_stats.find(table_id) != added_field_stats.end();
 		if (clear_column_stats && current_stats && !current_stats->record_count_unknown && !adds_fields &&
 		    !DeletesRemainingFiles(table_changes, dropped_files)) {
 			// merge the new data on top of the recomputed stats of the remaining files
 			DuckLakeTableStats recomputed;
-			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
+			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped, context, recomputed)) {
 				new_globals.stats = std::move(recomputed);
 				clear_column_stats = false;
 			}

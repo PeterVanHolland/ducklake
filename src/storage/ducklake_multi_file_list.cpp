@@ -3,6 +3,7 @@
 #include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
+#include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 
 #include "duckdb/common/algorithm.hpp"
@@ -711,7 +712,13 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		}
 		if (!metadata_manager.CommitsEachStatement()) {
 			// one query can take several statements here, so the id is read before the rows instead of with them
-			next_file_id = metadata_manager.GetSnapshot()->next_file_id;
+			if (transaction.GetCatalog().OnBranch()) {
+				// the head of a branch holds no file counter of main, a flush of main takes its id from this row
+				auto id_counter = metadata_manager.Query(DuckLakeMetadataManager::ReadIdCounterSql());
+				next_file_id = DuckLakeMetadataManager::ParseIdCounter(*id_counter).next_file_id;
+			} else {
+				next_file_id = metadata_manager.GetSnapshot()->next_file_id;
+			}
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;

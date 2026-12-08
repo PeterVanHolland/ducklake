@@ -1,0 +1,290 @@
+# name: test/sql/rest/rest_expired_snapshot_read.test
+# description: A REST read at a snapshot that the server expired fails instead of returning the rows that are left
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# a scan lists one file and the other files in pages
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, files_per_page := 1)
+
+# the served lake inlines small inserts, so its scans read the newest snapshot
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v INTEGER)
+
+statement ok
+CREATE TABLE dl.one_file AS SELECT range AS id FROM range(100)
+
+statement ok
+CREATE TABLE dl.log (n INTEGER)
+
+statement ok
+CREATE TABLE dl.inlined (id INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT i, 0 FROM range(1, 21) r(i)
+
+statement ok
+INSERT INTO dl.t SELECT i, 0 FROM range(21, 41) r(i)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.inlined VALUES (1), (2)
+
+# a second server serves the catalog as a client of the first one
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+SET VARIABLE snapshot = (SELECT (response->'$.snapshot')::VARCHAR FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok
+SET VARIABLE older_snapshot = (SELECT (response->'$.snapshot')::VARCHAR FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=5', ''))
+
+# a read at the snapshot that the server finds as its newest one needs no lookup of the snapshot
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CREATE TABLE scan AS SELECT status, response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"snapshot": ' || getvariable('snapshot') || '}')
+
+query III
+SELECT status, json_array_length(response->'$.files'), json_array_length(response->'$.page_tokens') FROM scan
+----
+200	1	1
+
+statement ok
+SET VARIABLE page = (SELECT '{"page_token": "' || (response->>'$.page_tokens[0]') || '"}' FROM scan)
+
+# and the second server leaves the lookup to the first one
+query II
+SELECT status, response->>'$.aggregate_results[0].value' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', '{"aggregates": [{"function": "count_star"}], "snapshot": ' || getvariable('snapshot') || '}')
+----
+200	40
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 7 AND snapshot_id <= 7%'
+----
+0
+
+# a read at an older snapshot looks it up once
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"snapshot": ' || getvariable('older_snapshot') || '}')
+----
+200	1
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 5 AND snapshot_id <= 5%'
+----
+1
+
+# a snapshot that the server finds by its id needs no second lookup
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"snapshot_id": 5}')
+----
+200	1
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 5 AND snapshot_id <= 5%'
+----
+1
+
+# nor does the catalog of a snapshot that the server finds
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=5&include_catalog=true', '')
+----
+200
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot%WHERE snapshot_id = 5 AND snapshot_id <= 5%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# a change feed of the two files has a page as well
+statement ok
+SET VARIABLE feed_page = (SELECT '{"page_token": "' || (response->>'$.page_tokens[0]') || '"}' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"changes": "insertions", "start_snapshot_id": 5, "snapshot": ' || getvariable('snapshot') || '}'))
+
+# transactions that read snapshot 7
+statement ok con1
+BEGIN
+
+query III con1
+SELECT count(*), sum(id), sum(v) FROM dl.t
+----
+40	820	0
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT sum(id) FROM dl.one_file
+----
+4950
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM dl.log
+----
+0
+
+query I
+SELECT sum(id) FROM dl.inlined
+----
+3
+
+# the server deletes the rows of one file of the first table and all rows of two other tables
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE id <= 20
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.one_file
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.inlined
+
+# transactions that find snapshot 7 with time travel and as the start of a change feed
+statement ok con4
+BEGIN
+
+query II con4
+SELECT count(*), sum(id) FROM dl.t AT (VERSION => 7)
+----
+40	820
+
+statement ok con5
+BEGIN
+
+query I con5
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 7, 8)
+----
+20
+
+statement ok con6
+BEGIN
+
+query I con6
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 7, 9)
+----
+20
+
+statement ok
+SET VARIABLE feed_page_to_8 = (SELECT '{"page_token": "' || (response->>'$.page_tokens[0]') || '"}' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"changes": "insertions", "start_snapshot_id": 5, "snapshot_id": 8}'))
+
+# a change feed and a page of one fail when only their last snapshot expired
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [8])
+
+statement error con5
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 7, 8)
+----
+Snapshot 8 of the DuckLake catalog has been expired by another connection
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', getvariable('feed_page_to_8'))
+----
+400	Snapshot 8 of the DuckLake catalog has been expired by another connection
+
+statement ok con5
+ROLLBACK
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+# the catalog has lost the files and rows that only snapshot 7 saw, so no read returns the ones that are left
+statement error con1
+SELECT count(*), sum(id), sum(v) FROM dl.t
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+statement error con1
+DELETE FROM dl.t WHERE id > 30
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+statement error con2
+SELECT sum(id) FROM dl.one_file
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+statement error con4
+SELECT count(*), sum(id) FROM dl.t AT (VERSION => 7)
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+statement error con6
+SELECT count(*) FROM ducklake_table_deletions('dl', 'main', 't', 7, 9)
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+# the pages of the scan and of the change feed that the server planned before the expiry
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('page'))
+----
+400	Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', getvariable('feed_page'))
+----
+400	Snapshot 5 of the DuckLake catalog has been expired by another connection
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/4/scan', '{"snapshot": ' || getvariable('snapshot') || '}')
+----
+400	Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', '{"aggregates": [{"function": "count_star"}], "snapshot": ' || getvariable('snapshot') || '}')
+----
+400	Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+ROLLBACK
+
+statement ok con4
+ROLLBACK
+
+statement ok con6
+ROLLBACK
+
+# a transaction that read before the expiry still commits
+statement ok con3
+INSERT INTO dl.log VALUES (40)
+
+statement ok con3
+COMMIT
+
+query I
+SELECT n FROM dl.log
+----
+40
+
+# a change feed that starts after the newest snapshot is empty, its start is no snapshot of the catalog
+query I
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', now(), now())
+----
+0
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+include test/template/rest_teardown.test_template

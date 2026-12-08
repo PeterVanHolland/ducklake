@@ -164,6 +164,55 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
+//! An expiry deletes the files and rows that only the snapshots it expires see
+[[noreturn]] static void ThrowExpiredSnapshot(idx_t snapshot_id) {
+	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+	                            snapshot_id);
+}
+
+DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
+	auto result = GetSnapshot(snapshot, snapshot_id);
+	// the catalog has just found the snapshot unless the client sent it
+	AddReadSnapshot(result.snapshot_id, RESTIsNull(snapshot));
+	return result;
+}
+
+DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReference &reference) {
+	return GetReadSnapshot(reference.snapshot, reference.snapshot_id);
+}
+
+void DuckLakeRESTRequest::AddReadSnapshot(idx_t snapshot_id, bool found) {
+	if (!found || GetMetadataManager().ShowsConcurrentCommits()) {
+		read_snapshots.insert(snapshot_id);
+	}
+}
+
+void DuckLakeRESTRequest::VerifyReadSnapshots() {
+	if (read_snapshots.empty()) {
+		// a request without reads can have ended its transaction
+		return;
+	}
+	auto &metadata_manager = GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// the reads of a served REST catalog go to its own server, which verifies their snapshots
+		return;
+	}
+	// reads that show concurrent commits can have seen an expiry after the transaction read its own snapshot
+	bool sees_commits = metadata_manager.ShowsConcurrentCommits();
+	for (auto snapshot_id : read_snapshots) {
+		if (!sees_commits && transaction->HasSnapshot(snapshot_id)) {
+			// the reads saw the catalog in which the transaction found its snapshot
+			continue;
+		}
+		BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
+		try {
+			metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
+		} catch (InvalidInputException &) {
+			ThrowExpiredSnapshot(snapshot_id);
+		}
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -374,6 +423,7 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		request.accepts_arrow = accepts_arrow;
 		try {
 			response = entry->second(request, request_json);
+			request.VerifyReadSnapshots();
 			content_type = request.content_type;
 			if (request.connection.HasActiveTransaction()) {
 				request.connection.Commit();

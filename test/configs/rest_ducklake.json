@@ -809,7 +809,8 @@
         "test/sql/quack/id_counter_concurrent.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
-        "test/sql/branches/branchless_commit_texts_sqlite.test"
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
+        "test/sql/data_inlining/data_inlining_variant_decimal_width_sqlite.test"
       ]
     },
     {
@@ -949,6 +950,12 @@
         "test/sql/branches/branch_stale_tag_same_transaction.test",
         "test/sql/branches/branch_statement_texts.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
+      ]
+    },
+    {
+      "reason": "FIXME: the REST transport of inlined rows loses the declared width of VARIANT decimals (pdet/ducklake_internal#430)",
+      "paths": [
+        "test/sql/data_inlining/data_inlining_variant_decimal_width.test"
       ]
     }
   ]

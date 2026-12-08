@@ -274,6 +274,17 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	DuckLake REST: missing required field "type"
 
+# a struct member without a name, in a new table and in a new column
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "x", "columns": [{"column_name": "c", "column_type": {"id": "struct", "children": [{"name": "", "type": {"id": "int32"}}, {"name": "x", "type": {"id": "varchar"}}]}}]}}]}')
+----
+400	Failed to convert DuckDB type to DuckLake - unsupported type STRUCT("" INTEGER, x VARCHAR)
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": 1, "alter": {"add_column": {"column": {"column_name": "c", "column_type": {"id": "struct", "children": [{"name": "", "type": {"id": "int32"}}, {"name": "x", "type": {"id": "varchar"}}]}}}}}}]}')
+----
+400	Failed to convert DuckDB type to DuckLake - unsupported type STRUCT("" INTEGER, x VARCHAR)
+
 # an object that is null
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": null}}]}')

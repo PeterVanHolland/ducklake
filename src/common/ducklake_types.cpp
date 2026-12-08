@@ -217,6 +217,15 @@ string DuckLakeTypes::ToString(const LogicalType &type) {
 	}
 }
 
+static bool HasUnnamedMember(const LogicalType &type) {
+	for (auto &child : StructType::GetChildTypes(type)) {
+		if (child.first.empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void DuckLakeTypes::CheckSupportedType(const LogicalType &type, DuckLakeVersion version) {
 	TypeVisitor::VisitReplace(type, [version](const LogicalType &type) {
 		if (type.id() == LogicalTypeId::SQLNULL && version < DuckLakeVersion::V1_1) {
@@ -224,6 +233,10 @@ void DuckLakeTypes::CheckSupportedType(const LogicalType &type, DuckLakeVersion 
 		}
 		if (type.id() == LogicalTypeId::TIMESTAMP_TZ_NS && version < DuckLakeVersion::V1_1) {
 			ThrowUnsupportedByVersion(version, "the TIMESTAMPTZ_NS type");
+		}
+		if (type.id() == LogicalTypeId::STRUCT && HasUnnamedMember(type)) {
+			// no statement and no metadata query can name such a member
+			throw InvalidInputException("Failed to convert DuckDB type to DuckLake - unsupported type %s", type);
 		}
 		DuckLakeTypes::ToString(type);
 		return type;

@@ -162,7 +162,8 @@
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/remove_orphans/orphan_cleanup_postgres_lock_wait.test"
       ]
     },
     {
@@ -177,6 +178,7 @@
       "reason": "In its rollback journal mode a SQLite catalog cannot commit while another transaction is open on it, which these tests need, their _sqlite twins run in WAL mode",
       "paths": [
         "test/sql/concurrent/column_id_counter_concurrent.test",
+        "test/sql/remove_orphans/orphan_cleanup_old_transaction.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter.test",
         "test/sql/retry/column_id_counter_conflict.test",
         "test/sql/retry/id_counter_conflict.test",

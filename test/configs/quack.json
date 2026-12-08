@@ -118,7 +118,8 @@
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/remove_orphans/orphan_cleanup_postgres_lock_wait.test"
       ]
     },
     {

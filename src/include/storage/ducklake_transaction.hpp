@@ -218,6 +218,8 @@ public:
 	DuckLakeSnapshotCommit &GetCommitInfo();
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
+	//! Execute a read that sees the metadata catalog with every commit made so far, on its own connection if needed
+	unique_ptr<QueryResult> ExecuteRawLatest(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
@@ -313,6 +315,9 @@ public:
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
 	void MarkMetadataWritten();
+	//! The transaction created or migrated the metadata tables, which no other connection sees before it commits
+	void MarkMetadataLayoutChanged();
+	bool MetadataLayoutChanged() const;
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
@@ -429,6 +434,10 @@ public:
 private:
 	void FlushChanges();
 	void BeginMetadataTransaction();
+	//! A connection with the settings that metadata queries need
+	unique_ptr<Connection> NewMetadataConnection();
+	//! The metadata database of the metadata transaction, which uses it from here on
+	shared_ptr<AttachedDatabase> UseMetadataDatabase();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
@@ -513,6 +522,7 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
+	bool metadata_layout_changed = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;

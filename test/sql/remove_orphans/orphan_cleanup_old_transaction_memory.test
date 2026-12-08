@@ -1,0 +1,12 @@
+# name: test/sql/remove_orphans/orphan_cleanup_old_transaction_memory.test
+# description: On an in-memory DuckDB catalog the orphan cleanup of a transaction keeps the files committed after it began
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/orphan_cleanup_old_transaction.test_template

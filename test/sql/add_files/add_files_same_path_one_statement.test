@@ -14,12 +14,12 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
 
 statement ok
-CREATE TABLE lake.t (i INTEGER, j INTEGER)
+CREATE TABLE lake.t (i INTEGER)
 
 loop k 0 8
 
 statement ok
-COPY (SELECT {k}::INTEGER AS i, {k}0::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_{k}.parquet' (FORMAT PARQUET)
+COPY (SELECT {k}::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_{k}.parquet' (FORMAT PARQUET)
 
 endloop
 
@@ -61,7 +61,7 @@ SELECT count(*) FROM (
 0
 
 query IIII
-SELECT count(*), count(DISTINCT data_file), (SELECT count(*) FROM lake.t), (SELECT sum(j) FROM lake.t)
+SELECT count(*), count(DISTINCT data_file), (SELECT count(*) FROM lake.t), (SELECT sum(i) FROM lake.t)
 FROM ducklake_list_files('lake', 't')
 ----
-8	8	8	280
+8	8	8	28

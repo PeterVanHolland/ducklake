@@ -1253,8 +1253,8 @@ protected:
 	    DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
 	    const string &partition_value_table = "{METADATA_CATALOG}.ducklake_file_partition_value");
 	//! Emit the condition for a single-column filter, registering the stats its CTE must project
-	string GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter, FilterSQLResult &result,
-	                                     bool &complete);
+	string GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter, FilterSQLResult &result, bool &complete,
+	                                     bool narrow_in_lists);
 	//! Emit the condition for a filter tree, combining the per-column conditions of its leaves.
 	//! A node under a parent of the same conjunction type is spliced in without parens of its own.
 	string GenerateFilterTreeCondition(const DuckLakeFilterNode &node, FilterSQLResult &result,
@@ -1273,7 +1273,7 @@ protected:
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
 	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
-	                                            bool &complete);
+	                                            bool &complete, bool narrow_in_lists);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
 	virtual string CastStatsToTarget(const string &stats, const LogicalType &type,
 	                                 StatsCastType cast_type = StatsCastType::ORDERING);
@@ -1284,7 +1284,7 @@ private:
 	                                            const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                            const string &stats_alias);
 	virtual string GenerateFilterPushdown(const ExpressionFilter &filter, unordered_set<string> &referenced_stats,
-	                                      const string &stats_alias, bool &complete);
+	                                      const string &stats_alias, bool &complete, bool narrow_in_lists);
 
 public:
 	//! Read inlined file deletions for regular table scans (no snapshot info per row)

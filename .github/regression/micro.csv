@@ -58,6 +58,9 @@ benchmark/micro/write/delete_commits_rewrite.benchmark
 benchmark/micro/write/delete_commits_rewrite_retry.benchmark
 benchmark/micro/time_travel/table_deletions_many_files.benchmark
 benchmark/micro/read/float_pruning_many_files.benchmark
+benchmark/micro/read/long_in_list.benchmark
+benchmark/micro/read/long_in_list_duckdb_table.benchmark
+benchmark/micro/read/long_in_list_pruning_many_files.benchmark
 benchmark/micro/write/insert_commits_altered_inlined.benchmark
 benchmark/micro/maintenance/flush_inlined_row_deletes.benchmark
 benchmark/micro/read/float_bounded_pruning_added_files.benchmark

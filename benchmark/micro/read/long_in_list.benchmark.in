@@ -1,0 +1,24 @@
+# name: ${FILE_PATH}
+# description: Filter 60 files of 1000 rows, or a DuckDB table with the same rows, by an IN list of 20000 constants
+# group: [read]
+
+name ${title}
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/in_list_files.benchmark.in
+
+# The constants spread over ten times the ids of the table, so every file holds some of them
+run
+SELECT count(*), sum(id) FROM ${table} WHERE id IN (
+@for i in range(20000)
+@{(i * 7919 + 13) % 600000},
+@end
+-1);
+
+result II
+2002	60070539

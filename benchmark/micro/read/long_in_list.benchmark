@@ -1,0 +1,7 @@
+# name: benchmark/micro/read/long_in_list.benchmark
+# description: Filter 60 files of 1000 rows by an IN list of 20000 constants
+# group: [read]
+
+template benchmark/micro/read/long_in_list.benchmark.in
+title=Long IN List
+table=lake.t

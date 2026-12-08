@@ -1,0 +1,50 @@
+# 20 files of a table t of lake, file g with the ids g * 100 to g * 100 + 9, and the macro in_list with its lists
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, s VARCHAR, d DOUBLE, dt DATE, g INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (g)
+
+statement ok
+INSERT INTO lake.t
+SELECT id, 'v' || lpad(id::VARCHAR, 5, '0'), id / 4, DATE '2020-01-01' + id::INTEGER, g
+FROM (SELECT g * 100 + j AS id, g FROM range(20) a(g), range(10) b(j))
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+20
+
+# the ids of the files 3 and 7 and 130 values between the files 0 and 13 that no file holds
+statement ok
+SET VARIABLE ids = (
+	SELECT list(v ORDER BY hash(v))
+	FROM (
+		SELECT g * 100 + j AS v FROM (VALUES (3), (7)) a(g), range(10) b(j)
+		UNION ALL
+		SELECT g * 100 + 50 + j FROM range(13) a(g), range(10) b(j)
+	)
+)
+
+statement ok
+CREATE MACRO in_list(col, constants) AS
+	'SELECT count(*), sum(id) FROM lake.t WHERE ' || col || ' IN (' || array_to_string(constants, ', ') || ')'
+
+statement ok
+SET VARIABLE long_list = in_list('id', getvariable('ids'))
+
+statement ok
+SET VARIABLE strings = list_transform(getvariable('ids'), lambda v: '''v' || lpad(v::VARCHAR, 5, '0') || '''')
+
+statement ok
+SET VARIABLE doubles = list_transform(getvariable('ids'), lambda v: (v / 4)::VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (2000, 'nan', 'NaN', NULL, 20), (2001, 'big', 500, NULL, 20)
+
+statement ok
+SET VARIABLE nan_list = in_list('d', getvariable('doubles') || ['''NaN''::DOUBLE'])
+
+statement ok
+SET VARIABLE only_nan = in_list('d', list_transform(range(101), lambda v: '''NaN''::DOUBLE'))

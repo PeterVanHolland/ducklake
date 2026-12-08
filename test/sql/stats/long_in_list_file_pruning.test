@@ -1,0 +1,271 @@
+# name: test/sql/stats/long_in_list_file_pruning.test
+# description: A long IN list prunes the files as a short list does, by the bounds of the listed files
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/long_in_list_file_pruning', DATA_INLINING_ROW_LIMIT 0
+)
+
+include test/template/long_in_list_files.test_template
+
+statement ok
+SET VARIABLE string_list = in_list('s', getvariable('strings'))
+
+statement ok
+SET VARIABLE date_list = in_list(
+	'dt', list_transform(getvariable('ids'), lambda v: 'DATE ''' || (DATE '2020-01-01' + v::INTEGER)::VARCHAR || '''')
+)
+
+statement ok
+SET VARIABLE double_list = in_list('d', getvariable('doubles'))
+
+# the 10 files between the constants that hold none of them are not opened
+foreach list long_list string_list date_list double_list
+
+query II
+EXPLAIN ANALYZE FROM query(getvariable('{list}'))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('{list}'))
+----
+20	10090
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# a constant on a bound of a file keeps the file
+statement ok
+SET VARIABLE edge_list = in_list('id', list_filter(getvariable('ids'), lambda v: v IN (309, 700) OR v % 100 >= 50))
+
+query II
+EXPLAIN ANALYZE FROM query(getvariable('edge_list'))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('edge_list'))
+----
+2	1009
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# another filter on the column and the list both prune
+query II
+EXPLAIN ANALYZE FROM query(getvariable('long_list') || ' AND id >= 700')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('long_list') || ' AND id >= 700')
+----
+10	7045
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a row outside the list can match a disjunction, on the column of the list or on another
+query II
+FROM query(getvariable('long_list') || ' OR id = 1900')
+----
+21	11990
+
+query II
+EXPLAIN ANALYZE FROM query(getvariable('long_list') || ' OR id = 1900')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3.*
+
+query II
+EXPLAIN ANALYZE FROM query(getvariable('long_list') || ' OR s = ''v01900''')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3.*
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('long_list') || ' OR s = ''v01900''')
+----
+21	11990
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# NaN is outside the bounds of a file, so the file with NaN is opened for a list with NaN
+query II
+EXPLAIN ANALYZE FROM query(getvariable('nan_list'))
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3.*
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('nan_list'))
+----
+21	12090
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('double_list'))
+----
+20	10090
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+query II
+FROM query(getvariable('only_nan'))
+----
+1	2000
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE path LIKE '%.parquet'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# files without bounds for the column of the list are read
+statement ok
+ALTER TABLE lake.t ADD COLUMN x INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO lake.t VALUES (3000, 'x', 0, NULL, 30, 7), (3001, 'y', 0, NULL, 30, 400)
+
+statement ok
+SET VARIABLE default_list = in_list('x', range(2, 452, 3))
+
+query II
+FROM query(getvariable('default_list'))
+----
+202	194901
+
+statement ok
+SET VARIABLE other_list = in_list('x', range(200, 650, 3))
+
+query II
+FROM query(getvariable('other_list'))
+----
+0	NULL
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN y VARCHAR DEFAULT 'v00300'
+
+statement ok
+SET VARIABLE default_string_list = in_list('y', getvariable('strings'))
+
+query II
+FROM query(getvariable('default_string_list'))
+----
+204	200902
+
+statement ok
+SET VARIABLE other_string_list = in_list('y', list_filter(getvariable('strings'), lambda v: v <> '''v00300'''))
+
+query II
+FROM query(getvariable('other_string_list'))
+----
+0	NULL
+
+# a DELETE with a long list removes the rows of the list
+statement ok
+DELETE FROM lake.t WHERE id IN (300, 301, 302, 303, 304,
+	1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1026, 1027, 1028,
+	1029, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047,
+	1048, 1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066,
+	1067, 1068, 1069, 1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1079, 1080, 1081, 1082, 1083, 1084, 1085,
+	1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095, 1096, 1097, 1098, 1099, 1110, 1111, 1112, 1113, 1114,
+	1115, 1116, 1117, 1118, 1119, 1120, 1121, 1122, 1123, 1124, 1125)
+
+query II
+FROM query(getvariable('long_list'))
+----
+15	8580
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.t WHERE g = 3
+----
+5	305	309

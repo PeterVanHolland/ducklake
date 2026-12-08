@@ -1,0 +1,133 @@
+# name: test/sql/stats/long_in_list_file_list_query.test
+# description: The file list query has one term per constant of a short IN list and the range of a long one
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/long_in_list_file_list_query', DATA_INLINING_ROW_LIMIT 0
+)
+
+include test/template/long_in_list_files.test_template
+
+statement ok
+SET VARIABLE short_list = in_list('id', getvariable('ids')[:100])
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+FROM query(getvariable('short_list'))
+
+# a list of 100 constants has a term for each
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE NOT (
+	len(regexp_extract_all(query, ' BETWEEN ')) = 100
+))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%col_1_stats AS%'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+FROM query(getvariable('long_list'))
+
+# a longer list has the range from its smallest to its largest constant
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE NOT (
+	query NOT LIKE '% BETWEEN %' AND query LIKE '%>= 50 AND %' AND query LIKE '%<= 1259)%'
+	AND length(query) < 4000
+))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%col_1_stats AS%'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+FROM query(getvariable('long_list') || ' OR s = ''v01900''')
+
+# the bounds of the listed files are not checked against a disjunction over two columns, which keeps the terms
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE NOT (
+	len(regexp_extract_all(query, ' BETWEEN ')) = 151
+))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%col_1_stats AS%'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+FROM query(getvariable('nan_list'))
+
+# NaN is outside the bounds of a file and not part of the range
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE NOT (
+	query LIKE '%>= 12.5 AND %' AND query LIKE '%<= 314.75)%'
+))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%col_3_stats AS%'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+FROM query(getvariable('only_nan'))
+
+# a list of NaN alone matches no bounds
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE NOT (
+	query LIKE '%(false)%'
+))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%col_3_stats AS%'
+----
+true	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the constants of a long list on a bucket key are few buckets in the query
+statement ok
+CREATE TABLE lake.b (id BIGINT)
+
+statement ok
+ALTER TABLE lake.b SET PARTITIONED BY (bucket(4, id))
+
+statement ok
+INSERT INTO lake.b SELECT range FROM range(2000)
+
+statement ok
+SET VARIABLE bucket_list = replace(getvariable('long_list'), 'lake.t', 'lake.b')
+
+query II
+FROM query(getvariable('bucket_list'))
+----
+150	95175
+
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE len(regexp_extract_all(buckets, ',')) > 3)
+FROM (
+	SELECT regexp_extract(query, 'partition_value IN \((.*?)\)', 1) AS buckets
+	FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE query LIKE '%partition_value IN (%'
+)
+----
+true	0

@@ -633,7 +633,10 @@
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test",
-        "test/sql/retry/id_counter_failed_reads.test"
+        "test/sql/retry/id_counter_failed_reads.test",
+        "test/sql/compaction/compaction_shared_schema_version_begin.test",
+        "test/sql/branches/branch_shared_schema_version_begin_main.test",
+        "test/sql/data_inlining/data_inlining_shared_schema_version_begin.test"
       ]
     },
     {
@@ -723,6 +726,7 @@
         "test/sql/data_inlining/postgres_column_limit.test",
         "test/sql/data_inlining/postgres_identifier_limit.test",
         "test/sql/data_inlining/postgres_new_inlined_table_keeps_cache.test",
+        "test/sql/data_inlining/postgres_shared_schema_version_begin_text.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/issues/inlined_reader_empty_read.test",

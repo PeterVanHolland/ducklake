@@ -30,6 +30,7 @@ DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
                                              shared_ptr<DuckLakeInlinedData> transaction_local_data_p,
                                              unique_ptr<FilterPushdownInfo> filter_info_p)
     : read_info(read_info), read_file_list(false), transaction_local_files(std::move(transaction_local_files_p)),
+      pruned_local_files(transaction_local_files.size(), false),
       transaction_local_data(std::move(transaction_local_data_p)), filter_info(std::move(filter_info_p)) {
 }
 
@@ -237,8 +238,10 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 		return nullptr;
 	}
 
-	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
+	                                               std::move(pushdown_info));
+	result->pruned_local_files = pruned_local_files;
+	return std::move(result);
 }
 
 template <class FUNC>
@@ -436,8 +439,10 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 		return nullptr;
 	}
 
-	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
+	                                               std::move(pushdown_info));
+	result->PruneLocalFiles(context);
+	return std::move(result);
 }
 
 FileExpandResult DuckLakeMultiFileList::GetExpandResult() const {
@@ -539,6 +544,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
 	                                               std::move(filter_copy));
 	result->files = GetFiles();
+	result->pruned_local_files = pruned_local_files;
 	result->has_projection = has_projection;
 	result->projection = projection;
 	result->read_file_list = read_file_list;
@@ -746,6 +752,42 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	                           read_info.table.name);
 }
 
+static bool RulesOutLocalFile(const ColumnFilterInfo &column_filter, const DuckLakeDataFile &file,
+                              ClientContext &context) {
+	auto entry = file.column_stats.find(FieldIndex(column_filter.column_field_index));
+	return entry != file.column_stats.end() &&
+	       DuckLakeMultiFileReader::CanSkipFileByStatistics(entry->second, column_filter, context);
+}
+
+static bool RulesOutLocalFile(const DuckLakeFilterNode &node, const DuckLakeDataFile &file, ClientContext &context) {
+	if (node.type == DuckLakeFilterNodeType::MATCH_NONE) {
+		return true;
+	}
+	if (node.type == DuckLakeFilterNodeType::COLUMN_FILTER) {
+		return RulesOutLocalFile(*node.column_filter, file, context);
+	}
+	auto rules_out = [&](const unique_ptr<DuckLakeFilterNode> &child) {
+		return RulesOutLocalFile(*child, file, context);
+	};
+	if (node.type == DuckLakeFilterNodeType::CONJUNCTION_OR) {
+		return !node.children.empty() && std::all_of(node.children.begin(), node.children.end(), rules_out);
+	}
+	return std::any_of(node.children.begin(), node.children.end(), rules_out);
+}
+
+void DuckLakeMultiFileList::PruneLocalFiles(ClientContext &context) {
+	for (idx_t file_idx = 0; file_idx < transaction_local_files.size(); file_idx++) {
+		auto &file = transaction_local_files[file_idx];
+		pruned_local_files[file_idx] =
+		    std::any_of(filter_info->column_filters.begin(), filter_info->column_filters.end(),
+		                [&](const pair<const idx_t, ColumnFilterInfo> &entry) {
+			                return RulesOutLocalFile(entry.second, file, context);
+		                }) ||
+		    std::any_of(filter_info->filter_trees.begin(), filter_info->filter_trees.end(),
+		                [&](const DuckLakeFilterTree &tree) { return RulesOutLocalFile(*tree.root, file, context); });
+	}
+}
+
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
@@ -759,13 +801,19 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		ApplyLocalChanges(transaction);
 	}
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
-	for (auto &file : transaction_local_files) {
+	for (idx_t file_idx = 0; file_idx < transaction_local_files.size(); file_idx++) {
+		auto &file = transaction_local_files[file_idx];
+		auto row_id_start = transaction_row_start;
+		// the rows of a pruned file keep their row ids
+		transaction_row_start += file.row_count;
+		if (pruned_local_files[file_idx]) {
+			continue;
+		}
 		DuckLakeFileListEntry file_entry;
 		file_entry.file = GetFileData(file);
-		file_entry.row_id_start = transaction_row_start;
+		file_entry.row_id_start = row_id_start;
 		file_entry.delete_file = GetDeleteData(file);
 		file_entry.mapping_id = file.mapping_id;
-		transaction_row_start += file.row_count;
 		files.emplace_back(std::move(file_entry));
 	}
 	for (auto &table : inlined_data_tables) {

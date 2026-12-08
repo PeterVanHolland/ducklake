@@ -1,0 +1,31 @@
+# name: benchmark/micro/write/update_transaction_files.benchmark
+# description: One transaction of 500 single-row UPDATEs without data inlining, each writing a data file
+# group: [write]
+
+name Update Transaction Files
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work update_files_work
+
+include benchmark/micro/fixtures/transaction_files.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Every UPDATE scans the table with a filter that the file of one earlier UPDATE at most can match
+run
+BEGIN;
+@for k in range(500)
+UPDATE lake.t SET v = v + 1 WHERE id = @{k};
+@end
+COMMIT;
+
+# A missed reset updates the rows a second time
+result_query III
+SELECT count(*), sum(v), (SELECT max(snapshot_id) FROM lake.snapshots()) FROM lake.t
+----
+1000	500	4

@@ -68,6 +68,7 @@ protected:
 
 private:
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
+	void PruneLocalFiles(ClientContext &context);
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
 	vector<DuckLakeFileListEntry>
@@ -123,6 +124,8 @@ private:
 	mutable bool read_file_list;
 	//! The set of transaction-local files
 	vector<DuckLakeDataFile> transaction_local_files;
+	//! Whether the filters rule out a file of the transaction, by its position
+	vector<bool> pruned_local_files;
 	//! Inlined transaction-local data
 	shared_ptr<DuckLakeInlinedData> transaction_local_data;
 	//! Inlined data tables

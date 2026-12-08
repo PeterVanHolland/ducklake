@@ -37,6 +37,7 @@ public:
 	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
 
 	string GetReaderType() const override;
+	double GetProgressInFile(ClientContext &context) override;
 
 	void AddVirtualColumn(column_t virtual_column_id) override;
 
@@ -64,6 +65,8 @@ private:
 	bool initialized_scan = false;
 	vector<InlinedVirtualColumn> virtual_columns;
 	int64_t file_row_number = 0;
+	atomic<idx_t> rows_to_scan {0};
+	atomic<idx_t> scanned_rows {0};
 	vector<column_t> scan_column_ids;
 	ColumnDataScanState state;
 	DataChunk scan_chunk;

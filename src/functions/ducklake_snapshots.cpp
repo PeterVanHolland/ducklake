@@ -186,6 +186,7 @@ struct DuckLakeSnapshotsBindData : public TableFunctionData {
 struct DuckLakeSnapshotsState : public GlobalTableFunctionState {
 	ColumnDataScanState scan_state;
 	DataChunk scan_chunk;
+	atomic<idx_t> scanned_rows {0};
 };
 
 //! The snapshots of a remote metadata manager, in the column order of ReadSnapshots
@@ -273,12 +274,24 @@ static void DuckLakeSnapshotsExecute(ClientContext &context, TableFunctionInput 
 		}
 	}
 	output.SetChildCardinality(chunk.size());
+	state.scanned_rows += chunk.size();
+}
+
+static double DuckLakeSnapshotsProgress(ClientContext &context, const FunctionData *bind_data,
+                                        const GlobalTableFunctionState *global_state) {
+	auto total_rows = bind_data->Cast<DuckLakeSnapshotsBindData>().snapshots->Count();
+	if (total_rows == 0) {
+		return 100.0;
+	}
+	auto &state = global_state->Cast<DuckLakeSnapshotsState>();
+	return 100.0 * static_cast<double>(state.scanned_rows.load()) / static_cast<double>(total_rows);
 }
 
 DuckLakeSnapshotsFunction::DuckLakeSnapshotsFunction()
     : DuckLakeBaseMetadataFunction("ducklake_snapshots", DuckLakeSnapshotsBind) {
 	function = DuckLakeSnapshotsExecute;
 	init_global = DuckLakeSnapshotsInit;
+	table_scan_progress = DuckLakeSnapshotsProgress;
 	projection_pushdown = true;
 }
 

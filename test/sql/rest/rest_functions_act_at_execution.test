@@ -1,0 +1,169 @@
+# name: test/sql/rest/rest_functions_act_at_execution.test
+# description: The REST functions start, stop and send when they are executed, not when their statement is bound
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok rest_db:rest_server_con
+SET VARIABLE bound_uri = regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1) || '/bound'
+
+set variable bound_server <variable:rest_server_con:bound_uri>
+
+# statements that are only bound serve nothing
+statement ok rest_db:rest_server_con
+EXPLAIN SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), prefix := 'bound')
+
+statement ok rest_db:rest_server_con
+DESCRIBE SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), prefix := 'bound')
+
+statement ok rest_db:rest_server_con
+CREATE VIEW serve_view AS
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), prefix := 'bound')
+
+statement ok rest_db:rest_server_con
+PREPARE serve AS SELECT listen_uri = getvariable('bound_uri')
+FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), prefix := 'bound')
+
+statement error
+ATTACH 'ducklake:rest:{bound_server}' AS bound
+----
+The server serves no catalog under the prefix "bound"
+
+# a bound statement does not attach the lake that it would serve from a database of its own
+statement ok rest_db:rest_server_con
+EXPLAIN SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_isolated.db',
+port := getvariable('rest_port'), prefix := 'isolated',
+attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_isolated_files''')
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_isolated.db')
+----
+0
+
+# every execution does the work
+query I rest_db:rest_server_con
+EXECUTE serve
+----
+true
+
+statement ok
+ATTACH 'ducklake:rest:{bound_server}' AS bound
+
+statement ok
+CREATE TABLE bound.t AS SELECT range AS i FROM range(5)
+
+# a bound stop leaves the server running
+statement ok rest_db:rest_server_con
+EXPLAIN SELECT * FROM ducklake_rest_stop(getvariable('bound_uri'))
+
+statement ok rest_db:rest_server_con
+PREPARE stop AS SELECT * FROM ducklake_rest_stop(getvariable('bound_uri'))
+
+query I
+SELECT count(*) FROM bound.t
+----
+5
+
+statement ok
+DETACH bound
+
+query I rest_db:rest_server_con
+EXECUTE stop
+----
+true
+
+query I rest_db:rest_server_con
+EXECUTE stop
+----
+false
+
+# a bound request is not sent, also when the statement fails after the function was bound
+statement ok
+EXPLAIN SELECT * FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "bound_schema"}}]}')
+
+statement error
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "failed_schema"}}]}')
+WHERE no_such_column = 1
+----
+no_such_column
+
+statement ok
+PREPARE request AS SELECT status = 200, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "executed_schema"}}]}')
+
+query I rest_db:rest_server_con
+SELECT string_agg(schema_name, ', ' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'rest_lake'
+----
+main
+
+query II
+EXECUTE request
+----
+true	NULL
+
+query I rest_db:rest_server_con
+SELECT string_agg(schema_name, ', ' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'rest_lake'
+----
+executed_schema, main
+
+# the second execution sends the request again, the server refuses a schema that exists
+query II
+EXECUTE request
+----
+false	Schema with name "executed_schema" already exists!
+
+# two equal calls in one statement send two requests
+query I
+SELECT count(*) FILTER (status = 200) FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "twice_schema"}}]}')
+UNION ALL
+SELECT count(*) FILTER (status = 200) FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "twice_schema"}}]}')
+ORDER BY 1
+----
+0
+1
+
+# the arguments are checked when the statement is bound
+statement error rest_db:rest_server_con
+EXPLAIN SELECT * FROM ducklake_rest_serve(NULL)
+----
+the catalog cannot be NULL
+
+statement error rest_db:rest_server_con
+PREPARE stop_null AS SELECT * FROM ducklake_rest_stop(NULL)
+----
+the listen URI cannot be NULL
+
+statement error
+EXPLAIN SELECT * FROM ducklake_rest_request('{rest_server}', NULL, '/v1/config', '')
+----
+the arguments cannot be NULL
+
+# the type of the response follows the Accept header, a client that takes parts gets bytes
+query II
+SELECT typeof(response), status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+JSON	200
+
+query II
+SELECT typeof(response), status
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '', accept := 'multipart/mixed')
+----
+BLOB	200
+
+query II
+SELECT typeof(response), status
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '', accept := 'Multipart/*')
+----
+BLOB	200
+
+include test/template/rest_teardown.test_template

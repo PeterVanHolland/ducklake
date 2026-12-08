@@ -952,12 +952,6 @@
         "test/sql/branches/branch_statement_texts.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
       ]
-    },
-    {
-      "reason": "FIXME: the REST transport of inlined rows loses the declared width of VARIANT decimals (pdet/ducklake_internal#430)",
-      "paths": [
-        "test/sql/data_inlining/data_inlining_variant_decimal_width.test"
-      ]
     }
   ]
 }

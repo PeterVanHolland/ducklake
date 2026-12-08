@@ -1,0 +1,172 @@
+# name: test/sql/stats/narrow_table_bounds_inlined_types.test
+# description: Inlined rows of every type with table bounds are compared with them, and columns that have no value
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_types', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.ty (
+b BOOLEAN, i8 TINYINT, i16 SMALLINT, i32 INTEGER, i64 BIGINT, i128 HUGEINT, u8 UTINYINT, u16 USMALLINT, u32 UINTEGER,
+u64 UBIGINT, u128 UHUGEINT, d DECIMAL(10,2), dt DATE, t TIME, ts TIMESTAMP, tz TIMESTAMPTZ, ts_s TIMESTAMP_S,
+ts_ms TIMESTAMP_MS, ts_ns TIMESTAMP_NS, u UUID, f FLOAT, g DOUBLE, s VARCHAR, j JSON)
+
+statement ok
+INSERT INTO dl.ty VALUES (
+false, -5, -5, -5, -5, -5, 1, 1, 1, 1, 1, 1.50, '2020-01-01', '01:00:00', '2020-01-01 00:00:00',
+'2020-01-01 00:00:00+00', '2020-01-01 00:00:00', '2020-01-01 00:00:00', '2020-01-01 00:00:00',
+'00000000-0000-0000-0000-000000000001', 1.5, 1.5, 'a', '{"a": 1}')
+
+statement ok
+INSERT INTO dl.ty VALUES (
+true, 100, 1000, 100000, 10000000000, 100000000000000000000, 200, 60000, 4000000000, 18000000000000000000,
+200000000000000000000000000000000000000, 10.25, '25000-01-01', '23:00:00', '25000-01-01 00:00:00',
+'2030-01-01 00:00:00+00', '2030-01-01 00:00:00', '2030-01-01 00:00:00', '2030-01-01 00:00:00',
+'ffffffff-0000-0000-0000-000000000001', 9.5, 9.5, 'z', '{"z": 9}')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+# right bounds stay in use for every type, also the ones that are compared as text
+query I
+SELECT [
+stats(b) LIKE '%max%', stats(i8) LIKE '%max%', stats(i16) LIKE '%max%', stats(i32) LIKE '%max%',
+stats(i64) LIKE '%max%', stats(i128) LIKE '%max%', stats(u8) LIKE '%max%', stats(u16) LIKE '%max%',
+stats(u32) LIKE '%max%', stats(u64) LIKE '%max%', stats(u128) LIKE '%max%', stats(d) LIKE '%max%']
+FROM dl.ty LIMIT 1
+----
+[true, true, true, true, true, true, true, true, true, true, true, true]
+
+query I
+SELECT [
+stats(dt) LIKE '%max%', stats(t) LIKE '%max%', stats(ts) LIKE '%max%', stats(tz) LIKE '%max%',
+stats(ts_s) LIKE '%max%', stats(ts_ms) LIKE '%max%', stats(ts_ns) LIKE '%max%', stats(u) LIKE '%max%',
+stats(f) LIKE '%max%', stats(g) LIKE '%max%', stats(s) LIKE '%max%', stats(j) LIKE '%max%']
+FROM dl.ty LIMIT 1
+----
+[true, true, true, true, true, true, true, true, true, true, true, true]
+
+# the upper bound of every column becomes its lower bound, as if a release had ordered the values in another way
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = min_value
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_dl.ducklake_table WHERE table_name = 'ty')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT [
+stats(b) LIKE '%max%', stats(i8) LIKE '%max%', stats(i16) LIKE '%max%', stats(i32) LIKE '%max%',
+stats(i64) LIKE '%max%', stats(i128) LIKE '%max%', stats(u8) LIKE '%max%', stats(u16) LIKE '%max%',
+stats(u32) LIKE '%max%', stats(u64) LIKE '%max%', stats(u128) LIKE '%max%', stats(d) LIKE '%max%']
+FROM dl.ty LIMIT 1
+----
+[false, false, false, false, false, false, false, false, false, false, false, false]
+
+query I
+SELECT [
+stats(dt) LIKE '%max%', stats(t) LIKE '%max%', stats(ts) LIKE '%max%', stats(tz) LIKE '%max%',
+stats(ts_s) LIKE '%max%', stats(ts_ms) LIKE '%max%', stats(ts_ns) LIKE '%max%', stats(u) LIKE '%max%',
+stats(f) LIKE '%max%', stats(g) LIKE '%max%', stats(s) LIKE '%max%', stats(j) LIKE '%max%']
+FROM dl.ty LIMIT 1
+----
+[false, false, false, false, false, false, false, false, false, false, false, false]
+
+query I
+SELECT [
+(SELECT count(*) FROM dl.ty WHERE b > false), (SELECT count(*) FROM dl.ty WHERE i8 > -5),
+(SELECT count(*) FROM dl.ty WHERE i16 > -5), (SELECT count(*) FROM dl.ty WHERE i32 > -5),
+(SELECT count(*) FROM dl.ty WHERE i64 > -5), (SELECT count(*) FROM dl.ty WHERE i128 > -5),
+(SELECT count(*) FROM dl.ty WHERE u8 > 1), (SELECT count(*) FROM dl.ty WHERE u16 > 1),
+(SELECT count(*) FROM dl.ty WHERE u32 > 1), (SELECT count(*) FROM dl.ty WHERE u64 > 1),
+(SELECT count(*) FROM dl.ty WHERE u128 > 1), (SELECT count(*) FROM dl.ty WHERE d > 1.50)]
+----
+[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+query I
+SELECT [
+(SELECT count(*) FROM dl.ty WHERE dt > DATE '2020-01-01'), (SELECT count(*) FROM dl.ty WHERE t > TIME '01:00:00'),
+(SELECT count(*) FROM dl.ty WHERE ts > TIMESTAMP '2020-01-01 00:00:00'),
+(SELECT count(*) FROM dl.ty WHERE tz > TIMESTAMPTZ '2020-01-01 00:00:00+00'),
+(SELECT count(*) FROM dl.ty WHERE ts_s > TIMESTAMP_S '2020-01-01 00:00:00'),
+(SELECT count(*) FROM dl.ty WHERE ts_ms > TIMESTAMP_MS '2020-01-01 00:00:00'),
+(SELECT count(*) FROM dl.ty WHERE ts_ns > TIMESTAMP_NS '2020-01-01 00:00:00'),
+(SELECT count(*) FROM dl.ty WHERE u > UUID '00000000-0000-0000-0000-000000000001'),
+(SELECT count(*) FROM dl.ty WHERE f > 1.5), (SELECT count(*) FROM dl.ty WHERE g > 1.5),
+(SELECT count(*) FROM dl.ty WHERE s > 'a'), (SELECT count(*) FROM dl.ty WHERE CAST(j AS VARCHAR) > '{"a": 1}')]
+----
+[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+# the rows of an older schema version are NULL in a column that was added without a default: its bounds stay.
+# With a default they have a value that is not compared
+statement ok
+CREATE TABLE dl.added (id INTEGER)
+
+statement ok
+INSERT INTO dl.added VALUES (1)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN plain INTEGER
+
+statement ok
+INSERT INTO dl.added VALUES (2, 7)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN preset INTEGER DEFAULT 50
+
+statement ok
+INSERT INTO dl.added VALUES (3, 8, 9)
+
+query II
+SELECT stats(plain) LIKE '%''max'': 8, ''min'': 7%', stats(preset) LIKE '%max%' FROM dl.added LIMIT 1
+----
+true	false
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM dl.added WHERE plain > 6),
+(SELECT list(id ORDER BY id) FROM dl.added WHERE preset > 10)
+----
+[2, 3]	[1, 2]
+
+statement ok
+DETACH dl
+
+# a catalog in a DuckDB file whose inlined table has another column type than the table: the comparison casts the
+# stored values, and the read reports the type
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS fl
+(DATA_PATH '{TEST_DIR}/narrow_table_bounds_inlined_types_file', METADATA_CATALOG 'fl_meta',
+DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE fl.t (i INTEGER)
+
+statement ok
+INSERT INTO fl.t VALUES (42)
+
+statement ok
+ALTER TABLE fl_meta.ducklake_inlined_data_1_1 ALTER i TYPE VARCHAR
+
+statement error
+SELECT i FROM fl.t
+----
+expected INTEGER for column 1 but read VARCHAR

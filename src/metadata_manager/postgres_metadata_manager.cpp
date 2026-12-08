@@ -1,5 +1,6 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -236,6 +237,10 @@ bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	auto isolation_level = parameters.find("isolation_level");
 	return isolation_level != parameters.end() &&
 	       StringUtil::CIEquals(isolation_level->second.ToString(), "READ COMMITTED");
+}
+
+bool PostgresMetadataManager::ReadsLaterCommits() {
+	return RunsReadCommitted();
 }
 
 bool PostgresMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {
@@ -565,6 +570,79 @@ string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
+}
+
+bool PostgresMetadataManager::RunsReadCommitted() {
+	if (runs_read_committed) {
+		return *runs_read_committed;
+	}
+	// the level is the one of the attached database that this transaction reads, another ATTACH can have left it
+	auto &catalog = transaction.GetCatalog();
+	auto database_oid = transaction.GetMetadataCatalog().GetAttached().oid;
+	bool read_committed = true;
+	if (!catalog.GetMetadataIsolation(database_oid, read_committed)) {
+		auto isolation = Query(PostgresQuery("SELECT current_setting('transaction_isolation')"));
+		isolation->ThrowIfError("Failed to get the isolation level of the metadata connection of DuckLake: ");
+		for (auto &row : *isolation) {
+			read_committed = row.GetValue<string>(0) == "read committed";
+		}
+		catalog.SetMetadataIsolation(database_oid, read_committed);
+	}
+	runs_read_committed = read_committed;
+	return read_committed;
+}
+
+string PostgresMetadataManager::GetFileStatsQuery(DuckLakeSnapshot snapshot, const set<pair<idx_t, idx_t>> &columns,
+                                                  bool visible_files) {
+	if (!RunsReadCommitted()) {
+		return DuckLakeMetadataManager::GetFileStatsQuery(snapshot, columns, visible_files);
+	}
+	// at READ COMMITTED only one statement of the server reads the tables and all their pages from one state
+	auto remote_query = FileStatsQuery(columns, visible_files, WritesFileVisibilityEvents(),
+	                                   SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	SubstituteSnapshotPlaceholders(snapshot, remote_query);
+	return PostgresQuery(remote_query);
+}
+
+string PostgresMetadataManager::GetTablesWithDataFilesQuery() {
+	if (!RunsReadCommitted()) {
+		return DuckLakeMetadataManager::GetTablesWithDataFilesQuery();
+	}
+	return PostgresQuery(
+	    TablesWithDataFilesQuery(SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName())));
+}
+
+bool PostgresMetadataManager::InlinedTableIsGone(const Identifier &inlined_table_name) {
+	// the server tells without a read of the table, which would end the metadata transaction when it fails
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	auto name = schema + "." + SQLQuotedIdentifier::ToString(inlined_table_name);
+	auto remote_query = "SELECT pg_catalog.to_regclass(" + SQLString::ToString(name) + ") IS NULL";
+	auto result = Query(PostgresQuery(remote_query));
+	bool gone = false;
+	if (!result->HasError()) {
+		for (auto &row : *result) {
+			gone = row.GetValue<bool>(0);
+		}
+	}
+	return gone;
+}
+
+string PostgresMetadataManager::GetInlinedRowsSource(const Identifier &inlined_table_name,
+                                                     const vector<Identifier> &columns) {
+	if (!RunsReadCommitted()) {
+		return DuckLakeMetadataManager::GetInlinedRowsSource(inlined_table_name, columns);
+	}
+	// at READ COMMITTED only one statement of the server reads all pages of the table from one state
+	auto col_names = InlinedColNames();
+	vector<string> projection {SQLQuotedIdentifier::ToString(col_names.begin_snapshot),
+	                           SQLQuotedIdentifier::ToString(col_names.end_snapshot)};
+	for (auto &column : columns) {
+		projection.push_back(SQLQuotedIdentifier::ToString(column));
+	}
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	auto remote_query = StringUtil::Format("SELECT %s FROM %s.%s", StringUtil::Join(projection, ", "), schema,
+	                                       SQLQuotedIdentifier::ToString(inlined_table_name));
+	return "(" + PostgresQuery(remote_query) + ")";
 }
 
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,

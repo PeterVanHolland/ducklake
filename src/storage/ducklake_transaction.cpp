@@ -1843,7 +1843,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		commit_tables.push_back(entry.first);
 	}
 	context.get_table_stats = [&](TableIndex table_id) {
-		return ducklake_catalog.GetTableStats(*this, GetSnapshot(), table_id, &commit_tables);
+		return ducklake_catalog.GetStoredTableStats(*this, GetSnapshot(), table_id, &commit_tables);
 	};
 	context.get_table_path = [&](TableIndex table_id) {
 		// a table keeps the path it was created with, the commit does not load the catalog for it

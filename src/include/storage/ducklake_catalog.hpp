@@ -94,6 +94,51 @@ struct DuckLakeTableNetRowCountCacheEntry : public ObjectCacheEntry {
 	}
 };
 
+//! The bounds of a table column that were compared with the files and the inlined rows of a snapshot
+struct DuckLakeComparedBounds {
+	DuckLakeTableBounds bounds;
+	idx_t snapshot_id;
+	//! Whether a file exceeded them
+	bool narrow;
+};
+
+//! Cached comparisons of the bounds of a table with the bounds of its files
+struct DuckLakeComparedBoundsCacheEntry : public ObjectCacheEntry {
+	map<FieldIndex, DuckLakeComparedBounds> columns;
+	//! The stored statistics that were compared last, the snapshot of that comparison and the copy to hand out instead
+	weak_ptr<DuckLakeTableStats> stored;
+	idx_t snapshot_id = 0;
+	//! Empty if no file and no inlined row exceeds a bound
+	shared_ptr<DuckLakeTableStats> without_narrow_bounds;
+
+	static string ObjectType() {
+		return "ducklake_table_compared_bounds";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override;
+};
+
+//! Cached ids of the tables that have a data file
+struct DuckLakeTablesWithFilesCacheEntry : public ObjectCacheEntry {
+	DuckLakeTablesWithFilesCacheEntry(set<TableIndex> tables_p, idx_t snapshot_id_p)
+	    : tables(std::move(tables_p)), snapshot_id(snapshot_id_p) {
+	}
+
+	set<TableIndex> tables;
+	//! The snapshot of the transaction that read them
+	idx_t snapshot_id;
+
+	static string ObjectType() {
+		return "ducklake_tables_with_files";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override;
+};
+
 //! Cached record counts for a snapshot
 struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 	static constexpr idx_t ESTIMATED_BYTES_PER_TABLE = 64;
@@ -297,11 +342,21 @@ public:
 	                                              unique_ptr<CreateIndexInfo> create_info,
 	                                              unique_ptr<AlterTableInfo> alter_info) override;
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;
+	//! The statistics for the readers of a table, without the bounds that a row of their snapshot exceeds
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id);
+	//! The statistics as stored, which a commit merges into
 	//! With load_tables, caches the stats of table_id and load_tables from one query instead of every table
-	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
-	                                             TableIndex table_id,
-	                                             optional_ptr<const vector<TableIndex>> load_tables = nullptr);
+	shared_ptr<DuckLakeTableStats> GetStoredTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                                   TableIndex table_id,
+	                                                   optional_ptr<const vector<TableIndex>> load_tables = nullptr);
+	//! Drops the bounds that a row of the snapshot exceeds, releases before 1.1 could store them too narrow
+	void DropNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                      vector<DuckLakeGlobalStatsInfo> &stats);
+	//! Whether the server of the attached metadata database with this oid reported its isolation level, and which
+	bool GetMetadataIsolation(idx_t database_oid, bool &read_committed);
+	void SetMetadataIsolation(idx_t database_oid, bool read_committed);
+	//! Compares the bounds of the tables that a statement reads together, before each asks for its statistics
+	void CompareTableBounds(DuckLakeTransaction &transaction, const set<TableIndex> &tables);
 	//! Returns an invalid index when a file is only partially visible to the snapshot
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	//! Returns zero when the table has no stats
@@ -546,6 +601,8 @@ private:
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
+	string ComparedBoundsCacheKey(TableIndex table_id) const;
+	string TablesWithFilesCacheKey() const;
 	string SchemaCacheKey(idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A table stats entry this DuckLake put in the object cache, kept without its key as there is one per table
@@ -557,6 +614,25 @@ private:
 	//! Puts entries in the object cache and remembers them, under one lock so the entry kept is the one remembered
 	void PutCacheEntry(string key, shared_ptr<ObjectCacheEntry> entry);
 	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
+	//! The table and column ids of the bounds that a row of the snapshot exceeds, each is compared once
+	set<pair<idx_t, idx_t>> GetNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                        const vector<DuckLakeTableBounds> &bounds);
+	//! The bounds that an inlined row of the snapshot exceeds, and the tables among them with an inlined data table
+	set<pair<idx_t, idx_t>> GetBoundsNarrowerThanInlinedRows(DuckLakeTransaction &transaction,
+	                                                         DuckLakeSnapshot snapshot,
+	                                                         const vector<DuckLakeTableBounds> &bounds,
+	                                                         set<TableIndex> &inlined_tables);
+	//! Whether a comparison with the rows of an earlier snapshot holds for this one
+	bool ComparisonHoldsLater(idx_t compared_snapshot_id, DuckLakeSnapshot snapshot) const;
+	//! Whether a comparison holds for these bounds and the rows of this snapshot
+	bool ComparisonHolds(const DuckLakeComparedBounds &compared, const DuckLakeTableBounds &bounds,
+	                     DuckLakeSnapshot snapshot) const;
+	//! The tables that had a data file when a transaction of this snapshot or an earlier one read them
+	shared_ptr<DuckLakeTablesWithFilesCacheEntry> GetTablesWithDataFiles(DuckLakeTransaction &transaction,
+	                                                                     DuckLakeSnapshot snapshot);
+	//! Replaces the kept comparisons of a table by a changed copy, unless the transaction expired snapshots
+	void UpdateComparedBounds(DuckLakeTransaction &transaction, TableIndex table_id,
+	                          const std::function<void(DuckLakeComparedBoundsCacheEntry &)> &update);
 	//! Requires cache_entries_lock
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
@@ -599,6 +675,10 @@ private:
 	//! A per-instance identifier used to scope ObjectCache keys.
 	string instance_id;
 	mutex cache_entries_lock;
+	//! The attached metadata database whose server reported its isolation level, and whether it is READ COMMITTED
+	mutex metadata_isolation_lock;
+	optional_idx metadata_isolation_oid;
+	bool metadata_read_committed = false;
 	//! The schema and record count entries this DuckLake put in the object cache, an expired one was evicted
 	unordered_map<string, weak_ptr<ObjectCacheEntry>> cache_entries;
 	vector<TrackedStatsEntry> stats_cache_entries;

@@ -247,8 +247,7 @@ bool StatsBoundLessThan(const Value &left, const Value &right) {
 	return left < right;
 }
 
-//! Returns false when either bound is unknown
-static bool TryCompareBounds(const LogicalType &type, const string &left, const string &right, int32_t &result) {
+bool TryCompareBounds(const LogicalType &type, const string &left, const string &right, int32_t &result) {
 	if (!RequiresValueComparison(type)) {
 		// for other types we can compare the strings directly
 		result = left < right ? -1 : (left == right ? 0 : 1);

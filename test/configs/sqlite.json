@@ -162,7 +162,11 @@
         "test/sql/branches/column_id_counter_hand_commit_read_postgres.test",
         "test/sql/branches/id_counter_hand_commit_read_postgres.test",
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
-        "test/sql/concurrent/id_counter_concurrent_postgres.test"
+        "test/sql/concurrent/id_counter_concurrent_postgres.test",
+        "test/sql/stats/postgres_narrow_table_bounds_expiry.test",
+        "test/sql/stats/postgres_narrow_table_bounds_inlined.test",
+        "test/sql/stats/postgres_narrow_table_bounds_isolation.test",
+        "test/sql/stats/postgres_narrow_table_bounds_read_committed.test"
       ]
     },
     {
@@ -203,6 +207,14 @@
         "test/sql/branches/branch_create_beside_cleanup.test",
         "test/sql/branches/branch_create_beside_expiry.test",
         "test/sql/branches/branch_create_beside_refused_cleanup.test"
+      ]
+    },
+    {
+      "reason": "SQLite cannot commit while the transaction that reads the older snapshot is open",
+      "paths": [
+        "test/sql/stats/narrow_table_bounds_cleanup.test",
+        "test/sql/stats/narrow_table_bounds_inlined_flush.test",
+        "test/sql/stats/narrow_table_bounds_snapshots.test"
       ]
     }
   ]

@@ -100,6 +100,8 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t dropped_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
+	//! A SQL condition on a changes_made column that holds when a user wrote rows or changed a table
+	static string TableWriteFilter(const string &column);
 };
 
 } // namespace duckdb

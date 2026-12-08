@@ -40,8 +40,18 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 test	2	1
 
 # Add orphaned file
+# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+statement ok
+SELECT sleep_ms(1100)
+
 statement ok
 COPY test to '{DATA_PATH}/remove_orphaned_files/main/test/bla.parquet';
+
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+CREATE TABLE written_after (a INTEGER)
 
 # We should have 3 files
 query I

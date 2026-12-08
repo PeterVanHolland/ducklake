@@ -126,7 +126,28 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 	return result;
 }
 
+//! The changes of a user that write rows or change a table
+//! A delete that writes delete files is left out, the flush of inlined deletions records the same change
+constexpr ChangeType TABLE_WRITES[] = {ChangeType::INSERTED_INTO_TABLE,
+                                       ChangeType::INSERTED_INTO_TABLE_INLINED,
+                                       ChangeType::DELETED_FROM_TABLE_INLINED,
+                                       ChangeType::CREATED_TABLE,
+                                       ChangeType::DROPPED_TABLE,
+                                       ChangeType::ALTERED_TABLE};
+
 } // namespace
+
+string SnapshotChangeInformation::TableWriteFilter(const string &column) {
+	vector<string> names;
+	for (auto &write : TABLE_WRITES) {
+		names.push_back(StringUtil::EnumToString(CHANGE_TYPE_NAMES,
+		                                         sizeof(CHANGE_TYPE_NAMES) / sizeof(CHANGE_TYPE_NAMES[0]), "ChangeType",
+		                                         static_cast<uint32_t>(write)));
+	}
+	// a change starts the text or follows a comma outside of the quoted name of an object, its name has any case
+	return "regexp_matches(" + column + ", '(?i)^(?:(?:[^\",]|\"[^\"]*\")*,)*(?:" + StringUtil::Join(names, "|") +
+	       "):')";
+}
 
 SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const string &changes_made) {
 	auto change_list = ParseChangesList(changes_made);

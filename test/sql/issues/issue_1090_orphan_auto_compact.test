@@ -19,8 +19,18 @@ CREATE TABLE ducklake.t AS SELECT range i FROM range(10)
 statement ok
 CALL ducklake.set_option('delete_older_than', '1 millisecond')
 
+# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+statement ok
+SELECT sleep_ms(1100)
+
 statement ok
 COPY (SELECT 42 AS i) TO '{DATA_PATH}/issue_1090/main/t/orphan.parquet'
+
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+CREATE TABLE ducklake.written_after (i INTEGER)
 
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true)

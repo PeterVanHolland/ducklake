@@ -207,6 +207,8 @@ public:
 
 	//! Returns true if `message` indicates a retryable conflict (PK/unique/conflict/concurrent).
 	static bool RetryOnError(const string &message);
+	//! Returns true if `message` says that the metadata catalog ended the session
+	static bool ConnectionClosed(const string &message);
 
 	DuckLakeCatalog &GetCatalog() {
 		return ducklake_catalog;
@@ -234,6 +236,12 @@ public:
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
 	DuckLakeSnapshot GetCommittedSnapshot() const;
+	//! Registers the latest snapshot that the transaction read, which a restart has to find again
+	void RegisterLatestSnapshot(idx_t snapshot_id);
+	//! Registers that the next statements read metadata that changes without a snapshot, such as options
+	void RegisterUnversionedRead();
+	//! Registers a write of the metadata transaction that DuckDB does not register
+	void MarkUnregisteredWrite();
 	//! The ids that the commit gave the tables and views the transaction created, by their transaction-local id
 	const ducklake_entry_oids_t &GetCommittedEntryOids() const;
 	//! The options that the commit gave the tables the transaction created or altered
@@ -442,6 +450,14 @@ private:
 	void FlushChanges();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
+	//! Commits or rolls back the metadata transaction, whose session the catalog may have ended if it wrote nothing
+	void EndMetadataTransaction(bool commit);
+	bool MetadataTransactionWrote();
+	void VerifyMetadataRestart() const;
+	//! Restarts the metadata transaction after the catalog ended its session, returns whether the statement can rerun
+	bool RestartMetadataTransaction(const ErrorData &error);
+	//! Throws if a restart would change the metadata that the transaction sees
+	void VerifyMetadataUnchanged();
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
 	void UndoConfigOptions();
@@ -569,6 +585,21 @@ private:
 	bool expired_in_metadata_transaction = false;
 	//! The files the metadata transaction removed from the deletion schedule
 	vector<DuckLakeFileForCleanup> cleaned_up_files;
+	//! The statements of the metadata connection run one at a time, also during a restart of its transaction
+	std::recursive_mutex metadata_statement_lock;
+	//! The metadata transaction with a write that DuckDB does not register
+	optional_idx unregistered_write_transaction;
+	//! The latest snapshot when the transaction first read it
+	optional_idx read_latest_snapshot;
+	//! Whether a read of metadata that changes without a snapshot began, and whether a statement succeeded since
+	bool unversioned_read_began = false;
+	bool read_unversioned_metadata = false;
+	//! Whether the commit started, an attempt that loses its session is repeated as a whole
+	bool commit_started = false;
+	//! Whether the statement that failed has yet to run again after a restart
+	bool restarted_metadata_transaction = false;
+	//! The error of a failed restart, which every later statement reports
+	string restart_error;
 	Value initial_default;
 
 	atomic<idx_t> catalog_version;

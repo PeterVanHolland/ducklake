@@ -2489,6 +2489,7 @@ void DuckLakeMetadataManager::RenameInlinedColumnsByCopy(
 }
 
 DuckLakeMetadata DuckLakeMetadataManager::LoadDuckLake() {
+	transaction.RegisterUnversionedRead();
 	auto result = Query(R"(
 SELECT key, value, scope, scope_id FROM {METADATA_CATALOG}.ducklake_metadata
 )");
@@ -8030,6 +8031,9 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	result->ThrowIfError("Failed to query most recent snapshot for DuckLake: ");
 	string catalog_version;
 	auto snapshot = ParseSnapshot(*result, &catalog_version);
+	if (snapshot) {
+		transaction.RegisterLatestSnapshot(snapshot->snapshot_id);
+	}
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
 		// the branches are listed behind the head read, a row found now was there when the head was read
@@ -8708,6 +8712,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(const string &older_than) {
+	transaction.RegisterUnversionedRead();
 	string query = R"(
 SELECT data_file_id, path, path_is_relative, schedule_start
 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
@@ -8793,6 +8798,7 @@ vector<string> DuckLakeMetadataManager::GetMetadataTableNames() {
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string &table_name) {
+	transaction.RegisterUnversionedRead();
 	auto names = GetMetadataTableNames();
 	if (std::find(names.begin(), names.end(), table_name) == names.end()) {
 		throw CatalogException("\"%s\" is not a table of the DuckLake metadata catalog", table_name);

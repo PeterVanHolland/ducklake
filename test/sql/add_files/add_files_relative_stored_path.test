@@ -1,0 +1,298 @@
+# name: test/sql/add_files/add_files_relative_stored_path.test
+# description: A data file with a relative path in a DuckLake with an absolute data path is neither opened nor deleted in the working directory
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the test directory by its absolute path and by a path that leads to it from the working directory
+statement ok
+SET VARIABLE absolute_dir = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '' ELSE '{WORKING_DIRECTORY}/' END || '{TEST_DIR}'
+
+statement ok
+SET VARIABLE relative_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+    THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || ltrim('{TEST_DIR}', '/')
+    ELSE '{TEST_DIR}' END
+
+set variable absolute_dir <variable:absolute_dir>
+
+set variable relative_dir <variable:relative_dir>
+
+statement ok
+SET VARIABLE unresolved_file = '{relative_dir}/{BASE_TEST_NAME}_people.parquet'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{absolute_dir}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.people (id BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO lake.people SELECT range + 1000, 'x' || range FROM range(10)
+
+statement ok
+COPY (SELECT range AS id, 'a' || range AS s FROM range(100)) TO '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'people', '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet')
+
+statement ok
+DELETE FROM lake.people WHERE id = 3
+
+# a second table with a registered file below the data path
+statement ok
+CREATE TABLE lake.places (id BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO lake.places VALUES (1, 'p')
+
+statement ok
+COPY (SELECT range + 2000 AS id, 'c' || range AS s FROM range(5)) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/main/places/inside.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'places', '{TEST_DIR}/{BASE_TEST_NAME}_files/main/places/inside.parquet')
+
+# the catalog as DuckLake 1.0 left it: the paths as they were given, relative to the working directory of that process.
+# The first one leads to the file from the working directory of this test, the second one went through a directory
+# that only the writer had, on a file system that ignores the case of the letters
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = getvariable('unresolved_file')
+WHERE NOT path_is_relative AND path LIKE '%{BASE_TEST_NAME}_people.parquet'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = 'alias/INSIDE.parquet', path_is_relative = false
+WHERE path LIKE '%inside.parquet'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+SET VARIABLE unresolved_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+# the statistics answer, and a scan that leaves the file out by its statistics or by its name goes on
+query I
+SELECT count(*) FROM lake.people
+----
+109
+
+query II
+SELECT count(*), sum(id) FROM lake.people WHERE id >= 1000
+----
+10	10045
+
+query II
+SELECT count(*), sum(id) FROM lake.people WHERE filename <> getvariable('unresolved_file')
+----
+10	10045
+
+# nothing opens the file in the working directory
+statement error
+SELECT count(*), sum(id) FROM lake.people
+----
+of table "people" has a relative path, unlike the data path of DuckLake "lake": the file would be opened in the working directory of this process. Remove it from the table with ducklake_remove_data_files and add it again by its absolute path, which brings back the rows that were deleted from it or updated in it
+
+statement error
+DELETE FROM lake.people WHERE id = 7
+----
+has a relative path
+
+statement error
+UPDATE lake.people SET s = 'u' WHERE id = 7
+----
+has a relative path
+
+statement error
+CALL ducklake_merge_adjacent_files('lake', 'places')
+----
+has a relative path
+
+statement error
+CALL ducklake_rewrite_data_files('lake', 'people', delete_threshold => 0)
+----
+has a relative path
+
+statement error
+CHECKPOINT lake
+----
+has a relative path
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'people') WHERE data_file = getvariable('unresolved_file')
+----
+1
+
+# a file below the data path with the name of such a file can be the registered one: it is no orphan, wherever it
+# lies. A file that the catalog does not name is one
+statement ok
+COPY (SELECT 1 AS id, 'o' AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/main/places/orphan.parquet'
+
+statement ok
+COPY (SELECT 1 AS id, 'o' AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/main/people/inside.parquet'
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+orphan.parquet
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+orphan.parquet
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/*/inside.parquet')
+----
+2
+
+# the remedy of the error: the file is taken out by the path that the catalog has and added by its absolute path,
+# which brings back the row that was deleted from it
+statement ok
+CALL ducklake_remove_data_files('lake', 'people', getvariable('unresolved_file'))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'people', '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet')
+
+query IIII
+SELECT count(*), sum(id), min(s), max(s) FROM lake.people
+----
+110	14995	a0	x9
+
+# the snapshot before still has the relative path
+statement error
+SELECT sum(id) FROM lake.people AT (VERSION => getvariable('unresolved_snapshot'))
+----
+has a relative path
+
+# files with such a path that are scheduled for deletion stay scheduled: the cleanup deletes nothing by these paths,
+# and the scheduled path still keeps the file below the data path from the orphan cleanup
+statement ok
+DROP TABLE lake.places
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true, dry_run => true)
+WHERE path LIKE '%people.parquet' OR path LIKE '%inside.parquet'
+----
+0
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+query III
+SELECT count(*), count(*) FILTER (path = getvariable('unresolved_file')),
+       count(*) FILTER (path = 'alias/INSIDE.parquet')
+FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+----
+2	1	1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/*/inside.parquet')
+----
+2
+
+statement ok
+CHECKPOINT lake
+
+query IIII
+SELECT count(*), sum(id), min(s), max(s) FROM lake.people
+----
+110	14995	a0	x9
+
+# a path below the home directory does not depend on the working directory: it is opened
+statement ok
+CREATE TABLE lake.home (id BIGINT)
+
+statement ok
+COPY (SELECT range AS id FROM range(3)) TO '{TEST_DIR}/{BASE_TEST_NAME}_home.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'home', '{TEST_DIR}/{BASE_TEST_NAME}_home.parquet')
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = '~/{BASE_TEST_NAME}_home.parquet'
+WHERE path LIKE '%{BASE_TEST_NAME}_home.parquet'
+
+statement ok
+SET home_directory = '{absolute_dir}'
+
+query I
+SELECT sum(id) FROM lake.home
+----
+3
+
+statement ok
+RESET home_directory
+
+# a file URL that the local file system does not resolve is a relative path
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = 'file://otherhost/{BASE_TEST_NAME}_home.parquet'
+WHERE path LIKE '%{BASE_TEST_NAME}_home.parquet'
+
+statement error
+SELECT sum(id) FROM lake.home
+----
+of table "home" has a relative path
+
+# and so is a file below a table path that is neither absolute nor relative to the data path
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = '{BASE_TEST_NAME}_home.parquet', path_is_relative = true
+WHERE path LIKE '%{BASE_TEST_NAME}_home.parquet'
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table SET path = '{relative_dir}/', path_is_relative = false
+WHERE table_name = 'home'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement error
+SELECT sum(id) FROM lake.home
+----
+of table "home" has a relative path
+
+# a data path below the home directory does not depend on the working directory either
+statement ok
+SET home_directory = '{absolute_dir}'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_tilde.db' AS tilde (DATA_PATH '~/{BASE_TEST_NAME}_tilde_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE tilde.people (id BIGINT)
+
+statement ok
+COPY (SELECT range AS id FROM range(3)) TO '{TEST_DIR}/{BASE_TEST_NAME}_tilde.parquet'
+
+statement ok
+CALL ducklake_add_data_files('tilde', 'people', '{TEST_DIR}/{BASE_TEST_NAME}_tilde.parquet')
+
+query I
+SELECT sum(id) FROM tilde.people
+----
+3
+
+statement ok
+UPDATE __ducklake_metadata_tilde.ducklake_data_file SET path = '{relative_dir}/{BASE_TEST_NAME}_tilde.parquet'
+
+statement error
+SELECT sum(id) FROM tilde.people
+----
+of table "people" has a relative path, unlike the data path of DuckLake "tilde"

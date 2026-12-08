@@ -8718,11 +8718,17 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 	auto res = Query(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	auto context = transaction.context.lock();
+	auto &catalog = transaction.GetCatalog();
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
+		auto path = FromRelativePath(ReadPath(row, 1));
+		if (catalog.IsUnresolvedPath(path)) {
+			// never deleted: another file can have this path in the working directory
+			continue;
+		}
 		DuckLakeFileForCleanup info;
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
-		info.path = FromRelativePath(ReadPath(row, 1));
+		info.path = std::move(path);
 		info.time = row.GetBaseValue(3).CastAs(*context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
@@ -8827,8 +8833,18 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
 	unordered_set<string> known_files;
+	// an unresolved known path can be any file of its name below a local data path, in any case of the letters
+	unordered_set<string> unresolved_file_names;
+	auto file_name = [](const string &path) {
+		return StringUtil::Lower(StringUtil::GetFileName(path));
+	};
+	auto &catalog = transaction.GetCatalog();
+	auto local_data_path = DuckLakeUtil::IsLocalPath(catalog.DataPath());
 	for (auto &path : GetKnownFilePaths()) {
 		known_files.insert(canonical_path(path));
+		if (local_data_path && catalog.IsUnresolvedPath(path)) {
+			unresolved_file_names.insert(file_name(path));
+		}
 	}
 
 	auto query = StringUtil::Format(R"(SELECT filename
@@ -8848,6 +8864,9 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
 		if (known_files.count(canonical_path(path))) {
+			continue;
+		}
+		if (!unresolved_file_names.empty() && unresolved_file_names.count(file_name(path))) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;

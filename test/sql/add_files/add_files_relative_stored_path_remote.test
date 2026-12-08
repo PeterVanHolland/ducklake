@@ -1,0 +1,43 @@
+# name: test/sql/add_files/add_files_relative_stored_path_remote.test
+# description: A data file with a relative path in a DuckLake with a remote data path is not opened in the working directory
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH 's3://any-bucket/{BASE_TEST_NAME}/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.people (id BIGINT, s VARCHAR)
+
+statement ok
+COPY (SELECT range AS id, 'a' || range AS s FROM range(100)) TO '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'people', '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet')
+
+query I
+SELECT sum(id) FROM lake.people
+----
+4950
+
+# the catalog as DuckLake 1.0 left it: the path as it was given, relative to the working directory of that process
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = 'relative_people.parquet'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement error
+SELECT sum(id) FROM lake.people
+----
+of table "people" has a relative path, unlike the data path of DuckLake "lake"

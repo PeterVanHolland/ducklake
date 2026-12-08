@@ -1507,6 +1507,22 @@ void DuckLakeCatalog::VerifyWritable() const {
 	}
 }
 
+bool DuckLakeCatalog::IsUnresolvedPath(const string &path) const {
+	return !data_path_in_working_directory && DuckLakeUtil::IsWorkingDirectoryPath(path);
+}
+
+void DuckLakeCatalog::VerifyResolvedPath(const string &path, const Identifier &table_name) const {
+	if (!IsUnresolvedPath(path)) {
+		return;
+	}
+	throw InvalidInputException(
+	    "Data file \"%s\" of table %s has a relative path, unlike the data path of DuckLake %s: the file would be "
+	    "opened in the working directory of this process. Remove it from the table with "
+	    "ducklake_remove_data_files and add it again by its absolute path, which brings back the rows that were "
+	    "deleted from it or updated in it",
+	    path, table_name, GetName());
+}
+
 bool DuckLakeCatalog::UseHiveFilePattern(bool default_value, DuckLakeTableEntry &table) const {
 	auto &schema = table.ParentSchema().Cast<DuckLakeSchemaEntry>();
 	return UseHiveFilePattern(default_value, schema.GetSchemaId(), table.GetTableId(), &table.GetTableOptions());

@@ -546,6 +546,11 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::TryCreateInlinedDataReader(c
 	                                                  std::move(columns));
 }
 
+void DuckLakeMultiFileReader::VerifyResolvedPath(const OpenFileInfo &file) const {
+	auto &catalog = read_info.table.ParentCatalog().Cast<DuckLakeCatalog>();
+	catalog.VerifyResolvedPath(file.path, read_info.table.name);
+}
+
 shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &context,
                                                                  GlobalTableFunctionState &gstate,
                                                                  const OpenFileInfo &file, idx_t file_idx,
@@ -554,6 +559,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 	if (reader) {
 		return reader;
 	}
+	VerifyResolvedPath(file);
 	return MultiFileReader::CreateReader(context, gstate, file, file_idx, bind_data);
 }
 
@@ -566,6 +572,7 @@ shared_ptr<BaseFileReader> DuckLakeMultiFileReader::CreateReader(ClientContext &
 	if (reader) {
 		return reader;
 	}
+	VerifyResolvedPath(file);
 	return MultiFileReader::CreateReader(context, file, options, file_options, interface);
 }
 // LCOV_EXCL_STOP

@@ -633,7 +633,9 @@
         "test/sql/retry/id_counter_row_ids.test",
         "test/sql/concurrent/column_id_counter_concurrent.test",
         "test/sql/concurrent/id_counter_concurrent.test",
-        "test/sql/retry/id_counter_failed_reads.test"
+        "test/sql/retry/id_counter_failed_reads.test",
+        "test/sql/compaction/compaction_shared_schema_version_begin.test",
+        "test/sql/branches/branch_shared_schema_version_begin_main.test"
       ]
     },
     {

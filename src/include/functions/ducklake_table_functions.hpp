@@ -81,6 +81,8 @@ public:
 	static vector<reference<DuckLakeTableEntry>> GetTablesInScope(ClientContext &context, DuckLakeCatalog &catalog,
 	                                                              const string &schema, const string &table);
 	static void ScanRows(const vector<vector<Value>> &rows, idx_t &offset, DataChunk &output);
+	//! Returns the rows of the bind data
+	static void Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 };
 
 class DuckLakeSnapshotsFunction : public DuckLakeBaseMetadataFunction {

@@ -715,7 +715,8 @@ optional_ptr<DuckLakeRESTServer> DuckLakeRESTServerRegistry::GetServer(const str
 //===--------------------------------------------------------------------===//
 // Functions
 //===--------------------------------------------------------------------===//
-static Value GetNamedParameter(TableFunctionBindInput &input, const string &name) {
+template <class INPUT>
+static Value GetNamedParameter(INPUT &input, const string &name) {
 	auto entry = input.named_parameters.find(Identifier(name));
 	if (entry == input.named_parameters.end()) {
 		return Value();
@@ -740,8 +741,29 @@ static map<string, string> ToStringMap(const Value &value) {
 	return result;
 }
 
-static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, TableFunctionBindInput &input,
-                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
+struct RESTFunctionBindData;
+//! Runs a REST function and returns the row of its result, or only checks its arguments for a bind
+typedef vector<Value> (*rest_function_t)(ClientContext &context, const RESTFunctionBindData &input, bool bind_only);
+
+//! The arguments of a function that acts when it is executed, not when its statement is bound
+struct RESTFunctionBindData : public TableFunctionData {
+	RESTFunctionBindData(TableFunctionBindInput &input, rest_function_t function)
+	    : inputs(input.inputs), named_parameters(input.named_parameters), function(function) {
+	}
+
+	vector<Value> inputs;
+	named_argument_map_t named_parameters;
+	rest_function_t function;
+};
+
+static unique_ptr<FunctionData> BindRESTFunction(ClientContext &context, TableFunctionBindInput &input,
+                                                 rest_function_t function) {
+	auto result = make_uniq<RESTFunctionBindData>(input, function);
+	function(context, *result, true);
+	return std::move(result);
+}
+
+static vector<Value> RESTServe(ClientContext &context, const RESTFunctionBindData &input, bool bind_only) {
 	auto target = input.inputs[0];
 	if (target.IsNull()) {
 		throw BinderException("ducklake_rest_serve: the catalog cannot be NULL");
@@ -779,6 +801,10 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	bool isolated = StringUtil::StartsWith(target_str, "ducklake:");
 	const string catalog_name = isolated ? "ducklake_rest" : target_str;
 	string prefix = prefix_val.IsNull() ? catalog_name : StringValue::Get(prefix_val);
+	if (bind_only) {
+		// the catalog and the options of its attach are read once, when the function runs
+		return {};
+	}
 	// a refused catalog leaves the one served under the prefix in place
 	string isolated_query;
 	if (isolated) {
@@ -820,26 +846,33 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	if (wait) {
 		server->Wait(); // LCOV_EXCL_LINE
 	}
-
-	names.emplace_back("listen_uri");
-	return_types.emplace_back(LogicalType::VARCHAR);
-	auto result = make_uniq<MetadataBindData>();
-	result->rows.push_back({Value(listen_uri)});
-	return std::move(result);
+	return {Value(listen_uri)};
 }
 
-static unique_ptr<FunctionData> DuckLakeRESTStopBind(ClientContext &context, TableFunctionBindInput &input,
-                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, TableFunctionBindInput &input,
+                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
+	names.emplace_back("listen_uri");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	return BindRESTFunction(context, input, RESTServe);
+}
+
+static vector<Value> RESTStop(ClientContext &context, const RESTFunctionBindData &input, bool bind_only) {
 	auto uri = input.inputs[0];
 	if (uri.IsNull()) {
 		throw BinderException("ducklake_rest_stop: the listen URI cannot be NULL");
 	}
+	if (bind_only) {
+		return {};
+	}
 	auto stopped = DuckLakeRESTServerRegistry::Get().Stop(StringValue::Get(uri));
+	return {Value::BOOLEAN(stopped)};
+}
+
+static unique_ptr<FunctionData> DuckLakeRESTStopBind(ClientContext &context, TableFunctionBindInput &input,
+                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
 	names.emplace_back("stopped");
 	return_types.emplace_back(LogicalType::BOOLEAN);
-	auto result = make_uniq<MetadataBindData>();
-	result->rows.push_back({Value::BOOLEAN(stopped)});
-	return std::move(result);
+	return BindRESTFunction(context, input, RESTStop);
 }
 
 //! Reads a JSON response as the type that the API defines for it, so tests find responses that do not match the model
@@ -877,12 +910,24 @@ static void ValidateResponse(const string &method, const string &path, int32_t s
 	}
 }
 
-static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, TableFunctionBindInput &input,
-                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
+//! Whether a server may answer a request with this Accept header in parts, which hold binary data
+static bool AcceptsMultipart(const Value &accept) {
+	if (accept.IsNull()) {
+		return false;
+	}
+	auto media_types = StringUtil::Lower(StringValue::Get(accept));
+	return media_types.empty() || StringUtil::Contains(media_types, "multipart/") ||
+	       StringUtil::Contains(media_types, "*/*");
+}
+
+static vector<Value> RESTRequest(ClientContext &context, const RESTFunctionBindData &input, bool bind_only) {
 	for (auto &value : input.inputs) {
 		if (value.IsNull()) {
 			throw BinderException("ducklake_rest_request: the arguments cannot be NULL");
 		}
+	}
+	if (bind_only) {
+		return {};
 	}
 	auto token = GetNamedParameter(input, "token");
 	DuckLakeRESTClient client(*context.db, StringValue::Get(input.inputs[0]),
@@ -895,24 +940,49 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	auto status = client.SendRaw(method, path, StringValue::Get(input.inputs[3]), response, content_type,
 	                             accept.IsNull() ? "application/json" : StringValue::Get(accept));
 	ValidateResponse(method, path, status, content_type, response);
+	bool binary = AcceptsMultipart(accept);
+	if (!binary && StringUtil::StartsWith(content_type, "multipart/")) {
+		// LCOV_EXCL_START
+		throw IOException("ducklake_rest_request: the response of \"%s %s\" is in parts, which the request did not "
+		                  "accept",
+		                  method, path);
+		// LCOV_EXCL_STOP
+	}
+	return {Value::INTEGER(status), binary ? Value::BLOB_RAW(response) : Value(response), Value(content_type)};
+}
+
+static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, TableFunctionBindInput &input,
+                                                        vector<LogicalType> &return_types, vector<Identifier> &names) {
 	names.emplace_back("status");
 	return_types.emplace_back(LogicalType::INTEGER);
 	names.emplace_back("response");
-	// multipart responses hold binary data
-	bool binary = StringUtil::StartsWith(content_type, "multipart/");
+	bool binary = AcceptsMultipart(GetNamedParameter(input, "accept"));
 	return_types.emplace_back(binary ? LogicalType::BLOB : LogicalType::JSON());
 	names.emplace_back("content_type");
 	return_types.emplace_back(LogicalType::VARCHAR);
-	auto result = make_uniq<MetadataBindData>();
-	result->rows.push_back(
-	    {Value::INTEGER(status), binary ? Value::BLOB_RAW(response) : Value(response), Value(content_type)});
-	return std::move(result);
+	return BindRESTFunction(context, input, RESTRequest);
+}
+
+//! Every call of a statement acts, so a plan with one is neither copied nor shared with an equal call
+static void RESTFunctionSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+                                  const BoundTableFunction &function) {
+	throw NotImplementedException("A REST function that acts when it runs cannot be serialized");
+}
+
+static unique_ptr<FunctionData> RESTFunctionDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
+	throw NotImplementedException("A REST function that acts when it runs cannot be deserialized");
 }
 
 static void DuckLakeRESTExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &data = data_p.bind_data->Cast<MetadataBindData>();
+	auto &data = data_p.bind_data->Cast<RESTFunctionBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
-	DuckLakeBaseMetadataFunction::ScanRows(data.rows, state.offset, output);
+	if (state.executed) {
+		return;
+	}
+	state.executed = true;
+	vector<vector<Value>> rows;
+	rows.push_back(data.function(context, data, false));
+	DuckLakeBaseMetadataFunction::ScanRows(rows, state.offset, output);
 }
 
 DuckLakeRESTServeFunction::DuckLakeRESTServeFunction()
@@ -930,6 +1000,8 @@ DuckLakeRESTServeFunction::DuckLakeRESTServeFunction()
 		    .Add("defaults", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR))
 		    .Add("overrides", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	});
+	SetSerializeCallback(RESTFunctionSerialize);
+	SetDeserializeCallback(RESTFunctionDeserialize);
 }
 
 DuckLakeRESTRequestFunction::DuckLakeRESTRequestFunction()
@@ -943,6 +1015,8 @@ DuckLakeRESTRequestFunction::DuckLakeRESTRequestFunction()
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
 		options.Add("token", LogicalType::VARCHAR).Add("accept", LogicalType::VARCHAR);
 	});
+	SetSerializeCallback(RESTFunctionSerialize);
+	SetDeserializeCallback(RESTFunctionDeserialize);
 }
 
 static unique_ptr<FunctionData> DuckLakeRESTRowsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -994,7 +1068,7 @@ DuckLakeRESTRowsFunction::DuckLakeRESTRowsFunction()
                         .AddPositionalOnly("method", LogicalType::VARCHAR)
                         .AddPositionalOnly("path", LogicalType::VARCHAR)
                         .AddPositionalOnly("body", LogicalType::VARCHAR),
-                    DuckLakeRESTExecute, DuckLakeRESTRowsBind, DuckLakeRunOnceState::Init) {
+                    DuckLakeBaseMetadataFunction::Execute, DuckLakeRESTRowsBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
 		options.Add("token", LogicalType::VARCHAR).Add("part", LogicalType::VARCHAR);
 	});
@@ -1003,6 +1077,8 @@ DuckLakeRESTRowsFunction::DuckLakeRESTRowsFunction()
 DuckLakeRESTStopFunction::DuckLakeRESTStopFunction()
     : TableFunction("ducklake_rest_stop", FunctionSignature().AddPositionalOnly("listen_uri", LogicalType::VARCHAR),
                     DuckLakeRESTExecute, DuckLakeRESTStopBind, DuckLakeRunOnceState::Init) {
+	SetSerializeCallback(RESTFunctionSerialize);
+	SetDeserializeCallback(RESTFunctionDeserialize);
 }
 
 } // namespace duckdb

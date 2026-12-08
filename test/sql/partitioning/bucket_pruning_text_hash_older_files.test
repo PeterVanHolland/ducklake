@@ -1,0 +1,190 @@
+# name: test/sql/partitioning/bucket_pruning_text_hash_older_files.test
+# description: a file without a row group count is not pruned by the bucket of a column whose values are hashed as text
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/bucket_pruning_text_hash_older_files', DATA_INLINING_ROW_LIMIT 0, METADATA_CATALOG 'meta')
+
+# releases before 2.0 could write a row into the file of another bucket, and they wrote no row group count
+statement ok
+CREATE TABLE ducklake.o (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.o SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ducklake.o VALUES (0, 0)
+
+statement ok
+INSERT INTO ducklake.o VALUES (255, 1)
+
+statement ok
+INSERT INTO ducklake.o VALUES (255, 2)
+
+statement ok
+SET VARIABLE o_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'o')
+
+# the three files claim the bucket of 0
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = '3' WHERE table_id = getvariable('o_id')
+
+# with a row group count the files are skipped for 255
+query I
+SELECT k FROM ducklake.o WHERE c = 255
+----
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL WHERE table_id = getvariable('o_id')
+
+query I
+SELECT k FROM ducklake.o WHERE c = 255 ORDER BY k
+----
+1
+2
+
+query I
+SELECT k FROM ducklake.o WHERE c IN (255, 7) ORDER BY k
+----
+1
+2
+
+# a DELETE with the filter finds the row
+statement ok
+DELETE FROM ducklake.o WHERE c = 255 AND k = 2
+
+query I
+SELECT k FROM ducklake.o ORDER BY k
+----
+0
+1
+
+# a column that is hashed as an integer keeps its pruning without the count
+statement ok
+CREATE TABLE ducklake.i (c INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.i SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ducklake.i SELECT x, x FROM range(64) t(x)
+
+statement ok
+INSERT INTO ducklake.i SELECT x, 100 + x FROM range(64) t(x)
+
+statement ok
+SET VARIABLE i_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'i')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL WHERE table_id = getvariable('i_id')
+
+# the eight files span 30
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+# and a merge keeps the partition of its files
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'i')
+
+query I
+SELECT partition_id IS NOT NULL FROM meta.ducklake_data_file WHERE table_id = getvariable('i_id')
+ORDER BY data_file_id DESC LIMIT 4
+----
+true
+true
+true
+true
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# so does a merge of files that are partitioned by the value of such a column
+statement ok
+CREATE TABLE ducklake.p (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.p SET PARTITIONED BY (c)
+
+statement ok
+INSERT INTO ducklake.p VALUES (255, 1)
+
+statement ok
+INSERT INTO ducklake.p VALUES (255, 11)
+
+statement ok
+SET VARIABLE p_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'p')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL WHERE table_id = getvariable('p_id')
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'p')
+
+query I
+SELECT partition_id IS NOT NULL FROM meta.ducklake_data_file WHERE table_id = getvariable('p_id')
+ORDER BY data_file_id DESC LIMIT 1
+----
+true
+
+# a merge writes the rows of files with a bucket of a column that is hashed as text into a file without a partition
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'o')
+
+query II
+SELECT partition_id, (SELECT count(*) FROM meta.ducklake_file_partition_value v WHERE v.data_file_id = f.data_file_id)
+FROM meta.ducklake_data_file f WHERE table_id = getvariable('o_id') ORDER BY data_file_id DESC LIMIT 1
+----
+NULL	0
+
+query I
+SELECT k FROM ducklake.o WHERE c = 255
+----
+1
+
+# so does a rewrite
+statement ok
+CREATE TABLE ducklake.r (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.r SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ducklake.r VALUES (255, 1), (255, 2)
+
+statement ok
+SET VARIABLE r_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'r')
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = '3' WHERE table_id = getvariable('r_id')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL WHERE table_id = getvariable('r_id')
+
+statement ok
+DELETE FROM ducklake.r WHERE k = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'r', delete_threshold => 0)
+
+query II
+SELECT partition_id, (SELECT count(*) FROM meta.ducklake_file_partition_value v WHERE v.data_file_id = f.data_file_id)
+FROM meta.ducklake_data_file f WHERE table_id = getvariable('r_id') ORDER BY data_file_id DESC LIMIT 1
+----
+NULL	0
+
+query I
+SELECT k FROM ducklake.r WHERE c = 255
+----
+1

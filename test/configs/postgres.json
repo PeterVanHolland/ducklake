@@ -34,7 +34,8 @@
       "reason": "Test requires a Quack metadata catalog",
       "paths": [
         "test/sql/quack/inlined_superseded_drop_failure.test",
-        "test/sql/quack/server_side_commit_cache_clear.test"
+        "test/sql/quack/server_side_commit_cache_clear.test",
+        "test/sql/quack/merge_at_v10_commit_after_migration.test"
       ]
     },
     {

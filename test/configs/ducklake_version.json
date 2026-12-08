@@ -412,6 +412,13 @@
         "test/sql/rest/rest_branch_names.test",
         "test/sql/retry/id_counter_conflict_branch_functions.test"
       ]
+    },
+    {
+      "reason": "Bucket pruning of a column whose values are hashed as text needs the row group count of a data file, which a catalog pinned to 1.0 does not have",
+      "paths": [
+        "test/sql/partitioning/bucket_pruning_text_hash.test",
+        "test/sql/partitioning/bucket_pruning_text_hash_older_files.test"
+      ]
     }
   ]
 }

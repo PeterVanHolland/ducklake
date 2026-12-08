@@ -68,6 +68,8 @@ struct DuckLakePartitionUtils {
 	static string GetPartitionKeyName(DuckLakeTransformType transform_type, const string &field_name,
 	                                  case_insensitive_set_t &used_names);
 	static vector<string> GetPartitionKeyNames(const DuckLakePartition &partition, const DuckLakeFieldData &field_data);
+	//! Whether the partition has a bucket of a column that murmur3_32 hashes by its text
+	static bool HashesBucketAsText(const DuckLakePartition &partition, const DuckLakeFieldData &field_data);
 
 	//! Whether the transform is an Iceberg-style epoch transform (units since 1970-01-01)
 	static bool IsEpochTransform(DuckLakeTransformType transform_type);

@@ -1,0 +1,39 @@
+# name: benchmark/micro/fixtures/partitioned_files.benchmark.in
+# description: Two read-only lakes of 3600 one-row files of 30 columns, without and with planner statistics
+# group: [fixtures]
+
+cache_file partitioned_files_ready.marker
+
+# lake 0 gets its files while its catalog keeps no planner statistics, lake 1 is sealed with them
+load
+@for s in range(2)
+@create partitioned_files_@{s}
+@attach partitioned_files_@{s} AS lake (DATA_PATH '${BENCHMARK_DIR}/partitioned_@{s}_data', DATA_INLINING_ROW_LIMIT 0)
+CREATE TABLE lake.p (id BIGINT, k INTEGER, v VARCHAR
+@for c in range(3, 30)
+, c@{c} BIGINT
+@end
+);
+ALTER TABLE lake.p SET PARTITIONED BY (k);
+@if s == 0
+@unanalyzed partitioned_files_@{s}
+@end
+@for n in range(12)
+INSERT INTO lake.p SELECT @{n * 1000000} + i, i, 'v'
+@for c in range(3, 30)
+, i + @{c}
+@end
+FROM range(300) t(i);
+@end
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'p')) <> 3600
+THEN error('p must consist of 3600 files') END;
+DETACH lake;
+@if s == 1
+@seal partitioned_files_@{s}
+@end
+@end
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/partitioned_files_ready.marker' (FORMAT CSV);
+@attach partitioned_files_${statistics} AS lake (READ_ONLY)
+
+reload
+@attach partitioned_files_${statistics} AS lake (READ_ONLY)

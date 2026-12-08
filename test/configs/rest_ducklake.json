@@ -217,7 +217,8 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
-        "test/sql/transaction/drop_altered_table_local_changes.test"
+        "test/sql/transaction/drop_altered_table_local_changes.test",
+        "test/sql/data_inlining/data_inlining_variant_decimal_width.test"
       ]
     },
     {
@@ -809,7 +810,8 @@
         "test/sql/quack/id_counter_concurrent.test",
         "test/sql/retry/retry_conflict_read_branch_events_sqlite.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_sqlite.test",
-        "test/sql/branches/branchless_commit_texts_sqlite.test"
+        "test/sql/branches/branchless_commit_texts_sqlite.test",
+        "test/sql/data_inlining/data_inlining_variant_decimal_width_sqlite.test"
       ]
     },
     {

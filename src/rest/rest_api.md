@@ -42,7 +42,9 @@ without one (`http://localhost:8181`).
 
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
-another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`:
+another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`. The content type of
+the request is `application/json`; the `content_type` option sets another one, e.g. for a `multipart/mixed` request. A
+`BLOB` body is sent unchanged, other bodies are sent as their text:
 
 ```sql
 SELECT response FROM ducklake_rest_request('http://localhost:8181', 'GET', '/v1/snapshots?exclude_latest=true', '');
@@ -620,7 +622,7 @@ Request:
 |-------|------|-------------|
 | `table_id` | `int64` | The table. |
 | `rows` | Arrow table | Sent as the Arrow IPC stream of the part `rows.<n>`, see [Arrow](#arrow). The rows to insert: a table with the columns of the table. `<n>` is the position of the request in `requests`. |
-| `row_ids` | list of `int64` (default `[]`) | The row ids of the rows (for updates that keep the row ids of the updated rows). |
+| `row_ids` | list of `int64` (default `[]`) | The row ids of the rows, for updates that keep the row ids of the updated rows. Each one is the row id of a row that the transaction deletes, or a value from 1000000000000000000 on for a row that gets a new row id. |
 | `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the rows per column. |
 
 Response: as for [`commit_transaction`](#commit_transaction).

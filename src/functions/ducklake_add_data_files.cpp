@@ -1308,7 +1308,7 @@ static void DuckLakeAddDataFilesExecute(ClientContext &context, TableFunctionInp
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	DuckLakeFileProcessor processor(transaction, context, bind_data);
 	auto files_to_add = processor.AddFiles(bind_data.globs);
-	// the calls of one statement run at once, the check sees the files that the others added meanwhile
+	// the check sees the files that other calls of the statement added meanwhile
 	transaction.AppendFiles(bind_data.table.GetTableId(), std::move(files_to_add),
 	                        [&](const vector<string> &written_files) { processor.CheckWrittenFiles(written_files); });
 }

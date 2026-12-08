@@ -1183,6 +1183,9 @@ protected:
 	static vector<DuckLakeInlinedTableInfo> LoadInlinedDataTables(const Value &list);
 	//! Parse macro implementations list from ListAggregation value
 	static vector<DuckLakeMacroImplementation> LoadMacroImplementations(const Value &list);
+	static string ConfigOptionRowCountSql(const DuckLakeConfigOption &option,
+	                                      optional_ptr<const string> value = nullptr);
+	static string UpdateOrInsertConfigOptionSql(const DuckLakeConfigOption &option);
 
 public:
 	//! Get path relative to catalog path

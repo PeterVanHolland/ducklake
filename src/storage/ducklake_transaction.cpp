@@ -13,6 +13,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
@@ -1581,6 +1582,13 @@ DuckLakeRetryConfig DuckLakeRetryConfig::FromContext(ClientContext &context) {
 	context.TryGetCurrentSetting("ducklake_retry_wait_ms", config.retry_wait_ms);
 	context.TryGetCurrentSetting("ducklake_retry_backoff", config.retry_backoff);
 	return config;
+}
+
+void DuckLakeRetryConfig::WaitBeforeRetry(idx_t attempt, optional_ptr<ClientContext> context) const {
+#ifndef DUCKDB_NO_THREADS
+	RandomEngine random;
+	ThreadUtil::SleepMs(WaitMs(attempt, NumericLimits<idx_t>::Maximum(), random.NextRandom(0.5, 1.0)), context);
+#endif
 }
 
 idx_t DuckLakeRetryConfig::WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier) const {

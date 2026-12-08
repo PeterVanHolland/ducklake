@@ -247,6 +247,7 @@ void DuckLakeInitializer::InitializeDataPath() {
 	// ensure the paths we store always end in a path separator
 	data_path += separator;
 	catalog.Separator() = separator;
+	catalog.DataPathInWorkingDirectory() = DuckLakeUtil::IsWorkingDirectoryPath(data_path);
 }
 
 void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema) {

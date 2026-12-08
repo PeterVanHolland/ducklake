@@ -67,6 +67,10 @@ public:
 	static string JoinPath(FileSystem &fs, const string &a, const string &b);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
+	//! Whether the local file system opens a path: it has no remote prefix and no scheme other than file
+	static bool IsLocalPath(const string &path);
+	//! Whether a path is local and not absolute, so the working directory decides where it leads
+	static bool IsWorkingDirectoryPath(const string &path);
 
 	//! Combine two filter expressions - both must hold, so AND their conjuncts and drop duplicates
 	static unique_ptr<Expression> MergeFilterExpressions(unique_ptr<Expression> left, unique_ptr<Expression> right);

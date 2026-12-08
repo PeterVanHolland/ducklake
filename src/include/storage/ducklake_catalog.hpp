@@ -234,11 +234,18 @@ public:
 	bool AutoCompactEnabled(DuckLakeTableEntry &table) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
+	//! Whether a file path depends on the working directory while the data path does not
+	bool IsUnresolvedPath(const string &path) const;
+	//! Throws for a data file of a table with an unresolved path
+	void VerifyResolvedPath(const string &path, const Identifier &table_name) const;
 	idx_t GetTargetFileSize(ClientContext &context, SchemaIndex schema_id, TableIndex table_id,
 	                        optional_ptr<const map<string, string>> table_options = nullptr) const;
 	idx_t GetTargetFileSize(ClientContext &context, DuckLakeTableEntry &table) const;
 	string &Separator() {
 		return separator;
+	}
+	bool &DataPathInWorkingDirectory() {
+		return data_path_in_working_directory;
 	}
 	//! Sets a config option, returning what it held before so a rollback can put it back
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
@@ -583,6 +590,8 @@ private:
 	DuckLakeOptions options;
 	//! The path separator
 	string separator = "/";
+	//! Whether the working directory decides where the data path leads, as it does without a data path
+	bool data_path_in_working_directory = true;
 	//! A unique tracker for catalog changes in uncommitted transactions.
 	atomic<idx_t> last_uncommitted_catalog_version;
 	//! The metadata server type

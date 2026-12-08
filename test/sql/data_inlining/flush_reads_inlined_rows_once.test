@@ -49,13 +49,14 @@ main	t	3
 statement ok
 CALL disable_logging()
 
-# one read per inlined data table, a second read for the ends could miss what an expiry removed in between
-query II
-SELECT count(*), count(DISTINCT regexp_extract(query, 'ducklake_inlined_data_[0-9]+_[0-9]+'))
+# one read per inlined data table that also selects the ends of its rows, a second read for them could miss an expiry
+query III
+SELECT count(*), count(DISTINCT regexp_extract(query, 'ducklake_inlined_data_[0-9]+_[0-9]+')),
+       count(*) FILTER (WHERE regexp_matches(query, 'end_snapshot"? AS col[0-9]+\s+FROM'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE regexp_matches(query, 'ducklake_inlined_data_[0-9]+_[0-9]+"? inlined_data')
 ----
-2	2
+2	2	2
 
 statement ok
 COMMIT

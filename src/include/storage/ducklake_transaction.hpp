@@ -130,7 +130,9 @@ public:
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
 	//! Returns false for a file whose rows keep their history
 	bool TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
-	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
+	//! The check sees the files the transaction wrote or added for the table, under the lock of the append
+	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files,
+	                 const std::function<void(const vector<string> &)> &check_written_files = nullptr);
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
@@ -173,6 +175,7 @@ public:
 private:
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
+	vector<string> GetWrittenFilesInternal(TableIndex table_id) const;
 
 private:
 	mutable mutex lock;
@@ -271,7 +274,8 @@ public:
 	bool TryDropTransactionLocalFile(TableIndex table_id, const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
-	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
+	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files,
+	                 const std::function<void(const vector<string> &)> &check_written_files = nullptr);
 	void AddDeletes(TableIndex table_id, vector<DuckLakeDeleteFile> files);
 	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
 	//! Source files of the compactions recorded earlier in this transaction

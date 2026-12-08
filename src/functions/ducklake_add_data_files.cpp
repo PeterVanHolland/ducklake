@@ -184,6 +184,8 @@ public:
 	}
 
 	vector<DuckLakeDataFile> AddFiles(const vector<string> &globs);
+	//! Fails when a file of this call is among the files the transaction wrote or added for the table
+	void CheckWrittenFiles(const vector<string> &written_files) const;
 
 private:
 	void ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &result);
@@ -222,7 +224,8 @@ private:
 	bool ignore_extra_columns;
 	map<string, string> hive_partitions;
 	HivePartitioningType hive_partitioning;
-	unordered_set<string> processed_files;
+	//! The files of this call by their canonical path, with the path each was listed under
+	unordered_map<string, string> processed_files;
 	//! The canonical paths of the files the transaction wrote or added for the table
 	unordered_set<string> transaction_files;
 	unordered_set<idx_t> skipped_fields;
@@ -252,6 +255,10 @@ static InvalidInputException MappingError(const string &column_name, const strin
                                           const DuckLakeTableEntry &table, const string &failures) {
 	return InvalidInputException("Failed to map column \"%s\" from file \"%s\" to the column in table %s\n* %s",
 	                             column_name, file_path, table.name, failures);
+}
+
+static InvalidInputException ExistingFileError(const string &file_path, const DuckLakeTableEntry &table) {
+	return InvalidInputException("File \"%s\" is already a data file of table %s", file_path, table.name);
 }
 
 void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &written_files) {
@@ -314,7 +321,7 @@ FROM parquet_full_metadata(%s)
 			// File already processed in a previous glob, skip
 			continue;
 		}
-		processed_files.insert(file_key);
+		processed_files.emplace(file_key, filepath);
 
 		// Keep paths inside the DuckLake data directory in the configured path namespace. Canonicalization can rewrite
 		// a symlinked prefix (for example /tmp to /private/tmp), while orphan cleanup scans the configured data path.
@@ -333,7 +340,7 @@ FROM parquet_full_metadata(%s)
 		}
 		if (transaction_files.count(file_key) ||
 		    transaction.GetMetadataManager().HasDataFile(table, transaction.GetSnapshot(), persisted_filepath)) {
-			throw InvalidInputException("File \"%s\" is already a data file of table %s", filepath, table.name);
+			throw ExistingFileError(filepath, table);
 		}
 
 		ParquetFileMetadata file;
@@ -1286,12 +1293,24 @@ vector<DuckLakeDataFile> DuckLakeFileProcessor::AddFiles(const vector<string> &g
 	return written_files;
 }
 
+void DuckLakeFileProcessor::CheckWrittenFiles(const vector<string> &written_files) const {
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (auto &path : written_files) {
+		auto entry = processed_files.find(DuckLakeUtil::CanonicalPathKey(fs, path));
+		if (entry != processed_files.end()) {
+			throw ExistingFileError(entry->second, table);
+		}
+	}
+}
+
 static void DuckLakeAddDataFilesExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<DuckLakeAddDataFilesData>();
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	DuckLakeFileProcessor processor(transaction, context, bind_data);
 	auto files_to_add = processor.AddFiles(bind_data.globs);
-	transaction.AppendFiles(bind_data.table.GetTableId(), std::move(files_to_add));
+	// the calls of one statement run at once, the check sees the files that the others added meanwhile
+	transaction.AppendFiles(bind_data.table.GetTableId(), std::move(files_to_add),
+	                        [&](const vector<string> &written_files) { processor.CheckWrittenFiles(written_files); });
 }
 
 TableFunctionSet DuckLakeAddDataFilesFunction::GetFunctions() {

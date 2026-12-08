@@ -169,14 +169,18 @@ vector<DuckLakeDataFile> LocalTableChanges::GetTransactionLocalFiles(TableIndex 
 	return table_changes->new_data_files;
 }
 
-vector<string> LocalTableChanges::GetWrittenFiles(TableIndex table_id) const {
-	lock_guard<mutex> guard(lock);
+vector<string> LocalTableChanges::GetWrittenFilesInternal(TableIndex table_id) const {
 	vector<string> result;
 	auto table_changes = Find(table_id);
 	if (table_changes) {
 		table_changes->AddWrittenFiles(result, result, true);
 	}
 	return result;
+}
+
+vector<string> LocalTableChanges::GetWrittenFiles(TableIndex table_id) const {
+	lock_guard<mutex> guard(lock);
+	return GetWrittenFilesInternal(table_id);
 }
 
 shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedData(ClientContext &context,
@@ -233,8 +237,12 @@ bool LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, Tabl
 	throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
 }
 
-void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files,
+                                    const std::function<void(const vector<string> &)> &check_written_files) {
 	lock_guard<mutex> guard(lock);
+	if (check_written_files) {
+		check_written_files(GetWrittenFilesInternal(table_id));
+	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_data_files.empty()) {
 		// If empty, just move the entire vector
@@ -2798,11 +2806,12 @@ bool DuckLakeTransaction::TryDropTransactionLocalFile(TableIndex table_id, const
 	return state->local_changes.TryDropTransactionLocalFile(*context_ref, table_id, path);
 }
 
-void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files,
+                                      const std::function<void(const vector<string> &)> &check_written_files) {
 	if (files.empty()) {
 		return;
 	}
-	state->local_changes.AppendFiles(table_id, std::move(files));
+	state->local_changes.AppendFiles(table_id, std::move(files), check_written_files);
 }
 
 void DuckLakeTransaction::AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data) {

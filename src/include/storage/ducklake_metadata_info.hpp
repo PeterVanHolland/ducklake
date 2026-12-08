@@ -545,6 +545,8 @@ struct DuckLakeDeleteScanEntry {
 	optional_idx previous_delete_snapshot_max;
 	//! The bound of the rows of an inherited partial data file, its rows past it were never visible
 	optional_idx row_snapshot_max;
+	//! The branch of the add event the lineage reads the data file through
+	idx_t snapshot_branch_id = 0;
 	//! Data file ID for matching inlined deletions
 	DataFileIndex file_id;
 	//! Inlined file deletions {row_id -> snapshot_id}

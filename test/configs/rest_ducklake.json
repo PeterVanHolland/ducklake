@@ -895,7 +895,8 @@
         "test/sql/compaction/expire_column_id_counter_row.test",
         "test/sql/migration/v20_column_id_counter_migration.test",
         "test/sql/migration/v20_id_counter_migration.test",
-        "test/sql/retry/retry_conflict_read_branch_events.test"
+        "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/branches/branch_feed_watermark_main.test"
       ]
     },
     {

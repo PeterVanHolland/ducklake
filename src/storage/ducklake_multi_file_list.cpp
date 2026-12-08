@@ -714,6 +714,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLake
 			file_entry.snapshot_id = file.snapshot_id;
 			file_entry.mapping_id = file.mapping_id;
 			file_entry.file_id = file.file_id;
+			file_entry.snapshot_branch_id = file.snapshot_branch_id;
 			// the rows of an inherited partial file past the cap of its writer's segment were never visible
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			result.emplace_back(std::move(file_entry));

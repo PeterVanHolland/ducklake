@@ -3677,7 +3677,8 @@ DuckLakeMetadataManager::GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snaps
 		// a manager that commits each statement reads the list of the inlined tables as the latest commit left it
 		bool dropped = !result;
 		if (result && result->HasError() && CommitsEachStatement()) {
-			auto registered = Query(GetInlinedTableNamesSql(table.GetTableId()));
+			auto registered = Query(
+			    GetInlinedTableNamesSql(table.GetTableId(), catalog.SupportsRowVisibility(), catalog.AttachedChain()));
 			if (!registered->HasError()) {
 				dropped = true;
 				for (auto &row : *registered) {

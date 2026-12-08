@@ -136,6 +136,8 @@ struct DuckLakeMacroImplementation {
 	string dialect;
 	string sql;
 	string type;
+	//! The column that is NULL in the catalog, if the implementation cannot be called without it
+	string missing_column;
 	vector<DuckLakeMacroParameters> parameters;
 };
 

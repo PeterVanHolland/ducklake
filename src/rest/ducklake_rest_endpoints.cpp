@@ -177,6 +177,15 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	                                                includes.cached_data_version.GetIndex() != snapshot.next_file_id);
 	if (include_catalog) {
 		result.catalog = make_uniq<DuckLakeCatalogInfo>(metadata_manager.GetCatalogForSnapshot(snapshot));
+		// a macro with an implementation that the API cannot express is handed out as this catalog runs it
+		for (auto &macro : result.catalog->macros) {
+			for (auto &impl : macro.implementations) {
+				if (!impl.missing_column.empty() || (impl.type != "scalar" && impl.type != "table")) {
+					KeepCallableImplementations(macro);
+					break;
+				}
+			}
+		}
 		auto next_column_ids = metadata_manager.GetNextColumnIds();
 		for (auto &table : result.catalog->tables) {
 			auto entry = next_column_ids.find(table.id.index);

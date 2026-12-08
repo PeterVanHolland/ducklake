@@ -1,0 +1,190 @@
+# name: test/sql/rest/rest_macro_null_columns.test
+# description: A client reads the macros of a served lake whose macro tables have a NULL in a column
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2)
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.kept(x) AS x * 2
+
+foreach name no_dialect no_parameter_type no_default no_default_type
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.${name}(x, y := 2) AS x + y
+
+endloop
+
+foreach name no_sql no_type no_parameter_name other_type
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.${name}(x) AS x + 1
+
+endloop
+
+foreach name no_table_sql no_table_parameter_name
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.${name}(n) AS TABLE SELECT * FROM range(n)
+
+endloop
+
+# each macro gets a NULL in one column before the lake is served
+foreach column dialect sql type
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_impl SET ${column} = NULL WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'no_${column}')
+
+endloop
+
+foreach column parameter_type parameter_name
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_parameters SET ${column} = NULL WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'no_${column}')
+
+endloop
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_parameters SET default_value = NULL WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'no_default')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_impl SET sql = NULL WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'no_table_sql')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_parameters SET parameter_name = NULL WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'no_table_parameter_name')
+
+# a type that the API does not have
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_impl SET type = 'aggregate' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'other_type')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_parameters SET default_value_type = NULL WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'no_default_type')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT dl.kept(id) FROM dl.t ORDER BY ALL
+----
+2
+4
+6
+
+query IIII
+SELECT dl.no_dialect(1), dl.no_parameter_type(1.5), dl.no_default(1), dl.no_default_type(1, 5)
+----
+3	3.5	NULL	6
+
+statement error
+SELECT dl.no_default_type(1)
+----
+<REGEX>:.*Binder Error.*no_default_type.*
+
+# the client gets such a macro as the catalog of the server runs it: the kind, the parameters and the reason
+statement error
+SELECT dl.no_sql(1)
+----
+<REGEX>:.*Macro no_sql has no implementation that DuckDB can call, the catalog has one without sql.*
+
+statement error
+SELECT dl.no_type(1)
+----
+<REGEX>:.*Macro no_type has no implementation that DuckDB can call, the catalog has one without type.*
+
+statement error
+SELECT dl.no_parameter_name()
+----
+<REGEX>:.*Macro no_parameter_name has no implementation that DuckDB can call, the catalog has one without parameter_name.*
+
+statement error
+SELECT dl.other_type(1)
+----
+<REGEX>:.*Macro other_type has no implementation that DuckDB can call, the catalog has one of the type aggregate.*
+
+statement error
+SELECT * FROM dl.no_table_sql(2)
+----
+<REGEX>:.*Macro no_table_sql has no implementation that DuckDB can call, the catalog has one without sql.*
+
+statement error
+SELECT * FROM dl.no_table_parameter_name()
+----
+<REGEX>:.*Macro no_table_parameter_name has no implementation that DuckDB can call, the catalog has one without parameter_name.*
+
+statement ok rest_db:rest_server_con
+CHECKPOINT rest_lake
+
+statement ok
+CREATE OR REPLACE MACRO dl.no_sql(x) AS x + 1
+
+statement ok
+CREATE OR REPLACE MACRO dl.no_table_sql(n) AS TABLE SELECT * FROM range(n)
+
+statement ok
+DROP MACRO dl.no_type
+
+statement ok
+DROP MACRO TABLE dl.no_table_parameter_name
+
+statement ok
+DROP MACRO dl.other_type
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT dl.no_sql(1), (SELECT count(*) FROM dl.no_table_sql(3))
+----
+2	3
+
+query I
+SELECT function_name FROM duckdb_functions() WHERE database_name = 'dl'
+AND function_name IN ('no_type', 'no_table_parameter_name', 'other_type', 'no_parameter_name') ORDER BY ALL
+----
+no_parameter_name
+
+query I rest_db:rest_server_con
+SELECT rest_lake.no_sql(id) FROM rest_lake.t ORDER BY ALL
+----
+2
+3
+4
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

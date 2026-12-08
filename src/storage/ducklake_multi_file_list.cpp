@@ -3,6 +3,7 @@
 #include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_inlined_data_reader.hpp"
+#include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 
 #include "duckdb/common/algorithm.hpp"
@@ -713,6 +714,8 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLake
 			file_entry.snapshot_id = file.snapshot_id;
 			file_entry.mapping_id = file.mapping_id;
 			file_entry.file_id = file.file_id;
+			// the rows of an inherited partial file past the cap of its writer's segment were never visible
+			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			result.emplace_back(std::move(file_entry));
 		}
 		return result;
@@ -744,7 +747,13 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		}
 		if (!metadata_manager.CommitsEachStatement()) {
 			// one query can take several statements here, so the id is read before the rows instead of with them
-			next_file_id = metadata_manager.GetSnapshot()->next_file_id;
+			if (transaction.GetCatalog().OnBranch()) {
+				// the head of a branch holds no file counter of main, a flush of main takes its id from this row
+				auto id_counter = metadata_manager.Query(DuckLakeMetadataManager::ReadIdCounterSql());
+				next_file_id = DuckLakeMetadataManager::ParseIdCounter(*id_counter).next_file_id;
+			} else {
+				next_file_id = metadata_manager.GetSnapshot()->next_file_id;
+			}
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;
@@ -767,10 +776,11 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
 		}
 		auto result = ListCommittedFiles(transaction);
-		// a flush that committed after the id was read wrote a file with that id or a higher one
+		// a flush of main since the id was read wrote a file with that id or above, a file of a branch is not one
 		bool written_since = next_file_id.IsValid() &&
 		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
-			                     return entry.file_id.IsValid() && entry.file_id.index >= next_file_id.GetIndex();
+			                     return entry.file_id.IsValid() && entry.snapshot_branch_id == 0 &&
+			                            entry.file_id.index >= next_file_id.GetIndex();
 		                     });
 		if (!written_since) {
 			return result;

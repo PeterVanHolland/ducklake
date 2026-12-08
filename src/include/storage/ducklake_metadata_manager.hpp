@@ -294,6 +294,10 @@ public:
 	bool ExecuteRetrialsServerSide() const;
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
+	//! Whether the error says that the catalog ended the session of the metadata transaction
+	virtual bool IsEndedSession(const string &message) const {
+		return false;
+	}
 	virtual bool IsRetryableCommitError(const string &message) const;
 	//! Whether the catalog rejected the commit with the error: it rolled back, so the commit is not in it
 	bool IsCatalogRejection(const string &message) const;

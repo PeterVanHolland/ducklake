@@ -989,6 +989,9 @@ void DuckLakeTransaction::Rollback() {
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
+	// the initializer goes on with the transaction after a rollback
+	restart_error.clear();
+	restarted_metadata_transaction = false;
 }
 
 Connection &DuckLakeTransaction::GetConnection() {
@@ -1560,6 +1563,8 @@ DuckLakeDeleteFileInfo DuckLakeTransaction::GetNewDeleteFile(TableIndex table_id
 }
 
 void DuckLakeTransaction::EndMetadataTransaction(bool commit) {
+	// the catalog rolled back a session that it ended, which only loses what the metadata transaction wrote
+	bool lost_writes = commit && (metadata_written || !config_option_undo.empty() || MetadataTransactionWrote());
 	try {
 		if (commit) {
 			connection->Commit();
@@ -1567,11 +1572,89 @@ void DuckLakeTransaction::EndMetadataTransaction(bool commit) {
 			connection->Rollback();
 		}
 	} catch (std::exception &ex) {
-		// the catalog rolled back a session that it ended, which only loses what was written before the commit
-		bool lost_writes = commit && (metadata_written || !config_option_undo.empty());
-		if (lost_writes || !ConnectionClosed(ErrorData(ex).RawMessage())) {
+		if (lost_writes || !metadata_manager->IsEndedSession(ErrorData(ex).RawMessage())) {
 			throw;
 		}
+	}
+}
+
+bool DuckLakeTransaction::MetadataTransactionWrote() {
+	auto &transaction_context = connection->context->transaction;
+	if (!transaction_context.HasActiveTransaction()) {
+		return false;
+	}
+	auto &metadata_transaction = transaction_context.ActiveTransaction();
+	return metadata_transaction.ModifiedDatabase() ||
+	       (unregistered_write_transaction.IsValid() &&
+	        unregistered_write_transaction.GetIndex() == metadata_transaction.global_transaction_id);
+}
+
+void DuckLakeTransaction::MarkUnregisteredWrite() {
+	lock_guard<std::recursive_mutex> guard(metadata_statement_lock);
+	auto &transaction_context = GetConnection().context->transaction;
+	if (transaction_context.HasActiveTransaction()) {
+		unregistered_write_transaction = transaction_context.ActiveTransaction().global_transaction_id;
+	}
+}
+
+void DuckLakeTransaction::VerifyMetadataRestart() const {
+	if (!restart_error.empty()) {
+		throw TransactionException(restart_error);
+	}
+}
+
+bool DuckLakeTransaction::RestartMetadataTransaction(const ErrorData &error) {
+	// an attempt of the commit runs again as a whole, and the statement of a restart runs again only once
+	if (commit_started || restarted_metadata_transaction || !connection->HasActiveTransaction()) {
+		return false;
+	}
+	// what the metadata transaction wrote or attached ended with the session
+	if (!metadata_manager->IsEndedSession(error.RawMessage()) || metadata_written || MetadataTransactionWrote()) {
+		return false;
+	}
+	restarted_metadata_transaction = true;
+	try {
+		EndMetadataTransaction(false);
+		BeginMetadataTransaction();
+		VerifyMetadataUnchanged();
+	} catch (std::exception &ex) {
+		// a later statement would read without the check
+		restart_error = ErrorData(ex).RawMessage();
+		throw;
+	}
+	return true;
+}
+
+void DuckLakeTransaction::RegisterLatestSnapshot(idx_t snapshot_id) {
+	lock_guard<std::recursive_mutex> guard(metadata_statement_lock);
+	if (!read_latest_snapshot.IsValid()) {
+		read_latest_snapshot = snapshot_id;
+	}
+}
+
+void DuckLakeTransaction::RegisterUnversionedRead() {
+	lock_guard<std::recursive_mutex> guard(metadata_statement_lock);
+	unversioned_read_began = true;
+}
+
+void DuckLakeTransaction::VerifyMetadataUnchanged() {
+	// what the transaction read goes with what it reads next, and a commit between the two can move rows and files
+	string reason;
+	if (!read_latest_snapshot.IsValid()) {
+		reason = "it did not read the latest snapshot";
+	} else if (read_unversioned_metadata) {
+		reason = "it read metadata that changes without a snapshot, such as options";
+	} else if (!ducklake_catalog.RecordsExpiredSnapshots()) {
+		reason = "an expiry commits no snapshot in a catalog of this DuckLake version";
+	} else if (metadata_manager->GetSnapshot()->snapshot_id != read_latest_snapshot.GetIndex()) {
+		reason = "another transaction committed in the meantime";
+	} else if (metadata_manager->HasBranches()) {
+		reason = "the latest snapshot does not show the commits of the other branches of the lake";
+	}
+	if (!reason.empty()) {
+		throw TransactionException("The metadata catalog ended the session of this transaction, which cannot "
+		                           "read in a new session: %s. Run the transaction again.",
+		                           reason);
 	}
 }
 
@@ -1806,7 +1889,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 	};
 	context.commit_connection = [&]() {
-		connection->Commit();
+		EndMetadataTransaction(true);
 	};
 	context.report_commit_outcome = [&](DuckLakeCommitOutcome reported) {
 		ReportCommitOutcome(reported);
@@ -1991,6 +2074,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 	context.commit_chain = ducklake_catalog.AttachedChain();
 	context.snapshot_and_stats_query =
 	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.supports_v1_1_metadata);
+	commit_started = true;
 	state->Commit(transaction_snapshot, transaction_changes, retry_config, context);
 	if (!committed_expiry.empty()) {
 		try {
@@ -2585,16 +2669,25 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
+	lock_guard<std::recursive_mutex> guard(metadata_statement_lock);
+	VerifyMetadataRestart();
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
+	if (result->HasError() && RestartMetadataTransaction(result->GetErrorObject())) {
+		result = ExecuteRaw(std::move(query));
+		restarted_metadata_transaction = false;
+	}
+	read_unversioned_metadata = read_unversioned_metadata || (unversioned_read_began && !result->HasError());
 	return std::move(result);
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
+	lock_guard<std::recursive_mutex> guard(metadata_statement_lock);
 	auto &connection = GetConnection();
 	auto query = statement->query;
+	VerifyMetadataRestart();
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(std::move(statement));
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);

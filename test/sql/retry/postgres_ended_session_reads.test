@@ -1,0 +1,383 @@
+# name: test/sql/retry/postgres_ended_session_reads.test
+# description: a metadata read on a session that the Postgres server ended runs in a new metadata transaction
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS ended_session_reads CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS ended_session_reads_old CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS ended_session_reads_name CASCADE')
+
+# the server closes a session that stays idle in a transaction for half a second
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c idle_in_transaction_session_timeout=500''' AS lake
+(DATA_PATH '{DATA_PATH}/ended_session_reads', METADATA_SCHEMA 'ended_session_reads', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.small (id INTEGER)
+
+statement ok
+CREATE TABLE lake.other (id INTEGER)
+
+statement ok
+INSERT INTO lake.small VALUES (1), (2)
+
+statement ok
+INSERT INTO lake.other VALUES (7)
+
+# the scan reads its file list after the second that the other source of the statement takes
+query II
+SELECT count(*), max(x) FROM lake.small, postgres_query('pg', 'SELECT 5 AS x FROM pg_sleep(1)')
+----
+2	5
+
+statement ok
+DELETE FROM lake.small WHERE id IN (SELECT x::INTEGER FROM postgres_query('pg', 'SELECT 1 AS x FROM pg_sleep(1)'))
+
+query I
+SELECT id FROM lake.small
+----
+2
+
+# a table that the transaction reads for the first time after a pause
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM lake.small
+----
+2
+
+sleep 1 second
+
+query I
+SELECT sum(id) FROM lake.other
+----
+7
+
+statement ok
+COMMIT
+
+# an expiry that finds nothing has nothing to commit
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM lake.small
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('lake', versions => [])
+----
+0
+
+sleep 1 second
+
+statement ok
+COMMIT
+
+# a read that follows a pause is no reason to lose the changes of the transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.small VALUES (3)
+
+sleep 1 second
+
+query I
+SELECT sum(id) FROM lake.other
+----
+7
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM lake.small ORDER BY id
+----
+2
+3
+
+# an older snapshot is read again as well, an expiry of it would have committed a snapshot
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM lake.small AT (VERSION => 4)
+----
+3
+
+sleep 1 second
+
+query I
+SELECT sum(id) FROM lake.other AT (VERSION => 4)
+----
+7
+
+statement ok
+COMMIT
+
+# another connection commits while the session of a transaction is closed
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(id) FROM lake.small
+----
+5
+
+statement ok con2
+INSERT INTO lake.other VALUES (8)
+
+sleep 1 second
+
+# a new session sees that commit, and a flush or a compaction moves rows between what a transaction reads
+statement error con1
+SELECT sum(id) FROM lake.other
+----
+cannot read in a new session: another transaction committed in the meantime
+
+statement error con1
+SELECT sum(id) FROM lake.small
+----
+Current transaction is aborted
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT (SELECT sum(id) FROM lake.small), (SELECT sum(id) FROM lake.other)
+----
+5	15
+
+# what a statement wrote to the metadata transaction ended with the session, a read in a new one would lose it
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_option('target_file_size', '10MB')
+
+sleep 1 second
+
+statement error
+SELECT sum(id) FROM lake.small
+----
+server closed the connection
+
+statement ok
+ROLLBACK
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM lake.snapshots())
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('lake', older_than => now())
+----
+true
+
+sleep 1 second
+
+statement error
+SELECT sum(id) FROM lake.small
+----
+server closed the connection
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) = getvariable('snapshots') FROM lake.snapshots()
+----
+true
+
+# options that are listed for the first time after the pause were not read on the ended session
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM lake.small
+----
+5
+
+sleep 1 second
+
+query I
+SELECT count(*) > 0 FROM ducklake_options('lake')
+----
+true
+
+statement ok
+COMMIT
+
+# options change without a snapshot, so a new session cannot tell whether they are the ones that were listed
+foreach listing ducklake_options('lake') ducklake_metadata_table('lake','ducklake_metadata')
+
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM lake.small
+----
+5
+
+query I
+SELECT count(*) > 0 FROM {listing}
+----
+true
+
+sleep 1 second
+
+statement error
+SELECT sum(id) FROM lake.other
+----
+cannot read in a new session: it read metadata that changes without a snapshot, such as options
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a transaction that listed metadata without the latest snapshot has nothing to compare a new session with
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_branches('lake')
+----
+1
+
+sleep 1 second
+
+statement error
+SELECT count(*) FROM ducklake_branches('lake')
+----
+cannot read in a new session: it did not read the latest snapshot
+
+statement ok
+ROLLBACK
+
+# the latest snapshot of main does not show a commit on another branch
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM lake.small
+----
+5
+
+sleep 1 second
+
+statement error
+SELECT sum(id) FROM lake.other
+----
+cannot read in a new session: the latest snapshot does not show the commits of the other branches of the lake
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH lake
+
+# an expiry in a catalog of DuckLake 1.1 commits no snapshot, so it would go unseen
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c idle_in_transaction_session_timeout=500''' AS old_lake
+(DATA_PATH '{DATA_PATH}/ended_session_reads_old', METADATA_SCHEMA 'ended_session_reads_old',
+DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE old_lake.t (id INTEGER)
+
+statement ok
+CREATE TABLE old_lake.u (id INTEGER)
+
+statement ok
+INSERT INTO old_lake.u VALUES (1)
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM old_lake.t
+----
+0
+
+sleep 1 second
+
+statement error
+SELECT sum(id) FROM old_lake.u
+----
+cannot read in a new session: an expiry commits no snapshot in a catalog of this DuckLake version
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH old_lake
+
+# the error of the ended session quotes the statement, which holds the name of the lake
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c idle_in_transaction_session_timeout=500''' AS "a"": b"
+(DATA_PATH '{DATA_PATH}/ended_session_reads_name', METADATA_SCHEMA 'ended_session_reads_name',
+DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE "a"": b".t AS SELECT 1 AS id
+
+statement ok
+CREATE TABLE "a"": b".u AS SELECT 2 AS id
+
+statement ok
+BEGIN
+
+query I
+SELECT sum(id) FROM "a"": b".t
+----
+1
+
+sleep 1 second
+
+query I
+SELECT sum(id) FROM "a"": b".u
+----
+2
+
+statement ok
+COMMIT
+
+statement ok
+DETACH "a"": b"
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA ended_session_reads_name CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA ended_session_reads CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA ended_session_reads_old CASCADE')

@@ -758,6 +758,7 @@
         "test/sql/quack/quack_at_timestamp_expired_concurrent.test",
         "test/sql/quack/server_default_order.test",
         "test/sql/quack/server_side_commit_cache_clear.test",
+        "test/sql/retry/postgres_ended_session_reads.test",
         "test/sql/retry/postgres_idle_metadata_transaction.test",
         "test/sql/quack/staged_commit_added_files.test",
         "test/sql/quack/staged_commit_value_lists.test",

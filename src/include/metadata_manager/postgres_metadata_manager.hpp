@@ -29,6 +29,7 @@ public:
 		return false;
 	}
 	bool ShowsConcurrentCommits() const override;
+	bool IsEndedSession(const string &message) const override;
 	bool InsertsInlinedRowsAfterBatch(idx_t row_count) const override;
 	idx_t MaxIdentifierLength() const override {
 		return 63;
@@ -79,6 +80,8 @@ protected:
 private:
 	//! Where the server error starts in the error of the last Execute
 	optional_idx BatchServerErrorStart(const string &message) const;
+	//! The server error follows the failed query, which can contain any text
+	string ServerError(const string &message) const;
 
 	//! The size of the last query of Execute, which the scanner repeats in front of a server error
 	idx_t executed_query_size = 0;

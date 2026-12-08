@@ -376,12 +376,16 @@ string PostgresMetadataManager::CommitErrorWithoutQuery(const string &message) c
 	return server_error_start.IsValid() ? message.substr(server_error_start.GetIndex()) : message;
 }
 
-bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
+string PostgresMetadataManager::ServerError(const string &message) const {
 	auto batch_server_error_start = BatchServerErrorStart(message);
 	// for another failed query, the server error is guessed to follow the last quote and colon
 	auto server_error_start =
 	    batch_server_error_start.IsValid() ? batch_server_error_start.GetIndex() : message.rfind("\": ");
-	auto server_error = server_error_start == string::npos ? message : message.substr(server_error_start);
+	return server_error_start == string::npos ? message : message.substr(server_error_start);
+}
+
+bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
+	auto server_error = ServerError(message);
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
 	for (auto end = server_error.find("_pkey"); end != string::npos; end = server_error.find("_pkey", end + 1)) {
 		auto start = end;
@@ -495,7 +499,14 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+bool PostgresMetadataManager::IsEndedSession(const string &message) const {
+	// the line of the statement that DuckDB appends to an error can hold any text
+	return DuckLakeTransaction::ConnectionClosed(ServerError(message.substr(0, message.rfind("\n\nLINE "))));
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
+	// DuckDB plans no statement that the server runs for postgres_execute, so it registers no write
+	transaction.MarkUnregisteredWrite();
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();
 	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName()));

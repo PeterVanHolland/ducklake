@@ -66,7 +66,9 @@ benchmark/micro/write/delete_commits_v10_history.benchmark
 benchmark/micro/maintenance/expire_one_snapshot.benchmark
 benchmark/micro/read/topn_float_many_files.benchmark
 benchmark/micro/time_travel/table_insertions_many_files.benchmark
+benchmark/micro/time_travel/table_insertions_filter_many_files.benchmark
 benchmark/micro/read/null_first_column_pruning.benchmark
+benchmark/micro/read/selective_scans_many_files.benchmark
 benchmark/micro/write/insert_commits_retyped_column.benchmark
 benchmark/micro/read/scan_after_alters.benchmark
 benchmark/micro/write/insert_inlined_rows.benchmark

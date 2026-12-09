@@ -781,7 +781,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                            GetProjection());
+		                                            filter_info.get(), GetProjection());
 	} else {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
@@ -805,8 +805,12 @@ bool DuckLakeMultiFileList::CanUseGlobalStats() const {
 }
 
 bool DuckLakeMultiFileList::SupportsFilterPushdown() const {
+	if (read_info.scan_type != DuckLakeScanType::SCAN_TABLE &&
+	    read_info.scan_type != DuckLakeScanType::SCAN_INSERTIONS) {
+		return false;
+	}
 	// a column retyped in this transaction keeps the stats written under its old type until commit
-	return read_info.scan_type == DuckLakeScanType::SCAN_TABLE && !read_info.table.ChangedColumnType();
+	return !read_info.table.ChangedColumnType();
 }
 
 bool DuckLakeMultiFileList::IsDeleteScan() const {

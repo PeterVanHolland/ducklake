@@ -4324,6 +4324,27 @@ static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	files = std::move(ordered);
 }
 
+FilterSQLResult DuckLakeMetadataManager::ConvertFileListFilterToSQL(DuckLakeTableEntry &table,
+                                                                    const FilterPushdownInfo *filter_info,
+                                                                    const string &metadata_table_prefix) {
+	FilterSQLResult filter_result;
+	if (!filter_info || filter_info->Empty()) {
+		return filter_result;
+	}
+	filter_result = ConvertFilterPushdownToSQL(*filter_info);
+	if (table.GetPartitionData()) {
+		auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
+		auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
+		if (!bucket_clause.empty()) {
+			if (!filter_result.where_conditions.empty()) {
+				filter_result.where_conditions += " AND ";
+			}
+			filter_result.where_conditions += bucket_clause;
+		}
+	}
+	return filter_result;
+}
+
 string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,
@@ -4332,20 +4353,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
                                                       const string &metadata_table_prefix) {
 	D_ASSERT(file_list_type == FileListType::SCAN || file_order.empty());
 	D_ASSERT(file_list_type == FileListType::SCAN || runtime_filter_stats_columns.empty());
-	FilterSQLResult filter_result;
-	if (filter_info && !filter_info->Empty()) {
-		filter_result = ConvertFilterPushdownToSQL(*filter_info);
-		if (table.GetPartitionData()) {
-			auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
-			auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
-			if (!bucket_clause.empty()) {
-				if (!filter_result.where_conditions.empty()) {
-					filter_result.where_conditions += " AND ";
-				}
-				filter_result.where_conditions += bucket_clause;
-			}
-		}
-	}
+	auto filter_result = ConvertFileListFilterToSQL(table, filter_info, metadata_table_prefix);
 	auto table_id = table.GetTableId();
 	auto file_events = WritesFileVisibilityEvents();
 	auto &catalog = transaction.GetCatalog();
@@ -4558,7 +4566,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                            DuckLakeSnapshot end_snapshot,
+                                            DuckLakeSnapshot end_snapshot, const FilterPushdownInfo *filter_info,
                                             optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	auto table_id = table.GetTableId();
 	auto &catalog = transaction.GetCatalog();
@@ -4583,19 +4591,26 @@ DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeS
 	} else {
 		delete_files = StringUtil::Format("SELECT *\n\tFROM %s\n\tWHERE %s", DeleteFiles(table_id), delete_filter);
 	}
-	auto query = StringUtil::Format(R"(
+	// DuckDB runs this statement, so a plain manager writes its filter in the DuckDB dialect
+	DuckLakeMetadataManager local_sql(transaction);
+	auto filter_result = local_sql.ConvertFileListFilterToSQL(table, filter_info, "{METADATA_CATALOG}");
+	auto query =
+	    local_sql.GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, "{METADATA_CATALOG}");
+	query += StringUtil::Format(R"(
 SELECT %s
-FROM %s data
+FROM %s data%s
 LEFT JOIN (
 	%s
 ) del ON del.data_file_id = data.data_file_id AND del.begin_snapshot = data.begin_snapshot AND data.partial_max IS NULL
 WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	(data.begin_snapshot >= %d) OR
 	(data.partial_max IS NOT NULL AND data.partial_max >= %d)
-);
-		)",
-	                                select_list, DataFiles(table_id), delete_files, table_id.index,
-	                                start_snapshot.snapshot_id, start_snapshot.snapshot_id);
+))",
+	                            select_list, DataFiles(table_id), GenerateStatsJoinList(filter_result.required_ctes),
+	                            delete_files, table_id.index, start_snapshot.snapshot_id, start_snapshot.snapshot_id);
+	if (!filter_result.where_conditions.empty()) {
+		query += "\nAND " + filter_result.where_conditions;
+	}
 
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table insertion file list from DuckLake: ");

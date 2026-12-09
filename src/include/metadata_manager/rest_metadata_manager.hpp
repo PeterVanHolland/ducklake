@@ -91,6 +91,7 @@ public:
 	vector<DuckLakeColumnMappingInfo> GetColumnMappings(optional_idx start_from) override;
 	vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	                   const FilterPushdownInfo *filter_info = nullptr,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
 	vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
@@ -140,7 +141,8 @@ private:
 	void AddInserts(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	RESTTableChangesResponse GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
 	                                         DuckLakeSnapshot snapshot, const string &changes,
-	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
+	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+	                                         const FilterPushdownInfo *filter_info = nullptr);
 	vector<RESTDroppedFile> GetDroppedFiles(TableIndex table_id);
 
 private:

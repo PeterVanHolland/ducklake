@@ -769,15 +769,17 @@ vector<DuckLakeColumnMappingInfo> RESTMetadataManager::GetColumnMappings(optiona
 	return {};
 }
 
-RESTTableChangesResponse
-RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                     DuckLakeSnapshot snapshot, const string &changes,
-                                     optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+RESTTableChangesResponse RESTMetadataManager::GetTableChanges(
+    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot, const string &changes,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, const FilterPushdownInfo *filter_info) {
 	RESTTableChangesRequest request;
 	request.table_id = table.GetTableId().index;
 	request.start_snapshot = start_snapshot;
 	request.snapshot = snapshot;
 	request.changes = changes;
+	if (filter_info) {
+		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
+	}
 	auto kind = changes == "insertions" ? RESTInlinedRowsKind::INSERTIONS : RESTInlinedRowsKind::DELETIONS;
 	RESTInlinedRowsKey inlined_key {kind, start_snapshot.snapshot_id, snapshot.snapshot_id, table.GetTableId().index};
 	auto plan = PlanInlinedRows(inlined_key, projection);
@@ -805,10 +807,11 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                        DuckLakeSnapshot snapshot,
+                                        DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
-	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
+	return std::move(
+	    GetTableChanges(table, start_snapshot, snapshot, "insertions", projection, filter_info).insertions);
 }
 
 vector<DuckLakeDeleteScanEntry>

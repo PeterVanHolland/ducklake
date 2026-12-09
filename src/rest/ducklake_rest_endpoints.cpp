@@ -642,8 +642,8 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	if (!parameters.page_token.empty()) {
 		RequireOnlyPageToken(RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid() &&
 		                     RESTIsNull(parameters.start_snapshot) && !parameters.start_snapshot_id.IsValid() &&
-		                     parameters.changes.empty() && parameters.known_column_mappings.empty() &&
-		                     !parameters.columns.has_value);
+		                     parameters.changes.empty() && !parameters.filters &&
+		                     parameters.known_column_mappings.empty() && !parameters.columns.has_value);
 		idx_t page_index = 0;
 		auto plan = GetPlanOfPage(request, parameters.table_id, parameters.page_token, page_index);
 		RESTTableChangesResponse page;
@@ -666,7 +666,11 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
 		               parameters.known_column_mappings, result.page_tokens);
 	} else {
-		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
+		unique_ptr<FilterPushdownInfo> filters;
+		if (parameters.filters) {
+			filters = DuckLakeRESTFilters::Read(*request.connection.context, *parameters.filters, table);
+		}
+		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot, filters.get());
 		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
 		               parameters.known_column_mappings, result.page_tokens);
 	}

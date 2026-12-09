@@ -1916,6 +1916,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTTab
 	                                   !RESTIsNull(value.start_snapshot_id));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "page_token", value.page_token, !RESTIsNull(value.page_token));
 	RESTWriteOptional<RESTTableChangeTypeCodec>(writer, result, "changes", value.changes, !RESTIsNull(value.changes));
+	RESTWriteOptional<RESTObjectCodec<RESTScanFilters>>(writer, result, "filters", value.filters,
+	                                                    !RESTIsNull(value.filters));
 	result.Add("known_column_mappings",
 	           RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.known_column_mappings));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<RESTColumnIdentifier>>>(writer, result, "columns", value.columns,
@@ -1934,6 +1936,7 @@ RESTTableChangesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "start_snapshot_id", result.start_snapshot_id);
 	RESTReadOptional<RESTStringCodec>(in, "page_token", result.page_token);
 	RESTReadOptional<RESTTableChangeTypeCodec>(in, "changes", result.changes);
+	RESTReadOptional<RESTObjectCodec<RESTScanFilters>>(in, "filters", result.filters);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "known_column_mappings", result.known_column_mappings);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTColumnIdentifier>>>(in, "columns", result.columns);
 	return result;

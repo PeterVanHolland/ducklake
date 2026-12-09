@@ -1,0 +1,38 @@
+# name: ${FILE_PATH}
+# description: Sixteen scans of the events of the many files lake with a filter that few of its ~4096 files can match
+# group: [${subgroup}]
+
+name ${title}
+group micro
+subgroup ${subgroup}
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+# Point lookups, an IN list, ranges on every column, a prefix and a filter that prunes every file
+run
+SELECT sum(cnt) AS cnt, sum(sum_id) AS sum_id FROM (
+SELECT count(*) AS cnt, sum(id) AS sum_id FROM ${source} WHERE id = 1234567
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id = 0
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id = 8388607
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id IN (17, 5000000, 8000000)
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id BETWEEN 1000000 AND 1004000
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id > 8388000
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id < 100
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id = 9999999
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE id = 1048575 AND grp = 75
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE val = 1000000.5
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE val BETWEEN 2500000 AND 2500500
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE ts = TIMESTAMP '2024-02-15 08:30:00'
+UNION ALL SELECT count(*), sum(id) FROM ${source}
+WHERE ts BETWEEN TIMESTAMP '2024-02-01' AND TIMESTAMP '2024-02-01 00:30:00'
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE ts < TIMESTAMP '2024-01-01 00:45:00'
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE s = 'v5555555'
+UNION ALL SELECT count(*), sum(id) FROM ${source} WHERE s LIKE 'v1234567%'
+);
+
+result II
+10221	18971651417

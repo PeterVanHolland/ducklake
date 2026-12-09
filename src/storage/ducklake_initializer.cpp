@@ -110,17 +110,7 @@ void DuckLakeInitializer::Initialize() {
 			                            options.metadata_path);
 		}
 		catalog.VerifyWritable();
-		try {
-			InitializeNewDuckLake(transaction, has_explicit_schema);
-		} catch (std::exception &ex) {
-			// another attach may have created the same DuckLake at the same time
-			ErrorData error(ex);
-			RestartMetadataTransaction(transaction);
-			if (!DuckLakeIsInitialized(transaction)) {
-				error.Throw();
-			}
-			LoadExistingDuckLakeWithRetries(transaction);
-		}
+		InitializeNewDuckLakeWithRetries(transaction, has_explicit_schema);
 	}
 	auto &current_metadata_manager = transaction.GetMetadataManager();
 	// probe the metadata server for optional capabilities (e.g. server-side commit retries) once per attach
@@ -277,6 +267,52 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 		// default to unencrypted
 		catalog.SetEncryption(DuckLakeEncryption::UNENCRYPTED);
 	}
+}
+
+bool DuckLakeInitializer::TryInitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema) {
+	try {
+		InitializeNewDuckLake(transaction, has_explicit_schema);
+		return true;
+	} catch (std::exception &ex) {
+		// another attach may have created the same DuckLake at the same time
+		ErrorData error(ex);
+		RestartMetadataTransaction(transaction);
+		if (!DuckLakeIsInitialized(transaction)) {
+			error.Throw();
+		}
+		return false;
+	}
+}
+
+void DuckLakeInitializer::InitializeNewDuckLakeWithRetries(DuckLakeTransaction &transaction, bool has_explicit_schema) {
+	static constexpr idx_t MAX_WAIT_MS = 3000;
+	auto retry_config = DuckLakeRetryConfig::FromContext(context);
+	idx_t waited_ms = 0;
+	for (idx_t attempt = 0;; attempt++) {
+		try {
+			if (attempt > 0) {
+				AttachMetadata(transaction);
+			}
+			if (TryInitializeNewDuckLake(transaction, has_explicit_schema)) {
+				return;
+			}
+			break;
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			bool retryable = transaction.GetMetadataManager().IsRetryableCommitError(error.RawMessage());
+			if (!retryable || waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
+				throw;
+			}
+		}
+		// the other attach still creates it, and may not be able to commit while this transaction is open
+		transaction.Rollback();
+		auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
+#ifndef DUCKDB_NO_THREADS
+		ThreadUtil::SleepMs(wait_ms, context);
+#endif
+		waited_ms += wait_ms;
+	}
+	LoadExistingDuckLakeWithRetries(transaction);
 }
 
 void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction) {

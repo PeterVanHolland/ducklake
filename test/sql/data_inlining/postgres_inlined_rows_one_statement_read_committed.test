@@ -50,12 +50,18 @@ SELECT * FROM dl."Mixed Case" ORDER BY "Key Col"
 statement ok
 CALL disable_logging()
 
-# the server joins the rows with their ends, so both come from one snapshot
-query I
-SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%postgres_query(%ducklake_inlined_data_visibility%'
+# the server joins the rows with their ends in one statement, so both come from one snapshot
+# its full join behind OFFSET 0 is never a nested loop over rows times ends
+query II
+SELECT count(*),
+       count(*) FILTER (WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_inlined_data_visibility%'
 ----
-true
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
 
 query IITITTTT
 SELECT snapshot_id, rowid, change_type, "Key Col", d, ts, l, st
@@ -79,10 +85,24 @@ statement ok
 DELETE FROM dl."Mixed Case" WHERE "Key Col" = 1
 
 statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
 CALL ducklake_flush_inlined_data('dl')
 
 statement ok
+CALL disable_logging()
+
+statement ok
 COMMIT
+
+# the flush reads its rows with their ends in one statement of the same shape
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query, 'end_snapshot"? AS col[0-9]+\s+FROM'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%'
+----
+1	1
 
 query ITTTT
 SELECT * FROM dl."Mixed Case" ORDER BY "Key Col"

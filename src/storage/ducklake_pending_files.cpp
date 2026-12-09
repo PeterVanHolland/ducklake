@@ -49,6 +49,9 @@ public:
 		return result;
 	}
 
+	//! Held by an orphan cleanup from its last look at the pending files until its files are removed
+	mutex removal_lock;
+
 private:
 	static constexpr idx_t MINIMUM_PRUNE_SIZE = 16;
 
@@ -77,6 +80,18 @@ void DuckLakePendingFiles::Keep(ClientContext &context, const string &file_path)
 	auto state = GetState(context);
 	lock_guard<mutex> guard(state->lock);
 	state->kept_files.insert(file_path);
+}
+
+void DuckLakePendingFiles::KeepExisting(ClientContext &context, const vector<string> &file_paths) {
+	auto state = GetState(context);
+	auto removal_lock = LockRemoval(DatabaseInstance::GetDatabase(context));
+	lock_guard<mutex> guard(state->lock);
+	state->kept_files.insert(file_paths.begin(), file_paths.end());
+}
+
+unique_lock<mutex> DuckLakePendingFiles::LockRemoval(DatabaseInstance &db) {
+	auto states = db.GetObjectCache().GetOrCreate<DuckLakePendingFileStates>(DuckLakePendingFileStates::KEY);
+	return unique_lock<mutex>(states->removal_lock);
 }
 
 void DuckLakePendingFiles::GetPendingFiles(DatabaseInstance &db, vector<string> &result) {

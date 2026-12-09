@@ -8752,7 +8752,8 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 	return result;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than,
+                                                                                 unique_lock<mutex> &removal_lock) {
 	string filter;
 	if (!older_than.empty()) {
 		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
@@ -8788,6 +8789,8 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	// no statement starts to keep an existing file from here on
+	removal_lock = DuckLakePendingFiles::LockRemoval(db);
 	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	transaction_manager.GetWrittenFiles(written_files);
 	unordered_set<string> known_files;
@@ -8810,17 +8813,6 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 		result.push_back(std::move(info));
 	}
 	return result;
-}
-
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(const string &older_than, CleanupType type) {
-	switch (type) {
-	case CleanupType::OLD_FILES:
-		return GetOldFilesForCleanup(older_than);
-	case CleanupType::ORPHANED_FILES:
-		return GetOrphanFilesForCleanup(older_than);
-	default:
-		throw InternalException("CleanupType in DuckLakeMetadataManager::GetFilesForCleanup is not valid");
-	}
 }
 
 void DuckLakeMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) {

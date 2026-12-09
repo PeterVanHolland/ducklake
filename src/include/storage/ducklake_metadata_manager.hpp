@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -601,9 +602,10 @@ public:
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than);
-	//! The files in the data path that are not referenced by the metadata
-	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
-	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type);
+	//! The files in the data path that are not referenced by the metadata. No statement starts to keep one of them
+	//! until the caller releases the lock
+	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
+	                                                                unique_lock<mutex> &removal_lock);
 	//! The paths of all files the metadata refers to, with every commit made so far
 	virtual vector<string> GetKnownFilePaths();
 	//! The names of the tables of the metadata catalog

@@ -25,6 +25,10 @@ public:
 	static void Track(CopyFunction &function);
 	//! Keeps a file that is about to be created out of the orphan cleanup, a rollback does not remove it
 	static void Keep(ClientContext &context, const string &file_path);
+	//! Keeps files that exist already, after an orphan cleanup that is removing files is done with them
+	static void KeepExisting(ClientContext &context, const vector<string> &file_paths);
+	//! Makes KeepExisting wait while the orphan cleanup chooses and removes its files
+	static unique_lock<mutex> LockRemoval(DatabaseInstance &db);
 	//! Stops tracking files that a transaction holds
 	static void Release(ClientContext &context, const vector<string> &file_names);
 	//! Adds the files that the statements of the database are writing

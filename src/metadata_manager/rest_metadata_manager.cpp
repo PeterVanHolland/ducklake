@@ -690,7 +690,8 @@ vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(const 
 	ThrowMaintenanceOnServer("cleaning up files");
 }
 
-vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOrphanFilesForCleanup(const string &older_than,
+                                                                             unique_lock<mutex> &removal_lock) {
 	ThrowMaintenanceOnServer("deleting orphaned files");
 }
 

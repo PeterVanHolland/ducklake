@@ -1,0 +1,303 @@
+# name: test/sql/remove_orphans/orphan_cleanup_add_data_files.test
+# description: The orphan cleanup keeps the files below the data path that ducklake_add_data_files of another connection adds
+# group: [remove_orphans]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CREATE TABLE deleted (path VARCHAR)
+
+statement ok
+CREATE TABLE gates (seen BIGINT)
+
+# waits for a message in the log: for about 30 seconds, and for about ten minutes once the second message shows that
+# the other connection is at work, after that the wait fails
+statement ok
+CREATE MACRO wait_for(msg, at_work := NULL) AS TABLE
+WITH RECURSIVE gate(done, busy, i, z) AS (
+	SELECT false, false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = msg),
+	       EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = at_work), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND (i < 3000 OR (busy AND i < 60000))
+)
+SELECT CASE WHEN bool_or(busy) AND NOT bool_or(done) THEN error('the other connection did not finish')
+       ELSE count(*) FILTER (WHERE done) END AS seen
+FROM gate
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/orphan_cleanup_add_data_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+statement ok
+CREATE TABLE lake.t (k BIGINT)
+
+statement ok
+INSERT INTO lake.t VALUES (-1)
+
+# a file of the user below the data path, an orphan until it is added
+statement ok
+COPY (SELECT range AS k FROM range(100)) TO '{DATA_PATH}/orphan_cleanup_add_data_files/planned.parquet'
+
+# the cleanup call is planned first and removes files only when the other connection has added the file in a
+# transaction that is still open. The two gates insert into a table: DuckDB runs such a CTE to its end before the
+# rest of the statement. A runner that starts the two connections one after the other cannot overlap them: the
+# call then gives up instead of removing the file
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+WITH planned AS MATERIALIZED (
+         INSERT INTO gates SELECT length(write_log('cleanup planned')::VARCHAR) RETURNING seen),
+     added AS MATERIALIZED (
+         INSERT INTO gates
+         SELECT CASE WHEN seen = 0 THEN error('the other connection did not add the file') ELSE seen END
+         FROM wait_for('file added', at_work := 'adding')
+         RETURNING seen)
+INSERT INTO deleted
+SELECT path FROM planned, added, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+the other connection did not add the file
+
+onlyif threadid=0
+statement ok
+SELECT write_log('cleanup done')
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleanup planned')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('adding')
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/orphan_cleanup_add_data_files/planned.parquet')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('file added')
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleanup done', at_work := 'cleanup planned')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+query I
+SELECT count(*) FROM deleted
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+101	4949
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+WHERE data_file NOT IN (SELECT file FROM glob('{DATA_PATH}/orphan_cleanup_add_data_files/**/*.parquet'))
+----
+0
+
+# the same when the other connection has committed the file by the time the planned call removes files
+statement ok
+COPY (SELECT range AS k FROM range(100, 200)) TO '{DATA_PATH}/orphan_cleanup_add_data_files/committed.parquet'
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement maybe
+WITH planned AS MATERIALIZED (
+         INSERT INTO gates SELECT length(write_log('second cleanup planned')::VARCHAR) RETURNING seen),
+     added AS MATERIALIZED (
+         INSERT INTO gates
+         SELECT CASE WHEN seen = 0 THEN error('the other connection did not add the file') ELSE seen END
+         FROM wait_for('file committed', at_work := 'committing')
+         RETURNING seen)
+INSERT INTO deleted
+SELECT path FROM planned, added, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+the other connection did not add the file
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('second cleanup planned')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('committing')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/orphan_cleanup_add_data_files/committed.parquet')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('file committed')
+
+endloop
+
+query I
+SELECT count(*) FROM deleted
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+201	19899
+
+# the statement keeps the files of each path before it reads them: the second one is no Parquet file and the
+# statement fails, and until its transaction ends a cleanup of another connection leaves both files
+statement ok
+COPY (SELECT range AS k FROM range(10)) TO '{DATA_PATH}/orphan_cleanup_add_data_files/kept.parquet'
+
+statement ok
+COPY (SELECT 'no parquet' AS t) TO '{DATA_PATH}/orphan_cleanup_add_data_files/broken.parquet' (FORMAT csv)
+
+statement ok con1
+BEGIN
+
+statement error con1
+CALL ducklake_add_data_files('lake', 't', ['{DATA_PATH}/orphan_cleanup_add_data_files/kept.parquet', '{DATA_PATH}/orphan_cleanup_add_data_files/broken.parquet'])
+----
+<REGEX>:.*broken.parquet.*
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+statement ok con1
+ROLLBACK
+
+# after the transaction the two files are orphans again, a dry run names them and removes nothing
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+2
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+2
+
+query I
+SELECT count(*) FROM glob(['{DATA_PATH}/orphan_cleanup_add_data_files/kept.parquet', '{DATA_PATH}/orphan_cleanup_add_data_files/broken.parquet'])
+----
+0
+
+# 300 files are added next to ten cleanup calls of another connection, which start a moment after the statement.
+# The test cannot force the overlap: a call that comes before the statement keeps its files removes them, and the
+# statement adds what is left or finds no file. No file of the table may be gone afterwards
+statement ok
+CREATE TABLE lake.many (k BIGINT, p BIGINT)
+
+statement ok
+COPY (SELECT range AS k, range % 300 AS p FROM range(900))
+TO '{DATA_PATH}/orphan_cleanup_add_data_files/many' (FORMAT parquet, PARTITION_BY (p))
+
+statement ok
+TRUNCATE deleted
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+SELECT write_log('add starts')
+
+onlyif threadid=0
+statement maybe
+CALL ducklake_add_data_files('lake', 'many', '{DATA_PATH}/orphan_cleanup_add_data_files/many/**/*.parquet')
+----
+No files found
+
+onlyif threadid=0
+statement maybe
+SELECT seen FROM wait_for('many cleaned', at_work := 'many cleaning')
+----
+Current transaction is aborted
+
+onlyif threadid=0
+statement maybe
+COMMIT
+----
+Current transaction is aborted
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('add starts')
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(100)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('many cleaning')
+
+onlyif threadid=1
+loop i 0 10
+
+onlyif threadid=1
+statement ok
+INSERT INTO deleted SELECT * FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+onlyif threadid=1
+endloop
+
+onlyif threadid=1
+statement ok
+SELECT write_log('many cleaned')
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'many')
+WHERE data_file NOT IN (SELECT file FROM glob('{DATA_PATH}/orphan_cleanup_add_data_files/**/*.parquet'))
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'many') WHERE data_file IN (SELECT path FROM deleted)
+----
+0
+
+# the rows of a file are p, p + 300 and p + 600, and p is in the path: the sum needs the values of the files
+query I
+SELECT COALESCE(sum(k - p), 0) = 900 * (SELECT count(*) FROM ducklake_list_files('lake', 'many')) FROM lake.many
+----
+true
+
+# a file that was not removed is in the table
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_add_data_files/many/**/*.parquet')
+WHERE file NOT IN (SELECT data_file FROM ducklake_list_files('lake', 'many'))
+----
+0

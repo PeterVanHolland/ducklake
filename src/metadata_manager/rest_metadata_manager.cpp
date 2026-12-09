@@ -664,6 +664,17 @@ vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLake
 	}
 }
 
+idx_t RESTMetadataManager::GetOldestSnapshotId() {
+	// the listing is ordered by snapshot id
+	RESTListSnapshotsRequest request;
+	request.page_size = 1;
+	auto page = GetClient().ListSnapshots(request);
+	if (page.snapshots.empty()) {
+		throw InvalidInputException("No snapshot found in DuckLake");
+	}
+	return page.snapshots[0].id;
+}
+
 //! Expiring snapshots and deleting files is performed on the server
 [[noreturn]] static void ThrowMaintenanceOnServer(const char *what) {
 	throw NotImplementedException("DuckLake REST catalogs do not support %s: run the maintenance functions on the "

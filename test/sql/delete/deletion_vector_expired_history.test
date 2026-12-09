@@ -1,0 +1,340 @@
+# name: test/sql/delete/deletion_vector_expired_history.test
+# description: A delete merges the deletion vectors below the oldest snapshot into one, no reader reads the others
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/dv_expired_history',
+    WRITE_DELETION_VECTORS true, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE dl
+
+statement ok
+CREATE TABLE test AS SELECT i id FROM range(20) t(i);
+
+# the snapshots of the vectors in the delete file of a table, counted from its first delete
+statement ok
+CREATE MACRO memory.vectors(tbl, first_delete) AS TABLE
+SELECT list_sort(list_transform(regexp_extract_all(content::VARCHAR, 'ducklake-snapshot-id.x22:.x22(\d+)', 1),
+                                lambda s: s::BIGINT - first_delete + 1)) AS vectors
+FROM read_blob('{DATA_PATH}/dv_expired_history/**/*-delete.puffin') b
+JOIN ducklake_list_files('dl', tbl) lf
+ON regexp_replace(b.filename, '\\', '/', 'g') =
+   regexp_replace(lf.delete_file, '\\', '/', 'g')
+
+statement ok
+DELETE FROM test WHERE id = 0
+
+statement ok
+SET VARIABLE v_d1 = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'));
+
+statement ok
+DELETE FROM test WHERE id = 1
+
+statement ok
+DELETE FROM test WHERE id = 2
+
+statement ok
+DELETE FROM test WHERE id = 3
+
+# every snapshot is live, so every vector stays
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[1, 2, 3, 4]
+
+# the third delete becomes the oldest snapshot
+statement ok
+SET VARIABLE expired = (SELECT list(snapshot_id) FROM ducklake_snapshots('dl')
+                        WHERE snapshot_id < getvariable('v_d1') + 2);
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
+
+query I
+SELECT min(snapshot_id) - getvariable('v_d1') + 1 FROM ducklake_snapshots('dl')
+----
+3
+
+# an expiry rewrites no delete file
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[1, 2, 3, 4]
+
+# the next delete keeps one vector below the oldest snapshot, the newest
+statement ok
+DELETE FROM test WHERE id = 4
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[2, 3, 4, 6]
+
+query II
+SELECT COUNT(*), MIN(id) FROM test
+----
+15	5
+
+# the live snapshots read their rows
+query II
+SELECT COUNT(*), MIN(id) FROM test AT (VERSION => getvariable('v_d1') + 2)
+----
+17	3
+
+query II
+SELECT COUNT(*), MIN(id) FROM test AT (VERSION => getvariable('v_d1') + 3)
+----
+16	4
+
+query II
+SELECT COUNT(*), MIN(id) FROM test AT (VERSION => getvariable('v_d1') + 4)
+----
+16	4
+
+# a feed from the oldest snapshot holds the rows that snapshot deleted and none of an earlier delete
+query II
+SELECT id, snapshot_id - getvariable('v_d1') + 1
+FROM ducklake_table_deletions('dl', 'main', 'test', getvariable('v_d1') + 2, getvariable('v_d1') + 5)
+ORDER BY id
+----
+2	3
+3	4
+4	6
+
+query III
+SELECT id, change_type, snapshot_id - getvariable('v_d1') + 1
+FROM dl.table_changes('test', getvariable('v_d1') + 2, getvariable('v_d1') + 5)
+ORDER BY id
+----
+2	delete	3
+3	delete	4
+4	delete	6
+
+# the expiry of a snapshot that is not the oldest merges nothing
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [getvariable('v_d1') + 3])
+
+statement ok
+DELETE FROM test WHERE id = 5
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[2, 3, 4, 6, 8]
+
+# two deletes of one transaction
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM test WHERE id = 6
+
+statement ok
+DELETE FROM test WHERE id = 7
+
+statement ok
+COMMIT
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[2, 3, 4, 6, 8, 9]
+
+# the oldest snapshot is the delete of the transaction, so its vector stays and so does the one below it
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+DELETE FROM test WHERE id = 8
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[8, 9, 11]
+
+# with every vector below the oldest snapshot the newest of them stays
+statement ok
+INSERT INTO test VALUES (100)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+DELETE FROM test WHERE id = 9
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[11, 14]
+
+query II
+SELECT COUNT(*), MIN(id) FROM test
+----
+11	10
+
+query II
+SELECT id, snapshot_id - getvariable('v_d1') + 1
+FROM ducklake_table_deletions('dl', 'main', 'test', getvariable('v_d1') + 11, getvariable('v_d1') + 13)
+ORDER BY id
+----
+9	14
+
+# a delete in the transaction of an expiry merges nothing, a retry of the commit can still keep the snapshots
+statement ok
+DELETE FROM test WHERE id = 10
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+DELETE FROM test WHERE id = 11
+
+statement ok
+COMMIT
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[11, 14, 15, 16]
+
+# the next delete merges them
+statement ok
+DELETE FROM test WHERE id = 12
+
+query I
+FROM memory.vectors('test', getvariable('v_d1'))
+----
+[14, 15, 16, 17]
+
+query II
+SELECT COUNT(*), MIN(id) FROM test
+----
+8	13
+
+# the flush of inlined deletions rewrites the delete file the same way
+statement ok
+CREATE TABLE flushed AS SELECT i id FROM range(20) t(i);
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'flushed')
+
+statement ok
+DELETE FROM flushed WHERE id = 0
+
+statement ok
+SET VARIABLE f_d1 = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'));
+
+statement ok
+DELETE FROM flushed WHERE id = 1
+
+statement ok
+DELETE FROM flushed WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+query I
+FROM memory.vectors('flushed', getvariable('f_d1'))
+----
+[1, 2, 3]
+
+statement ok
+DELETE FROM flushed WHERE id = 3
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed')
+
+query I
+FROM memory.vectors('flushed', getvariable('f_d1'))
+----
+[3, 5]
+
+query II
+SELECT COUNT(*), MIN(id) FROM flushed
+----
+16	4
+
+# a flush of two inlined deletes below the oldest snapshot writes one vector, a file of one vector names no snapshot
+statement ok
+CREATE TABLE flushed_two AS SELECT i id FROM range(20) t(i);
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'flushed_two')
+
+statement ok
+DELETE FROM flushed_two WHERE id = 0
+
+statement ok
+SET VARIABLE g_d1 = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'));
+
+statement ok
+DELETE FROM flushed_two WHERE id = 1
+
+statement ok
+INSERT INTO flushed_two VALUES (100)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flushed_two')
+
+query I
+FROM memory.vectors('flushed_two', getvariable('g_d1'))
+----
+[]
+
+query II
+SELECT COUNT(*), MIN(id) FROM flushed_two
+----
+19	2
+
+# a table without deletion vectors keeps the snapshot of every deleted row
+statement ok
+CALL dl.set_option('write_deletion_vectors', false)
+
+statement ok
+CREATE TABLE plain AS SELECT i id FROM range(20) t(i);
+
+statement ok
+DELETE FROM plain WHERE id = 0
+
+statement ok
+SET VARIABLE p_d1 = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'));
+
+statement ok
+DELETE FROM plain WHERE id = 1
+
+statement ok
+DELETE FROM plain WHERE id = 2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+DELETE FROM plain WHERE id = 3
+
+query I
+SELECT list(_ducklake_internal_snapshot_id - getvariable('p_d1') + 1 ORDER BY pos)
+FROM read_parquet('{DATA_PATH}/dv_expired_history/**/*-delete.parquet', filename = true,
+                  union_by_name = true) d
+JOIN ducklake_list_files('dl', 'plain') lf
+ON regexp_replace(d.filename, '\\', '/', 'g') =
+   regexp_replace(lf.delete_file, '\\', '/', 'g')
+----
+[1, 2, 3, 5]

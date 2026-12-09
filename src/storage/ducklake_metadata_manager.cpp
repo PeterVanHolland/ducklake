@@ -8608,7 +8608,7 @@ string DuckLakeMetadataManager::SnapshotFilterSql(const DuckLakeSnapshotFilter &
 	return StringUtil::Join(conditions, " AND ");
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadSnapshots(const string &filter) {
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadSnapshots(const string &filter, optional_idx limit) {
 	// the snapshot ids of a chain view are unique, so they order its rows
 	bool branch_aware = transaction.GetCatalog().SupportsBranching();
 	auto res = Query(StringUtil::Format(R"(
@@ -8616,15 +8616,16 @@ SELECT snapshot_id, snapshot_time, schema_version, changes_made, author, commit_
 FROM {METADATA_CATALOG}.ducklake_snapshot
 LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot_changes USING (snapshot_id%s)
 %s %s
-ORDER BY snapshot_id ASC
+ORDER BY snapshot_id ASC%s
 )",
-	                                    branch_aware ? ", branch_id" : "", filter.empty() ? "" : "WHERE", filter));
+	                                    branch_aware ? ", branch_id" : "", filter.empty() ? "" : "WHERE", filter,
+	                                    limit.IsValid() ? StringUtil::Format(" LIMIT %llu", limit.GetIndex()) : ""));
 	res->ThrowIfError("Failed to get snapshot information from DuckLake: ");
 	return res;
 }
 
 vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
-	auto res = ReadSnapshots(SnapshotFilterSql(filter));
+	auto res = ReadSnapshots(SnapshotFilterSql(filter), filter.limit);
 	auto context = transaction.context.lock();
 	vector<DuckLakeSnapshotInfo> snapshots;
 
@@ -8641,6 +8642,17 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 		snapshots.push_back(std::move(snapshot_info));
 	}
 	return snapshots;
+}
+
+idx_t DuckLakeMetadataManager::GetOldestSnapshotId() {
+	auto result = Query("SELECT MIN(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot;");
+	result->ThrowIfError("Failed to query the oldest snapshot of DuckLake: ");
+	for (auto &row : *result) {
+		if (!row.IsNull(0)) {
+			return row.GetValue<idx_t>(0);
+		}
+	}
+	throw InvalidInputException("No snapshot found in DuckLake");
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(const string &older_than) {

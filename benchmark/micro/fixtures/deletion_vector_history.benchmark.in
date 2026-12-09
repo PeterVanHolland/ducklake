@@ -1,0 +1,42 @@
+# name: benchmark/micro/fixtures/deletion_vector_history.benchmark.in
+# description: Lake with one file of a million rows and the deletion vectors of 80 deletes, their snapshots expired
+# group: [fixtures]
+
+argument lake deletion_vector_history
+
+cache_file ${lake}_ready.marker
+
+# 20 deletes of 10000 rows and 60 of 100 rows each add a vector to the delete file, the last one stays a snapshot
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CALL lake.set_option('write_deletion_vectors', true);
+CREATE TABLE lake.t AS SELECT i AS id FROM range(1000000) t(i);
+@for k in range(20)
+DELETE FROM lake.t WHERE id % 100 = @{k};
+@end
+@for k in range(60)
+DELETE FROM lake.t WHERE id % 100 = 99 AND id // 100 % 100 = @{k};
+@end
+CALL ducklake_expire_snapshots('lake', older_than => now());
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) <> 1 OR count(delete_file) <> 1 FROM ducklake_list_files('lake', 't'))
+OR (SELECT count(*) <> 794000 FROM lake.t)
+OR (SELECT count(*) > 2 FROM lake.snapshots())
+THEN error('unexpected deletion vector history fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in

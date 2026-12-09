@@ -333,6 +333,8 @@ struct DuckLakeSnapshotFilter {
 	optional_idx branch_id;
 	//! Only the snapshots in the view of the attached chain
 	bool chain_only = false;
+	//! Only this many of the oldest snapshots, if set
+	optional_idx limit;
 };
 
 struct DuckLakeSnapshotInfo {

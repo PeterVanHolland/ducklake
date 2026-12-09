@@ -2609,6 +2609,20 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
 }
 
+idx_t DuckLakeTransaction::GetOldestSnapshotId() {
+	// a concurrent expiry can pass the snapshot of the transaction, and a commit retry can keep what it expired
+	auto result = GetSnapshot().snapshot_id;
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	if (!oldest_snapshot_id.IsValid()) {
+		oldest_snapshot_id = metadata_manager->GetOldestSnapshotId();
+	}
+	result = MinValue(result, oldest_snapshot_id.GetIndex());
+	for (auto &snapshot : expired_in_transaction) {
+		result = MinValue(result, snapshot.id);
+	}
+	return result;
+}
+
 optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name) {
 	auto local_tag = state->new_snapshot_tags.find(name);
 	if (local_tag != state->new_snapshot_tags.end()) {

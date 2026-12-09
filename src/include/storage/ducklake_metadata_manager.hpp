@@ -427,6 +427,8 @@ public:
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility);
 	virtual string InlinedRowSource(const Identifier &inlined_table_name) const;
+	//! The same rows from 2.0 on as one query that joins the rows with their ends in a full join
+	string InlinedRowsFullJoin(const Identifier &inlined_table_name) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);

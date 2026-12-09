@@ -5766,6 +5766,24 @@ string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table
 	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility());
 }
 
+string DuckLakeMetadataManager::InlinedRowsFullJoin(const Identifier &inlined_table_name) const {
+	auto col_names = InlinedColNames();
+	// a full join is hashed or merged, never a nested loop that scans the ends once for every row
+	// OFFSET 0 keeps the filter outside from reducing it to a join that can be one
+	return StringUtil::Format(R"(SELECT * FROM (
+    SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
+    FROM (SELECT * FROM {METADATA_CATALOG}.%s inlined_data WHERE inlined_data.%s = 0) inlined_data
+    FULL JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+               WHERE inlined_data_end.table_id = %d AND inlined_data_end.branch_id = 0) inlined_data_end
+        ON inlined_data_end.row_id = inlined_data.%s AND inlined_data_end.row_branch_id = inlined_data.%s
+           AND inlined_data_end.row_snapshot = inlined_data.%s
+    OFFSET 0) inlined_data
+WHERE inlined_data.%s IS NOT NULL)",
+	                          col_names.end_snapshot, inlined_table_name, col_names.branch_id,
+	                          InlinedTableId(inlined_table_name), col_names.row_id, col_names.branch_id,
+	                          col_names.begin_snapshot, col_names.row_id);
+}
+
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
 	auto &catalog = transaction.GetCatalog();
 	return DuckLakeInlinedColNames(catalog.SupportsV1_1Metadata(), catalog.SupportsRowVisibility());

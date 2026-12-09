@@ -70,11 +70,12 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 		    snapshot_id, snapshot_id);
 	}
 	SubstituteTransactionPlaceholders(snapshot, query);
-	query = StringUtil::Format(R"(SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END
-	FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s));
+	query =
+	    StringUtil::Format(R"(SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END
+	FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s);
 %s;)",
-	                           expired_cases,
-	                           StringUtil::Join(snapshot_ids, ", ", [](idx_t id) { return to_string(id); }), query);
+	                       expired_cases, StringUtil::Join(snapshot_ids, ", ", [](idx_t id) { return to_string(id); }),
+	                       BranchLineageFilter(), query);
 	return ExecuteInTransaction(query);
 }
 

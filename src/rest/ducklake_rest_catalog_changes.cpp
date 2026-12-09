@@ -12,14 +12,6 @@
 
 namespace duckdb {
 
-static vector<string> WritePath(const vector<Identifier> &path) {
-	vector<string> result;
-	for (auto &name : path) {
-		result.push_back(name.GetIdentifierName());
-	}
-	return result;
-}
-
 static vector<Identifier> ReadPath(const vector<string> &path, const char *alteration) {
 	if (path.empty()) {
 		throw InvalidInputException("%s requires a column_path", alteration);
@@ -114,7 +106,7 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 		case AlterTableType::RENAME_FIELD: {
 			auto &rename = alter.Cast<RenameFieldInfo>();
 			auto result = make_uniq<RESTRenameField>();
-			result->column_path = WritePath(rename.column_path);
+			result->column_path = IdentifiersToStrings(rename.column_path);
 			result->new_name = rename.new_name.GetIdentifierName();
 			return std::move(result);
 		}
@@ -129,7 +121,7 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 		case AlterTableType::ADD_FIELD: {
 			auto &add = alter.Cast<AddFieldInfo>();
 			auto result = make_uniq<RESTAddField>();
-			result->column_path = WritePath(add.column_path);
+			result->column_path = IdentifiersToStrings(add.column_path);
 			result->field = WriteColumn(add.new_field, false, GetInitialDefault(context, add.new_field));
 			result->if_not_exists = add.if_field_not_exists;
 			return std::move(result);
@@ -145,7 +137,7 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 		case AlterTableType::REMOVE_FIELD: {
 			auto &remove = alter.Cast<RemoveFieldInfo>();
 			auto result = make_uniq<RESTRemoveField>();
-			result->column_path = WritePath(remove.column_path);
+			result->column_path = IdentifiersToStrings(remove.column_path);
 			result->if_exists = remove.if_column_exists;
 			result->cascade = remove.cascade;
 			return std::move(result);
@@ -153,7 +145,7 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 		case AlterTableType::ALTER_COLUMN_TYPE: {
 			auto &change = alter.Cast<ChangeColumnTypeInfo>();
 			auto result = make_uniq<RESTChangeColumnType>();
-			result->column_path = WritePath(change.column_path);
+			result->column_path = IdentifiersToStrings(change.column_path);
 			result->column_type = change.target_type;
 			if (change.expression) {
 				result->expression = change.expression->ToString();
@@ -163,7 +155,7 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 		case AlterTableType::SET_DEFAULT: {
 			auto &set_default = alter.Cast<SetDefaultInfo>();
 			auto result = make_uniq<RESTSetDefault>();
-			result->column_path = WritePath(set_default.column_path);
+			result->column_path = IdentifiersToStrings(set_default.column_path);
 			if (set_default.expression) {
 				result->expression = set_default.expression->ToString();
 			}
@@ -171,12 +163,12 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 		}
 		case AlterTableType::SET_NOT_NULL: {
 			auto result = make_uniq<RESTSetNotNull>();
-			result->column_path = WritePath(alter.Cast<SetNotNullInfo>().column_path);
+			result->column_path = IdentifiersToStrings(alter.Cast<SetNotNullInfo>().column_path);
 			return std::move(result);
 		}
 		case AlterTableType::DROP_NOT_NULL: {
 			auto result = make_uniq<RESTDropNotNull>();
-			result->column_path = WritePath(alter.Cast<DropNotNullInfo>().column_path);
+			result->column_path = IdentifiersToStrings(alter.Cast<DropNotNullInfo>().column_path);
 			return std::move(result);
 		}
 		case AlterTableType::SET_PARTITIONED_BY: {

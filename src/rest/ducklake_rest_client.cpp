@@ -4,6 +4,8 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/string_util.hpp"
 
 #include "httplib.hpp"
 
@@ -144,6 +146,22 @@ string DuckLakeRESTClient::GetProperty(const string &name, const string &client_
 	// LCOV_EXCL_STOP
 }
 
+//! Whether an error of a server cannot be raised with its type in the process of the client
+static bool IsErrorOfServerProcess(ExceptionType type) {
+	switch (type) {
+	// DuckDB invalidates the database of the process that raises one
+	case ExceptionType::INTERNAL:
+	case ExceptionType::FATAL:
+	// the planner takes it for parameters of the statement that it binds
+	case ExceptionType::PARAMETER_NOT_RESOLVED:
+	// Invalid, which is also what DuckDB makes of a type that it does not know
+	case ExceptionType::INVALID:
+		return true;
+	default:
+		return false;
+	}
+}
+
 RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &json, bool idempotent,
                                           const vector<RESTBodyPart> &parts) {
 	auto &route = DuckLakeRESTAPI::GetRoute(endpoint);
@@ -176,6 +194,10 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 			throw IOException("DuckLake REST request \"%s %s\" failed with status %d", route.method, target, status);
 		} // LCOV_EXCL_STOP
 		auto type = Exception::StringToExceptionType(error.error.type);
+		if (IsErrorOfServerProcess(type)) {
+			throw HTTPException(StringUtil::Format("The DuckLake REST server failed with an error of the type %s: %s",
+			                                       error.error.type, error.error.message));
+		}
 		ErrorData(type, error.error.message).Throw();
 	}
 	return result;

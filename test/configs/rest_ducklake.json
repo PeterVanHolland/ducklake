@@ -779,6 +779,8 @@
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_inlined_rows_one_statement_read_committed.test",
+        "test/sql/branches/postgres_branch_scan_during_expire_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/quack/branch_create_beside_expiry.test",
         "test/sql/quack/branch_name_listed_mid_transaction.test",

@@ -106,6 +106,8 @@
         "test/sql/branches/postgres_branch_drop_read_committed.test",
         "test/sql/branches/postgres_branch_name_create_read_committed.test",
         "test/sql/branches/postgres_branch_name_drop_read_committed.test",
+        "test/sql/branches/postgres_branch_inlined_rows_one_statement_read_committed.test",
+        "test/sql/branches/postgres_branch_scan_during_expire_read_committed.test",
         "test/sql/branches/postgres_branch_read_committed.test",
         "test/sql/branches/branchless_commit_texts_postgres.test",
         "test/sql/retry/branch_shared_ids_recompute_row_counter_postgres.test",

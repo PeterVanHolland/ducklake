@@ -1,0 +1,27 @@
+# name: benchmark/micro/fixtures/branch_inlined.benchmark.in
+# description: Read-only attach at a branch of a table with 20000 inlined rows, 2000 of them deleted before the branch
+# group: [fixtures]
+
+argument lake branch_inlined
+
+cache_file ${lake}_ready.marker
+
+load
+@create ${lake}
+@attach ${lake} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 100000);
+CREATE TABLE lake.t (i BIGINT, s VARCHAR);
+INSERT INTO lake.t SELECT i, 'value_' || i FROM range(20000) t(i);
+DELETE FROM lake.t WHERE i % 10 = 0;
+CALL ducklake_create_branch('lake', 'dev');
+INSERT INTO lake.t SELECT i, 'late_' || i FROM range(20000, 22000) t(i);
+DELETE FROM lake.t WHERE i % 10 = 1;
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> 0
+THEN error('the rows of the fixture were not inlined') END;
+DETACH lake;
+@seal ${lake}
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@attach ${lake} AS lake (BRANCH 'dev')
+
+reload
+@attach ${lake} AS lake (BRANCH 'dev')

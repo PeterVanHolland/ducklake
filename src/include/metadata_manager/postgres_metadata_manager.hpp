@@ -52,6 +52,8 @@ public:
 	string CommitErrorWithoutQuery(const string &message) const override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
+	string InlinedBranchRows(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+	                         optional_idx ended_from = optional_idx()) const override;
 
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;

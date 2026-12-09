@@ -6783,6 +6783,55 @@ static string GetProjection(const vector<string> &columns_to_read) {
 	return StringUtil::Join(projections, ", ");
 }
 
+string DuckLakeMetadataManager::InlinedBranchRows(DuckLakeSnapshot, const Identifier &inlined_table_name,
+                                                  optional_idx ended_from) const {
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	auto col_names = InlinedColNames();
+	auto kind = InlinedRowKind(inlined_table_name, col_names);
+	if (!ended_from.IsValid()) {
+		// the versions born in the view of the chain that no end of the view closes
+		return StringUtil::Format("(SELECT * FROM {METADATA_CATALOG}.%s inlined_data WHERE %s)", inlined_table_name,
+		                          RowVisibility(chain, "inlined_data", kind, "{SNAPSHOT_ID}"));
+	}
+	// the versions whose end in the view lies from the start snapshot on, with that end under the 1.x name
+	return StringUtil::Format(
+	    R"((SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
+      FROM {METADATA_CATALOG}.%s inlined_data
+      JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+          ON %s AND inlined_data_end.row_branch_id = inlined_data.%s
+             AND inlined_data_end.row_snapshot = inlined_data.%s
+      WHERE %s AND %s AND inlined_data_end.end_snapshot >= %d))",
+	    col_names.end_snapshot, inlined_table_name, KeyMatches(kind, "inlined_data_end", "inlined_data"),
+	    col_names.branch_id, col_names.begin_snapshot, InlinedBirthView(chain, col_names),
+	    ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"), ended_from.GetIndex());
+}
+
+string DuckLakeMetadataManager::InlinedBranchRowsFullJoin(const Identifier &inlined_table_name,
+                                                          optional_idx ended_from) const {
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	auto col_names = InlinedColNames();
+	string ended_filter;
+	if (ended_from.IsValid()) {
+		ended_filter = StringUtil::Format(" AND inlined_data_end.end_snapshot >= %d", ended_from.GetIndex());
+	}
+	// a full join is hashed or merged, never a nested loop that scans the ends once for every row
+	// OFFSET 0 keeps the filter outside from reducing it to a join that can be one
+	return StringUtil::Format(R"(SELECT * FROM (
+    SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
+    FROM (SELECT * FROM {METADATA_CATALOG}.%s inlined_data WHERE %s) inlined_data
+    FULL JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+               WHERE inlined_data_end.table_id = %d AND %s%s) inlined_data_end
+        ON inlined_data_end.row_id = inlined_data.%s AND inlined_data_end.row_branch_id = inlined_data.%s
+           AND inlined_data_end.row_snapshot = inlined_data.%s
+    OFFSET 0) inlined_data
+WHERE inlined_data.%s IS NOT NULL AND inlined_data.%s IS %s)",
+	                          col_names.end_snapshot, inlined_table_name, InlinedBirthView(chain, col_names),
+	                          InlinedTableId(inlined_table_name),
+	                          ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"), ended_filter,
+	                          col_names.row_id, col_names.branch_id, col_names.begin_snapshot, col_names.row_id,
+	                          col_names.end_snapshot, ended_from.IsValid() ? "NOT NULL" : "NULL");
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                                  const Identifier &inlined_table_name,
                                                                  const vector<string> &columns_to_read) {
@@ -6790,17 +6839,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapsho
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
-		// the versions born in the view of the chain that no end of the view closes
 		return Query(snapshot,
 		             StringUtil::Format(R"(
 SELECT %s
-FROM {METADATA_CATALOG}.%s inlined_data
-WHERE %s
+FROM %s inlined_data
 ORDER BY %s ASC;)",
-		                                projection, inlined_table_name,
-		                                RowVisibility(catalog.AttachedChain(), "inlined_data",
-		                                              InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
-		                                col_names.row_id));
+		                                projection, InlinedBranchRows(snapshot, inlined_table_name), col_names.row_id));
 	}
 	auto result =
 	    Query(snapshot, StringUtil::Format(R"(
@@ -6854,23 +6898,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLa
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
-		// the versions whose end in the view lies from the start snapshot on, with that end under the 1.x name
-		auto &chain = catalog.AttachedChain();
-		auto kind = InlinedRowKind(inlined_table_name, col_names);
-		return Query(end_snapshot,
-		             StringUtil::Format(R"(
+		return Query(end_snapshot, StringUtil::Format(R"(
 SELECT %s
-FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
-      FROM {METADATA_CATALOG}.%s inlined_data
-      JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
-          ON %s AND inlined_data_end.row_branch_id = inlined_data.%s
-             AND inlined_data_end.row_snapshot = inlined_data.%s
-      WHERE %s AND %s AND inlined_data_end.end_snapshot >= %d) inlined_data;)",
-		                                GetProjection(columns_to_read), col_names.end_snapshot, inlined_table_name,
-		                                KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
-		                                col_names.begin_snapshot, InlinedBirthView(chain, col_names),
-		                                ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"),
-		                                start_snapshot.snapshot_id));
+FROM %s inlined_data;)",
+		                                              GetProjection(columns_to_read),
+		                                              InlinedBranchRows(end_snapshot, inlined_table_name,
+		                                                                start_snapshot.snapshot_id)));
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.end_snapshot);

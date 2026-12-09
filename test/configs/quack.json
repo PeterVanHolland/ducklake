@@ -139,7 +139,8 @@
         "test/sql/concurrent/column_id_counter_concurrent_postgres.test",
         "test/sql/concurrent/id_counter_concurrent_postgres.test",
         "test/sql/time_travel/postgres_expired_snapshot_reader_read_committed.test",
-        "test/sql/rest/postgres_read_committed_commit_after_expiry.test"
+        "test/sql/rest/postgres_read_committed_commit_after_expiry.test",
+        "test/sql/branches/postgres_branch_own_snapshot_read_committed.test"
       ]
     },
     {

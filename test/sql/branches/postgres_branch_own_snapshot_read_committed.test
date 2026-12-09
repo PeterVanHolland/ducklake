@@ -1,0 +1,94 @@
+# name: test/sql/branches/postgres_branch_own_snapshot_read_committed.test
+# description: a read at a branch attach on Postgres under READ COMMITTED looks its snapshot up in its lineage
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_own_snapshot_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/branch_own_snapshot_rc', METADATA_SCHEMA 'branch_own_snapshot_rc',
+	DATA_INLINING_ROW_LIMIT 10, META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(20)
+
+statement ok
+INSERT INTO dl.t VALUES (100), (101)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# dev forks from main at 2 and holds the snapshots 3 and 4 of its own, main holds a 3 and no 4
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branch_own_snapshot_rc.ducklake_snapshot (snapshot_id, snapshot_time,
+    schema_version, next_catalog_id, next_file_id, branch_id)
+    SELECT s, NOW(), schema_version, next_catalog_id, next_file_id, 1
+    FROM branch_own_snapshot_rc.ducklake_snapshot, (VALUES (3), (4)) v(s) WHERE snapshot_id = 2 AND branch_id = 0')
+
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO branch_own_snapshot_rc.ducklake_snapshot_changes
+    VALUES (3, NULL, NULL, NULL, NULL, 1), (4, NULL, NULL, NULL, NULL, 1)')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (
+	METADATA_SCHEMA 'branch_own_snapshot_rc', BRANCH 'dev', META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+# the snapshots of dev are there, although main has none with the id 4
+query I
+SELECT count(*) FROM dev.t
+----
+22
+
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 3)
+----
+22
+
+query I
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 4)
+----
+2
+
+# a snapshot of main below the fork that another connection expires is missed by a read of dev
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dev.t AT (VERSION => 1)
+----
+20
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+statement error con1
+SELECT count(*) FROM dev.t AT (VERSION => 1)
+----
+Snapshot 1 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

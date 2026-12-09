@@ -516,7 +516,7 @@ void PostgresMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, opti
 	auto id_list = StringUtil::Join(snapshot_ids, ", ", [](idx_t id) { return to_string(id); });
 	auto result = Query(
 	    StringUtil::Format("SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s",
-	                       id_list, MainSnapshotFilter()));
+	                       id_list, BranchLineageFilter()));
 	result->ThrowIfError("Failed to look up the snapshots of a read in DuckLake: ");
 	set<idx_t> remaining;
 	for (auto &row : *result) {

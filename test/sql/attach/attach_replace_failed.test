@@ -1,0 +1,355 @@
+# name: test/sql/attach/attach_replace_failed.test
+# description: an ATTACH OR REPLACE that fails after it attached its metadata database keeps the attached DuckLake
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+unzip data/old_ducklake/v04.db.gz {TEST_DIR}/attach_replace_failed_old.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS other (DATA_PATH '{TEST_DIR}/attach_replace_failed_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+# a catalog of version 1.0 that the migration refuses
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_v10.db' AS other
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_v10/', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE other.c (_ducklake_row_id INTEGER, _ducklake_begin_snapshot INTEGER, _ducklake_end_snapshot INTEGER)
+
+statement ok
+INSERT INTO other.c VALUES (1, 2, 3)
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake (DATA_PATH '{TEST_DIR}/attach_replace_failed_a/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the data path differs from the stored one, so the replacement fails once its metadata is read
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake (DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'lake'
+----
+1
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+# the snapshot is looked up last
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake (SNAPSHOT_VERSION 99)
+----
+No snapshot found at version 99
+
+# a catalog of an older version needs AUTOMATIC_MIGRATION
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_old.db' AS lake
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_old/', OVERRIDE_DATA_PATH true)
+----
+DuckLake catalog version mismatch
+
+# a migration that fails after it began, without the wait for a migration of another attach
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_v10.db' AS lake (AUTOMATIC_MIGRATION true)
+----
+colliding with the renamed metadata column
+
+statement ok
+RESET ducklake_retry_wait_ms
+
+statement ok
+BEGIN
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake (DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+statement ok
+ROLLBACK
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+4
+
+# the metadata catalog is still the one of the attached DuckLake
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_metadata
+WHERE key = 'data_path' AND value LIKE '%attach_replace_failed_a/'
+----
+1
+
+# connections that read the attached DuckLake while replacements fail
+concurrentloop k 0 4
+
+loop j 0 5
+
+onlyif k=0
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake (DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+skipif k=0
+query I
+SELECT sum(i) FROM lake.t
+----
+4
+
+endloop
+
+endloop
+
+# transactions that begin in every attached database keep a metadata file open after it is detached
+statement ok
+SET GLOBAL immediate_transaction_mode = true
+
+concurrentloop k 0 4
+
+loop j 0 5
+
+onlyif k=0
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake
+
+onlyif k=0
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake
+
+skipif k=0
+statement ok
+BEGIN
+
+skipif k=0
+statement ok
+COMMIT
+
+endloop
+
+endloop
+
+statement ok
+SET GLOBAL immediate_transaction_mode = false
+
+# a replacement that loads gets the name of the metadata catalog
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_metadata
+WHERE key = 'data_path' AND value LIKE '%attach_replace_failed_b/'
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+7
+
+# the transaction of the replacement goes on to write
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake
+
+statement ok
+INSERT INTO lake.t VALUES (10)
+
+statement ok
+COMMIT
+
+query I
+SELECT sum(i) FROM lake.t
+----
+14
+
+# the transaction of a replacement commits to its own metadata catalog after another connection replaced it again
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake
+
+statement ok con1
+INSERT INTO lake.t VALUES (100)
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake
+
+statement ok con1
+COMMIT
+
+query I
+SELECT sum(i) FROM lake.t
+----
+14
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS other
+
+query I
+SELECT sum(i) FROM other.t
+----
+107
+
+statement ok
+DETACH other
+
+# a catalog that is migrated while it replaces
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_old.db' AS lake
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_old/', OVERRIDE_DATA_PATH true, AUTOMATIC_MIGRATION true)
+
+statement ok
+INSERT INTO lake.test VALUES (42)
+
+query I
+SELECT * FROM lake.test
+----
+42
+
+# a catalog that is created while it replaces
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_new.db' AS lake
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_new/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS i
+
+# another path of the same metadata file, which DuckDB has attached
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/./attach_replace_failed_new.db' AS lake
+
+query I
+SELECT i FROM lake.t
+----
+7
+
+# metadata in memory, which the detach of the temporary name drops
+statement ok
+ATTACH OR REPLACE 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/attach_replace_failed_memory/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 8 AS i
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake (DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+query I
+SELECT i FROM lake.t
+----
+8
+
+statement ok
+DETACH lake
+
+# the load of a replacement is committed before it takes the name, a rollback undoes what came after
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_rolled_back.db' AS lake
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_rolled_back/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 9 AS i
+
+statement ok
+ROLLBACK
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_rolled_back.db' AS lake
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_metadata
+WHERE key = 'data_path' AND value LIKE '%attach_replace_failed_rolled_back/'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+0
+
+statement ok
+DETACH lake
+
+# with a metadata catalog that duckdb_databases lists
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake (METADATA_CATALOG 'meta')
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake
+    (METADATA_CATALOG 'meta', DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+query I
+SELECT path LIKE '%attach_replace_failed_a.db' FROM duckdb_databases() WHERE database_name LIKE 'meta%'
+----
+true
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_failed_b.db' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT path LIKE '%attach_replace_failed_b.db' FROM duckdb_databases() WHERE database_name LIKE 'meta%'
+----
+true
+
+query I
+SELECT sum(i) FROM lake.t
+----
+107
+
+statement ok
+DETACH lake
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name LIKE 'meta%'
+----
+0

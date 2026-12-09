@@ -1696,6 +1696,19 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
+bool DuckLakeCatalog::MetadataNameTakenBy(const DuckLakeCatalog &other) const {
+	// the given names count, a DuckLake that still loads can have its metadata database under a temporary one
+	return OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+	       other.options.metadata_database == options.metadata_database &&
+	       (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath());
+}
+
+void DuckLakeCatalog::SetTemporaryMetadataName(Identifier name) {
+	// a DuckLake that detaches reads the name
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	temporary_metadata_database = std::move(name);
+}
+
 void DuckLakeCatalog::RegisterCatalog() {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
@@ -1718,9 +1731,7 @@ void DuckLakeCatalog::RegisterCatalog() {
 			continue;
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
-		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
-		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
+		if (MetadataNameTakenBy(other)) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
 		}

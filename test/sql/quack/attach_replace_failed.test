@@ -1,0 +1,89 @@
+# name: test/sql/quack/attach_replace_failed.test
+# description: a DuckLake on Quack that fails to replace an attached DuckLake leaves it its metadata catalog
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{TEST_DIR}/quack_attach_replace_failed_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/quack_attach_replace_failed_a.db' AS lake
+    (DATA_PATH '{TEST_DIR}/quack_attach_replace_failed_a/', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# no transaction detaches the metadata catalog of a DuckLake on Quack that fails to load
+statement error
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+    (METADATA_CATALOG 'meta', DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+4
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name LIKE 'meta%'
+----
+meta
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+# the other way around
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/quack_attach_replace_failed_a.db' AS lake
+    (METADATA_CATALOG 'meta', DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+7
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/quack_attach_replace_failed_a.db' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT sum(i) FROM lake.t
+----
+4
+
+statement ok
+DETACH lake
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name LIKE 'meta%'
+----
+0

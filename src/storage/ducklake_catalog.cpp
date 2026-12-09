@@ -672,6 +672,25 @@ static unique_ptr<ParsedExpression> LegacyNestedDefault(ClientContext &context, 
 	return make_uniq<FunctionExpression>(function_name, std::move(children));
 }
 
+//! Stored text that has to be one expression, any other text that parses is a parser error
+static unique_ptr<ParsedExpression> ParseMacroExpression(const string &sql) {
+	auto expressions = Parser::GetBuiltinParser().ParseExpressionList(sql);
+	if (expressions.size() != 1) {
+		throw ParserException("Expected a single expression");
+	}
+	return std::move(expressions[0]);
+}
+
+//! Stored text that has to be one SELECT statement
+static unique_ptr<QueryNode> ParseMacroQuery(const string &sql) {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery(sql);
+	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::SELECT_STATEMENT) {
+		throw ParserException("Expected a single SELECT statement");
+	}
+	return std::move(parser.statements[0]->Cast<SelectStatement>().node);
+}
+
 unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, DuckLakeMacroInfo &macro,
                                                         const Identifier &schema_name) {
 	CatalogType type;
@@ -690,9 +709,9 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	for (auto &impl : macro.implementations) {
 		unique_ptr<MacroFunction> macro_function;
 		if (impl.type == "scalar") {
-			macro_function = make_uniq<ScalarMacroFunction>(Parser::GetBuiltinParser().ParseSingleExpression(impl.sql));
+			macro_function = make_uniq<ScalarMacroFunction>(ParseMacroExpression(impl.sql));
 		} else if (impl.type == "table") {
-			macro_function = make_uniq<TableMacroFunction>(Parser::GetBuiltinParser().ParseSelectNode(impl.sql));
+			macro_function = make_uniq<TableMacroFunction>(ParseMacroQuery(impl.sql));
 		} else {
 			throw InternalException("Unrecognized macro type %s in CreateMacroInfoFromDucklake", impl.type);
 		}
@@ -700,9 +719,8 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 			macro_function->parameters.push_back(make_uniq<ColumnRefExpression>(param.parameter_name));
 			macro_function->types.push_back(ParseMacroParameterType(param.parameter_type));
 			if (param.default_value_type == "expression") {
-				macro_function->default_parameters.insert(
-				    param.parameter_name,
-				    Parser::GetBuiltinParser().ParseSingleExpression(param.default_value.GetValue<string>()));
+				macro_function->default_parameters.insert(param.parameter_name,
+				                                          ParseMacroExpression(param.default_value.GetValue<string>()));
 				continue;
 			}
 			auto expr_type = DuckLakeTypes::FromString(param.default_value_type);

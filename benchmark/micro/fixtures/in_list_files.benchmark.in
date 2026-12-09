@@ -1,0 +1,24 @@
+# name: benchmark/micro/fixtures/in_list_files.benchmark.in
+# description: Read-only lake with a table of 60 files of 1000 rows and a DuckDB table with the same rows
+# group: [fixtures]
+
+cache_file in_list_files_ready.marker
+
+load
+@create in_list_files
+@attach in_list_files AS lake (DATA_PATH '${BENCHMARK_DIR}/in_list_files_data')
+CREATE TABLE lake.t (id BIGINT, s VARCHAR, g INTEGER);
+ALTER TABLE lake.t SET PARTITIONED BY (g);
+INSERT INTO lake.t SELECT i, 's' || i, i // 1000 FROM range(60000) r(i);
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> 60
+THEN error('t must consist of 60 files') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal in_list_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/in_list_files_ready.marker' (FORMAT CSV);
+@attach in_list_files AS lake (READ_ONLY)
+CREATE TABLE copy_of_t AS FROM lake.t;
+
+reload
+@attach in_list_files AS lake (READ_ONLY)
+CREATE TABLE copy_of_t AS FROM lake.t;

@@ -3775,9 +3775,67 @@ string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comp
 	return GenerateConstantFilter(comparison_type, constant, type, referenced_stats, stats_alias);
 }
 
+//! Every term of an IN list adds to the file list query, a longer list is narrowed to the range of its constants
+static constexpr idx_t MAX_IN_LIST_TERMS = 100;
+
+//! The constants of an IN list on a column, none if an element is not a constant or is a NULL that is not skipped
+static vector<reference<const Value>> InListConstants(const BoundOperatorExpression &op_expr, bool skip_null = false) {
+	vector<reference<const Value>> constants;
+	auto &children = op_expr.GetChildren();
+	if (children.size() < 2 || !ExpressionFilter::IsSimpleFilterColumnRef(*children[0])) {
+		return constants;
+	}
+	for (idx_t i = 1; i < children.size(); i++) {
+		auto &child = *children[i];
+		if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return {};
+		}
+		auto &constant = child.Cast<BoundConstantExpression>().GetValue();
+		if (!constant.IsNull()) {
+			constants.push_back(constant);
+		} else if (!skip_null) {
+			return {};
+		}
+	}
+	return constants;
+}
+
+static bool IsNaN(const Value &value) {
+	return value.type().IsFloating() && Value::IsNan(value.GetValue<double>());
+}
+
+static string GenerateInListRangeFilter(const vector<reference<const Value>> &constants,
+                                        const std::function<string(ExpressionType, const Value &)> &constant_filter) {
+	optional_ptr<const Value> smallest;
+	optional_ptr<const Value> largest;
+	for (auto &entry : constants) {
+		auto &constant = entry.get();
+		// NaN is outside the bounds of every file
+		if (IsNaN(constant)) {
+			continue;
+		}
+		if (!smallest || StatsBoundLessThan(constant, *smallest)) {
+			smallest = constant;
+		}
+		if (!largest || StatsBoundLessThan(*largest, constant)) {
+			largest = constant;
+		}
+	}
+	if (!smallest) {
+		return "false";
+	}
+	auto lower_filter = constant_filter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, *smallest);
+	auto upper_filter = constant_filter(ExpressionType::COMPARE_LESSTHANOREQUALTO, *largest);
+	if (lower_filter.empty() || upper_filter.empty()) {
+		return string();
+	}
+	return lower_filter + " AND " + upper_filter;
+}
+
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
                                                              unordered_set<string> &referenced_stats,
-                                                             const string &stats_alias, bool &complete) {
+                                                             const string &stats_alias, bool &complete,
+                                                             bool narrow_in_lists) {
 	auto constant_filter = [&](ExpressionType comparison_type, const Value &constant) {
 		const auto &target_type = type ? *type : constant.type();
 		switch (target_type.id()) {
@@ -3818,21 +3876,16 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 			referenced_stats.insert("value_count");
 			return StatsColumn(stats_alias, "value_count") + " > 0";
 		case ExpressionType::COMPARE_IN: {
-			if (op_expr.GetChildren().size() < 2 ||
-			    !ExpressionFilter::IsSimpleFilterColumnRef(*op_expr.GetChildren()[0])) {
-				return string();
+			auto constants = InListConstants(op_expr);
+			if (narrow_in_lists && constants.size() > MAX_IN_LIST_TERMS &&
+			    DuckLakeColumnStats::StatsFromBounds(constants[0].get().type())) {
+				// the bounds of the listed files are checked against the constants
+				complete = false;
+				return GenerateInListRangeFilter(constants, constant_filter);
 			}
 			string result;
-			for (idx_t i = 1; i < op_expr.GetChildren().size(); i++) {
-				auto &child = *op_expr.GetChildren()[i];
-				if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-					return string();
-				}
-				auto &constant_value = child.Cast<BoundConstantExpression>().GetValue();
-				if (constant_value.IsNull()) {
-					return string();
-				}
-				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, constant_value);
+			for (auto &constant : constants) {
+				auto next_filter = constant_filter(ExpressionType::COMPARE_EQUAL, constant.get());
 				if (next_filter.empty()) {
 					return string();
 				}
@@ -3852,7 +3905,8 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 		string result;
 		const auto conjunction_type = expr.GetExpressionType();
 		for (auto &child : conjunction.GetChildren()) {
-			auto child_str = GenerateFilterFromExpression(*child, type, referenced_stats, stats_alias, complete);
+			auto child_str =
+			    GenerateFilterFromExpression(*child, type, referenced_stats, stats_alias, complete, narrow_in_lists);
 			if (child_str.empty()) {
 				if (conjunction_type == ExpressionType::CONJUNCTION_OR) {
 					return string();
@@ -3876,9 +3930,9 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return optional_child
-		           ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, stats_alias, complete)
-		           : string();
+		return optional_child ? GenerateFilterFromExpression(*optional_child, type, referenced_stats, stats_alias,
+		                                                     complete, narrow_in_lists)
+		                      : string();
 	}
 	default:
 		return string();
@@ -3887,13 +3941,15 @@ string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &e
 
 string DuckLakeMetadataManager::GenerateFilterPushdown(const ExpressionFilter &filter,
                                                        unordered_set<string> &referenced_stats,
-                                                       const string &stats_alias, bool &complete) {
+                                                       const string &stats_alias, bool &complete,
+                                                       bool narrow_in_lists) {
 	if (!filter.expr) {
 		// LCOV_EXCL_START
 		return string();
 		// LCOV_EXCL_STOP
 	}
-	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, stats_alias, complete);
+	return GenerateFilterFromExpression(*filter.expr, nullptr, referenced_stats, stats_alias, complete,
+	                                    narrow_in_lists);
 }
 
 //! Register the stats a column CTE must project - a tree may reference the same column from several
@@ -3909,12 +3965,14 @@ static void AddCTERequirement(map<idx_t, CTERequirement> &requirements, idx_t co
 }
 
 string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter,
-                                                              FilterSQLResult &result, bool &complete) {
+                                                              FilterSQLResult &result, bool &complete,
+                                                              bool narrow_in_lists) {
 	auto cte_name = StatsCteName(column_filter.column_field_index);
 
 	unordered_set<string> referenced_stats;
 	complete = true;
-	auto filter_condition = GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, cte_name, complete);
+	auto filter_condition =
+	    GenerateFilterPushdown(*column_filter.table_filter, referenced_stats, cte_name, complete, narrow_in_lists);
 
 	if (filter_condition.empty()) {
 		return string();
@@ -3970,7 +4028,8 @@ string DuckLakeMetadataManager::GenerateFilterTreeCondition(const DuckLakeFilter
 	}
 	if (node.type == DuckLakeFilterNodeType::COLUMN_FILTER) {
 		bool complete;
-		return GenerateColumnFilterCondition(*node.column_filter, result, complete);
+		// the bounds of the listed files are not checked against a tree, so its lists keep a term per constant
+		return GenerateColumnFilterCondition(*node.column_filter, result, complete, false);
 	}
 	const bool is_or = node.type == DuckLakeFilterNodeType::CONJUNCTION_OR;
 	string condition;
@@ -4000,7 +4059,7 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 
 	for (const auto &entry : filter_info.column_filters) {
 		bool complete;
-		auto condition = GenerateColumnFilterCondition(entry.second, result, complete);
+		auto condition = GenerateColumnFilterCondition(entry.second, result, complete, true);
 		if (condition.empty() || !complete) {
 			result.unexpressed_columns.insert(entry.first);
 		}
@@ -4165,21 +4224,9 @@ static bool CollectBucketEqualityValues(ClientContext &context, const Expression
 		if (expr.GetExpressionType() != ExpressionType::COMPARE_IN) {
 			return false;
 		}
-		auto &op_expr = expr.Cast<BoundOperatorExpression>();
-		if (op_expr.GetChildren().size() < 2 || !ExpressionFilter::IsSimpleFilterColumnRef(*op_expr.GetChildren()[0])) {
-			return false;
-		}
 		// an element that is not a constant can match in any bucket, a NULL constant matches no row
 		vector<string> partition_values;
-		for (idx_t i = 1; i < op_expr.GetChildren().size(); i++) {
-			auto &child = *op_expr.GetChildren()[i];
-			if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-				return false;
-			}
-			auto &constant = child.Cast<BoundConstantExpression>().GetValue();
-			if (constant.IsNull()) {
-				continue;
-			}
+		for (auto &constant : InListConstants(expr.Cast<BoundOperatorExpression>(), true)) {
 			string partition_value;
 			if (!FoldBucketValue(context, constant, col_type, bucket_count, partition_value).IsValid()) {
 				return false;
@@ -4258,6 +4305,8 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 			// LCOV_EXCL_STOP
 		}
 
+		std::sort(bucket_values.begin(), bucket_values.end());
+		bucket_values.erase(std::unique(bucket_values.begin(), bucket_values.end()), bucket_values.end());
 		auto in_list = StringUtil::Join(bucket_values, bucket_values.size(), ", ", SQLString::ToString);
 		string clause =
 		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
@@ -4455,6 +4504,82 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_I
 	return query + order_by_clause;
 }
 
+static bool HoldsNulByte(const Value &value) {
+	return value.type().id() == LogicalTypeId::VARCHAR && StringValue::Get(value).find('\0') != string::npos;
+}
+
+//! A long IN list that every row of a scan matches, with its constants in the order of the bounds
+struct RequiredInList {
+	idx_t column_field_index;
+	LogicalType type;
+	bool has_nan;
+	vector<reference<const Value>> constants;
+};
+
+static void CollectRequiredInLists(const Expression &expr, const ColumnFilterInfo &column_filter,
+                                   vector<RequiredInList> &in_lists) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_OPERATOR: {
+		if (expr.GetExpressionType() != ExpressionType::COMPARE_IN ||
+		    !DuckLakeColumnStats::StatsFromBounds(column_filter.column_type)) {
+			return;
+		}
+		auto constants = InListConstants(expr.Cast<BoundOperatorExpression>());
+		// a maximum cut at a NUL byte is below a constant with one
+		if (constants.size() <= MAX_IN_LIST_TERMS || constants[0].get().type() != column_filter.column_type ||
+		    std::any_of(constants.begin(), constants.end(), HoldsNulByte)) {
+			return;
+		}
+		const bool has_nan = std::any_of(constants.begin(), constants.end(), IsNaN);
+		std::sort(constants.begin(), constants.end(), StatsBoundLessThan);
+		in_lists.push_back(
+		    {column_filter.column_field_index, column_filter.column_type, has_nan, std::move(constants)});
+		return;
+	}
+	case ExpressionClass::BOUND_CONJUNCTION:
+		if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+				CollectRequiredInLists(*child, column_filter, in_lists);
+			}
+		}
+		return;
+	case ExpressionClass::BOUND_FUNCTION: {
+		auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
+		if (optional_child) {
+			CollectRequiredInLists(*optional_child, column_filter, in_lists);
+		}
+		return;
+	}
+	default:
+		return;
+	}
+}
+
+static bool HoldsNoListedConstant(const DuckLakeFileListEntry &file_entry, const vector<RequiredInList> &in_lists) {
+	for (auto &in_list : in_lists) {
+		auto entry = file_entry.column_min_max.find(in_list.column_field_index);
+		if (entry == file_entry.column_min_max.end()) {
+			continue;
+		}
+		auto &bounds = entry->second;
+		const bool may_hold_nan = !bounds.has_contains_nan || bounds.contains_nan;
+		if (!bounds.has_min || !bounds.has_max || (in_list.has_nan && may_hold_nan)) {
+			continue;
+		}
+		auto file_min = TryCastStatsBound(bounds.min, in_list.type);
+		auto file_max = TryCastStatsBound(bounds.max, in_list.type);
+		if (!file_min || !file_max) {
+			continue;
+		}
+		auto constant =
+		    std::lower_bound(in_list.constants.begin(), in_list.constants.end(), *file_min, StatsBoundLessThan);
+		if (constant == in_list.constants.end() || StatsBoundLessThan(*file_max, *constant)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                           const FilterPushdownInfo *filter_info, bool include_local_changes,
@@ -4508,6 +4633,16 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = catalog.AttachedChain();
+	vector<RequiredInList> required_in_lists;
+	if (filter_info) {
+		for (auto column_field_index : runtime_filter_stats_columns) {
+			auto entry = filter_info->column_filters.find(column_field_index);
+			if (entry != filter_info->column_filters.end() && entry->second.table_filter &&
+			    entry->second.table_filter->expr) {
+				CollectRequiredInLists(*entry->second.table_filter->expr, entry->second, required_in_lists);
+			}
+		}
+	}
 	vector<DuckLakeFileListEntry> files;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
@@ -4525,6 +4660,9 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 			column_stats.has_max = TryReadValue(row, col_idx++, column_stats.max);
 			column_stats.has_contains_nan = TryReadValue(row, col_idx++, column_stats.contains_nan);
 			file_entry.column_min_max.emplace(column_field_index, std::move(column_stats));
+		}
+		if (HoldsNoListedConstant(file_entry, required_in_lists)) {
+			continue;
 		}
 		optional_idx begin_segment;
 		if (catalog.OnBranch()) {

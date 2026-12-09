@@ -178,6 +178,19 @@ JOIN null_build b ON p.k = b.k
 ----
 analyzed_plan	<REGEX>:(?s).*IN.*PRF.*\(k\).*Total Files Read: 1.*
 
+# The constants of a long IN list are above the truncated bound as well.
+statement ok
+SET VARIABLE nul_list = (
+	SELECT 'SELECT count(*) FROM ducklake.null_probe WHERE k IN (' ||
+		string_agg('''ab'' || chr(0) || ''' || c || '''', ', ') || ')'
+	FROM (SELECT unnest(['a'] || list_transform(range(150), lambda i: 'z' || i)) AS c)
+)
+
+query I
+FROM query(getvariable('nul_list'))
+----
+1
+
 statement ok
 INSERT INTO ducklake.null_probe VALUES (NULL)
 

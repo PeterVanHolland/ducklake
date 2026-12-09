@@ -1,0 +1,24 @@
+# name: benchmark/micro/read/long_in_list_pruning_many_files.benchmark
+# description: Filter ~4096 files by an IN list of 5000 ids from six files with ~2900 files between them
+# group: [read]
+
+name Long IN List Pruning Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+# Half of the ids are from the files 100 to 102, the other half from the files 3000 to 3002
+run
+SELECT count(*), sum(id) FROM lake.events WHERE id IN (
+@for i in range(5000)
+@{204800 + i + i % 2 * 5939200},
+@end
+-1);
+
+result II
+5000	15884497500

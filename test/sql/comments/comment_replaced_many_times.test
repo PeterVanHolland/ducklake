@@ -1,0 +1,101 @@
+# name: test/sql/comments/comment_replaced_many_times.test
+# description: A replaced comment is ended by a statement that reads the ends of that comment once
+# group: [comments]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/comment_replaced_many_times',
+DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE ducklake.t (a INTEGER, b INTEGER)
+
+statement ok
+CREATE VIEW ducklake.v AS SELECT a FROM ducklake.t
+
+loop i 0 5
+
+statement ok
+COMMENT ON TABLE ducklake.t IS 'table comment {i}'
+
+statement ok
+COMMENT ON COLUMN ducklake.t.a IS 'column comment {i}'
+
+statement ok
+COMMENT ON COLUMN ducklake.v.a IS 'view column comment {i}'
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+COMMENT ON TABLE ducklake.t IS 'table comment'
+
+statement ok
+COMMENT ON COLUMN ducklake.t.a IS 'column comment'
+
+statement ok
+COMMENT ON COLUMN ducklake.v.a IS 'view column comment'
+
+statement ok
+CALL disable_logging()
+
+# each statement that ends a comment reads the ends of that comment as one set
+query III
+SELECT count(*) FILTER (query LIKE '%INSERT INTO %ducklake_tag_visibility%EXCEPT%ducklake_tag_visibility vis%'),
+       count(*) FILTER (query LIKE
+           '%INSERT INTO %ducklake_column_tag_visibility%EXCEPT%ducklake_column_tag_visibility vis%'),
+       count(*) FILTER (query LIKE
+           '%INSERT INTO %ducklake_view_column_tag_visibility%EXCEPT%ducklake_view_column_tag_visibility vis%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	1
+
+query III
+SELECT (SELECT comment FROM duckdb_tables() WHERE database_name = 'ducklake' AND table_name = 't'),
+       (SELECT comment FROM duckdb_columns()
+        WHERE database_name = 'ducklake' AND table_name = 't' AND column_name = 'a'),
+       (SELECT comment FROM duckdb_columns()
+        WHERE database_name = 'ducklake' AND table_name = 'v' AND column_name = 'a')
+----
+table comment	column comment	view column comment
+
+# every comment but the last has one end
+query III
+SELECT (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_tag_visibility),
+       (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_column_tag_visibility),
+       (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_view_column_tag_visibility)
+----
+5	5	5
+
+query III
+SELECT (SELECT count(DISTINCT row_snapshot) FROM __ducklake_metadata_ducklake.ducklake_tag_visibility),
+       (SELECT count(DISTINCT row_snapshot) FROM __ducklake_metadata_ducklake.ducklake_column_tag_visibility),
+       (SELECT count(DISTINCT row_snapshot) FROM __ducklake_metadata_ducklake.ducklake_view_column_tag_visibility)
+----
+5	5	5
+
+# the drop of the column, the view and the table ends the comments that are left
+statement ok
+DROP VIEW ducklake.v
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN a
+
+statement ok
+DROP TABLE ducklake.t
+
+query III
+SELECT (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_tag_visibility),
+       (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_column_tag_visibility),
+       (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_view_column_tag_visibility)
+----
+6	6	6

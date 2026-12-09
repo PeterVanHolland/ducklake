@@ -5,6 +5,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
+#include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -22,12 +23,15 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner_extension.hpp"
+#include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
 namespace duckdb {
@@ -147,15 +151,36 @@ optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const Functio
 	return &file_list.GetTable();
 }
 
-//! EXPLAIN (SQL) names the table of the scan, DuckDB adds the AT clause of an older version
+//! The table of a scan or the function of a change feed for EXPLAIN (SQL), DuckDB adds an AT clause
 static TableFunctionToSQLResult DuckLakeScanToSQL(ClientContext &context, const LogicalGet &get) {
 	auto &read_info = get.function.function_info->Cast<DuckLakeFunctionInfo>();
-	if (read_info.scan_type != DuckLakeScanType::SCAN_TABLE) {
+	auto &table = read_info.table;
+	if (read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
+		auto table_ref = make_uniq<BaseTableRef>();
+		table_ref->SetQualifiedName(table.schema.GetQualifiedName(table.name));
+		return {std::move(table_ref), {}};
+	}
+	bool insertions = read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS;
+	if (!insertions && read_info.scan_type != DuckLakeScanType::SCAN_DELETIONS) {
 		return {};
 	}
-	auto table = make_uniq<BaseTableRef>();
-	table->SetQualifiedName(read_info.table.schema.GetQualifiedName(read_info.table.name));
-	return {std::move(table), {}};
+	auto start_version = read_info.start_snapshot->snapshot_id;
+	if (start_version > read_info.GetTransaction()->GetNewestVisibleSnapshotId()) {
+		// a start time after the newest snapshot stands for a version that does not exist yet
+		return {};
+	}
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(ConstantExpression::FromValue(Value(table.ParentCatalog().GetName().GetIdentifierName())));
+	arguments.push_back(
+	    ConstantExpression::FromValue(Value(table.schema.Cast<DuckLakeSchemaEntry>().GetFunctionArgument())));
+	arguments.push_back(ConstantExpression::FromValue(Value(table.name.GetIdentifierName())));
+	arguments.push_back(ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(start_version))));
+	arguments.push_back(
+	    ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(read_info.snapshot.snapshot_id))));
+	auto function_ref = make_uniq<TableFunctionRef>();
+	function_ref->function = SQLExportHelpers::SystemFunction(
+	    insertions ? "ducklake_table_insertions" : "ducklake_table_deletions", std::move(arguments));
+	return {std::move(function_ref), {}};
 }
 
 static void HideTablesOfOlderVersions(LogicalOperator &op) {

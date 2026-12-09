@@ -196,12 +196,12 @@ EXPLAIN (SQL) SELECT k FROM ducklake.reuse_fact AT (VERSION => getvariable('inse
 ----
 sql	<REGEX>:(?s).*reuse_fact.* AT [(]VERSION => .*
 
-# and does not take a change feed for the table
-statement error
+# and names a change feed by its function
+query II
 EXPLAIN (SQL) SELECT k FROM ducklake_table_insertions('ducklake', 'main', 'reuse_fact', getvariable('appended'),
 getvariable('appended'))
 ----
-cannot render table function "ducklake_scan"
+sql	<REGEX>:(?s).*FROM "system".main.ducklake_table_insertions[(].*
 
 # the minimum of the first version next to the current rows
 query III

@@ -64,6 +64,7 @@
       "reason": "Overwrites a delete file in place, while DuckLake caches remote files on the assumption that they never change.",
       "paths": [
         "test/sql/delete/delete_file_corrupt.test",
+        "test/sql/delete/delete_file_corrupt_snapshot_id.test",
         "test/sql/table_changes/ducklake_table_deletions_corrupt_delete_file.test"
       ]
     }

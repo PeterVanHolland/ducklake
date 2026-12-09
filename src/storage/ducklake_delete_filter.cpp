@@ -10,6 +10,10 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 
@@ -136,6 +140,32 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 	return result;
 }
 
+//! The snapshot ids of the range, and the ids that no snapshot has, so that the scan can refuse them
+static unique_ptr<TableFilter> SnapshotRangeFilter(optional_idx snapshot_min, optional_idx snapshot_max) {
+	auto column = []() {
+		return make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL);
+	};
+	auto compare = [&](ExpressionType comparison_type, int64_t constant) {
+		return BoundComparisonExpression::Create(comparison_type, column(),
+		                                         make_uniq<BoundConstantExpression>(Value::BIGINT(constant)));
+	};
+	vector<unique_ptr<Expression>> range;
+	if (snapshot_min.IsValid()) {
+		range.push_back(
+		    compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, NumericCast<int64_t>(snapshot_min.GetIndex())));
+	}
+	if (snapshot_max.IsValid()) {
+		range.push_back(
+		    compare(ExpressionType::COMPARE_LESSTHANOREQUALTO, NumericCast<int64_t>(snapshot_max.GetIndex())));
+	}
+	vector<unique_ptr<Expression>> accepted;
+	accepted.push_back(ExpressionFilter::CreateNullCheckExpression(column(), ExpressionType::OPERATOR_IS_NULL));
+	accepted.push_back(compare(ExpressionType::COMPARE_LESSTHAN, 0));
+	accepted.push_back(BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(range)));
+	return make_uniq<ExpressionFilter>(
+	    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(accepted)));
+}
+
 DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context, const DuckLakeFileData &delete_file,
                                                           optional_idx snapshot_filter_min,
                                                           optional_idx snapshot_filter_max) {
@@ -166,31 +196,18 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context
 	}
 
 	// is this from ducklake?
-	bool has_snapshot_id = false;
-	if (return_types.size() == 3 && return_types[2].id() == LogicalTypeId::BIGINT) {
-		// check if the name matches _ducklake_internal_snapshot_id
-		if (return_names.size() > 2 && return_names[2] == "_ducklake_internal_snapshot_id") {
-			has_snapshot_id = true;
-		}
+	bool has_snapshot_id = return_types.size() == 3 && return_names[2] == "_ducklake_internal_snapshot_id";
+	if (has_snapshot_id && return_types[2].id() != LogicalTypeId::BIGINT) {
+		throw InvalidInputException(
+		    "Invalid schema contained in the delete file %s - _ducklake_internal_snapshot_id must be a BIGINT",
+		    delete_file.path);
 	}
 
 	// Create snapshot filters if we have a snapshot column and filter range is specified
 	if (has_snapshot_id && (snapshot_filter_min.IsValid() || snapshot_filter_max.IsValid())) {
 		auto filters = make_uniq<TableFilterSet>();
 		ProjectionIndex snapshot_col_idx(2); // snapshot_id is column 2
-
-		if (snapshot_filter_min.IsValid()) {
-			auto min_constant = Value::BIGINT(NumericCast<int64_t>(snapshot_filter_min.GetIndex()));
-			filters->PushFilter(snapshot_col_idx,
-			                    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
-			                                                             std::move(min_constant)));
-		}
-		if (snapshot_filter_max.IsValid()) {
-			auto max_constant = Value::BIGINT(NumericCast<int64_t>(snapshot_filter_max.GetIndex()));
-			filters->PushFilter(snapshot_col_idx,
-			                    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHANOREQUALTO,
-			                                                             std::move(max_constant)));
-		}
+		filters->PushFilter(snapshot_col_idx, SnapshotRangeFilter(snapshot_filter_min, snapshot_filter_max));
 		scanner.SetFilters(std::move(filters));
 	}
 
@@ -226,6 +243,10 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context
 			auto snapshot_id = snapshot_ids[i];
 			if (!snapshot_id.IsValid()) {
 				throw InvalidInputException("Invalid delete data - snapshot_id cannot be NULL");
+			}
+			if (snapshot_id.GetValue() < 0) {
+				throw InvalidInputException("Invalid delete data - snapshot_id cannot be negative - but found %d",
+				                            snapshot_id.GetValue());
 			}
 			result.snapshot_ids.push_back(NumericCast<idx_t>(snapshot_id.GetValue()));
 		}

@@ -33,13 +33,15 @@ private:
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
 	string GetAttachOptions();
-	void SetVersionedMetadataManager(DuckLakeTransaction &transaction, DuckLakeVersion version);
 	DuckLakeVersion ResolveTargetVersion(DuckLakeVersion catalog_version, const string &catalog_version_str);
 
 private:
 	ClientContext &context;
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
+	bool migrating = false;
+	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
+	bool metadata_cache_stale = false;
 };
 
 } // namespace duckdb

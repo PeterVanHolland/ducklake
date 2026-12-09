@@ -30,6 +30,8 @@ private:
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
+	[[noreturn]] void ThrowDuckLakeDoesNotExist();
+	bool MetadataFileIsMissing(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
 	string GetAttachOptions();

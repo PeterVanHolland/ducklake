@@ -9,6 +9,7 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
@@ -82,6 +83,11 @@ void DuckLakeInitializer::Initialize() {
 		return;
 	}
 	// attach the metadata database
+	if (!options.create_if_not_exists && options.access_mode != AccessMode::READ_ONLY &&
+	    MetadataFileIsMissing(transaction)) {
+		// a writable attach would create the file
+		ThrowDuckLakeDoesNotExist();
+	}
 	AttachMetadata(transaction);
 
 	bool has_explicit_schema = !options.metadata_schema.empty();
@@ -105,9 +111,7 @@ void DuckLakeInitializer::Initialize() {
 		LoadExistingDuckLakeWithRetries(transaction);
 	} else {
 		if (!options.create_if_not_exists) {
-			throw InvalidInputException("Existing DuckLake at metadata catalog \"%s\" does not exist - and creating a "
-			                            "new DuckLake is explicitly disabled",
-			                            options.metadata_path);
+			ThrowDuckLakeDoesNotExist();
 		}
 		catalog.VerifyWritable();
 		try {
@@ -144,6 +148,48 @@ void DuckLakeInitializer::Initialize() {
 		// if the user specified a snapshot try to load it to trigger an error if it does not exist
 		transaction.GetSnapshot();
 	}
+}
+
+void DuckLakeInitializer::ThrowDuckLakeDoesNotExist() {
+	throw InvalidInputException("Existing DuckLake at metadata catalog \"%s\" does not exist - and creating a new "
+	                            "DuckLake is explicitly disabled",
+	                            options.metadata_path);
+}
+
+bool DuckLakeInitializer::MetadataFileIsMissing(DuckLakeTransaction &transaction) {
+	string path = options.metadata_path;
+	string storage_type;
+	auto type_parameter = options.metadata_parameters.find("type");
+	if (type_parameter != options.metadata_parameters.end()) {
+		storage_type = type_parameter->second.ToString();
+	}
+	if (storage_type.empty()) {
+		DBPathAndType::ExtractExtensionPrefix(path, storage_type);
+	}
+	storage_type = ExtensionHelper::ApplyExtensionAlias(storage_type);
+	bool is_duckdb = storage_type.empty() || storage_type == "duckdb";
+	bool is_sqlite = storage_type == "sqlite_scanner";
+	if (!is_duckdb && !is_sqlite) {
+		return false;
+	}
+	if (DBConfig::IsInMemoryDatabase(path.c_str()) || FileSystem::IsRemoteFile(path)) {
+		return false;
+	}
+	// the connection of the attach resolves the path
+	auto &fs = FileSystem::GetFileSystem(*transaction.GetConnection().context);
+	if (is_duckdb) {
+		return !fs.FileExists(fs.CanonicalizePath(path));
+	}
+	// SQLite resolves .. by name, only a path without it is the file that the file system finds
+	auto segments = StringUtil::Split(StringUtil::Replace(path, "\\", "/"), '/');
+	if (std::find(segments.begin(), segments.end(), "..") != segments.end()) {
+		return false;
+	}
+	if (StringUtil::StartsWith(path, "~")) {
+		// SQLite does not expand the home directory
+		path = "./" + path;
+	}
+	return !fs.FileExists(path);
 }
 
 static bool PermanentLoadError(const ErrorData &error) {
@@ -273,6 +319,14 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 	catalog.SetDuckLakeVersion(version);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	metadata_manager.InitializeDuckLake(has_explicit_schema, catalog.Encryption());
+	// the metadata database must show the tables that were created through it
+	metadata_manager.ClearCache();
+	metadata_cache_stale = false;
+	if (!metadata_manager.MetadataExists()) {
+		throw InvalidInputException("Cannot create a DuckLake in schema \"%s\" because the metadata database does "
+		                            "not show this schema, its attach is limited to other schemas",
+		                            options.metadata_schema.GetIdentifierName());
+	}
 	if (catalog.Encryption() == DuckLakeEncryption::AUTOMATIC) {
 		// default to unencrypted
 		catalog.SetEncryption(DuckLakeEncryption::UNENCRYPTED);

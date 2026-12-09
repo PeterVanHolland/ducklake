@@ -1,0 +1,76 @@
+# name: test/sql/initialize/sqlite_attach_no_create_missing_file.test
+# description: a refused attach that may not create a DuckLake leaves no SQLite file behind
+# group: [initialize]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/sqlite_attach_no_create_missing.db*')
+----
+0
+
+# the type given as an option names the same kind of file
+statement error
+ATTACH 'ducklake:{TEST_DIR}/sqlite_attach_no_create_missing.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false, META_TYPE 'sqlite')
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/sqlite_attach_no_create_missing.db*')
+----
+0
+
+# SQLite does not expand a home directory, the name is a file of the working directory
+statement error
+ATTACH 'ducklake:sqlite:~sqlite_attach_no_create_missing.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('./~sqlite_attach_no_create_missing.db')
+----
+0
+
+# the DuckLake is created without the option and found with it
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing.db' AS lake (CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+42
+
+statement ok
+DETACH lake
+
+# SQLite resolves .. by name, which does not need the directory
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_no_dir/../sqlite_attach_no_create_missing.db' AS lake
+(CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+42

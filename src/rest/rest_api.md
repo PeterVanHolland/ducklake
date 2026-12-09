@@ -34,6 +34,11 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
 | `defaults`       | A `MAP` of the properties that clients use unless they have a value of their own.        |
 | `overrides`      | A `MAP` of the properties that clients use instead of their own values.                  |
 
+A DuckLake that is served from a `ducklake:` path is open in a database of the server. When the database that called
+`ducklake_rest_serve` is closed, the server tries once to checkpoint a catalog in a DuckDB file, which a commit that runs
+at that moment prevents. After the checkpoint the commits up to then are in the catalog file instead of its WAL, also
+when the process ends while the server still runs.
+
 The function returns the `listen_uri` of the catalog: the address of the server and the prefix of the catalog
 (`http://localhost:8181/lake`). A server can serve several catalogs: serving a catalog on the port of a server of the same
 process adds it to that server, under its own prefix. Serving a catalog under a prefix that is served already replaces the

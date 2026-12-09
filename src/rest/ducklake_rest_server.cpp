@@ -8,6 +8,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/attach_statement.hpp"
@@ -559,6 +560,39 @@ static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info)
 	return Value();
 }
 
+//! Keeps copies of the persistent secrets of another database in memory, under the name of their storage
+class CopiedPersistentSecretStorage : public CatalogSetSecretStorage {
+public:
+	explicit CopiedPersistentSecretStorage(DatabaseInstance &db)
+	    : CatalogSetSecretStorage(db, SecretManager::LOCAL_FILE_STORAGE_NAME, LOCAL_FILE_STORAGE_OFFSET) {
+		secrets = make_uniq<CatalogSet>(Catalog::GetSystemCatalog(db));
+	}
+};
+
+//! Copies the secrets that the connections of the caller share to the database of an isolated DuckLake
+static void CopySecrets(ClientContext &context, DatabaseInstance &target) {
+	auto &target_secrets = SecretManager::Get(target);
+	auto target_transaction = CatalogTransaction::GetSystemTransaction(target);
+	// a persistent secret can have the name of a temporary one, so each kind keeps a storage of its own
+	target_secrets.LoadSecretStorage(make_uniq<CopiedPersistentSecretStorage>(target));
+	auto secrets = SecretManager::Get(context).AllSecrets(CatalogTransaction::GetSystemCatalogTransaction(context));
+	for (auto &entry : secrets) {
+		auto &storage = entry.storage_mode;
+		// the other storages end with a connection or belong to a database that an extension attached
+		if (storage != SecretManager::TEMPORARY_STORAGE_NAME && storage != SecretManager::LOCAL_FILE_STORAGE_NAME) {
+			continue;
+		}
+		try {
+			target_secrets.LookupType(entry.secret->GetType().GetIdentifierName());
+		} catch (const Exception &) { // LCOV_EXCL_LINE
+			// a type of an extension that the database cannot load
+			continue; // LCOV_EXCL_LINE
+		}
+		target_secrets.RegisterSecret(target_transaction, entry.secret->Clone(), OnCreateConflict::ERROR_ON_CONFLICT,
+		                              SecretPersistType::TEMPORARY, storage);
+	}
+}
+
 //! The ATTACH of an isolated DuckLake, a BRANCH other than main is refused before the served DuckLake is released
 static string IsolatedAttachQuery(ClientContext &context, const string &path, const string &attach_options,
                                   const string &catalog_name) {
@@ -588,9 +622,12 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	DBConfig config;
 	config.SetOptionByName("threads",
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
+	// its secrets are those of the caller, it reads no persistent ones of its own
+	config.SetOptionByName("allow_persistent_secrets", Value::BOOLEAN(false));
 	DuckDB db(nullptr, &config);
 	db.LoadStaticExtension<DucklakeExtension>();
 	Connection con(db);
+	CopySecrets(context, *db.instance);
 	auto result = con.Query(query);
 	result->ThrowIfError("Failed to attach the DuckLake served over REST: ");
 	RefuseServedBranch(DatabaseManager::Get(*db.instance).GetDatabase(Identifier(catalog_name))->GetCatalog());

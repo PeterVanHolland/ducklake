@@ -4980,7 +4980,8 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 	auto query = StringUtil::Format(
 	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, %s\nFROM (%s) earlier",
 	    GetDeleteFileSelectList("earlier"), ChosenDeleteFiles(chain, DeleteFiles(table_id), filter, true));
-	auto result = Query(end_snapshot, query);
+	// every entry carries the start of the range
+	auto result = QuerySnapshotData(end_snapshot, query, files[undated_entries.front()].start_snapshot);
 	result->ThrowIfError("Failed to get the earlier delete files from DuckLake: ");
 	for (auto &row : *result) {
 		idx_t col_idx = 0;
@@ -6804,16 +6805,16 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapsho
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
 		// the versions born in the view of the chain that no end of the view closes
-		return Query(snapshot,
-		             StringUtil::Format(R"(
+		return QuerySnapshotData(
+		    snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s
 ORDER BY %s ASC;)",
-		                                projection, inlined_table_name,
-		                                RowVisibility(catalog.AttachedChain(), "inlined_data",
-		                                              InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
-		                                col_names.row_id));
+		                                 projection, inlined_table_name,
+		                                 RowVisibility(catalog.AttachedChain(), "inlined_data",
+		                                               InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
+		                                 col_names.row_id));
 	}
 	auto result = QuerySnapshotData(snapshot, StringUtil::Format(R"(
 SELECT %s
@@ -6850,13 +6851,15 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckL
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
 		// the versions born in the view from the start snapshot on, ended ones included
-		return Query(end_snapshot, StringUtil::Format(R"(
+		return QuerySnapshotData(end_snapshot,
+		                         StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s AND inlined_data.%s >= %d;)",
-		                                              GetProjection(columns_to_read), inlined_table_name,
-		                                              InlinedBirthView(catalog.AttachedChain(), col_names),
-		                                              col_names.begin_snapshot, start_snapshot.snapshot_id));
+		                                            GetProjection(columns_to_read), inlined_table_name,
+		                                            InlinedBirthView(catalog.AttachedChain(), col_names),
+		                                            col_names.begin_snapshot, start_snapshot.snapshot_id),
+		                         start_snapshot.snapshot_id);
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.begin_snapshot);
@@ -6872,8 +6875,9 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLa
 		// the versions whose end in the view lies from the start snapshot on, with that end under the 1.x name
 		auto &chain = catalog.AttachedChain();
 		auto kind = InlinedRowKind(inlined_table_name, col_names);
-		return Query(end_snapshot,
-		             StringUtil::Format(R"(
+		return QuerySnapshotData(
+		    end_snapshot,
+		    StringUtil::Format(R"(
 SELECT %s
 FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
       FROM {METADATA_CATALOG}.%s inlined_data
@@ -6881,11 +6885,12 @@ FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
           ON %s AND inlined_data_end.row_branch_id = inlined_data.%s
              AND inlined_data_end.row_snapshot = inlined_data.%s
       WHERE %s AND %s AND inlined_data_end.end_snapshot >= %d) inlined_data;)",
-		                                GetProjection(columns_to_read), col_names.end_snapshot, inlined_table_name,
-		                                KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
-		                                col_names.begin_snapshot, InlinedBirthView(chain, col_names),
-		                                ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"),
-		                                start_snapshot.snapshot_id));
+		                       GetProjection(columns_to_read), col_names.end_snapshot, inlined_table_name,
+		                       KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
+		                       col_names.begin_snapshot, InlinedBirthView(chain, col_names),
+		                       ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"),
+		                       start_snapshot.snapshot_id),
+		    start_snapshot.snapshot_id);
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.end_snapshot);

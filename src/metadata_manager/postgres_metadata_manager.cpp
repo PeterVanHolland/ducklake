@@ -589,6 +589,11 @@ bool PostgresMetadataManager::MaterializeStatsCTEs(idx_t cte_count) const {
 	return WritesFileVisibilityEvents();
 }
 
+bool PostgresMetadataManager::FullJoinsDeleteFiles() const {
+	// a full join cannot be the nested loop that Postgres picks with estimates of a few rows
+	return WritesFileVisibilityEvents();
+}
+
 string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,

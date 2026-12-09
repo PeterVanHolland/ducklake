@@ -70,6 +70,14 @@ WHERE type = 'QueryLog' AND message LIKE '%col_1_stats AS MATERIALIZED (%'
 ----
 true
 
+# the delete files of a 1.1 catalog stay in a left join
+query II
+SELECT count(*) FILTER (WHERE message LIKE '%LEFT JOIN (%) del ON del.data_file_id = data.data_file_id%') > 0,
+       count(*) FILTER (WHERE message LIKE '%FULL JOIN%')
+FROM duckdb_logs WHERE type = 'QueryLog'
+----
+true	0
+
 statement ok
 DETACH lake
 

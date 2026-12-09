@@ -18,6 +18,8 @@ benchmark/micro/read/warm_small_queries.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
 benchmark/micro/read/file_pruning_partitioned_files.benchmark
 benchmark/micro/read/file_pruning_unanalyzed_catalog.benchmark
+benchmark/micro/read/read_delete_files_v11.benchmark
+benchmark/micro/read/read_delete_files_migrated.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
 benchmark/micro/read/big_lake_filtered_reads.benchmark

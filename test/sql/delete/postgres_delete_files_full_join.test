@@ -1,0 +1,149 @@
+# name: test/sql/delete/postgres_delete_files_full_join.test
+# description: On Postgres the file list query of the 2.0 layout joins the delete files by a full join
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS delete_files_full_join CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/delete_files_full_join',
+    METADATA_SCHEMA 'delete_files_full_join', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1), (2)
+
+statement ok
+CREATE TABLE lake.b (id BIGINT)
+
+statement ok
+INSERT INTO lake.b VALUES (1), (2)
+
+# the planner keeps the statistics of this small lake
+foreach catalog_table ducklake_data_file ducklake_delete_file ducklake_file_visibility ducklake_delete_file_visibility
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'ANALYZE delete_files_full_join.{catalog_table}')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake',
+    'ALTER TABLE delete_files_full_join.{catalog_table} SET (autovacuum_enabled = false)')
+
+endloop
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, v VARCHAR)
+
+loop i 0 125
+
+statement ok
+INSERT INTO lake.t SELECT {i} * 10 + range, 'v' FROM range(5)
+
+endloop
+
+# a delete file for every data file
+statement ok
+DELETE FROM lake.t WHERE id % 10 = 1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE id >= 1200
+----
+20	24445
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE file_list = (
+	SELECT query FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE query LIKE '%ducklake_delete_file_visibility%' AND query LIKE '%col_1_stats%'
+)
+
+# a condition that rejects NULL would let Postgres turn the full join back into a left join
+query I
+SELECT getvariable('file_list') LIKE '%FULL JOIN (%) del ON del.data_file_id = data.data_file_id%' ||
+       'WHERE COALESCE(data.data_file_id IS NOT NULL, FALSE)%'
+----
+true
+
+# Postgres cannot run a full join as a nested loop over the delete files
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'CREATE TABLE delete_files_full_join.file_list_plan (line TEXT)')
+
+statement ok
+SET VARIABLE remote_query = replace(
+	regexp_extract(getvariable('file_list'), 'postgres_query\(''[^'']*'', ''(.*)''\)', 1, 's'), '''''', ''''
+)
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake',
+    'DO $do$ DECLARE plan_line RECORD; BEGIN FOR plan_line IN EXECUTE ''EXPLAIN (COSTS OFF) '' || $query$' ||
+    getvariable('remote_query') || '$query$ LOOP INSERT INTO delete_files_full_join.file_list_plan VALUES ' ||
+    '(plan_line."QUERY PLAN"); END LOOP; END $do$')
+
+query I
+SELECT count(*) FROM postgres_query('__ducklake_metadata_lake',
+    'SELECT line FROM delete_files_full_join.file_list_plan WHERE line LIKE ''%Full Join%''')
+----
+1
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+500	311125
+
+# the stats and the segments of a branch are read through the derived table of the files
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake.t SELECT 100000 + range, 'w' FROM range(5)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_SCHEMA 'delete_files_full_join', BRANCH 'dev')
+
+query II
+SELECT count(*), sum(id) FROM dev.t WHERE id >= 1200
+----
+20	24445
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA delete_files_full_join CASCADE')
+
+statement ok
+DETACH pg

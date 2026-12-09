@@ -356,11 +356,16 @@ optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::GetByNames(PhysicalIndex 
                                                                   const vector<Identifier> &column_names,
                                                                   optional_ptr<optional_idx> name_offset) const {
 	const_reference<DuckLakeFieldId> result = GetByRootIndex(id);
+	// a column or a field of a struct, not the element of a list or the key or value of a map
+	bool is_field = true;
 	for (idx_t i = 1; i <= column_names.size(); ++i) {
 		if (result.get().Type().id() == LogicalTypeId::VARIANT) {
 			if (name_offset) {
 				*name_offset = i;
 				return result.get();
+			}
+			if (i >= column_names.size() && is_field) {
+				break;
 			}
 			throw InvalidInputException(
 			    "Column path %s points to child of variant column %s - but no name_offset is provided",
@@ -374,6 +379,7 @@ optional_ptr<const DuckLakeFieldId> DuckLakeFieldData::GetByNames(PhysicalIndex 
 		if (!next_child) {
 			return nullptr;
 		}
+		is_field = current.Type().id() == LogicalTypeId::STRUCT;
 		result = *next_child;
 	}
 	return result.get();

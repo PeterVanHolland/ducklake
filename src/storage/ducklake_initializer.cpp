@@ -163,6 +163,7 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 	static constexpr idx_t MAX_WAIT_MS = 3000;
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	ErrorData first_error;
+	string first_hint;
 	idx_t waited_ms = 0;
 	for (idx_t attempt = 0;; attempt++) {
 		try {
@@ -174,12 +175,17 @@ void DuckLakeInitializer::LoadExistingDuckLakeWithRetries(DuckLakeTransaction &t
 			if (PermanentLoadError(error) && !migrating) {
 				error.Throw();
 			}
+			// the failed attempt holds its locks until it is rolled back
+			transaction.Rollback();
 			if (attempt == 0) {
 				first_error = error;
+				if (migrating) {
+					first_hint = transaction.GetMetadataManager().MigrationErrorHint(error.RawMessage());
+				}
 			}
 		}
 		if (waited_ms >= MAX_WAIT_MS || attempt >= retry_config.max_retry_count) {
-			first_error.Throw();
+			first_error.Throw(first_hint);
 		}
 		auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
 #ifndef DUCKDB_NO_THREADS
@@ -421,6 +427,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 		}
 		options.config_options[tag.key] = tag.value;
 	}
+	metadata_manager.FinishMigration();
 	for (auto &entry : metadata.schema_settings) {
 		options.schema_options[entry.schema_id][entry.tag.key] = entry.tag.value;
 	}

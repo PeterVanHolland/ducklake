@@ -51,6 +51,10 @@ public:
 	bool ProbeMetadataColumns() override;
 	string CommitErrorWithoutQuery(const string &message) const override;
 	string ConfigOptionLockSql() const override;
+	void PrepareMigration() override;
+	void FinishMigration() override;
+	void MigrateV04() override;
+	string MigrationErrorHint(const string &message) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
@@ -82,6 +86,8 @@ private:
 
 	//! The size of the last query of Execute, which the scanner repeats in front of a server error
 	idx_t executed_query_size = 0;
+	//! Whether a migration has limited the lock waits of the metadata transaction
+	bool limits_lock_waits = false;
 };
 
 } // namespace duckdb

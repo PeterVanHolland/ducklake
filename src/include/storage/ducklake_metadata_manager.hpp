@@ -1135,6 +1135,15 @@ public:
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}
+	//! Runs before the statements of a migration, in each of its transactions
+	virtual void PrepareMigration() {
+	}
+	//! Runs after the migrations of an attach
+	virtual void FinishMigration() {
+	}
+	virtual string MigrationErrorHint(const string &message) const {
+		return string();
+	}
 	virtual void ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
 	                              const string &to_version);
 

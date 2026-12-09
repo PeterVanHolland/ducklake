@@ -187,12 +187,6 @@ struct StatsFallbackOperator {
 	}
 };
 
-struct StatsBlobOperator : public StatsFallbackOperator {
-	static string GetFinalStats(string_t input) {
-		return DuckLakeUtil::BlobToHex(input);
-	}
-};
-
 //! The statistics of values cast to strings, which OP orders
 template <class OP>
 static DuckLakeColumnStats StringUpdateStats(Vector &input_vec, const LogicalType &type, idx_t row_count) {
@@ -291,7 +285,13 @@ static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 		return GetVariantStats(input_vec, row_count);
 	}
 	if (type.id() == LogicalTypeId::BLOB) {
-		return TemplatedUpdateStats<string_t, StatsBlobOperator>(input_vec, type, row_count);
+		// the bytes order the values, the bounds are written as hexadecimal
+		auto result = StringUpdateStats<StatsFallbackOperator>(input_vec, type, row_count);
+		if (result.has_min) {
+			result.min = DuckLakeUtil::BlobToHex(result.min);
+			result.max = DuckLakeUtil::BlobToHex(result.max);
+		}
+		return result;
 	}
 	Vector str_vector(LogicalType::VARCHAR, row_count);
 	VectorOperations::DefaultCast(input_vec, str_vector, row_count);

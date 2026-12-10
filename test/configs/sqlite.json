@@ -115,6 +115,8 @@
       "paths": [
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
+        "test/sql/metadata/postgres_single_stats_cte_v11.test",
+        "test/sql/delete/postgres_delete_files_full_join.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
         "test/sql/metadata/metadata_schema_scoped_attach.test",
         "test/sql/migration/postgres_concurrent_migration.test",

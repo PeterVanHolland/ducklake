@@ -1,0 +1,20 @@
+# name: ${FILE_PATH}
+# description: A read of a table of 4000 files with a delete file each
+# group: [read]
+
+name ${title}
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/migrated_delete_files.benchmark.in
+
+# One file list query that joins a delete file to every data file
+run
+SELECT count(*), sum(id) FROM lake.t;
+
+result II
+8188000	33538048000000

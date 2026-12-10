@@ -57,14 +57,18 @@ LEFT JOIN (
 WHERE c.relnamespace = schema_name::regnamespace AND c.relkind = 'r'
 $tables$;
 
-CREATE OR REPLACE FUNCTION pg_temp.ducklake_regression_seal(seed TEXT) RETURNS VOID LANGUAGE plpgsql AS $seal$
+-- Disables autovacuum for the tables of a schema and optionally analyzes them
+CREATE OR REPLACE FUNCTION pg_temp.ducklake_regression_seal(seed TEXT, analyzed BOOLEAN DEFAULT true)
+RETURNS VOID LANGUAGE plpgsql AS $seal$
 DECLARE
 	tbl TEXT;
 BEGIN
 	FOR tbl IN SELECT relname FROM pg_class WHERE relnamespace = seed::regnamespace AND relkind = 'r' ORDER BY relname LOOP
 		EXECUTE format('ALTER TABLE %I.%I SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)',
 		seed, tbl);
-		EXECUTE format('ANALYZE %I.%I', seed, tbl);
+		IF analyzed THEN
+			EXECUTE format('ANALYZE %I.%I', seed, tbl);
+		END IF;
 	END LOOP;
 END
 $seal$;

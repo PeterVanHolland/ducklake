@@ -585,10 +585,11 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction t
 	auto catalog_type = lookup_info.GetCatalogType();
 	auto &entry_name = lookup_info.GetEntryIdentifier();
 	if (catalog_type == CatalogType::TABLE_FUNCTION_ENTRY) {
-		auto entry = TryLoadBuiltInFunction(entry_name);
-		if (entry) {
-			return entry;
-		}
+		// schema macros take precedence over built-ins
+		EntryLookupInfo macro_lookup(CatalogType::TABLE_MACRO_ENTRY, lookup_info.GetQualifiedName(),
+		                             lookup_info.GetAtClause(), lookup_info.GetErrorContext());
+		auto entry = LookupEntry(transaction, macro_lookup);
+		return entry ? entry : TryLoadBuiltInFunction(entry_name);
 	}
 	if (!CatalogTypeIsSupported(catalog_type)) {
 		return nullptr;

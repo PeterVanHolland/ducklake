@@ -1,0 +1,154 @@
+# name: test/sql/transaction/failed_create_or_replace_keeps_table.test
+# description: A CREATE OR REPLACE TABLE that fails keeps the table it would have replaced
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/failed_create_or_replace_files')
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake.snapshots())
+
+# a transaction goes on after an error of the binder or of the catalog
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER, j INTEGER) PARTITIONED BY (nope)
+----
+Unexpected partition key
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER, j INTEGER) PARTITIONED BY (i, i)
+----
+Duplicate partition key
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER, j INTEGER) SORTED BY (nope)
+----
+were not found in the DuckLake table
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER) WITH (rewrite_delete_threshold = 5)
+----
+must be between 0 and 1
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER) WITH (target_file_size = NULL)
+----
+requires a value
+
+# a name that every catalog version reserves, one for the inlined rows of each layout
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER, _ducklake_x INTEGER, row_id INTEGER)
+----
+reserved by DuckLake
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t AS SELECT range AS _ducklake_x, range AS row_id FROM range(100000)
+----
+reserved by DuckLake
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+2
+
+statement ok
+COMMIT
+
+query IT
+SELECT * FROM ducklake.t ORDER BY i
+----
+1	a
+2	b
+
+# the transaction changed nothing
+query I
+SELECT count(*) = getvariable('snapshots') FROM ducklake.snapshots()
+----
+true
+
+# a table that the transaction created is kept as well
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE TABLE ducklake.t(k INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (3)
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t(i INTEGER) SORTED BY (nope)
+----
+were not found in the DuckLake table
+
+query I
+SELECT k FROM ducklake.t
+----
+3
+
+statement ok
+COMMIT
+
+query I
+SELECT k FROM ducklake.t
+----
+3
+
+# the table of a small CREATE TABLE AS can be created twice by one statement, the second time with the same definition
+statement ok
+BEGIN
+
+loop i 0 20
+
+statement error
+CREATE OR REPLACE TABLE ducklake.t AS SELECT 1 AS _ducklake_x, 2 AS row_id
+----
+reserved by DuckLake
+
+statement error
+CREATE TABLE ducklake.n AS SELECT 1 AS _ducklake_x, 2 AS row_id
+----
+reserved by DuckLake
+
+endloop
+
+query II
+SELECT table_name, column_count FROM duckdb_tables() WHERE database_name = 'ducklake' ORDER BY table_name
+----
+t	1
+
+statement ok
+COMMIT
+
+# an existing table still decides the outcome of a CREATE that does not replace
+statement error
+CREATE TABLE ducklake.t(i INTEGER) PARTITIONED BY (nope)
+----
+already exists
+
+statement ok
+CREATE TABLE IF NOT EXISTS ducklake.t(i INTEGER, _ducklake_x INTEGER)
+
+query I
+SELECT k FROM ducklake.t
+----
+3

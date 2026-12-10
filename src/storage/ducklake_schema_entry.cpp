@@ -75,8 +75,19 @@ unique_ptr<CreateInfo> DuckLakeSchemaEntry::GetInfo() const {
 	return result;
 }
 
+void DuckLakeSchemaEntry::DropReplacedEntry(CatalogTransaction transaction, CatalogType catalog_type,
+                                            const Identifier &entry_name) {
+	if (!GetEntry(transaction, catalog_type, entry_name)) {
+		return;
+	}
+	DropInfo info;
+	info.type = catalog_type;
+	info.SetName(entry_name);
+	DropEntry(transaction.GetContext(), info, true);
+}
+
 bool DuckLakeSchemaEntry::HandleCreateConflict(CatalogTransaction transaction, CatalogType catalog_type,
-                                               const Identifier &entry_name, CreateInfo &info) {
+                                               const Identifier &entry_name, CreateInfo &info, bool drop_replaced) {
 	auto existing_entry = GetEntry(transaction, catalog_type, entry_name);
 	if (!existing_entry) {
 		// no conflict
@@ -96,11 +107,10 @@ bool DuckLakeSchemaEntry::HandleCreateConflict(CatalogTransaction transaction, C
 			throw CatalogException("Existing object %s is of type %s, trying to replace with type %s", entry_name,
 			                       CatalogTypeToString(existing_entry->type), CatalogTypeToString(catalog_type));
 		}
-		// try to drop the entry prior to creating
-		DropInfo info;
-		info.type = catalog_type;
-		info.SetName(entry_name);
-		DropEntry(transaction.GetContext(), info, true);
+		if (drop_replaced) {
+			// try to drop the entry prior to creating
+			DropReplacedEntry(transaction, catalog_type, entry_name);
+		}
 		break;
 	}
 	default:
@@ -116,8 +126,8 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
                                          map<string, string> prebuilt_table_options, vector<Value> initial_defaults) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto &base_info = info.Base();
-	// check if we have an existing entry with this name
-	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info)) {
+	// check if we have an existing entry with this name, a table that is replaced is dropped once the new one is valid
+	if (!HandleCreateConflict(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName(), base_info, false)) {
 		return nullptr;
 	}
 	//! get a local table-id
@@ -127,9 +137,12 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	auto field_data =
 	    DuckLakeFieldData::FromColumns(base_info.columns, column_id, transaction.GetContext(), initial_defaults);
 	vector<DuckLakeInlinedTableInfo> inlined_tables;
-	auto table_entry = make_uniq<DuckLakeTableEntry>(ParentCatalog(), *this, base_info, table_id, std::move(table_uuid),
-	                                                 std::move(table_data_path), std::move(field_data), column_id,
-	                                                 std::move(inlined_tables), LocalChangeType::CREATED);
+	// the entry takes its columns from a copy, a CREATE that fails below keeps its definition for another execution
+	auto entry_info = base_info.Copy();
+	auto table_entry =
+	    make_uniq<DuckLakeTableEntry>(ParentCatalog(), *this, entry_info->Cast<CreateTableInfo>(), table_id,
+	                                  std::move(table_uuid), std::move(table_data_path), std::move(field_data),
+	                                  column_id, std::move(inlined_tables), LocalChangeType::CREATED);
 	// CTAS passes prebuilt specs (ids must match the on-disk files); plain CREATE rebuilds from the inline clauses.
 	if (prebuilt_partition_data) {
 		table_entry->SetPartitionData(std::move(prebuilt_partition_data));
@@ -152,6 +165,9 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	}
 	DuckLakeUtil::ValidateNoInlinedSystemColumns(catalog.Cast<DuckLakeCatalog>(), transaction.GetContext(), schema_id,
 	                                             table_entry->GetColumns(), &table_entry->GetTableOptions());
+	if (base_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		DropReplacedEntry(transaction, CatalogType::TABLE_ENTRY, base_info.GetTableName());
+	}
 	duck_transaction.GetMetadataManager().OnCreateTable(*this, base_info, *table_entry);
 	auto result = table_entry.get();
 	duck_transaction.CreateEntry(std::move(table_entry));

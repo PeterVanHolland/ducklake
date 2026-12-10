@@ -995,13 +995,13 @@ void DuckLakeRESTCommit::CreateTable(RESTCreateTableRequest &parameters) {
 		}
 	}
 	for (auto &expr : parameters.partitioned_by) {
-		info->partition_keys.push_back(Parser::GetBuiltinParser().ParseSingleExpression(expr));
+		info->partition_keys.push_back(DuckLakeUtil::ParseExpression(expr));
 	}
 	for (auto &expr : parameters.sorted_by) {
-		info->sort_keys.push_back(Parser::GetBuiltinParser().ParseSingleExpression(expr));
+		info->sort_keys.push_back(DuckLakeUtil::ParseExpression(expr));
 	}
 	for (auto &option : parameters.options) {
-		info->options[option.first] = Parser::GetBuiltinParser().ParseSingleExpression(option.second);
+		info->options[option.first] = DuckLakeUtil::ParseExpression(option.second);
 	}
 	if (parameters.comment.has_value) {
 		info->comment = Value(parameters.comment.value);

@@ -910,6 +910,14 @@ unique_ptr<ParsedExpression> DuckLakeUtil::LiteralDefaultExpression(const Value 
 	return ConstantExpression::FromValue(text);
 }
 
+unique_ptr<ParsedExpression> DuckLakeUtil::ParseExpression(const string &text) {
+	auto expressions = Parser::GetBuiltinParser().ParseExpressionList(text);
+	if (expressions.size() != 1) {
+		throw ParserException("Expected a single expression");
+	}
+	return std::move(expressions[0]);
+}
+
 bool DuckLakeUtil::TryGetMacroDefaultLiteral(const ParsedExpression &expr, Value &result) {
 	if (!TryGetLiteralValue(expr, result)) {
 		return false;

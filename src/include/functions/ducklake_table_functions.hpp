@@ -83,7 +83,7 @@ struct DuckLakeRunOnceState : public GlobalTableFunctionState {
 
 //! The table and the paths that ducklake_add_data_files and ducklake_remove_data_files are called with
 struct DuckLakeDataFilesBindData : public TableFunctionData {
-	//! Binds the table and registers the modification of its catalog, which has to be writable
+	//! Binds the table, whose catalog has to be writable
 	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
 	                          DatabaseModificationType modification);
 	//! Reads a path or a list of paths

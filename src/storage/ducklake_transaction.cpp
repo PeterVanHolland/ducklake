@@ -452,47 +452,6 @@ void LocalTableChanges::AddColumnToLocalInlinedData(ClientContext &context, Tabl
 	table_changes.new_inlined_data->data = std::move(new_data);
 }
 
-//! The path below field_id of a new field whose name the inlined rows still have
-static string FindReaddedChild(const DuckLakeFieldId &field_id, const LogicalType &inlined_type,
-                               const set<FieldIndex> &new_fields) {
-	if (!field_id.HasChildren() || field_id.Type().id() != inlined_type.id()) {
-		return string();
-	}
-	for (auto &member : LogicalType::GetNamedChildTypes(inlined_type)) {
-		auto child = field_id.GetChildByName(member.first);
-		if (!child) {
-			continue;
-		}
-		auto &name = member.first.GetIdentifierName();
-		if (new_fields.count(child->GetFieldIndex())) {
-			return name;
-		}
-		auto result = FindReaddedChild(*child, member.second, new_fields);
-		if (!result.empty()) {
-			return name + "." + result;
-		}
-	}
-	return string();
-}
-
-//! The path of a new field that the inlined rows, which are cast at the next write, still hold a dropped field under
-static string FindReaddedField(const DuckLakeTableEntry &table, const set<FieldIndex> &new_fields,
-                               const vector<LogicalType> &inlined_types) {
-	auto &root_fields = table.GetFieldData().GetFieldIds();
-	for (idx_t col_idx = 0; col_idx < root_fields.size() && col_idx < inlined_types.size(); col_idx++) {
-		auto &root = *root_fields[col_idx];
-		// the rows hold the default of an added column
-		if (new_fields.count(root.GetFieldIndex())) {
-			continue;
-		}
-		auto result = FindReaddedChild(root, inlined_types[col_idx], new_fields);
-		if (!result.empty()) {
-			return root.Name().GetIdentifierName() + "." + result;
-		}
-	}
-	return string();
-}
-
 void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table,
                                               const set<FieldIndex> &fields) {
 	lock_guard<mutex> guard(lock);
@@ -508,13 +467,6 @@ void LocalTableChanges::AddFieldsToLocalFiles(TableIndex table_id, const DuckLak
 	// the inlined rows get the same stats per leaf field, which the next inlined write merges into
 	if (entry->new_inlined_data) {
 		auto &inlined_data = *entry->new_inlined_data;
-		// the added field would read the values of the dropped one, which the stats would not cover
-		auto readded = FindReaddedField(table, fields, inlined_data.data->Types());
-		if (!readded.empty()) {
-			throw NotImplementedException("ALTER on a table with transaction-local inlined data is not supported when "
-			                              "a type change adds back field %s, commit the rows first",
-			                              readded);
-		}
 		for (auto &field_stats : table.GetAddedFieldStats(fields, inlined_data.Count())) {
 			inlined_data.column_stats.insert(std::move(field_stats));
 		}
@@ -560,6 +512,83 @@ void LocalTableChanges::RemoveColumnFromLocalInlinedData(ClientContext &context,
 	RemoveFieldStats(table_changes.new_inlined_data->column_stats, field_id);
 
 	table_changes.new_inlined_data->data = std::move(new_data);
+}
+
+static optional_ptr<const DuckLakeFieldId> FindChildById(const DuckLakeFieldId &field_id, FieldIndex child_index) {
+	for (auto &child : field_id.Children()) {
+		if (child->GetFieldIndex() == child_index) {
+			return *child;
+		}
+	}
+	return nullptr;
+}
+
+//! The buffered type with the fields of the new field id, matched by field id, keeping the buffered leaf types
+static LogicalType ReshapedType(const LogicalType &type, const DuckLakeFieldId &old_id, const DuckLakeFieldId &new_id,
+                                bool keep_dropped) {
+	if (!new_id.HasChildren() || type.id() != new_id.Type().id()) {
+		return type;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT: {
+		// the rows can predate fields added since, so the members are matched by name
+		child_list_t<LogicalType> members;
+		set<FieldIndex> present;
+		for (auto &member : StructType::GetChildTypes(type)) {
+			auto old_child = old_id.GetChildByName(Identifier(member.first));
+			auto new_child = old_child ? FindChildById(new_id, old_child->GetFieldIndex()) : nullptr;
+			if (new_child) {
+				present.insert(new_child->GetFieldIndex());
+				members.emplace_back(member.first, ReshapedType(member.second, *old_child, *new_child, keep_dropped));
+			} else if (!old_child || keep_dropped) {
+				members.push_back(member);
+			}
+		}
+		// the fields the rows do not have yet read NULL
+		for (auto &new_child : new_id.Children()) {
+			if (!present.count(new_child->GetFieldIndex())) {
+				members.emplace_back(new_child->Name().GetIdentifierName(), new_child->Type());
+			}
+		}
+		return LogicalType::STRUCT(std::move(members));
+	}
+	case LogicalTypeId::LIST:
+		return LogicalType::LIST(ReshapedType(ListType::GetChildType(type), old_id.GetChildByIndex(0),
+		                                      new_id.GetChildByIndex(0), keep_dropped));
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(
+		    ReshapedType(MapType::KeyType(type), old_id.GetChildByIndex(0), new_id.GetChildByIndex(0), keep_dropped),
+		    ReshapedType(MapType::ValueType(type), old_id.GetChildByIndex(1), new_id.GetChildByIndex(1), keep_dropped));
+	default:
+		return type;
+	}
+}
+
+void LocalTableChanges::ReshapeLocalInlinedData(ClientContext &context, TableIndex table_id,
+                                                const DuckLakeTableEntry &table, const DuckLakeTableEntry &new_table) {
+	lock_guard<mutex> guard(lock);
+	auto entry = Find(table_id);
+	if (!entry || !entry->new_inlined_data) {
+		return;
+	}
+	auto &inlined_data = *entry->new_inlined_data;
+	auto &old_fields = table.GetFieldData();
+	auto &new_fields = new_table.GetFieldData();
+	auto &types = inlined_data.data->Types();
+	vector<LogicalType> with_added_fields;
+	vector<LogicalType> reshaped;
+	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+		auto &old_id = old_fields.GetByRootIndex(PhysicalIndex(col_idx));
+		auto &new_id = new_fields.GetByRootIndex(PhysicalIndex(col_idx));
+		with_added_fields.push_back(ReshapedType(types[col_idx], old_id, new_id, true));
+		reshaped.push_back(ReshapedType(types[col_idx], old_id, new_id, false));
+	}
+	// a struct cast needs a common member, so the added fields come before the dropped ones go
+	CastInlinedData(context, inlined_data, with_added_fields);
+	CastInlinedData(context, inlined_data, reshaped);
+	for (auto &field : table.GetNewFields(new_table)) {
+		RemoveFieldStats(inlined_data.column_stats, *old_fields.GetByFieldIndex(field));
+	}
 }
 
 optional_ptr<DuckLakeInlinedDataDeletes> LocalTableChanges::GetInlinedDeletes(TableIndex table_id,
@@ -3195,6 +3224,10 @@ void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_p
 		auto new_fields = new_table.GetNewFields(table);
 		if (!new_fields.empty()) {
 			state->local_changes.AddFieldsToLocalFiles(table.GetTableId(), new_table, new_fields);
+		}
+		if (new_table.GetLocalChange().type == LocalChangeType::CHANGE_COLUMN_TYPE) {
+			auto context_ref = context.lock();
+			state->local_changes.ReshapeLocalInlinedData(*context_ref, table.GetTableId(), table, new_table);
 		}
 		break;
 	}

@@ -266,7 +266,16 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 		auto &expression = *expression_data.expression;
 		expression_executors[column_id] = make_uniq<ExpressionExecutor>(context, expression);
 	}
+	rows_to_scan = data->Count();
 	return true;
+}
+
+double DuckLakeInlinedDataReader::GetProgressInFile(ClientContext &context) {
+	auto total_rows = rows_to_scan.load();
+	if (total_rows == 0) {
+		return 0;
+	}
+	return 100.0 * static_cast<double>(scanned_rows.load()) / static_cast<double>(total_rows);
 }
 
 bool DuckLakeInlinedDataReader::TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx,
@@ -365,6 +374,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 		}
 	}
 	file_row_number += NumericCast<int64_t>(scan_count);
+	scanned_rows += scan_count;
 	return AsyncResult(SourceResultType::HAVE_MORE_OUTPUT);
 }
 

@@ -29,6 +29,10 @@ SELECT i,
        CASE WHEN i % 2 = 1 THEN 'extra ' || i END
 FROM range(1, 4098) r(i)
 
+# the function reports its progress, which DuckDB verifies for a result of several chunks
+statement ok
+SET debug_verify_progress = 'error'
+
 query IIII
 SELECT count(*), count(DISTINCT snapshot_id), min(snapshot_id), max(snapshot_id) FROM ducklake_snapshots('dl')
 ----

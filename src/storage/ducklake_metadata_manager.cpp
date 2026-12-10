@@ -1601,6 +1601,33 @@ set<idx_t> DuckLakeMetadataManager::LoadBranchCaps(idx_t branch_id) {
 	return caps;
 }
 
+//! A tag version and its row ends
+struct TaggedRow {
+	idx_t snapshot_id = 0;
+	//! The branch and the snapshot the row is born at
+	pair<idx_t, idx_t> birth;
+	//! The snapshot of the end of the row on each branch that ended it
+	map<idx_t, idx_t> ends;
+
+	static bool InView(const DuckLakeBranchChain &chain, optional_idx read_snapshot, idx_t branch_id,
+	                   idx_t snapshot_id) {
+		return chain.Contains(branch_id, snapshot_id) &&
+		       (!read_snapshot.IsValid() || snapshot_id <= read_snapshot.GetIndex());
+	}
+	bool LiveInView(const DuckLakeBranchChain &chain, optional_idx read_snapshot) const {
+		if (!InView(chain, read_snapshot, birth.first, birth.second)) {
+			return false;
+		}
+		for (auto &segment : chain.Segments()) {
+			auto end = ends.find(segment.branch_id);
+			if (end != ends.end() && InView(chain, read_snapshot, end->first, end->second)) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
 set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id, timestamp_tz_t start_time,
                                                                 const set<idx_t> &pending_forks) {
 	set<idx_t> result;
@@ -1618,33 +1645,58 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 		}
 	}
 	// a tag live in the view of another branch protects the snapshot of the branch it names until its time has passed
-	auto cutoff = Value::TIMESTAMPTZ(start_time).ToSQLString();
-	vector<string> tagged;
-	auto tagged_in_view = [&](const DuckLakeBranchChain &chain, const string &read_snapshot) {
-		tagged.push_back(StringUtil::Format(R"(SELECT DISTINCT t.snapshot_id
-FROM {METADATA_CATALOG}.ducklake_snapshot_tag t
-WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIMESTAMPTZ > %s) AND %s)",
-		                                    branch_id, cutoff,
-		                                    RowVisibility(chain, "t", RowKind("snapshot_tag"), read_snapshot)));
-	};
-	for (auto &chain : LoadBranchChains()) {
-		if (chain.BranchId() == branch_id) {
-			continue;
+	auto chains = LoadBranchChains();
+	vector<pair<reference<const DuckLakeBranchChain>, optional_idx>> views;
+	for (auto &chain : chains) {
+		if (chain.BranchId() != branch_id) {
+			views.emplace_back(chain, optional_idx());
 		}
-		tagged_in_view(chain, "");
 	}
 	// a branch this transaction creates reads the tags of the attached chain up to the snapshot it continues from
-	auto &attached_chain = transaction.GetCatalog().AttachedChain();
 	for (auto &fork : pending_forks) {
-		tagged_in_view(attached_chain, to_string(fork));
+		views.emplace_back(transaction.GetCatalog().AttachedChain(), fork);
 	}
-	if (tagged.empty()) {
+	if (views.empty()) {
 		return result;
 	}
-	auto tags = Query(StringUtil::Join(tagged, "\nUNION ALL\n") + ";");
+	auto &kind = RowKind("snapshot_tag");
+	auto tags =
+	    Query(StringUtil::Format(R"(SELECT t.tag_row, t.snapshot_id, t.%s, t.%s, vis.branch_id, vis.end_snapshot
+FROM (
+    SELECT t.*, row_number() OVER () AS tag_row
+    FROM {METADATA_CATALOG}.%s t
+    WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIMESTAMPTZ > %s)
+) t
+LEFT JOIN {METADATA_CATALOG}.%s vis
+    ON %s AND vis.row_branch_id = t.%s AND vis.row_snapshot = t.%s;)",
+	                             kind.branch_column, kind.begin_column, RowTableName(kind), branch_id,
+	                             Value::TIMESTAMPTZ(start_time).ToSQLString(), RowVisibilityTableName(kind.kind),
+	                             KeyMatches(kind, "vis", "t"), kind.branch_column, kind.begin_column));
 	tags->ThrowIfError("Failed to get the tagged snapshots of a branch from DuckLake: ");
+	map<idx_t, TaggedRow> tag_rows;
 	for (auto &row : *tags) {
-		result.insert(row.GetValue<idx_t>(0));
+		if (row.IsNull(1) || row.IsNull(2)) {
+			// the row names no snapshot to keep, or no branch whose view could hold it
+			continue;
+		}
+		// a NULL boundary fails every snapshot bound
+		auto &tag_row = tag_rows[row.GetValue<idx_t>(0)];
+		tag_row.snapshot_id = row.GetValue<idx_t>(1);
+		tag_row.birth =
+		    make_pair(row.GetValue<idx_t>(2), row.IsNull(3) ? DConstants::INVALID_INDEX : row.GetValue<idx_t>(3));
+		if (!row.IsNull(4)) {
+			tag_row.ends.emplace(row.GetValue<idx_t>(4),
+			                     row.IsNull(5) ? DConstants::INVALID_INDEX : row.GetValue<idx_t>(5));
+		}
+	}
+	for (auto &entry : tag_rows) {
+		auto &tag_row = entry.second;
+		for (auto &view : views) {
+			if (tag_row.LiveInView(view.first.get(), view.second)) {
+				result.insert(tag_row.snapshot_id);
+				break;
+			}
+		}
 	}
 	return result;
 }

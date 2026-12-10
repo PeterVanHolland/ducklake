@@ -1054,6 +1054,16 @@ void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
 		if (implementation.dialect != "duckdb") {
 			throw NotImplementedException("Unsupported macro dialect \"%s\"", implementation.dialect);
 		}
+		// the parser refuses these parameter names for CREATE MACRO, a request does not pass it
+		identifier_set_t parameter_names;
+		for (const auto &parameter : implementation.parameters) {
+			if (parameter.parameter_name.empty()) {
+				throw InvalidInputException("create_macro requires a parameter_name for every parameter");
+			}
+			if (!parameter_names.insert(parameter.parameter_name).second) {
+				throw InvalidInputException("Duplicate parameter %s in macro definition", parameter.parameter_name);
+			}
+		}
 	}
 	CheckPlaceholderId(parameters.placeholder_id);
 	auto schema_path = GetSchemaPath(parameters.schema_id);

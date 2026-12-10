@@ -3643,7 +3643,7 @@ static string AttemptIdCounterMoveSql(const DuckLakeCommitState &commit_state) {
 
 void DuckLakeTransactionState::CommitConnection(const DuckLakeCommitContext &context,
                                                 const DuckLakeCommitState &commit_state, ErrorData &error_after_commit,
-                                                bool &commit_sent, bool &outcome_unknown) {
+                                                bool &commit_sent, bool &outcome_unknown, bool &commit_refused) {
 	try {
 		CommitMetadata(*this, context, error_after_commit, commit_sent);
 	} catch (std::exception &ex) {
@@ -3657,6 +3657,7 @@ void DuckLakeTransactionState::CommitConnection(const DuckLakeCommitContext &con
 			ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
 			return;
 		case CommitOutcome::NOT_COMMITTED:
+			commit_refused = true;
 			throw;
 		default:
 			outcome_unknown = true;
@@ -3685,6 +3686,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool commit_sent = false;
 		// the cast of a guarded counter fails in the commit batch and nowhere else
 		bool batch_failed = false;
+		// the catalog showed that the COMMIT of the attempt was not carried out
+		bool commit_refused = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -3785,7 +3788,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			flushed_inlined = !flushed_inlined_tables.empty();
 			context.flush_cache_if_pending();
 			if (wrote_snapshot) {
-				CommitConnection(context, commit_state, error_after_commit, commit_sent, outcome_unknown);
+				CommitConnection(context, commit_state, error_after_commit, commit_sent, outcome_unknown,
+				                 commit_refused);
 			} else {
 				CommitMetadata(*this, context, error_after_commit, commit_sent);
 			}
@@ -3804,7 +3808,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown =
-			    commit_sent && (outcome_unknown || !rejected || CommitMayHaveBeenPublished(error));
+			    commit_sent && !commit_refused && (outcome_unknown || !rejected || CommitMayHaveBeenPublished(error));
 			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);

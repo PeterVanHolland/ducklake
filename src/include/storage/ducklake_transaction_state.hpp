@@ -375,7 +375,8 @@ public:
 	enum class CommitOutcome { TOOK_EFFECT, NOT_COMMITTED, UNKNOWN };
 	//! Commits the metadata connection, a failed COMMIT with an unknown outcome is checked against the catalog
 	void CommitConnection(const DuckLakeCommitContext &context, const DuckLakeCommitState &commit_state,
-	                      ErrorData &error_after_commit, bool &commit_sent, bool &outcome_unknown);
+	                      ErrorData &error_after_commit, bool &commit_sent, bool &outcome_unknown,
+	                      bool &commit_refused);
 	CommitOutcome VerifyCommit(const DuckLakeCommitContext &context, const DuckLakeCommitState &commit_state);
 
 	//! Fails when commit information is required and was not set

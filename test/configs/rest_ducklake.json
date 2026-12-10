@@ -999,6 +999,7 @@
         "test/sql/encryption/encrypted_file_without_key.test",
         "test/sql/encryption/encryption.test",
         "test/sql/encryption/encryption_attach_mismatch.test",
+        "test/sql/encryption/metadata_log_hides_file_keys.test",
         "test/sql/encryption/partitioning_encryption.test",
         "test/sql/list_files/list_files_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",

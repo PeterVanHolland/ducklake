@@ -496,11 +496,33 @@ string DuckLakeUtil::MappingIdOrNull(const MappingIndex &m) {
 	return m.IsValid() ? std::to_string(m.index) : "NULL";
 }
 
+static constexpr const char *ENCRYPTION_KEY_MARK = "/*key*/";
+
 string DuckLakeUtil::EncryptionKeyLiteral(const string &key) {
 	if (key.empty()) {
 		return "NULL";
 	}
-	return "'" + Blob::ToBase64(string_t(key)) + "'";
+	return ENCRYPTION_KEY_MARK + ("'" + Blob::ToBase64(string_t(key)) + "'");
+}
+
+string DuckLakeUtil::MaskEncryptionKeys(const string &query) {
+	static const string base64_characters = string(Blob::BASE64_MAP) + Blob::BASE64_PADDING;
+	string result;
+	idx_t copied = 0;
+	const string mark = ENCRYPTION_KEY_MARK;
+	for (auto pos = query.find(mark); pos != string::npos; pos = query.find(mark, pos + mark.size())) {
+		// the quotes of the literal are doubled inside the text of another statement
+		auto key_start = query.find_first_not_of('\'', pos + mark.size());
+		auto key_end = query.find_first_not_of(base64_characters, key_start);
+		bool is_quoted = key_start != pos + mark.size() && key_end != string::npos && query[key_end] == '\'';
+		// base64 text comes in groups of four characters
+		if (!is_quoted || key_end == key_start || (key_end - key_start) % 4 != 0) {
+			continue;
+		}
+		result += query.substr(copied, key_start - copied) + "***";
+		copied = key_end;
+	}
+	return result + query.substr(copied);
 }
 
 string DuckLakeUtil::WithBinaryCollation(const string &expression) {

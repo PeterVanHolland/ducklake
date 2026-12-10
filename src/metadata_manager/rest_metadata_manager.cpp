@@ -371,8 +371,9 @@ RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
 	if (inlined_rows_cache.Covers(key, wanted)) {
 		return {false, wanted};
 	}
-	if (inlined_rows_cache.HasResponse(key)) {
-		// other scans of the table need other columns: get all of them, so that no scan has to ask again
+	// the scans of a table share the cached rows, so a scan that reads columns or is not the first gets all columns
+	bool scan_columns = key.kind == RESTInlinedRowsKind::SCAN && !wanted.fields.empty();
+	if (scan_columns || inlined_rows_cache.HasResponse(key)) {
 		wanted = RESTInlinedField();
 	}
 	return {true, wanted};

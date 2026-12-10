@@ -188,6 +188,8 @@ struct DuckLakeRetryConfig {
 	double retry_backoff = 1.5;
 
 	static DuckLakeRetryConfig FromContext(ClientContext &context);
+	//! Sleeps for the wait of an attempt times a random factor, a context makes the sleep interruptible
+	void WaitBeforeRetry(idx_t attempt, optional_ptr<ClientContext> context = nullptr) const;
 	//! The wait of an attempt, never longer than the milliseconds left
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
 };

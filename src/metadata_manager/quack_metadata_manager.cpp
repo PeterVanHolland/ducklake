@@ -66,6 +66,30 @@ unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query
 	return DuckLakeMetadataManager::ExecuteInTransaction(query);
 }
 
+idx_t QuackMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
+	// DuckDB skips an update that keeps the value, so the lock changes the version row and changes it back
+	string lock = R"(
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value || ' ' WHERE key = 'version' AND scope IS NULL;
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = rtrim(value) WHERE key = 'version' AND scope IS NULL;
+)";
+	// the lock fails while the write of another client is open, so only one of them finds no row and inserts it
+	auto write = lock + UpdateOrInsertConfigOptionSql(option) + ConfigOptionRowCountSql(option) + ";";
+	auto context = transaction.context.lock();
+	auto retry_config = DuckLakeRetryConfig::FromContext(*context);
+	for (idx_t attempt = 0;; attempt++) {
+		auto batch = write;
+		auto result = ExecuteInTransaction(batch);
+		if (!result->HasError()) {
+			return result->Fetch()->GetValue(0, 0).GetValue<idx_t>();
+		}
+		auto retry = DuckLakeTransaction::RetryOnError(result->GetErrorObject().RawMessage());
+		if (!retry || attempt >= retry_config.max_retry_count) {
+			result->ThrowIfError("Failed to insert config option in DuckLake: ");
+		}
+		retry_config.WaitBeforeRetry(attempt, context.get());
+	}
+}
+
 string QuackMetadataManager::MetadataExistsQuery() const {
 	return "SELECT COUNT(*) FROM information_schema.tables "
 	       "WHERE table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";

@@ -695,6 +695,9 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	// the compaction runs in transactions of its own
 	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	auto &db = DatabaseInstance::GetDatabase(*request.connection.context);
+	Connection con(db);
+	// the transaction of the request keeps the DuckLake until here, the compaction finds it by its name
+	request.catalog->TargetMaintenance(*con.context);
 	request.connection.Rollback();
 	bool flush = parameters.type == "flush_inlined_data";
 	const char *function = "ducklake_flush_inlined_data";
@@ -737,7 +740,6 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	if (parameters.delete_threshold.has_value) {
 		arguments.push_back(StringUtil::Format("delete_threshold => %f", parameters.delete_threshold.value));
 	}
-	Connection con(db);
 	auto columns =
 	    flush ? "schema_name, table_name, rows_flushed" : "schema_name, table_name, files_processed, files_created";
 	auto result =

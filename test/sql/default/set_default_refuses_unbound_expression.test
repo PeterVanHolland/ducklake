@@ -1,0 +1,70 @@
+# name: test/sql/default/set_default_refuses_unbound_expression.test
+# description: SET DEFAULT refuses an expression that does not bind and keeps the default of the column
+# group: [default]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER DEFAULT 5, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a')
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN i SET DEFAULT nope(1)
+----
+Scalar Function with name nope does not exist
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN i SET DEFAULT sum(1)
+----
+DEFAULT value cannot contain aggregates
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN s SET DEFAULT s || 'x'
+----
+DEFAULT value cannot contain column names
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN i SET DEFAULT nextval('seq')
+----
+Sequence with name seq does not exist
+
+# the table keeps its defaults and takes rows
+statement ok
+INSERT INTO dl.t (s) VALUES ('b')
+
+statement ok
+UPDATE dl.t SET s = 'u' WHERE i = 1
+
+query IT
+SELECT i, s FROM dl.t ORDER BY i
+----
+1	u
+5	b
+
+# a default that calls a macro of the lake binds
+statement ok
+CREATE MACRO dl.twice(x) AS x * 2
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN i SET DEFAULT twice(21)
+
+statement ok
+INSERT INTO dl.t (s) VALUES ('c')
+
+query IT
+SELECT i, s FROM dl.t ORDER BY i
+----
+1	u
+5	b
+42	c

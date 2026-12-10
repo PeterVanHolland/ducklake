@@ -1,0 +1,24 @@
+# name: test/sql/rest/rest_url_prefix_colon.test
+# description: The slashes at the end of the URL of a REST server are dropped behind a prefix that ends in a colon
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+# the catalog is served again, under a prefix that ends in a colon
+statement ok rest_db:rest_server_con
+SET VARIABLE colon_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', prefix := 'lake:',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE colon_address_value = regexp_extract(getvariable('colon_uri'), '^.*://(.*)$', 1)
+
+set variable colon_address <variable:rest_server_con:colon_address_value>
+
+# the URL has no scheme, the slashes at its end are dropped
+statement ok
+ATTACH 'ducklake:{colon_address}//' AS dl (META_TYPE 'rest')
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

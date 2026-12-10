@@ -1,0 +1,117 @@
+# name: test/sql/rest/rest_server_command_snapshot.test
+# description: last_committed_snapshot() of a REST attachment moves to the snapshot that a server command commits
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+SET VARIABLE last_committed = (SELECT id FROM dl.last_committed_snapshot())
+
+# the server flushes, merges and rewrites in transactions of its own
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query II
+SELECT id > getvariable('last_committed'), id = (SELECT id FROM dl.current_snapshot())
+FROM dl.last_committed_snapshot()
+----
+true	true
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 140)
+
+statement ok
+SET VARIABLE last_committed = (SELECT id FROM dl.last_committed_snapshot())
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT id > getvariable('last_committed'), id = (SELECT id FROM dl.current_snapshot())
+FROM dl.last_committed_snapshot()
+----
+true	true
+
+statement ok
+DELETE FROM dl.t WHERE id >= 120
+
+statement ok
+SET VARIABLE last_committed = (SELECT id FROM dl.last_committed_snapshot())
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', delete_threshold => 0)
+
+query II
+SELECT id > getvariable('last_committed'), id = (SELECT id FROM dl.current_snapshot())
+FROM dl.last_committed_snapshot()
+----
+true	true
+
+statement ok
+INSERT INTO dl.t VALUES (500)
+
+statement ok
+SET VARIABLE last_committed = (SELECT id FROM dl.last_committed_snapshot())
+
+statement ok
+CHECKPOINT dl
+
+query II
+SELECT id > getvariable('last_committed'), id = (SELECT id FROM dl.current_snapshot())
+FROM dl.last_committed_snapshot()
+----
+true	true
+
+# a command that changes nothing commits no snapshot
+statement ok
+SET VARIABLE last_committed = (SELECT id FROM dl.last_committed_snapshot())
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT id = getvariable('last_committed') FROM dl.last_committed_snapshot()
+----
+true
+
+# an attachment that has only run a command
+statement ok
+INSERT INTO dl.t VALUES (600)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT id FROM dl.last_committed_snapshot()
+----
+NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT id = (SELECT id FROM dl.current_snapshot()) FROM dl.last_committed_snapshot()
+----
+true
+
+query I
+SELECT count(*) FROM dl.t
+----
+24
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

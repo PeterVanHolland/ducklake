@@ -476,6 +476,7 @@ Response:
 | Field | Type | Description |
 |-------|------|-------------|
 | `results` | list of [`CompactionResult`](#compactionresult) (default `[]`) | The compactions that were performed, per table. |
+| `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot that the compaction committed, absent if it changed nothing. |
 
 ## Committing Transactions
 

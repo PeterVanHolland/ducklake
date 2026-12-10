@@ -56,6 +56,14 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
+//! The last snapshot that a transaction of the connection committed
+class DuckLakeCommittedSnapshotState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_committed_snapshot";
+
+	DuckLakeSnapshot snapshot;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;

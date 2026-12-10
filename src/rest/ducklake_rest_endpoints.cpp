@@ -744,6 +744,11 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	    con.Query(StringUtil::Format("SELECT %s FROM %s(%s)", columns, function, StringUtil::Join(arguments, ", ")));
 	result->ThrowIfError();
 	RESTCompactResponse response;
+	auto committed =
+	    con.context->registered_state->Get<DuckLakeCommittedSnapshotState>(DuckLakeCommittedSnapshotState::KEY);
+	if (committed) {
+		response.snapshot = committed->snapshot;
+	}
 	for (auto &row : *result) {
 		RESTCompactionResult entry;
 		entry.schema_name = row.GetValue<string>(0);

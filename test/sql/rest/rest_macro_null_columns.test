@@ -111,7 +111,7 @@ SELECT dl.no_default_type(1)
 ----
 <REGEX>:.*Binder Error.*no_default_type.*
 
-# the client gets such a macro as the catalog of the server runs it: the kind, the parameters and the reason
+# the client gets such a macro as the catalog of the server runs it, with the kind, the parameters and the reason
 statement error
 SELECT dl.no_sql(1)
 ----

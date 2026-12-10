@@ -73,6 +73,17 @@ SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'fresh', page_size := 0
 ----
 page_size has to be larger than 0
 
+# a port is a number up to 65535
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := 65536, prefix := 'fresh')
+----
+port has to be at most 65535
+
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := 4294967296, prefix := 'fresh')
+----
+port has to be at most 65535
+
 # the properties for clients cannot be NULL
 statement error rest_db:rest_server_con
 SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'), prefix := 'other', defaults := MAP {'a': NULL})

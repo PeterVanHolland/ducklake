@@ -9686,9 +9686,12 @@ WHERE data_file_id IN (%s);
 		file_id_filter = StringUtil::Format("f.data_file_id IN (%s) OR ", deleted_file_ids);
 	}
 
-	result = Query(
-	    UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, rewritten_files_filter,
-	                     FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
+	// the change feed dates the rows deleted from a data file with its delete file, so the two go together
+	string data_file_filter = "\nAND NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file d WHERE "
+	                          "d.data_file_id = f.data_file_id)";
+	result =
+	    Query(UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, data_file_filter,
+	                           FileVisibilityGuard("ducklake_delete_file_visibility", "delete_file_id"), main_filter));
 	auto cleanup_deletes = read_cleanup_files(*result);
 	if (!cleanup_deletes.empty()) {
 		result = Execute(DeleteDeleteFilesSql(GenerateIDList(cleanup_deletes), file_events));

@@ -1,0 +1,73 @@
+# name: test/sql/table_changes/table_changes_update_expired_rewrite.test
+# description: the change feed keeps an update together when its snapshot and the rewrite after it are expired
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/table_changes_update_expired_rewrite', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(a INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 'one'), (2, 'two'), (3, 'three')
+
+statement ok
+SET VARIABLE loaded = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+# the next three snapshots update a row, rewrite the file without the old version and insert a row
+statement ok
+UPDATE ducklake.t SET v = 'TWO' WHERE a = 2
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+statement ok
+INSERT INTO ducklake.t VALUES (4, 'four')
+
+query IIIII
+SELECT snapshot_id - getvariable('loaded'), rowid, change_type, a, v
+FROM ducklake.table_changes('t', getvariable('loaded'), getvariable('loaded') + 3)
+WHERE snapshot_id > getvariable('loaded') ORDER BY ALL
+----
+1	1	update_postimage	2	TWO
+1	1	update_preimage	2	two
+3	4	insert	4	four
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [getvariable('loaded') + 1, getvariable('loaded') + 2])
+
+# the old version still ends where the new one begins, the expired rewrite reports the rows it moved
+query IIIII
+SELECT snapshot_id - getvariable('loaded'), rowid, change_type, a, v
+FROM ducklake.table_changes('t', getvariable('loaded'), getvariable('loaded') + 3)
+WHERE snapshot_id > getvariable('loaded') ORDER BY ALL
+----
+1	1	update_postimage	2	TWO
+1	1	update_preimage	2	two
+2	0	update_postimage	1	one
+2	0	update_preimage	1	one
+2	2	update_postimage	3	three
+2	2	update_preimage	3	three
+3	4	insert	4	four
+
+# the delete file of the update stays as long as a snapshot reads the data file it belongs to
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_delete_file
+----
+1
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [getvariable('loaded')])
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_delete_file
+----
+0

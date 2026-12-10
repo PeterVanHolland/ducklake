@@ -5566,6 +5566,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &query) {
 	return Query(query);
 }
 
+unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDrop(DuckLakeSnapshot snapshot, string &query) {
+	return Execute(snapshot, query);
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string &query) {
 	return ExecuteInTransaction(query);
 }
@@ -9748,7 +9752,7 @@ WHERE scope = 'table' AND scope_id IN (%s);)",
 		}
 		if (!drop_inlined_tables.empty()) {
 			// a Postgres catalog sends the batch in one postgres_execute, so the drops are not bound one by one
-			auto result = Execute(transaction.GetSnapshot(), drop_inlined_tables);
+			auto result = ExecuteDrop(transaction.GetSnapshot(), drop_inlined_tables);
 			result->ThrowIfError("Failed to drop inlined-data table in DuckLake: ");
 		}
 	}

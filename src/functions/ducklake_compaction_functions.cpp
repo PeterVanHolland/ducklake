@@ -121,8 +121,10 @@ SourceResultType DuckLakeCompaction::GetDataInternal(ExecutionContext &context, 
 	}
 	auto files_created = gstate.written_files.size();
 
-	chunk.data[0].Append(Value(table.schema.GetSchemaName()));
-	chunk.data[1].Append(Value(table.name));
+	// the table can have been renamed since its files were written
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(context.client, table);
+	chunk.data[0].Append(Value(latest_table.schema.GetSchemaName()));
+	chunk.data[1].Append(Value(latest_table.name));
 	chunk.data[2].Append(Value::BIGINT(static_cast<int64_t>(source_files.size())));
 	chunk.data[3].Append(Value::BIGINT(static_cast<int64_t>(files_created)));
 	chunk.SetChildCardinality(1);
@@ -573,6 +575,11 @@ DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &cata
 		}
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
+}
+
+DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(ClientContext &context, DuckLakeTableEntry &table) {
+	auto &catalog = table.ParentCatalog().Cast<DuckLakeCatalog>();
+	return GetLatestTableEntry(catalog, DuckLakeTransaction::Get(context, catalog), table);
 }
 
 unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(

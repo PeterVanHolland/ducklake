@@ -117,6 +117,8 @@ struct ParquetFileMetadata {
 	vector<DuckLakeMissingField> missing_columns;
 	// VARIANT root columns, by field index
 	vector<pair<FieldIndex, reference<ParquetColumn>>> variant_columns;
+	// STRUCT, LIST and MAP root columns that do not allow NULL values, by field index
+	vector<pair<FieldIndex, reference<ParquetColumn>>> not_null_nested_columns;
 };
 
 struct DuckLakeFileProcessor {
@@ -683,6 +685,8 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 	                                             make_pair(field_id.GetFieldIndex(), field_id.Type()));
 	if (column.is_variant) {
 		file_metadata.variant_columns.emplace_back(field_id.GetFieldIndex(), column);
+	} else if (field_id.HasChildren() && not_null_columns.count(field_id.GetFieldIndex().index)) {
+		file_metadata.not_null_nested_columns.emplace_back(field_id.GetFieldIndex(), column);
 	}
 	column.skip_bounds = skipped_fields.count(field_id.GetFieldIndex().index) > 0;
 	auto &field_type = field_id.Type();
@@ -798,6 +802,23 @@ bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata,
 	return true;
 }
 
+static bool HasLeafWithoutNulls(const ParquetColumn &column) {
+	for (auto &child : column.child_columns) {
+		if (HasLeafWithoutNulls(*child)) {
+			return true;
+		}
+	}
+	if (!column.child_columns.empty() || column.column_stats.empty()) {
+		return false;
+	}
+	for (auto &stats : column.column_stats) {
+		if (!stats.has_null_count || stats.null_count > 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void DuckLakeFileProcessor::MapColumnStats(ParquetFileMetadata &file_metadata, DuckLakeDataFile &result) {
 	// Process statistics for regular parquet columns
 	for (auto &entry : file_metadata.column_id_to_field_map) {
@@ -830,6 +851,13 @@ void DuckLakeFileProcessor::MapColumnStats(ParquetFileMetadata &file_metadata, D
 		CheckNotNullValues(file_metadata, entry.second.get(), entry.first);
 		// the shredded statistics of the file are not read, so the table loses its VARIANT bounds
 		result.column_stats.emplace(entry.first, DuckLakeColumnStats(LogicalType::VARIANT()));
+	}
+
+	for (auto &entry : file_metadata.not_null_nested_columns) {
+		// a NULL of the column is a NULL in each of its leaves
+		if (!HasLeafWithoutNulls(entry.second.get())) {
+			CheckNotNullValues(file_metadata, entry.second.get(), entry.first);
+		}
 	}
 
 	// Process statistics for hive partition columns
@@ -938,8 +966,14 @@ vector<unique_ptr<DuckLakeNameMapEntry>> DuckLakeFileProcessor::MapColumns(
 			                            prefix.empty() ? prefix : prefix + ".", field_id.Name().GetIdentifierName(),
 			                            table.name, file_metadata.filepath);
 		}
-		DuckLakeMissingField::Collect(field_id, field_id.GetColumnData().initial_default.IsNull(), repeated,
-		                              file_metadata.missing_columns);
+		auto reads_null = field_id.GetColumnData().initial_default.IsNull();
+		if (reads_null && field_id.HasChildren()) {
+			// only the leaves are collected, which do not hold the constraint of the column
+			auto field_index = field_id.GetFieldIndex();
+			auto &type = field_id.Type();
+			CheckNotNullStats(field_index, ConstantColumnStats(file_metadata, field_index, type, Value(type)));
+		}
+		DuckLakeMissingField::Collect(field_id, reads_null, repeated, file_metadata.missing_columns);
 	}
 	return column_maps;
 }

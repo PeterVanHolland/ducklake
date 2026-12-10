@@ -2,6 +2,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "common/ducklake_types.hpp"
+#include "common/ducklake_util.hpp"
 
 #include "duckdb/common/type_visitor.hpp"
 #include "storage/ducklake_insert.hpp"
@@ -282,6 +283,15 @@ static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	auto &type = input_vec.GetType();
 	if (type.id() == LogicalTypeId::VARIANT) {
 		return GetVariantStats(input_vec, row_count);
+	}
+	if (type.id() == LogicalTypeId::BLOB) {
+		// the bytes order the values, the bounds are written as hexadecimal
+		auto result = StringUpdateStats<StatsFallbackOperator>(input_vec, type, row_count);
+		if (result.has_min) {
+			result.min = DuckLakeUtil::BlobToHex(result.min);
+			result.max = DuckLakeUtil::BlobToHex(result.max);
+		}
+		return result;
 	}
 	Vector str_vector(LogicalType::VARCHAR, row_count);
 	VectorOperations::DefaultCast(input_vec, str_vector, row_count);

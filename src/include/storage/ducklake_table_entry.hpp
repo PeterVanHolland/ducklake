@@ -147,6 +147,10 @@ public:
 
 	//! Gets the top-level not-null fields
 	identifier_set_t GetNotNullFields() const;
+	unordered_map<idx_t, Identifier> GetNotNullFieldsByIndex() const;
+	//! Throws if the statistics of one of these fields count more NULL values than rows are deleted
+	void CheckNotNullStats(const unordered_map<idx_t, Identifier> &not_null_fields, FieldIndex field_index,
+	                       const DuckLakeColumnStats &stats, idx_t deleted_rows = 0) const;
 	void ThrowNotNullViolation(const Identifier &column_name) const;
 
 	DuckLakeTableInfo GetTableInfo() const;

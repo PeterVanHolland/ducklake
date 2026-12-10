@@ -9586,12 +9586,12 @@ string DuckLakeMetadataManager::DeleteSnapshotsSql(const vector<DuckLakeSnapshot
 	                          snapshot_ids, branch_aware ? " AND branch_id = " + branch_id : "");
 }
 
-void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	auto &catalog = transaction.GetCatalog();
 	auto result =
 	    Execute(DeleteSnapshotsSql(snapshots, catalog.SupportsBranching(), to_string(catalog.AttachedBranchId())));
 	result->ThrowIfError("Failed to delete snapshots in DuckLake: ");
-	CleanupExpiredSnapshots(snapshots);
+	CleanupExpiredSnapshots(snapshots, keep_inlined_rows);
 }
 
 //! The version rows of main ended on main with no snapshot of main left between birth and end
@@ -9637,6 +9637,50 @@ static optional_ptr<const DuckLakeMetadataManager::RowVisibilityKind> V2_0RowCom
 	return nullptr;
 }
 
+void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
+	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+	auto main_filter = MainSnapshotFilter();
+	auto inlined = Query(InlinedDataTablesQuery());
+	inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
+	auto col_names = InlinedColNames();
+	for (auto &row : *inlined) {
+		auto inlined_table_name = row.GetValue<Identifier>(1);
+		if (row_visibility) {
+			VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)));
+		}
+		unique_ptr<QueryResult> result;
+		if (row_visibility) {
+			// the versions of main no snapshot of main reads any more
+			result = Execute(StringUtil::Format(
+			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", main_filter)));
+		} else {
+			result = Execute(StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.%s
+WHERE %s IS NOT NULL AND NOT EXISTS(
+    SELECT snapshot_id
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= %s AND snapshot_id < %s
+);)",
+			                                    inlined_table_name, col_names.end_snapshot, col_names.begin_snapshot,
+			                                    col_names.end_snapshot));
+		}
+		result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
+	}
+	if (row_visibility) {
+		// the ends of those versions, the end row alone spans the snapshots that could read its version
+		auto ends = Execute(StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
+WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
+);)",
+		                                       main_filter));
+		ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
+	}
+}
+
 string DuckLakeMetadataManager::RewrittenFilesFilter() {
 	// the quoted names of the changes are parsed, so a table name cannot spoof the rewrite marker
 	auto result = Query(R"(
@@ -9658,7 +9702,8 @@ WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
 	return filter;
 }
 
-void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,
+                                                      bool keep_inlined_rows) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto main_filter = MainSnapshotFilter();
@@ -9893,49 +9938,9 @@ WHERE scope = 'schema' AND NOT EXISTS(
 		options_result->ThrowIfError("Failed to delete schema options in DuckLake: ");
 	}
 
-	// A v1.1 catalog prefixes the bound column names, so inlined tables cannot share the statement
-	// above. Runs after the drop block, so dropped tables are already unregistered and this needs
-	// no table_id filter.
-	{
-		auto inlined = Query(InlinedDataTablesQuery());
-		inlined->ThrowIfError("Failed to list inlined-data tables for cleanup in DuckLake: ");
-		auto col_names = InlinedColNames();
-		for (auto &row : *inlined) {
-			auto inlined_table_name = row.GetValue<Identifier>(1);
-			if (row_visibility) {
-				VerifyInlinedTableName(inlined_table_name, TableIndex(row.GetValue<idx_t>(0)));
-			}
-			unique_ptr<QueryResult> result;
-			if (row_visibility) {
-				// the versions of main no snapshot of main reads any more
-				result = Execute(StringUtil::Format(
-				    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-				    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", main_filter)));
-			} else {
-				result = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.%s
-WHERE %s IS NOT NULL AND NOT EXISTS(
-    SELECT snapshot_id
-    FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= %s AND snapshot_id < %s
-);)",
-				                                    inlined_table_name, col_names.end_snapshot,
-				                                    col_names.begin_snapshot, col_names.end_snapshot));
-			}
-			result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
-		}
-		if (row_visibility) {
-			// the ends of those versions, the end row alone spans the snapshots that could read its version
-			auto ends = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
-WHERE e.branch_id = 0 AND e.row_branch_id = 0 AND NOT EXISTS (
-    SELECT 1
-    FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
-);)",
-			                                       main_filter));
-			ends->ThrowIfError("Failed to delete from ducklake_inlined_data_visibility in DuckLake: ");
-		}
+	// after the drop block, so the inlined tables of dropped tables are unregistered and need no table_id filter
+	if (!keep_inlined_rows) {
+		DeleteUnreachableInlinedRows();
 	}
 
 	// clean up macro implementation and parameters for deleted macros

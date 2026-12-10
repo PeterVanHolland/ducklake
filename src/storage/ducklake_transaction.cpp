@@ -938,6 +938,9 @@ void DuckLakeTransaction::Commit() {
 		ClearMaintenanceChanges();
 		throw;
 	}
+	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
+		DeleteUnreachableInlinedRowsAfterCommit();
+	}
 	ClearMaintenanceChanges();
 	if (rewrote_config_options) {
 		// the retried commit wrote its options last, also where another transaction set them meanwhile
@@ -1665,6 +1668,25 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	}
 }
 
+void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
+	try {
+		connection->BeginTransaction();
+		// the rows are deleted by their snapshot columns so the catalog version must be current
+		metadata_manager->GetSnapshot();
+		metadata_manager->DeleteUnreachableInlinedRows();
+		connection->Commit();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		try {
+			if (connection->HasActiveTransaction()) {
+				connection->Rollback();
+			}
+		} catch (std::exception &) { // NOLINT
+		}
+		ReportPostCommitError(error.Message());
+	}
+}
+
 void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
 }
@@ -1702,6 +1724,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
+				metadata_manager->DeleteUnreachableInlinedRows();
 				return;
 			}
 			for (auto &snapshot : expired) {
@@ -2561,7 +2584,8 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 			lock_guard<mutex> guard(maintenance_lock);
 			expired_in_metadata_transaction = true;
 		}
-		metadata_manager.DeleteSnapshots(expired);
+		// the commit deletes the inlined rows, after its snapshot or after it committed
+		metadata_manager.DeleteSnapshots(expired, !metadata_manager.CommitsEachStatement());
 		if (!metadata_manager.CommitsEachStatement()) {
 			snapshots_expired = true;
 			if (!ExpiresSnapshotsOnCommit()) {

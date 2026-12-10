@@ -127,7 +127,6 @@ void DuckLakeTableFunctionUtil::RegisterCatalogWrite(ClientContext &context, Tab
 	}
 }
 
-//! The attached metadata catalog that the transaction of the DuckLake reads, if it is attached
 static optional_ptr<Catalog> AttachedMetadataCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
 	auto &metadata_context = *DuckLakeTransaction::Get(context, catalog).GetConnection().context;
 	return Catalog::GetCatalogEntry(metadata_context, catalog.MetadataDatabaseName());

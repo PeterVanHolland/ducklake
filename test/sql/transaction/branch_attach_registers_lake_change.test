@@ -144,15 +144,15 @@ statement ok con1
 BEGIN
 
 statement ok con1
-INSERT INTO dl.t VALUES (3)
+INSERT INTO dev.t VALUES (3)
 
 statement ok
-DETACH reused
+DETACH meta
 
 statement error con1
-CALL ducklake_flush_inlined_data('b')
+CALL ducklake_flush_inlined_data('dl')
 ----
-Catalog "reused" does not exist
+Catalog "meta" does not exist
 
 statement ok con1
 ROLLBACK

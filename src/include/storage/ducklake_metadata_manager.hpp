@@ -301,10 +301,6 @@ public:
 	virtual bool CommitOutcomeUnknown(const string &message) const {
 		return false;
 	}
-	//! The hint of a commit whose outcome stays unknown
-	static constexpr const char *COMMIT_OUTCOME_UNKNOWN_HINT =
-	    "The commit may have taken effect, so the files it wrote are kept. ducklake_delete_orphaned_files removes "
-	    "them if it did not.";
 	//! The error of a failed commit without the text of the failed query that it repeats
 	virtual string CommitErrorWithoutQuery(const string &message) const {
 		return message;

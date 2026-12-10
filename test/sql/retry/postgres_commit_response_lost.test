@@ -61,7 +61,7 @@ SET ducklake_debug_lose_commit_response = true
 statement error
 INSERT INTO dl.t VALUES (100)
 ----
-The commit may have taken effect
+It is unknown whether the transaction was committed
 
 statement ok
 RESET ducklake_debug_lose_commit_response
@@ -87,7 +87,7 @@ CALL postgres_execute('pg', 'CREATE CONSTRAINT TRIGGER lose_connection AFTER INS
 statement error
 INSERT INTO dl.t FROM range(200)
 ----
-The commit may have taken effect
+It is unknown whether the transaction was committed
 
 statement ok
 CALL postgres_execute('pg', 'DROP TRIGGER lose_connection ON commit_response_lost.ducklake_snapshot')

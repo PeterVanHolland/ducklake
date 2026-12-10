@@ -3846,9 +3846,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 					CleanupFiles();
 				}
 				string error_message = "Failed to commit DuckLake transaction.\n";
-				if (outcome_unknown) {
-					error_message += string(DuckLakeMetadataManager::COMMIT_OUTCOME_UNKNOWN_HINT) + "\n";
-				}
 				// only an error that another retry could solve gets the advice to raise the retry count
 				if (retry_on_error) {
 					auto suggested_count =

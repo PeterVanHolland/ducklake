@@ -85,3 +85,9 @@ query II
 SELECT i, s.v::VARCHAR FROM lake.t3
 ----
 1	42
+
+# a field of an unsupported type is refused for its type, also with a default that is no literal
+statement error
+ALTER TABLE lake.t3 ADD COLUMN s.u UNION(a INTEGER, b VARCHAR) DEFAULT 1 + 1
+----
+unsupported type UNION

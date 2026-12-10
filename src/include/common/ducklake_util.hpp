@@ -92,7 +92,10 @@ public:
 
 	static string MappingIdOrNull(const MappingIndex &m);
 
+	//! The key as a literal behind a mark that MaskEncryptionKeys finds
 	static string EncryptionKeyLiteral(const string &key);
+	//! Hides the keys of a metadata statement
+	static string MaskEncryptionKeys(const string &query);
 
 	//! The text expression compared byte for byte, in DuckDB and in Postgres
 	static string WithBinaryCollation(const string &expression);
@@ -136,6 +139,22 @@ public:
 	                                       const LogicalType &type);
 	//! Formats inlined rows as comma separated cell literals in storage types
 	static vector<string> InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data);
+};
+
+class QueryResult;
+
+//! Holds the encryption keys of a metadata statement in variables while it runs, so that its logged text has none
+class DuckLakeKeyVariables {
+public:
+	DuckLakeKeyVariables(ClientContext &context, string &query);
+	~DuckLakeKeyVariables();
+
+	//! Hides the keys in the error of the statement
+	void MaskError(QueryResult &result) const;
+
+private:
+	ClientContext &context;
+	vector<string> keys;
 };
 
 } // namespace duckdb

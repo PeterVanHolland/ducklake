@@ -380,6 +380,21 @@ void DuckLakeUtil::ValidateCanEnableInlining(const ColumnList &columns, const Du
 	}
 }
 
+//! The end of the quoted text that starts at pos, a doubled quote does not close it and npos means it is not closed
+static idx_t QuotedTextEnd(const string &sql, idx_t pos) {
+	auto quote = sql[pos];
+	for (idx_t end = pos + 1; end < sql.size(); end++) {
+		if (sql[end] != quote) {
+			continue;
+		}
+		if (end + 1 == sql.size() || sql[end + 1] != quote) {
+			return end + 1;
+		}
+		end++;
+	}
+	return string::npos;
+}
+
 string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements) {
 	string result;
 	result.reserve(sql.size());
@@ -409,19 +424,8 @@ string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<st
 			}
 			continue;
 		}
-		// copy the quoted text up to its closing quote, a doubled quote does not close it
-		idx_t end = pos + 1;
-		while (end < sql.size()) {
-			if (sql[end] == c) {
-				if (end + 1 < sql.size() && sql[end + 1] == c) {
-					end += 2;
-					continue;
-				}
-				break;
-			}
-			end++;
-		}
-		end = MinValue<idx_t>(end + 1, sql.size());
+		// copy the quoted text up to its closing quote
+		auto end = MinValue<idx_t>(QuotedTextEnd(sql, pos), sql.size());
 		result.append(sql, pos, end - pos);
 		pos = end;
 	}
@@ -496,11 +500,145 @@ string DuckLakeUtil::MappingIdOrNull(const MappingIndex &m) {
 	return m.IsValid() ? std::to_string(m.index) : "NULL";
 }
 
+static constexpr const char *ENCRYPTION_KEY_MARK = "/*key*/";
+
 string DuckLakeUtil::EncryptionKeyLiteral(const string &key) {
 	if (key.empty()) {
 		return "NULL";
 	}
-	return "'" + Blob::ToBase64(string_t(key)) + "'";
+	return ENCRYPTION_KEY_MARK + ("'" + Blob::ToBase64(string_t(key)) + "'");
+}
+
+string DuckLakeUtil::MaskEncryptionKeys(const string &query) {
+	static const string base64_characters = string(Blob::BASE64_MAP) + Blob::BASE64_PADDING;
+	string result;
+	idx_t copied = 0;
+	const string mark = ENCRYPTION_KEY_MARK;
+	for (auto pos = query.find(mark); pos != string::npos; pos = query.find(mark, pos + mark.size())) {
+		// the quotes of the literal are doubled inside the text of another statement
+		auto key_start = query.find_first_not_of('\'', pos + mark.size());
+		auto key_end = query.find_first_not_of(base64_characters, key_start);
+		bool is_quoted = key_start != pos + mark.size() && key_end != string::npos && query[key_end] == '\'';
+		// base64 text comes in groups of four characters
+		if (!is_quoted || key_end == key_start || (key_end - key_start) % 4 != 0) {
+			continue;
+		}
+		result += query.substr(copied, key_start - copied) + "***";
+		copied = key_end;
+	}
+	return result + query.substr(copied);
+}
+
+static string EncryptionKeyVariable(idx_t key_index) {
+	return "ducklake_file_key_" + to_string(key_index);
+}
+
+//! Calls the function for each literal of the statement, a key directly follows the mark outside of quoted text
+template <class FUN>
+static void ScanLiterals(const string &sql, FUN &&fun) {
+	const string mark = ENCRYPTION_KEY_MARK;
+	idx_t pos = 0;
+	while (pos < sql.size()) {
+		auto start = sql.find_first_of("'\"", pos);
+		if (start == string::npos) {
+			break;
+		}
+		auto end = QuotedTextEnd(sql, start);
+		if (end == string::npos) {
+			break;
+		}
+		bool follows_mark = start >= pos + mark.size() && sql.compare(start - mark.size(), mark.size(), mark) == 0;
+		pos = end;
+		if (sql[start] == '\'') {
+			fun(start, end, follows_mark && end > start + 2);
+		}
+	}
+}
+
+DuckLakeKeyVariables::DuckLakeKeyVariables(ClientContext &context_p, string &query) : context(context_p) {
+	if (query.find(ENCRYPTION_KEY_MARK) == string::npos) {
+		return;
+	}
+	unordered_map<string, idx_t> key_indexes;
+	auto key_index = [&](const string &key) {
+		auto entry = key_indexes.emplace(key, keys.size());
+		if (entry.second) {
+			keys.push_back(key);
+		}
+		return entry.first->second;
+	};
+	auto variable = [&](idx_t index) {
+		return "getvariable(" + SQLString::ToString(EncryptionKeyVariable(index)) + ")";
+	};
+	// a CALL sends statements on as text, in the literals after the name of its catalog
+	bool sends_statements = StringUtil::StartsWith(query, "CALL ");
+	idx_t literal_count = 0;
+	string result;
+	idx_t copied = 0;
+	ScanLiterals(query, [&](idx_t start, idx_t end, bool is_key) {
+		string replacement;
+		if (is_key) {
+			replacement = variable(key_index(query.substr(start + 1, end - start - 2)));
+		} else if (sends_statements && literal_count > 0) {
+			// the text is formatted from itself, a NUL byte would end the template and is the first argument
+			auto escape = [](const string &part) {
+				auto escaped = StringUtil::Replace(StringUtil::Replace(part, "{", "{{"), "}", "}}");
+				return StringUtil::Replace(escaped, string(1, '\0'), "{0}");
+			};
+			auto text = DuckLakeUtil::UnquoteSQLString(query.substr(start, end - start));
+			idx_t text_start = 0;
+			ScanLiterals(text, [&](idx_t key_start, idx_t key_end, bool is_sent_key) {
+				if (!is_sent_key) {
+					return;
+				}
+				auto index = key_index(text.substr(key_start + 1, key_end - key_start - 2));
+				replacement +=
+				    escape(text.substr(text_start, key_start + 1 - text_start)) + "{" + to_string(index + 1) + "}";
+				text_start = key_end - 1;
+			});
+			if (!replacement.empty()) {
+				replacement =
+				    "format(" + SQLString::ToString(replacement + escape(text.substr(text_start))) + ", chr(0)";
+				for (idx_t i = 0; i < keys.size(); i++) {
+					replacement += ", " + variable(i);
+				}
+				replacement += ")";
+			}
+		}
+		literal_count++;
+		if (!replacement.empty()) {
+			result += query.substr(copied, start - copied) + replacement;
+			copied = end;
+		}
+	});
+	query = result + query.substr(copied);
+	auto &config = ClientConfig::GetConfig(context);
+	for (idx_t i = 0; i < keys.size(); i++) {
+		config.SetUserVariable(EncryptionKeyVariable(i), Value(keys[i]));
+	}
+}
+
+DuckLakeKeyVariables::~DuckLakeKeyVariables() {
+	auto &config = ClientConfig::GetConfig(context);
+	for (idx_t i = 0; i < keys.size(); i++) {
+		config.ResetUserVariable(EncryptionKeyVariable(i));
+	}
+}
+
+void DuckLakeKeyVariables::MaskError(QueryResult &result) const {
+	if (keys.empty() || !result.HasError()) {
+		return;
+	}
+	// the error of a catalog can repeat the statement it was sent, the keys are hidden at their length
+	auto &error = result.GetErrorObject();
+	auto &message = error.RawMessage();
+	auto masked = message;
+	for (auto &key : keys) {
+		for (auto pos = message.find(key); pos != string::npos; pos = message.find(key, pos + 1)) {
+			masked.replace(pos, key.size(), key.size(), '*');
+		}
+	}
+	result.SetError(ErrorData(Exception(error.ExtraInfo(), error.Type(), masked)));
 }
 
 string DuckLakeUtil::WithBinaryCollation(const string &expression) {

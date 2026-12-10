@@ -1,0 +1,68 @@
+# name: test/sql/encryption/metadata_log_hides_file_keys.test
+# description: the DuckLakeMetadata log does not hold the encryption keys of data files and delete files
+# group: [encryption]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS enc
+(DATA_PATH '{DATA_PATH}/metadata_log_hides_file_keys', ENCRYPTED, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE enc.t (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO enc.t VALUES (1, 'first'), (2, 'second')
+
+statement ok
+DELETE FROM enc.t WHERE i = 2
+
+# values that hold the mark of a key are no keys
+statement ok
+INSERT INTO enc.t VALUES (3, 'a /*key*/ value'), (4, 'the mark at the end /*key*/')
+
+statement ok
+CREATE TABLE file_keys AS
+SELECT to_base64(data_file_encryption_key) AS file_key FROM ducklake_list_files('enc', 't')
+UNION ALL
+SELECT to_base64(delete_file_encryption_key) FROM ducklake_list_files('enc', 't')
+
+query I
+SELECT count(*) FROM file_keys WHERE file_key IS NOT NULL
+----
+3
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') l, file_keys k WHERE contains(l.query, k.file_key)
+----
+0
+
+# the statements that store the keys read them from variables of the metadata connection
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'getvariable(''ducklake_file_key_0'')')
+----
+true
+
+query II
+SELECT count(*) FILTER (contains(query, 'a /*key*/ value')) > 0,
+       count(*) FILTER (regexp_matches(query, 'the mark at the end /\*key\*/''+,')) > 0
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true
+
+query I
+SELECT count(*) FROM enc.t
+----
+3

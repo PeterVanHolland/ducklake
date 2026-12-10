@@ -1,0 +1,163 @@
+# name: test/sql/remove_orphans/orphan_cleanup_second_attachment.test
+# description: orphan cleanup through one attachment keeps the files of open transactions of another attachment of the lake
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/orphan_cleanup_second_attachment', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE writer.t (k INTEGER)
+
+statement ok
+INSERT INTO writer.t VALUES (40), (42)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS cleaner (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# files that an earlier run left below a data path that is not a fresh directory
+statement ok
+CALL ducklake_delete_orphaned_files('writer', cleanup_all => true)
+
+# an insert through one attachment and the cleanup through the other, in one transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO writer.t VALUES (43)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('cleaner', cleanup_all => true)
+----
+0
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(k) FROM writer.t
+----
+3	125
+
+# the transaction of another connection, which wrote a data file and a delete file
+statement ok con2
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_second_attachment/**') WHERE suffix(file, '.parquet') OR suffix(file, '.puffin'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO writer.t VALUES (44)
+
+statement ok con1
+DELETE FROM writer.t WHERE k = 40
+
+query I con2
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_second_attachment/**') WHERE suffix(file, '.parquet') OR suffix(file, '.puffin')) - getvariable('files_before')
+----
+2
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('cleaner', cleanup_all => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(k) FROM cleaner.t
+----
+3	129
+
+# a file that no transaction of either attachment wrote is still removed
+statement ok
+COPY (SELECT 1 AS k) TO '{DATA_PATH}/orphan_cleanup_second_attachment/main/t/orphan.parquet'
+
+statement ok con2
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_second_attachment/**') WHERE suffix(file, '.parquet') OR suffix(file, '.puffin'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO cleaner.t VALUES (45)
+
+query I con2
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_second_attachment/**') WHERE suffix(file, '.parquet') OR suffix(file, '.puffin')) - getvariable('files_before')
+----
+1
+
+query I con2
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('writer', cleanup_all => true)
+----
+orphan.parquet
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(k) FROM writer.t
+----
+4	174
+
+# an attachment that is detached while its transactions are open still keeps their files, for a cleanup through
+# either attachment
+statement ok con2
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_second_attachment/**') WHERE suffix(file, '.parquet') OR suffix(file, '.puffin'))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO cleaner.t VALUES (46)
+
+query I con2
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/orphan_cleanup_second_attachment/**') WHERE suffix(file, '.parquet') OR suffix(file, '.puffin')) - getvariable('files_before')
+----
+1
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM cleaner.t
+----
+4
+
+statement ok con3
+DETACH cleaner
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('writer', cleanup_all => true)
+----
+0
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('cleaner', cleanup_all => true)
+----
+0
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(k) FROM writer.t
+----
+5	220
+
+# the detached attachment is gone once its transactions have ended
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('writer', cleanup_all => true)
+----
+0

@@ -870,6 +870,11 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
+	// a failed commit leaves its connection open
+	try {
+		ResetConnection();
+	} catch (std::exception &) { // NOLINT
+	}
 }
 
 void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
@@ -951,7 +956,7 @@ void DuckLakeTransaction::Commit() {
 		rewrote_config_options = false;
 	}
 	FlushNameMapCacheInvalidations();
-	connection.reset();
+	ResetConnection();
 	state->local_changes.Clear();
 	config_option_undo.clear();
 	SetRequiresNewInlinedTable(false);
@@ -967,16 +972,19 @@ void DuckLakeTransaction::Rollback() {
 			if (connection->HasActiveTransaction()) {
 				connection->Rollback();
 			}
+			ResetConnection();
 		} catch (std::exception &) {
 			// nothing references the written files, so they are removed also when the rollback fails
-			connection.reset();
+			try {
+				ResetConnection();
+			} catch (std::exception &) { // NOLINT
+			}
 			try {
 				state->CleanupFiles();
 			} catch (std::exception &) { // NOLINT
 			}
 			throw;
 		}
-		connection.reset();
 	}
 	state->CleanupFiles();
 	state->local_changes.Clear();
@@ -990,12 +998,28 @@ void DuckLakeTransaction::Rollback() {
 	ClearSchemaCachePins();
 }
 
+void DuckLakeInternalConnectionState::TransactionBegin(MetaTransaction &transaction, ClientContext &context) {
+	if (metadata_database) {
+		transaction.UseDatabase(metadata_database);
+	}
+}
+
 Connection &DuckLakeTransaction::GetConnection() {
 	lock_guard<mutex> lock(connection_lock);
 	if (!connection) {
+		shared_ptr<AttachedDatabase> metadata_database;
+		if (ducklake_catalog.IsInitialized() && !metadata_manager->IsRemote()) {
+			// another database can have the name of the metadata database once the DuckLake is detached
+			metadata_database = ducklake_catalog.GetMetadataDatabase();
+			if (!metadata_database) {
+				throw CatalogException("The metadata database %s of DuckLake %s was detached",
+				                       ducklake_catalog.MetadataDatabaseName(), ducklake_catalog.GetName());
+			}
+		}
 		connection = make_uniq<Connection>(db);
-		connection->context->registered_state->GetOrCreate<DuckLakeInternalConnectionState>(
+		auto connection_state = connection->context->registered_state->GetOrCreate<DuckLakeInternalConnectionState>(
 		    DuckLakeInternalConnectionState::KEY);
+		connection_state->metadata_database = std::move(metadata_database);
 		auto caller_context = context.lock();
 		if (caller_context) {
 			DuckLakeUtil::CopyExtensionSettings(*caller_context, *connection->context);
@@ -1020,6 +1044,8 @@ Connection &DuckLakeTransaction::GetConnection() {
 		Settings::Set<DefaultOrderSetting>(*connection->context, SetScope::SESSION, Value("ASC"));
 		// commit retries read the errors of metadata queries, which a global SET errors_as_json would turn into JSON
 		Settings::Set<ErrorsAsJSONSetting>(*connection->context, SetScope::SESSION, Value::BOOLEAN(false));
+		// a global SET immediate_transaction_mode would begin a transaction in every attached database
+		Settings::Set<ImmediateTransactionModeSetting>(*connection->context, SetScope::SESSION, Value::BOOLEAN(false));
 		BeginMetadataTransaction();
 	} else if (metadata_transaction_released) {
 		BeginMetadataTransaction();
@@ -1032,6 +1058,28 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
 	metadata_transaction_released = false;
+}
+
+void DuckLakeTransaction::BindMetadataDatabase(const unique_lock<mutex> &metadata_database_lock) {
+	auto &metadata_database = GetMetadataCatalog().GetAttached();
+	ducklake_catalog.SetMetadataDatabase(metadata_database_lock, metadata_database);
+	auto connection_state = connection->context->registered_state->Get<DuckLakeInternalConnectionState>(
+	    DuckLakeInternalConnectionState::KEY);
+	connection_state->metadata_database = metadata_database.shared_from_this();
+}
+
+void DuckLakeTransaction::ResetConnection() {
+	auto metadata_connection = std::move(connection);
+	if (!metadata_connection) {
+		return;
+	}
+	auto &metadata_context = *metadata_connection->context;
+	auto connection_state =
+	    metadata_context.registered_state->Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY);
+	if (connection_state->metadata_database) {
+		// a detached database is closed here as at the end of the last transaction that used it
+		AttachedDatabase::InvokeCloseIfLastReference(connection_state->metadata_database, metadata_context);
+	}
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {

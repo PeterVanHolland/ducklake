@@ -147,6 +147,12 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	}
 };
 
+//! The attached metadata database of the DuckLakes that share it
+struct DuckLakeMetadataDatabase {
+	mutex lock;
+	weak_ptr<AttachedDatabase> database;
+};
+
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
 class DuckLakeSchemaPinState {
 public:
@@ -227,6 +233,11 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! The metadata database this DuckLake attached, nullptr once it is closed
+	shared_ptr<AttachedDatabase> GetMetadataDatabase() const;
+	//! Held from the ATTACH of the metadata database until it is set, DuckLakes that share it attach it in turn
+	unique_lock<mutex> LockMetadataDatabase() const;
+	void SetMetadataDatabase(const unique_lock<mutex> &lock, AttachedDatabase &database);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -634,6 +645,8 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! Set once this DuckLake is registered, unless a REST server holds its metadata
+	shared_ptr<DuckLakeMetadataDatabase> metadata_database;
 };
 
 } // namespace duckdb

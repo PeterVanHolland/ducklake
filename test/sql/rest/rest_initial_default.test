@@ -103,6 +103,17 @@ ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS i DATE DEFAULT 'not-a-date'
 statement ok
 ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS c TIMESTAMPTZ DEFAULT '2024-01-01 00:00:00'
 
+# the alter refuses a struct field default that is no literal, behind its checks of the field
+statement error
+ALTER TABLE dl.s ADD COLUMN st.g INTEGER DEFAULT 1 + 1
+----
+We cannot add a struct field with a non-literal default value
+
+statement error
+ALTER TABLE dl.s ADD COLUMN st.a INTEGER DEFAULT 1 + 1
+----
+field "a" already exists in column "st"
+
 # a request without the initial default of a literal that depends on the time zone is rejected
 statement ok
 SET VARIABLE r_id = (SELECT (response->>'$.entry_ids[0].id')::BIGINT FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "r", "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}}]}'))

@@ -12,6 +12,7 @@
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "common/ducklake_commit_outcome.hpp"
@@ -155,8 +156,8 @@ public:
 	DuckLakeRESTServer();
 	~DuckLakeRESTServer();
 
-	//! Serves a catalog under the prefix, replacing the catalog that was served under it
-	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name);
+	//! Serves a catalog under the prefix, replacing the one served under it, returns false for a stopped server
+	bool AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -192,6 +193,9 @@ public:
 	void SetToken(string token_p) {
 		token = std::move(token_p);
 	}
+	//! Releases the port and takes no catalog from then on, the requests in flight go on
+	void StopListening();
+	//! Stops listening, waits for the requests in flight and releases the catalogs
 	void Stop();
 	//! Blocks until the server is stopped
 	void Wait();
@@ -229,6 +233,7 @@ private:
 private:
 	mutex catalog_lock;
 	map<string, ServedCatalog> catalogs;
+	bool stopped = false;
 	idx_t files_per_page = 10000;
 	idx_t default_page_size = 1000;
 	DuckLakeRESTPlans plans;
@@ -236,6 +241,8 @@ private:
 	map<string, string> client_overrides;
 	string token;
 	unique_ptr<duckdb_httplib::Server> server;
+	//! Stop and Wait can both join the thread
+	mutex thread_lock;
 	std::thread server_thread;
 	string listen_uri;
 };
@@ -245,18 +252,21 @@ class DuckLakeRESTServerRegistry {
 public:
 	static DuckLakeRESTServerRegistry &Get();
 
-	//! Starts a server, which serves no catalogs yet
-	DuckLakeRESTServer &Start(unique_ptr<DuckLakeRESTServer> server, const string &host, idx_t port);
+	//! The server that listens on the address, started without catalogs if there is none. A port of 0 starts a server
+	shared_ptr<DuckLakeRESTServer> StartServer(const string &host, idx_t port);
 	//! Stops the server, or stops serving a catalog if the URI has a prefix
 	bool Stop(const string &listen_uri);
 	//! The server that listens on the address of a URI, which can have a prefix
-	optional_ptr<DuckLakeRESTServer> GetServer(const string &listen_uri);
+	shared_ptr<DuckLakeRESTServer> GetServer(const string &listen_uri);
 	//! All prefixes and listeners serving the same attached catalog share its publication queue
 	shared_ptr<DuckLakeRESTCommitQueue> GetCommitQueue(DatabaseInstance &db, const string &catalog_name);
 
 private:
 	mutex lock;
-	unordered_map<string, unique_ptr<DuckLakeRESTServer>> servers;
+	unordered_map<string, shared_ptr<DuckLakeRESTServer>> servers;
+	//! The addresses on which a server is starting, other starts on them wait for it
+	set<string> starting;
+	std::condition_variable started;
 	map<pair<DatabaseInstance *, string>, weak_ptr<DuckLakeRESTCommitQueue>> commit_queues;
 };
 

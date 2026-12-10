@@ -172,13 +172,17 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 DuckLakeRESTServer::DuckLakeRESTServer() {
 }
 
-void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name) {
+bool DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name) {
 	if (prefix.empty() || prefix.find('/') != string::npos) {
 		throw InvalidInputException("The prefix of a catalog has to be a name without slashes, not \"%s\"", prefix);
 	}
 	auto commit_queue = DuckLakeRESTServerRegistry::Get().GetCommitQueue(*db, catalog_name);
 	lock_guard<mutex> guard(catalog_lock);
+	if (stopped) {
+		return false;
+	}
 	catalogs[prefix] = ServedCatalog {prefix, std::move(db), std::move(catalog_name), std::move(commit_queue)};
+	return true;
 }
 
 //! Plans expire after this many seconds
@@ -516,23 +520,37 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	return NumericCast<idx_t>(bound_port);
 }
 
-void DuckLakeRESTServer::Stop() {
+void DuckLakeRESTServer::StopListening() {
+	{
+		lock_guard<mutex> guard(catalog_lock);
+		stopped = true;
+	}
 	if (server) {
 		server->stop();
 	}
-	if (server_thread.joinable()) {
-		server_thread.join();
-	}
 }
 
-// LCOV_EXCL_START
+void DuckLakeRESTServer::Stop() {
+	StopListening();
+	{
+		lock_guard<mutex> guard(thread_lock);
+		if (server_thread.joinable()) {
+			server_thread.join();
+		}
+	}
+	// a connection that still holds the server does not keep the served DuckLakes open
+	map<string, ServedCatalog> released;
+	lock_guard<mutex> guard(catalog_lock);
+	released.swap(catalogs);
+}
+
 // serving until the server stops blocks the caller
 void DuckLakeRESTServer::Wait() {
+	lock_guard<mutex> guard(thread_lock);
 	if (server_thread.joinable()) {
 		server_thread.join();
 	}
 }
-// LCOV_EXCL_STOP
 
 //===--------------------------------------------------------------------===//
 // Registry
@@ -614,14 +632,44 @@ static string UriPrefix(const string &uri) {
 	return prefix;
 }
 
-DuckLakeRESTServer &DuckLakeRESTServerRegistry::Start(unique_ptr<DuckLakeRESTServer> server, const string &host,
-                                                      idx_t port) {
+//! Releases the address of a server that was starting and wakes the starts that wait for it
+struct DuckLakeRESTStartingAddress {
+	DuckLakeRESTStartingAddress(mutex &lock_p, set<string> &starting_p, std::condition_variable &started_p,
+	                            const string &address_p)
+	    : lock(lock_p), starting(starting_p), started(started_p), address(address_p) {
+	}
+	~DuckLakeRESTStartingAddress() {
+		{
+			lock_guard<mutex> guard(lock);
+			starting.erase(address);
+		}
+		started.notify_all();
+	}
+
+	mutex &lock;
+	set<string> &starting;
+	std::condition_variable &started;
+	const string &address;
+};
+
+shared_ptr<DuckLakeRESTServer> DuckLakeRESTServerRegistry::StartServer(const string &host, idx_t port) {
+	auto address = StringUtil::Format("http://%s:%llu", host, port);
+	if (port != 0) {
+		unique_lock<mutex> guard(lock);
+		started.wait(guard, [&]() { return starting.find(address) == starting.end(); });
+		auto entry = servers.find(address);
+		if (entry != servers.end()) {
+			return entry->second;
+		}
+		starting.insert(address);
+	}
+	DuckLakeRESTStartingAddress starting_address(lock, starting, started, address);
+	auto server = make_shared_ptr<DuckLakeRESTServer>();
+	// the socket is bound without the lock, the name of the host may have to be resolved
 	server->Start(host, port);
-	auto listen_uri = server->ListenURI();
 	lock_guard<mutex> guard(lock);
-	auto &result = *server;
-	servers[listen_uri] = std::move(server);
-	return result;
+	// a server that got the same port from the system in the meantime stays, this one stops when it goes out of scope
+	return servers.emplace(server->ListenURI(), server).first->second;
 }
 
 bool DuckLakeRESTServerRegistry::Stop(const string &uri) {
@@ -631,7 +679,7 @@ bool DuckLakeRESTServerRegistry::Stop(const string &uri) {
 		auto server = GetServer(uri);
 		return server && server->RemoveCatalog(prefix);
 	}
-	unique_ptr<DuckLakeRESTServer> server;
+	shared_ptr<DuckLakeRESTServer> server;
 	{
 		lock_guard<mutex> guard(lock);
 		auto entry = servers.find(DuckLakeRESTClient::ServerAddress(uri));
@@ -640,7 +688,10 @@ bool DuckLakeRESTServerRegistry::Stop(const string &uri) {
 		}
 		server = std::move(entry->second);
 		servers.erase(entry);
+		// the port is free before another server can start on the address
+		server->StopListening();
 	}
+	// the requests in flight are waited for without the lock
 	server->Stop();
 	return true;
 }
@@ -664,13 +715,13 @@ shared_ptr<DuckLakeRESTCommitQueue> DuckLakeRESTServerRegistry::GetCommitQueue(D
 	return queue;
 }
 
-optional_ptr<DuckLakeRESTServer> DuckLakeRESTServerRegistry::GetServer(const string &uri) {
+shared_ptr<DuckLakeRESTServer> DuckLakeRESTServerRegistry::GetServer(const string &uri) {
 	lock_guard<mutex> guard(lock);
 	auto entry = servers.find(DuckLakeRESTClient::ServerAddress(uri));
 	if (entry == servers.end()) {
 		return nullptr;
 	}
-	return entry->second.get();
+	return entry->second;
 }
 
 //===--------------------------------------------------------------------===//
@@ -733,7 +784,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 
 	auto &registry = DuckLakeRESTServerRegistry::Get();
 	// a server that already listens on this address serves the catalog as well
-	optional_ptr<DuckLakeRESTServer> server;
+	shared_ptr<DuckLakeRESTServer> server;
 	if (port != 0) {
 		server = registry.GetServer(StringUtil::Format("http://%s:%llu", host, port));
 	}
@@ -761,25 +812,32 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	} else {
 		db = context.db;
 	}
-	if (!server) {
-		server = registry.Start(make_uniq<DuckLakeRESTServer>(), host, port);
+	while (true) {
+		if (!server) {
+			server = registry.StartServer(host, port);
+		}
+		if (!token_val.IsNull()) {
+			server->SetToken(StringValue::Get(token_val));
+		}
+		if (!page_size_val.IsNull()) {
+			server->SetDefaultPageSize(page_size_val.GetValue<idx_t>());
+		}
+		if (!files_per_page_val.IsNull()) {
+			server->SetFilesPerPage(files_per_page_val.GetValue<idx_t>());
+		}
+		if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
+			server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
+		}
+		if (server->AddCatalog(prefix, db, catalog_name)) {
+			break;
+		}
+		// the server was stopped since it was looked up, the catalog goes to a new one
+		server.reset();
 	}
-	if (!token_val.IsNull()) {
-		server->SetToken(StringValue::Get(token_val));
-	}
-	if (!page_size_val.IsNull()) {
-		server->SetDefaultPageSize(page_size_val.GetValue<idx_t>());
-	}
-	if (!files_per_page_val.IsNull()) {
-		server->SetFilesPerPage(files_per_page_val.GetValue<idx_t>());
-	}
-	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
-		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
-	}
-	server->AddCatalog(prefix, std::move(db), catalog_name);
+	db.reset();
 	auto listen_uri = server->ListenURI() + "/" + prefix;
 	if (wait) {
-		server->Wait(); // LCOV_EXCL_LINE
+		server->Wait();
 	}
 
 	names.emplace_back("listen_uri");

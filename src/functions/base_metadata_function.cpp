@@ -7,6 +7,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "common/ducklake_util.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -124,6 +125,25 @@ void DuckLakeTableFunctionUtil::RegisterCatalogWrite(ClientContext &context, Tab
 	if (input.binder) {
 		input.binder->GetStatementProperties().RegisterDBModify(catalog, context, modification);
 	}
+}
+
+bool DuckLakeTableFunctionUtil::ModifiedOtherAttach(ClientContext &context, DuckLakeCatalog &catalog) {
+	auto modified = MetaTransaction::Get(context).ModifiedDatabase();
+	if (!modified || modified.get() == &catalog.GetAttached()) {
+		return false;
+	}
+	auto &modified_catalog = modified->GetCatalog();
+	return modified_catalog.GetCatalogType() == "ducklake" &&
+	       catalog.IsSameDuckLake(modified_catalog.Cast<DuckLakeCatalog>());
+}
+
+void DuckLakeTableFunctionUtil::RegisterLakeWrite(ClientContext &context, TableFunctionBindInput &input,
+                                                  DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	if (ModifiedOtherAttach(context, catalog)) {
+		catalog.VerifyWritable();
+		return;
+	}
+	RegisterCatalogWrite(context, input, catalog, modification);
 }
 
 string DuckLakeTableFunctionUtil::NameFromInput(const Value &input, const char *kind) {
@@ -281,7 +301,7 @@ unique_ptr<GlobalTableFunctionState> DuckLakeRunOnceState::Init(ClientContext &c
 
 static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctionBindInput &input,
                                             DuckLakeCatalog &catalog, DatabaseModificationType modification) {
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
+	DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, catalog, modification);
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}

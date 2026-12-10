@@ -46,6 +46,11 @@ public:
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
+	//! Whether the transaction has modified another attach of the DuckLake
+	static bool ModifiedOtherAttach(ClientContext &context, DuckLakeCatalog &catalog);
+	//! As RegisterCatalogWrite, but registers nothing behind a write to another attach of the DuckLake
+	static void RegisterLakeWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
+	                              DatabaseModificationType modification);
 	//! The name of a tag or a branch, the kind names it in the error
 	static string NameFromInput(const Value &input, const char *kind);
 	//! Refuses a name that reads as a snapshot id

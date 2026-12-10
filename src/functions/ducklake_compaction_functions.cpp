@@ -920,8 +920,8 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	return_names.push_back("files_created");
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, ducklake_catalog,
-	                                                DatabaseModificationType::UPDATE_DATA);
+	DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, ducklake_catalog,
+	                                             DatabaseModificationType::UPDATE_DATA);
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("compacting files");
 	}

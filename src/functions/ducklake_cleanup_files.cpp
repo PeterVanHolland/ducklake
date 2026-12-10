@@ -43,8 +43,8 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
-		DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, ducklake_catalog,
-		                                                DatabaseModificationType::DELETE_DATA);
+		DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, ducklake_catalog,
+		                                             DatabaseModificationType::DELETE_DATA);
 		if (ducklake_catalog.OnBranch()) {
 			ducklake_catalog.ThrowUnsupportedOnBranch(type == CleanupType::OLD_FILES ? "cleaning up files"
 			                                                                         : "deleting orphaned files");

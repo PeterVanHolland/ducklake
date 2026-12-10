@@ -341,7 +341,9 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 		return;
 	}
 	// register the write before binding creates the delete files
-	MetaTransaction::Get(context).ModifyDatabase(catalog.GetAttached(), DatabaseModificationType::DELETE_DATA);
+	if (!DuckLakeTableFunctionUtil::ModifiedOtherAttach(context, catalog)) {
+		MetaTransaction::Get(context).ModifyDatabase(catalog.GetAttached(), DatabaseModificationType::DELETE_DATA);
+	}
 
 	// Write delete files
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -404,8 +406,8 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, ducklake_catalog,
-	                                                DatabaseModificationType::UPDATE_DATA);
+	DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, ducklake_catalog,
+	                                             DatabaseModificationType::UPDATE_DATA);
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("flushing inlined data");
 	}

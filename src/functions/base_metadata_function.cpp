@@ -127,6 +127,12 @@ void DuckLakeTableFunctionUtil::RegisterCatalogWrite(ClientContext &context, Tab
 	}
 }
 
+//! The attached metadata catalog that the transaction of the DuckLake reads, if it is attached
+static optional_ptr<Catalog> AttachedMetadataCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+	auto &metadata_context = *DuckLakeTransaction::Get(context, catalog).GetConnection().context;
+	return Catalog::GetCatalogEntry(metadata_context, catalog.MetadataDatabaseName());
+}
+
 bool DuckLakeTableFunctionUtil::ModifiedOtherAttach(ClientContext &context, DuckLakeCatalog &catalog) {
 	auto modified = MetaTransaction::Get(context).ModifiedDatabase();
 	if (!modified || modified.get() == &catalog.GetAttached() ||
@@ -135,12 +141,13 @@ bool DuckLakeTableFunctionUtil::ModifiedOtherAttach(ClientContext &context, Duck
 	}
 	auto &other = modified->GetCatalog().Cast<DuckLakeCatalog>();
 	if (!catalog.OwnsMetadataDatabase() || !other.OwnsMetadataDatabase() ||
+	    catalog.MetadataDatabaseName() != other.MetadataDatabaseName() ||
 	    catalog.MetadataSchemaName().GetIdentifierName() != other.MetadataSchemaName().GetIdentifierName()) {
 		return false;
 	}
 	// attaches of one DuckLake read the same schema of the same attached metadata catalog
-	return &DuckLakeTransaction::Get(context, catalog).GetMetadataCatalog() ==
-	       &DuckLakeTransaction::Get(context, other).GetMetadataCatalog();
+	auto metadata_catalog = AttachedMetadataCatalog(context, catalog);
+	return metadata_catalog && metadata_catalog == AttachedMetadataCatalog(context, other);
 }
 
 void DuckLakeTableFunctionUtil::RegisterLakeWrite(ClientContext &context, TableFunctionBindInput &input,

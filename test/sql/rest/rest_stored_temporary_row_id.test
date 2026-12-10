@@ -1,0 +1,133 @@
+# name: test/sql/rest/rest_stored_temporary_row_id.test
+# description: A REST client reads the row ids of rows that a release stored with a temporary row id
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+# written by DuckDB 2.0.1, see test/sql/rowid/stored_temporary_row_id.test
+unzip data/old_ducklake/temporary_row_id_v201.db.gz {TEST_DIR}/rest_temporary_row_id.db
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_temporary_row_id.db' AS release_lake (DATA_PATH 'data/old_ducklake/temporary_row_id_v201/', OVERRIDE_DATA_PATH TRUE, READ_ONLY)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE release_uri = (SELECT listen_uri FROM ducklake_rest_serve('release_lake', port := getvariable('rest_port'), prefix := 'release'))
+
+set variable release_server <variable:rest_server_con:release_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{release_server}' AS r
+
+# the client has the id of every data file from the server
+query IIII
+SELECT id, v, CASE WHEN id IN (3, 5) THEN -1 ELSE rowid END, rowid = 576460752303423488 + CASE id WHEN 3 THEN 2 ELSE 5 END * 4294967296 + file_row_number
+FROM r.t ORDER BY id
+----
+1	11	0	false
+2	20	1	false
+3	31	-1	true
+4	40	3	false
+5	51	-1	true
+
+statement ok
+SET VARIABLE t3 = (SELECT rowid FROM r.t WHERE id = 3)
+
+statement ok
+SET VARIABLE t5 = (SELECT rowid FROM r.t WHERE id = 5)
+
+query II
+SELECT id, v FROM r.t WHERE rowid = getvariable('t5')
+----
+5	51
+
+query II
+SELECT id, rowid = 576460752303423488 + 13 * 4294967296 + file_row_number FROM r.c ORDER BY id
+----
+1	false
+2	false
+3	true
+4	false
+5	true
+
+query IIIII
+SELECT snapshot_id, change_type, CASE rowid WHEN getvariable('t3') THEN -3 WHEN getvariable('t5') THEN -5 ELSE rowid END, id, v
+FROM ducklake_table_changes('r', 'main', 't', 3, 4) ORDER BY ALL
+----
+3	insert	-3	3	31
+3	insert	3	4	40
+3	update_postimage	0	1	11
+3	update_preimage	0	1	10
+4	insert	-5	5	51
+
+query IIIII
+SELECT snapshot_id, change_type, id, v, rowid BETWEEN 576460752303423488 + 13 * 4294967296 AND 576460752303423488 + 13 * 4294967296 + 4
+FROM ducklake_table_changes('r', 'main', 'c', 7, 8) ORDER BY ALL
+----
+7	insert	3	31	true
+7	insert	4	40	false
+7	update_postimage	1	11	false
+7	update_preimage	1	10	false
+8	insert	5	51	true
+
+query II
+SELECT id, rowid = 576460752303423488 + 16 * 4294967296 + file_row_number FROM r.s ORDER BY id
+----
+0	false
+1	true
+
+statement ok
+DETACH r
+
+# a copy whose new files go to the test directory: the delete of such a row has the row id of the row in the change feed
+unzip data/old_ducklake/temporary_row_id_v201.db.gz {TEST_DIR}/rest_temporary_row_id_write.db
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/rest_temporary_row_id_write.db' AS metadata
+
+statement ok rest_db:rest_server_con
+UPDATE metadata.ducklake_data_file AS f SET path_is_relative = false, path = 'data/old_ducklake/temporary_row_id_v201/main/' || (SELECT table_name FROM metadata.ducklake_table t WHERE t.table_id = f.table_id) || '/' || path
+
+statement ok rest_db:rest_server_con
+UPDATE metadata.ducklake_delete_file AS f SET path_is_relative = false, path = 'data/old_ducklake/temporary_row_id_v201/main/' || (SELECT table_name FROM metadata.ducklake_table t WHERE t.table_id = f.table_id) || '/' || path
+
+statement ok rest_db:rest_server_con
+DETACH metadata
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_temporary_row_id_write.db' AS write_lake (DATA_PATH '{TEST_DIR}/rest_temporary_row_id_write_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE write_uri = (SELECT listen_uri FROM ducklake_rest_serve('write_lake', port := getvariable('rest_port'), prefix := 'write'))
+
+set variable write_server <variable:rest_server_con:write_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{write_server}' AS w
+
+statement ok
+SET VARIABLE w3 = (SELECT rowid FROM w.t WHERE id = 3)
+
+query I
+DELETE FROM w.t WHERE rowid = getvariable('w3')
+----
+1
+
+query IIII
+SELECT change_type, rowid = getvariable('w3'), id, v FROM ducklake_table_changes('w', 'main', 't', 16, 16)
+----
+delete	true	3	31
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM w.t
+----
+4	4
+
+statement ok
+DETACH w
+
+include test/template/rest_teardown.test_template

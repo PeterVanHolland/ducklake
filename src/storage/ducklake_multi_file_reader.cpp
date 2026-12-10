@@ -15,6 +15,9 @@
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -31,6 +34,7 @@
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/optional_filter.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 namespace duckdb {
 
@@ -711,6 +715,51 @@ ReaderInitializeType DuckLakeMultiFileReader::CreateMappingWithGlobalState(
 	                                      multi_file_list, bind_data, virtual_columns);
 }
 
+//! The row id of a file whose stored row ids can be transaction-local ids that an earlier version left in the file.
+//! Such a row has no id of its own: it gets the id of its position in the row id range of its data file id.
+//! Returns nullptr if the stored row ids are the row ids
+static unique_ptr<Expression> RecoveredRowIdExpression(ClientContext &context, MultiFileReaderData &reader_data,
+                                                       const MultiFileColumnDefinition &stored_column,
+                                                       const LogicalType &type, MultiFileLocalIndex local_idx) {
+	auto &extended_info = reader_data.file_to_be_opened.extended_info;
+	if (!extended_info || extended_info->options.count("inlined_data") || stored_column.type != type) {
+		// inlined rows have their row ids in the catalog, and the rows of a transaction keep their local ids
+		return nullptr;
+	}
+	auto local_row_id_start = NumericCast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START);
+	auto stats = reader_data.reader->GetStatistics(context, stored_column.name);
+	if (stats && NumericStats::HasMax(*stats) && NumericStats::Max(*stats).GetValue<int64_t>() < local_row_id_start) {
+		return nullptr;
+	}
+	// the row id range of a file is not free for its rows: a compaction keeps the range of its first file
+	idx_t data_file_id;
+	auto file_count = (DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START - DuckLakeConstants::RECOVERED_ROW_ID_START) /
+	                  DuckLakeConstants::RECOVERED_ROW_ID_FILE_ROWS;
+	if (!extended_info->TryGetOption("data_file_id", data_file_id) || data_file_id >= file_count) {
+		return nullptr;
+	}
+	auto range_start =
+	    DuckLakeConstants::RECOVERED_ROW_ID_START + data_file_id * DuckLakeConstants::RECOVERED_ROW_ID_FILE_ROWS;
+	// the stored row id and the position in the file are read next to each other
+	auto position_idx = local_idx.GetIndex() + 1;
+	auto is_local = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_GREATERTHANOREQUALTO, make_uniq<BoundReferenceExpression>(type, local_idx.GetIndex()),
+	    make_uniq<BoundConstantExpression>(Value::BIGINT(local_row_id_start)));
+	auto in_range = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(type, position_idx),
+	    make_uniq<BoundConstantExpression>(
+	        Value::BIGINT(NumericCast<int64_t>(DuckLakeConstants::RECOVERED_ROW_ID_FILE_ROWS))));
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(range_start))));
+	children.push_back(make_uniq<BoundReferenceExpression>(type, position_idx));
+	FunctionBinder binder(context);
+	auto recovered = binder.BindScalarFunction(Identifier::DefaultSchema(), "+", std::move(children), true);
+	return make_uniq<BoundCaseExpression>(
+	    make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(is_local),
+	                                          std::move(in_range)),
+	    std::move(recovered), make_uniq<BoundReferenceExpression>(type, local_idx.GetIndex()));
+}
+
 MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExpression(
     ClientContext &context, MultiFileReaderData &reader_data, const vector<MultiFileColumnDefinition> &local_columns,
     const idx_t column_id, const LogicalType &type, MultiFileLocalIndex local_idx) {
@@ -718,8 +767,17 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// row id column
 		// this is computed as row_id_start + file_row_number OR read from the file
 		// first check if the row id is explicitly defined in this file
-		if (FindColumnByFieldId(local_columns, MultiFileReader::ROW_ID_FIELD_ID).IsValid()) {
-			return MultiFileReaderVirtualColumnBinding(*row_id_column.get());
+		auto stored_column = FindColumnByFieldId(local_columns, MultiFileReader::ROW_ID_FIELD_ID);
+		if (stored_column.IsValid()) {
+			auto recovered = RecoveredRowIdExpression(context, reader_data, local_columns[stored_column.GetIndex()],
+			                                          type, local_idx);
+			if (!recovered) {
+				return MultiFileReaderVirtualColumnBinding(*row_id_column.get());
+			}
+			vector<column_t> column_ids;
+			column_ids.push_back(stored_column.GetIndex());
+			column_ids.push_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+			return MultiFileReaderVirtualColumnBinding(std::move(recovered), std::move(column_ids));
 		}
 		// get the row id start for this file
 		if (!reader_data.file_to_be_opened.extended_info) {

@@ -1,0 +1,204 @@
+# name: test/sql/table_changes/table_insertions_filter_pruning.test
+# description: A filter on a column of the change feed prunes the data files of the feed by their statistics
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/table_insertions_filter_pruning',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, f INTEGER, s VARCHAR, d DATE)
+
+# one file per snapshot, snapshots 2 to 5
+statement ok
+INSERT INTO lake.t SELECT range, 0, 'a', DATE '2026-01-01' + range::INTEGER FROM range(100)
+
+statement ok
+INSERT INTO lake.t SELECT 100 + range, 1, 'b', DATE '2026-01-01' + (100 + range)::INTEGER FROM range(100)
+
+statement ok
+INSERT INTO lake.t SELECT 200 + range, 2, 'c', DATE '2026-01-01' + (200 + range)::INTEGER FROM range(100)
+
+statement ok
+INSERT INTO lake.t SELECT 300 + range, 3, NULL, DATE '2026-01-01' + (300 + range)::INTEGER FROM range(100)
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 5)
+----
+400	79800
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 5)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4.*
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 5) WHERE id = 150
+----
+1	150
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 5) WHERE id = 150
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# a range over two files
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 5) WHERE id BETWEEN 150 AND 250
+----
+101	20200
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 5) WHERE id BETWEEN 150 AND 250
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+# a disjunction over two columns
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 5) WHERE id = 5 OR f = 3
+----
+101	34955
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 5) WHERE id = 5 OR f = 3
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+# the NULL count of a column
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 5) WHERE s IS NULL
+----
+100	34950
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 5) WHERE s IS NULL
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 5) WHERE d = DATE '2026-06-01'
+----
+1	151
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 5) WHERE d = DATE '2026-06-01'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# the snapshots of the feed bound the files
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 3, 4) WHERE id < 250
+----
+150	26175
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 3, 4) WHERE id < 250
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+# the file of an update holds the row again
+statement ok
+UPDATE lake.t SET s = 'u' WHERE id = 150
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('t', 2, 6) WHERE id = 150
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+query ITT
+SELECT snapshot_id, change_type, s FROM lake.table_changes('t', 2, 6) WHERE id = 150 ORDER BY ALL
+----
+3	insert	b
+6	update_postimage	u
+6	update_preimage	b
+
+# a file without statistics of a column holds the default of the column
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok
+INSERT INTO lake.t VALUES (1000, 9, 'z', DATE '2030-01-01', 8)
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 8) WHERE w = 7
+----
+401	79950
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, 8) WHERE w = 8
+----
+1	1000
+
+# inlined rows of the feed are not files
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.t VALUES (2000, 9, 'i', DATE '2030-01-02', 1)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT id FROM lake.current_snapshot())
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('t', 2, getvariable('last_snapshot')) WHERE id >= 1000
+----
+2	3000
+
+# the buckets of a partitioned table prune where the statistics overlap
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE lake.p (id BIGINT, v INTEGER)
+
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (bucket(4, id))
+
+statement ok
+INSERT INTO lake.p SELECT range, 0 FROM range(64)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT id FROM lake.current_snapshot())
+
+query II
+SELECT count(*), sum(id) FROM lake.table_insertions('p', 2, getvariable('last_snapshot')) WHERE id = 37
+----
+1	37
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM lake.table_insertions('p', 2, getvariable('last_snapshot')) WHERE id = 37
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# UBIGINT bounds above the largest BIGINT
+statement ok
+CREATE TABLE lake.u (id UBIGINT)
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2)
+
+statement ok
+INSERT INTO lake.u VALUES (18446744073709551615)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT id FROM lake.current_snapshot())
+
+query II
+SELECT count(*), max(id) FROM lake.table_insertions('u', 2, getvariable('last_snapshot'))
+WHERE id = 18446744073709551615
+----
+1	18446744073709551615
+
+query II
+EXPLAIN ANALYZE SELECT max(id) FROM lake.table_insertions('u', 2, getvariable('last_snapshot'))
+WHERE id = 18446744073709551615
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*

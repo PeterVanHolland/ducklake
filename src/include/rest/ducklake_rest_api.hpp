@@ -1180,6 +1180,8 @@ struct RESTTableChangesRequest : public RESTSnapshotReference {
 	string page_token;
 	//! The changes to return. Required, unless the request has a `page_token`.
 	string changes;
+	//! Filters for pruning the files of the `insertions`.
+	unique_ptr<RESTScanFilters> filters;
 	//! The ids of the column mappings that the client has: the response only has the other column mappings that its
 	set<idx_t> known_column_mappings;
 	//! The columns that the client reads. The inlined rows only have these columns, besides the row id and the

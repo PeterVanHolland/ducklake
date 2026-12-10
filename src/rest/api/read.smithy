@@ -279,6 +279,9 @@ operation TableChanges {
         /// The changes to return. Required, unless the request has a `page_token`.
         changes: TableChangeType
 
+        /// Filters for pruning the files of the `insertions`.
+        filters: ScanFilters
+
         /// The ids of the column mappings that the client has: the response only has the other column mappings that its
         /// files refer to.
         @cppType("set<idx_t>")

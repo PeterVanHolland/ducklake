@@ -1,0 +1,8 @@
+# name: benchmark/micro/time_travel/table_insertions_filter_many_files.benchmark
+# description: Sixteen table_insertions scans with a filter that few of the ~4096 files of the feed can match
+# group: [time_travel]
+
+template benchmark/micro/read/selective_scans.benchmark.in
+title=Table Insertions Filter Many Files
+subgroup=time_travel
+source=ducklake_table_insertions('lake', 'main', 'events', 0, 2)

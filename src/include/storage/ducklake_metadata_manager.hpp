@@ -536,6 +536,7 @@ public:
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	                   const FilterPushdownInfo *filter_info = nullptr,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
 	virtual vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
@@ -1272,6 +1273,9 @@ protected:
 	string GenerateFilterTreeCondition(const DuckLakeFilterNode &node, FilterSQLResult &result,
 	                                   bool splice_into_parent = false);
 	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
+	//! Includes the bucket pruning of a partitioned table
+	FilterSQLResult ConvertFileListFilterToSQL(DuckLakeTableEntry &table, const FilterPushdownInfo *filter_info,
+	                                           const string &metadata_table_prefix);
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
 	                                          const string &metadata_table_prefix);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself

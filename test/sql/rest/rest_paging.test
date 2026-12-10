@@ -108,6 +108,12 @@ SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_serve
 400	Invalid Input
 
 query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes',
+'{"page_token": "' || getvariable('change_page') || '", "filters": {"expressions": []}}')
+----
+400	Invalid Input
+
+query II
 SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"start_snapshot_id": 0}')
 ----
 400	Invalid Input

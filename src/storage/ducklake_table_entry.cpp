@@ -951,6 +951,25 @@ static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType 
 	return result == target;
 }
 
+//! Casts a default through the old type of its column when the new type cannot read its text
+static void CastUnreadableDefault(Value &default_value, const LogicalType &source, const LogicalType &target) {
+	// the session reads the text of a time zone type, so such a default keeps it
+	if (default_value.IsNull() || DuckLakeUtil::DependsOnTimeZone(source) || DuckLakeUtil::DependsOnTimeZone(target)) {
+		return;
+	}
+	Value default_text(default_value.ToString());
+	if (default_text.DefaultTryCastAs(target)) {
+		return;
+	}
+	auto value_default = default_text.DefaultTryCastAs(source);
+	if (value_default) {
+		value_default = value_default->DefaultTryCastAs(target);
+	}
+	if (value_default) {
+		default_value = std::move(*value_default);
+	}
+}
+
 static bool IsTimestampWithoutTimeZone(const LogicalType &type) {
 	return LogicalType::TypeIsTimestamp(type) && type.id() != LogicalTypeId::TIMESTAMP_TZ;
 }
@@ -1073,6 +1092,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	if (column_data.initial_default.IsNull()) {
 		column_data.initial_default = Value(target);
 	} else {
+		CastUnreadableDefault(column_data.initial_default, source_type, target);
 		// the catalog stores the default as text and casts it to the type of the column
 		column_data.initial_default = Value(column_data.initial_default.ToString()).DefaultCastAs(target);
 	}
@@ -1085,6 +1105,10 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 		new_col.column_info.id = column_data.id;
 		new_col.column_info.name = source_id.Name();
 		ExtractDefaultValue(column_data, new_col.column_info);
+	}
+	CastUnreadableDefault(new_col.column_info.initial_default, source_type, target);
+	if (new_col.column_info.default_value_type == "literal") {
+		CastUnreadableDefault(new_col.column_info.default_value, source_type, target);
 	}
 	// read the literal default back as the catalog would after the commit
 	const auto &literal_default = new_col.column_info.default_value;

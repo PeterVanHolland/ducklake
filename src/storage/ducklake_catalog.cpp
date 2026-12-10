@@ -1816,7 +1816,8 @@ void DuckLakeCatalog::RegisterCatalog() {
 			continue;
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
-		if (SharesMetadataCatalog(other) &&
+		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
 		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
@@ -1836,7 +1837,7 @@ bool DuckLakeCatalog::UnregisterCatalog() {
 		auto &other = catalogs[i - 1].get();
 		if (&other == this) {
 			catalogs.erase_at(i - 1);
-		} else if (SharesMetadataCatalog(other)) {
+		} else if (other.OwnsMetadataDatabase() && other.MetadataDatabaseName() == MetadataDatabaseName()) {
 			metadata_catalog_unused = false;
 		}
 	}

@@ -227,16 +227,6 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
-	//! Whether the other DuckLake uses the metadata catalog of this one
-	bool SharesMetadataCatalog(const DuckLakeCatalog &other) const {
-		return OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
-		       other.MetadataDatabaseName() == MetadataDatabaseName();
-	}
-	//! Whether the other catalog is an attach of the same DuckLake, a metadata catalog holds one per schema
-	bool IsSameDuckLake(const DuckLakeCatalog &other) const {
-		return SharesMetadataCatalog(other) &&
-		       other.MetadataSchemaName().GetIdentifierName() == MetadataSchemaName().GetIdentifierName();
-	}
 	bool IsInitialized() const {
 		return initialized;
 	}

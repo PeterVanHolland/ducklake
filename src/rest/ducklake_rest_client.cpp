@@ -56,9 +56,7 @@ static void VerifyServerURL(const string &server_url) {
 		// httplib reads the text behind the first colon as the port
 		throw InvalidServerURL(server_url, ": user information is not supported");
 	}
-	// a URL without a scheme can be a scheme alone, whose colon starts no port
-	bool empty_port = !url.scheme.empty() && StringUtil::EndsWith(authority, ":");
-	if (url.port.empty() && !empty_port) {
+	if (url.port.empty() && !StringUtil::EndsWith(authority, ":")) {
 		return;
 	}
 	// httplib takes a number in front of other text for the port

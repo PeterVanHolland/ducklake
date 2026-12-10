@@ -1,0 +1,204 @@
+# name: test/sql/add_files/add_files_values_without_bounds.test
+# description: A file without a bound in its footer is added to a narrower column only when its values fit
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/add_files_values_without_bounds', DATA_INLINING_ROW_LIMIT 0
+)
+
+# the files have DECIMAL(5,2), TIMESTAMP and FLOAT columns in two row groups and no statistics
+statement ok
+CREATE TABLE dl.narrow_d (d DECIMAL(5,3))
+
+statement ok
+CREATE TABLE dl.narrow_s (s STRUCT(d DECIMAL(5,3)))
+
+statement ok
+CREATE TABLE dl.narrow_l (l DECIMAL(5,3)[])
+
+statement ok
+CREATE TABLE dl.narrow_m (m MAP(VARCHAR, DECIMAL(5,3)))
+
+# each column has a value in the second row group that does not fit
+foreach column d s l m
+
+statement error
+CALL ducklake_add_data_files('dl', 'narrow_{column}', 'data/parquet/no_stats_values_out_of_range.parquet',
+                             ignore_extra_columns => true)
+----
+The value 999.99 of type DECIMAL(5,2) in the file does not fit type DECIMAL(5,3)
+
+query I
+SELECT count(*) FROM dl.narrow_{column}
+----
+0
+
+endloop
+
+statement ok
+CREATE TABLE dl.narrow_t (t TIMESTAMP_NS)
+
+statement error
+CALL ducklake_add_data_files('dl', 'narrow_t', 'data/parquet/no_stats_values_out_of_range.parquet',
+                             ignore_extra_columns => true)
+----
+The value 2300-01-01 00:00:00 of type TIMESTAMP in the file does not fit type TIMESTAMP_NS
+
+# an infinite bound fits and shows nothing about the values beside it
+statement ok
+COPY (SELECT unnest([TIMESTAMP '2000-01-01', TIMESTAMP '2300-01-01', TIMESTAMP 'infinity']) AS t)
+TO '{DATA_PATH}/add_files_infinite_max.parquet'
+
+statement ok
+COPY (SELECT unnest([TIMESTAMP '2000-01-01', TIMESTAMP '1600-01-01', TIMESTAMP '-infinity']) AS t)
+TO '{DATA_PATH}/add_files_infinite_min.parquet'
+
+statement ok
+COPY (SELECT unnest([TIMESTAMP '2000-01-01', TIMESTAMP 'infinity', TIMESTAMP '-infinity']) AS t)
+TO '{DATA_PATH}/add_files_infinite_fit.parquet'
+
+statement error
+CALL ducklake_add_data_files('dl', 'narrow_t', '{DATA_PATH}/add_files_infinite_max.parquet')
+----
+The value 2300-01-01 00:00:00 of type TIMESTAMP in the file does not fit type TIMESTAMP_NS
+
+statement error
+CALL ducklake_add_data_files('dl', 'narrow_t', '{DATA_PATH}/add_files_infinite_min.parquet')
+----
+The value 1600-01-01 00:00:00 of type TIMESTAMP in the file does not fit type TIMESTAMP_NS
+
+statement ok
+CALL ducklake_add_data_files('dl', 'narrow_t', '{DATA_PATH}/add_files_infinite_fit.parquet')
+
+query I
+SELECT t FROM dl.narrow_t ORDER BY t
+----
+-infinity
+2000-01-01 00:00:00
+infinity
+
+# the error names the column below a struct
+statement error
+CALL ducklake_add_data_files('dl', 'narrow_s', 'data/parquet/no_stats_values_out_of_range.parquet',
+                             ignore_extra_columns => true)
+----
+Failed to map column "s.d"
+
+# every FLOAT is a DOUBLE
+statement ok
+CREATE TABLE dl.wide_f (f DOUBLE)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'wide_f', 'data/parquet/no_stats_values_out_of_range.parquet',
+                             ignore_extra_columns => true)
+
+query I
+SELECT list(f ORDER BY f) FROM dl.wide_f
+----
+[-2.5, 1.5, 3.5, NULL]
+
+statement ok
+CREATE TABLE dl.narrow (
+	d DECIMAL(5,3), t TIMESTAMP_NS, s STRUCT(d DECIMAL(5,3)), l DECIMAL(5,3)[], m MAP(VARCHAR, DECIMAL(5,3)), f DOUBLE
+)
+
+statement error
+CALL ducklake_add_data_files('dl', 'narrow', 'data/parquet/no_stats_values_out_of_range.parquet')
+----
+Failed to map column "d"
+
+# a file whose values fit is added, with its NULL structs, NULL lists and empty lists
+statement ok
+CALL ducklake_add_data_files('dl', 'narrow', 'data/parquet/no_stats_values_fit.parquet')
+
+query IIIIII
+SELECT * FROM dl.narrow ORDER BY d NULLS LAST
+----
+-9.990	1970-01-01 00:00:00	{'d': NULL}	[]	{}	-2.5
+1.000	2000-01-01 00:00:00	{'d': 1.000}	[1.000, NULL]	{a=1.000}	1.5
+9.990	2200-01-01 00:00:00	{'d': 9.990}	[2.000, 9.990]	{b=2.000, c=9.990}	3.5
+NULL	NULL	NULL	NULL	NULL	NULL
+
+query I
+DELETE FROM dl.narrow WHERE d = 1
+----
+1
+
+query IIIII
+SELECT count(*), sum(d), max(t), max(s.d), max(list_max(map_values(m))) FROM dl.narrow
+----
+3	0.000	2200-01-01 00:00:00	9.990	9.990
+
+# a maximum that the footer marks as inexact need not be a value of the file
+statement ok
+CREATE TABLE dl.inexact (v DECIMAL(5,3))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'inexact', 'data/parquet/inexact_max_out_of_range.parquet')
+
+query I
+SELECT list(v ORDER BY v) FROM dl.inexact
+----
+[1.000, 2.000]
+
+# in this file it is one
+statement error
+CALL ducklake_add_data_files('dl', 'inexact', 'data/parquet/inexact_max_value_out_of_range.parquet')
+----
+The value 999.99 of type DECIMAL(5,2) in the file does not fit type DECIMAL(5,3)
+
+query I
+SELECT count(*) FROM dl.inexact
+----
+2
+
+# a column whose stats are skipped is checked too
+statement ok
+CREATE TABLE dl.skipped (d DECIMAL(5,3))
+
+statement ok
+CALL dl.set_option('skip_stats_columns', ['d'], table_name => 'skipped')
+
+statement error
+CALL ducklake_add_data_files('dl', 'skipped', 'data/parquet/no_stats_values_out_of_range.parquet',
+                             ignore_extra_columns => true)
+----
+The value 999.99 of type DECIMAL(5,2) in the file does not fit type DECIMAL(5,3)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'skipped', 'data/parquet/no_stats_values_fit.parquet',
+                             ignore_extra_columns => true)
+
+query I
+SELECT sum(d) FROM dl.skipped
+----
+1.000
+
+# a byte array column of another writer, DECIMAL(4,2) values from 1.00 to 24.00
+statement ok
+CREATE TABLE dl.byte_array (value DECIMAL(4,3))
+
+statement error
+CALL ducklake_add_data_files('dl', 'byte_array', 'duckdb/data/parquet-testing/decimal/byte_array_decimal.parquet')
+----
+The value 10.00 of type DECIMAL(4,2) in the file does not fit type DECIMAL(4,3)
+
+statement ok
+CREATE TABLE dl.byte_array_wide (value DECIMAL(5,3))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'byte_array_wide', 'duckdb/data/parquet-testing/decimal/byte_array_decimal.parquet')
+
+query III
+SELECT count(*), min(value), max(value) FROM dl.byte_array_wide
+----
+24	1.000	24.000

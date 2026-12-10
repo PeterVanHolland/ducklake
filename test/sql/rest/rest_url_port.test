@@ -62,6 +62,11 @@ ATTACH 'ducklake:rest:http://{host}:' AS dl
 ----
 the port has to be a number from 1 to 65535
 
+statement error
+SELECT * FROM ducklake_rest_request('{host}:', 'GET', '/v1/config', '')
+----
+the port has to be a number from 1 to 65535
+
 endloop
 
 # user information is refused as such, the colon in it does not start the port

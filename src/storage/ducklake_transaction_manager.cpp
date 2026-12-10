@@ -41,6 +41,12 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	ErrorData error;
 	try {
 		ducklake_transaction.Commit();
+		auto committed_snapshot = ducklake_transaction.GetCommittedSnapshot();
+		if (committed_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
+			auto committed = context.registered_state->GetOrCreate<DuckLakeCommittedSnapshotState>(
+			    DuckLakeCommittedSnapshotState::KEY);
+			committed->snapshot = committed_snapshot;
+		}
 	} catch (std::exception &ex) {
 		error = ErrorData(ex);
 	} catch (...) {

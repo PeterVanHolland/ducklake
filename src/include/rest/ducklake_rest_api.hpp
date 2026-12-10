@@ -1223,6 +1223,8 @@ struct RESTCompactRequest {
 struct RESTCompactResponse {
 	//! The compactions that were performed, per table.
 	vector<RESTCompactionResult> results;
+	//! The snapshot that the compaction committed, absent if it changed nothing.
+	DuckLakeSnapshot snapshot;
 };
 
 //! The `create_schema` request of a commit.

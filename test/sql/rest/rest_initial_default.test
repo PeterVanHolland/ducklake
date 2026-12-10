@@ -114,6 +114,12 @@ ALTER TABLE dl.s ADD COLUMN st.a INTEGER DEFAULT 1 + 1
 ----
 field "a" already exists in column "st"
 
+# a nested type refuses a default before the default is read
+statement error
+ALTER TABLE dl.s ADD COLUMN st.l INTEGER[] DEFAULT CAST(1 AS DECIMAL(0, 0))
+----
+Default value for LIST type not supported
+
 # a request without the initial default of a literal that depends on the time zone is rejected
 statement ok
 SET VARIABLE r_id = (SELECT (response->>'$.entry_ids[0].id')::BIGINT FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "r", "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}}]}'))

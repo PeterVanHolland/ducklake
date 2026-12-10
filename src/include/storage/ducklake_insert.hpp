@@ -86,14 +86,16 @@ public:
 	//! INSERT INTO an existing table.
 	DuckLakeInsert(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeTableEntry &table,
 	               optional_idx partition_id, string encryption_key);
-	//! CREATE TABLE AS: table created in GetGlobalSinkState; inline partition/sort specs prebuilt for the write.
+	//! CREATE TABLE AS: table created in BuildPipelines; inline partition/sort specs prebuilt for the write.
 	DuckLakeInsert(PhysicalPlan &physical_plan, const vector<LogicalType> &types, SchemaCatalogEntry &schema,
 	               unique_ptr<BoundCreateTableInfo> info, string table_uuid, string table_data_path,
 	               unique_ptr<DuckLakePartition> ctas_partition_data, unique_ptr<DuckLakeSort> ctas_sort_data,
 	               map<string, string> ctas_table_options, string encryption_key);
 
-	//! The table to insert into (only set for INSERT INTO; nullptr for CTAS until GetGlobalSinkState resolves)
+	//! The table to insert into (only set for INSERT INTO)
 	optional_ptr<DuckLakeTableEntry> table;
+	//! The table of a CREATE TABLE AS, created before the pipelines of the statement start
+	optional_ptr<DuckLakeTableEntry> created_table;
 	//! Table schema, in case of CREATE TABLE AS
 	optional_ptr<SchemaCatalogEntry> schema;
 	//! Create table info, in case of CREATE TABLE AS
@@ -171,6 +173,11 @@ public:
 
 	string GetName() const override;
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
+
+	void BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) override;
+
+private:
+	optional_ptr<DuckLakeTableEntry> CreateTable(ClientContext &context) const;
 };
 
 struct DuckLakeCopyOptions {

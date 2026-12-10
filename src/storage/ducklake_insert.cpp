@@ -25,10 +25,12 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/join/physical_join.hpp"
 #include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -80,24 +82,31 @@ DuckLakeInsertGlobalState::DuckLakeInsertGlobalState(DuckLakeTableEntry &table)
     : table(table), total_insert_count(0), not_null_fields(table.GetNotNullFields()) {
 }
 
-unique_ptr<GlobalSinkState> DuckLakeInsert::GetGlobalSinkState(ClientContext &context) const {
-	optional_ptr<DuckLakeTableEntry> table_ptr;
-	if (info) {
-		// CTAS: materialize the table entry, cloning the prebuilt spec so the operator's copy survives re-execution.
-		auto partition_clone = ctas_partition_data ? make_uniq<DuckLakePartition>(*ctas_partition_data) : nullptr;
-		auto sort_clone = ctas_sort_data ? make_uniq<DuckLakeSort>(*ctas_sort_data) : nullptr;
+optional_ptr<DuckLakeTableEntry> DuckLakeInsert::CreateTable(ClientContext &context) const {
+	// CTAS: materialize the table entry, cloning the prebuilt spec so the operator's copy survives re-execution.
+	auto partition_clone = ctas_partition_data ? make_uniq<DuckLakePartition>(*ctas_partition_data) : nullptr;
+	auto sort_clone = ctas_sort_data ? make_uniq<DuckLakeSort>(*ctas_sort_data) : nullptr;
 
-		auto &catalog = schema->catalog;
-		auto &ducklake_schema = schema.get_mutable()->Cast<DuckLakeSchemaEntry>();
-		auto transaction = catalog.GetCatalogTransaction(context);
-		auto created =
-		    ducklake_schema.CreateTableExtended(transaction, *info, table_uuid, table_data_path,
-		                                        std::move(partition_clone), std::move(sort_clone), ctas_table_options);
-		table_ptr = &created->Cast<DuckLakeTableEntry>();
-	} else {
-		// INSERT INTO
-		table_ptr = table;
+	auto &catalog = schema->catalog;
+	auto &ducklake_schema = schema.get_mutable()->Cast<DuckLakeSchemaEntry>();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto created =
+	    ducklake_schema.CreateTableExtended(transaction, *info, table_uuid, table_data_path, std::move(partition_clone),
+	                                        std::move(sort_clone), ctas_table_options);
+	return &created->Cast<DuckLakeTableEntry>();
+}
+
+void DuckLakeInsert::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline) {
+	if (info) {
+		// no pipeline runs yet: the sources of the statement read the tables of the transaction without a lock
+		created_table = CreateTable(meta_pipeline.GetExecutor().context);
 	}
+	PhysicalOperator::BuildPipelines(current, meta_pipeline);
+}
+
+unique_ptr<GlobalSinkState> DuckLakeInsert::GetGlobalSinkState(ClientContext &context) const {
+	// CTAS or INSERT INTO
+	auto table_ptr = info ? created_table : table;
 	return make_uniq<DuckLakeInsertGlobalState>(*table_ptr);
 }
 

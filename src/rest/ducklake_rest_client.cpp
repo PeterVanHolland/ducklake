@@ -40,8 +40,8 @@ shared_ptr<ClientContext> DuckLakeRESTClient::GetContext() {
 //! been idle for most of that time is not used anymore
 static constexpr int64_t MAX_IDLE_SECONDS = 3;
 
-static InvalidInputException InvalidServerURL(const string &server_url, const string &reason = string()) {
-	return InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server%s", server_url, reason);
+static InvalidInputException InvalidServerURL(const string &server_url, const string &reason) {
+	return InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server: %s", server_url, reason);
 }
 
 //! Fails where httplib would read another host or port than the server URL names
@@ -54,7 +54,7 @@ static void VerifyServerURL(const string &server_url) {
 	auto authority = server_url.substr(0, server_url.find_first_of("?#"));
 	if (authority.find('@') != string::npos) {
 		// httplib reads the text behind the first colon as the port
-		throw InvalidServerURL(server_url, ": user information is not supported");
+		throw InvalidServerURL(server_url, "user information is not supported");
 	}
 	if (url.port.empty() && !StringUtil::EndsWith(authority, ":")) {
 		return;
@@ -62,7 +62,7 @@ static void VerifyServerURL(const string &server_url) {
 	// httplib takes a number in front of other text for the port
 	int32_t port = 0;
 	if (!duckdb_httplib::detail::is_numeric(url.port) || !duckdb_httplib::detail::parse_port(url.port, port)) {
-		throw InvalidServerURL(server_url, ": the port has to be a number from 1 to 65535");
+		throw InvalidServerURL(server_url, "the port has to be a number from 1 to 65535");
 	}
 }
 
@@ -86,8 +86,7 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	VerifyServerURL(server_url);
 	auto connection = make_uniq<duckdb_httplib::Client>(server_url);
 	if (!connection->is_valid()) {
-		// httplib created a client that cannot be used
-		throw InvalidServerURL(server_url);
+		throw InvalidInputException("Failed to create a client for the DuckLake REST server \"%s\"", server_url);
 	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);

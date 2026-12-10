@@ -239,6 +239,7 @@
     {
       "reason": "Depends on the location of the metadata database",
       "paths": [
+        "test/sql/catalog/quoted_identifiers.test",
         "test/sql/general/default_path.test",
         "test/sql/general/metadata_parameters.test",
         "test/sql/general/missing_parquet.test",

@@ -135,7 +135,16 @@ void DuckLakeTransactionState::CleanupFiles() {
 		return;
 	}
 	// remove any files that were written
-	local_changes.CleanupFiles(db);
+	auto settings_source = file_settings_source ? file_settings_source() : nullptr;
+	if (!settings_source || !local_changes.HasChanges()) {
+		local_changes.CleanupFiles(db);
+		return;
+	}
+	Connection cleanup_connection(db);
+	DuckLakeUtil::CopyExtensionSettings(*settings_source, *cleanup_connection.context);
+	// a secret lookup needs a transaction
+	cleanup_connection.context->RunFunctionInTransaction(
+	    [&]() { local_changes.CleanupFiles(FileSystem::GetFileSystem(*cleanup_connection.context)); });
 }
 
 void DuckLakeTransactionState::AddDataChanges(TransactionChangeInformation &changes,

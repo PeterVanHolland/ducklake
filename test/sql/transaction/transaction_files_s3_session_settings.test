@@ -1,0 +1,166 @@
+# name: test/sql/transaction/transaction_files_s3_session_settings.test
+# description: A transaction that does not commit removes its files from a store that settings of the session name
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# settings of the session are the only source of the endpoint and the keys
+statement ok
+DROP SECRET IF EXISTS __default_s3;
+
+statement ok
+SET s3_access_key_id = 'admin';
+
+statement ok
+SET s3_secret_access_key = 'password';
+
+statement ok
+SET s3_endpoint = '127.0.0.1:9000';
+
+statement ok
+SET s3_url_style = 'path';
+
+statement ok
+SET s3_use_ssl = false;
+
+statement ok con2
+SET s3_access_key_id = 'admin';
+
+statement ok con2
+SET s3_secret_access_key = 'password';
+
+statement ok con2
+SET s3_endpoint = '127.0.0.1:9000';
+
+statement ok con2
+SET s3_url_style = 'path';
+
+statement ok con2
+SET s3_use_ssl = false;
+
+statement ok
+SET VARIABLE files = 's3://mybucket/{BASE_TEST_NAME}_' || uuid()
+
+set variable files <variable:files>
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{files}')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# a rolled back insert
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+1
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+0
+
+# a rollback uses the settings that the session has by then
+statement ok
+BEGIN
+
+statement ok
+SET s3_endpoint = '127.0.0.1:1';
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+SET s3_endpoint = '127.0.0.1:9000';
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+0
+
+# a commit that fails on a conflict
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+1
+
+statement ok con2
+DROP TABLE lake.t
+
+statement error
+COMMIT
+----
+conflict
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+0
+
+# a session that ends inside a transaction, its files are removed with the settings that it had
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO lake.u SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+1
+
+restart
+
+statement ok
+SET s3_access_key_id = 'admin';
+
+statement ok
+SET s3_secret_access_key = 'password';
+
+statement ok
+SET s3_endpoint = '127.0.0.1:9000';
+
+statement ok
+SET s3_url_style = 'path';
+
+statement ok
+SET s3_use_ssl = false;
+
+query I
+SELECT count(*) FROM glob('{files}/**/*.parquet')
+----
+0

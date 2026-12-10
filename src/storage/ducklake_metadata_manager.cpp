@@ -5297,10 +5297,11 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 		partition_value_filter = "\n\tWHERE data_file_id IN (SELECT data_file_id FROM candidate_files)";
 	}
 
+	// a file older than every schema version left of its table takes the oldest, as after an expiry by DuckDB 1.3
 	auto query = StringUtil::Format(R"(
 WITH %ssnapshot_ranges AS (
 	SELECT
-		begin_snapshot,
+		CASE WHEN ROW_NUMBER() OVER (ORDER BY begin_snapshot ASC) = 1 THEN 0 ELSE begin_snapshot END AS range_begin,
 		COALESCE(
 			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC),
 			9223372036854775807
@@ -5313,7 +5314,7 @@ WITH %ssnapshot_ranges AS (
 SELECT %s
 FROM %s
 LEFT JOIN snapshot_ranges sr
-	ON COALESCE(data.partial_max, data.begin_snapshot) >= sr.begin_snapshot
+	ON COALESCE(data.partial_max, data.begin_snapshot) >= sr.range_begin
 	AND COALESCE(data.partial_max, data.begin_snapshot) < sr.end_snapshot
 LEFT JOIN (
 	SELECT *

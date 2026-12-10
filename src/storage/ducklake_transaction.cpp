@@ -1990,6 +1990,8 @@ static void VerifyCanChangeOptions(const DuckLakeCatalog &catalog) {
 
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 	VerifyCanChangeOptions(ducklake_catalog);
+	// the metadata, the catalog and the undo list change in one order
+	lock_guard<mutex> guard(config_option_undo_lock);
 	// write the config option to the metadata
 	auto metadata_rows = metadata_manager->SetConfigOption(option);
 	// the catalog copy is not transactional - remember the previous value so a rollback can restore it

@@ -61,41 +61,25 @@
         "test/sql/catalog/test_temporary.test",
         "test/sql/pragma/test_show_tables_temp_views.test",
         "test/sql/pg_catalog/system_functions.test",
-        "test/sql/pg_catalog/sqlalchemy.test",
         "test/sql/attach/attach_table_info.test",
-        "test/sql/attach/attach_defaults.test",
         "test/sql/attach/attach_did_you_mean.test",
         "test/sql/attach/attach_default_table.test",
         "test/sql/attach/attach_show_all_tables.test",
-        "test/sql/attach/attach_issue7711.test",
-        "test/sql/attach/attach_issue_7660.test",
         "test/sql/attach/show_databases.test",
         "test/sql/attach/attach_views.test",
-        "test/sql/copy_database/copy_table_with_sequence.test",
         "test/fuzzer/sqlsmith/current_schemas_null.test",
-        "test/sql/settings/drop_set_schema.test",
         "test/sql/catalog/test_set_search_path.test",
-        "test/sql/attach/attach_table_constraints.test",
-        "test/sql/table_function/database_oid.test",
         "test/sql/table_function/duckdb_schemas.test",
-        "test/sql/table_function/duckdb_tables.test",
-        "test/sql/table_function/test_information_schema_columns.test",
-        "test/sql/settings/setting_preserve_identifier_case.test",
         "test/sql/pragma/test_pragma_database_list.test",
         "test/sql/index/art/storage/test_art_duckdb_versions.test",
-        "test/sql/copy_database/copy_database_with_index.test",
-        "test/sql/table_function/information_schema.test",
         "test/sql/table_function/duckdb_databases.test",
-        "test/sql/table_function/sqlite_master.test",
         "test/sql/table_function/duckdb_columns.test",
-        "test/sql/table_function/sqlite_master_quotes.test",
         "test/sql/storage/read_duckdb/read_duckdb_basic.test"
       ]
     },
     {
       "reason": "Serialization unsupported",
       "paths": [
-        "test/sql/json/test_json_serialize_plan.test",
         "test/sql/json/test_json_serialize_sql.test"
       ]
     },
@@ -118,12 +102,6 @@
       ]
     },
     {
-      "reason": "Unknown CSV issue?",
-      "paths": [
-        "test/sql/copy/csv/test_glob_type.test"
-      ]
-    },
-    {
       "reason": "Extra logging",
       "paths": [
         "test/sql/logging/logging_context_ids.test",
@@ -131,18 +109,10 @@
         "test/sql/logging/logging_types.test",
         "test/sql/logging/logging.test",
         "test/sql/logging/logging_csv.test",
-        "test/sql/logging/logging_buffer_size.test",
         "test/sql/storage/compression/roaring/roaring_bool_analyze_bitset.test",
         "test/sql/storage/compression/roaring/roaring_bool_analyze_run.test",
         "test/sql/storage/compression/roaring/roaring_bool_analyze_array.test",
         "test/sql/copy/parquet/multi_file/adaptive_filter_carryover.test"
-      ]
-    },
-    {
-      "reason": "User-Defined Type",
-      "paths": [
-        "test/extension/test_alias_point.test",
-        "test/issues/general/test_9384.test"
       ]
     },
     {
@@ -153,7 +123,6 @@
         "test/sql/function/generic/test_barrier.test",
         "test/sql/optimizer/topn_window_elimination_multiplicity.test",
         "test/sql/join/mark/test_null_safe_semi_uncommitted_stats.test",
-        "test/optimizer/statistics/statistics_null_comparison.test",
         "test/optimizer/pushdown/pushdown_unnest_into_cte.test",
         "test/optimizer/pushdown/timestamp_to_date_pushdown.test",
         "test/optimizer/pushdown/table_or_pushdown.test",
@@ -166,10 +135,7 @@
         "test/sql/optimizer/topn_window_elimination_late_materialization.test",
         "test/optimizer/pushdown/filter_cannot_pushdown.test",
         "test/optimizer/pushdown/filters_on_limit_optimizer.test",
-        "test/sql/explain/test_explain_table_scan.test",
         "test/sql/types/struct/struct_projection_pushdown_in_storage.test",
-        "test/optimizer/pushdown/join_filter_pushdown_cast.test",
-        "test/optimizer/projection_pullup.test",
         "test/optimizer/test_aggregate_function_rewrite.test",
         "test/optimizer/row_number_virtual_column.test",
         "test/sql/window/test_streaming_window.test",
@@ -187,21 +153,6 @@
       ]
     },
     {
-      "reason": "Locks DuckDB configuration (lock_configuration / allowed_configs), which prevents the DuckLake metadata catalog from operating and aborts its transaction. These tests exercise core config-locking, not DuckLake.",
-      "paths": [
-        "test/sql/extensions/extension_repositories_lock.test",
-        "test/sql/settings/allowed_configs.test",
-        "test/sql/settings/lock_configuration_schema.test",
-        "test/sql/settings/test_lock_configuration.test"
-      ]
-    },
-    {
-      "reason": "EXPORT/IMPORT DATABASE of a macro with a typed NULL default loses the NULL's type under DuckLake.",
-      "paths": [
-        "test/sql/export/export_typed_null.test"
-      ]
-    },
-    {
       "reason": "Uses VACUUM/ANALYZE for stats setup; DuckLake does not implement VACUUM, so the subsequent checks cannot run.",
       "paths": [
         "test/optimizer/joins/join_filter_build_side.test",
@@ -216,21 +167,12 @@
     {
       "reason": "Profiling",
       "paths": [
-        "test/sql/pragma/profiling/test_custom_profiling_rows_scanned.test",
         "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test"
-      ]
-    },
-    {
-      "reason": "Bitstring Type",
-      "paths": [
-        "test/fuzzer/sqlsmith/bitstring_agg_overflow.test",
-        "test/sql/aggregate/aggregates/test_bitstring_agg.test"
       ]
     },
     {
       "reason": "Eager Default Binding",
       "paths": [
-        "test/issues/rigger/test_709.test",
         "test/sql/join/natural/natural_join.test"
       ]
     },
@@ -255,8 +197,6 @@
       "reason": "Different Error Message",
       "paths": [
         "test/fuzzer/pedro/alter_table_rowid.test",
-        "test/sql/catalog/dependencies/test_schema_dependency.test",
-        "test/sql/catalog/view/test_view.test",
         "test/sql/parser/table_at_clause.test",
         "test/sql/alter/map/add_column_in_struct.test",
         "test/sql/alter/struct/rename_col_struct.test",
@@ -265,13 +205,10 @@
         "test/sql/alter/list/add_column_in_struct.test",
         "test/sql/transactions/conflict_drop_then_delete.test",
         "test/sql/transactions/test_create_drop_conflict.test",
-        "test/sql/transactions/test_create_drop_conflict_variation1.test",
         "test/sql/copy/parquet/parquet_glob.test",
         "test/sql/alter/alter_table_set_table_options.test",
         "test/sql/peg_parser/fuzzer/internal_0227.test",
-        "test/sql/peg_parser/transformer/drop_statement.test",
         "test/sql/transactions/rollback_drop_table.test",
-        "test/sql/function/variant/variant_extract_try_cast.test",
         "test/sql/alter/rename_table/test_rename_table_view.test",
         "test/sql/alter/alter_schema_set_schema_options.test",
         "test/sql/create/create_schema_options.test",
@@ -292,12 +229,9 @@
       "paths": [
         "test/fuzzer/pedro/view_not_rebound_error.test",
         "test/sql/aggregate/qualify/test_qualify_view.test",
-        "test/sql/catalog/dependencies/add_column_to_table_referenced_by_view.test",
         "test/sql/catalog/test_schema_conflict.test",
         "test/sql/catalog/view/test_view_schema_change_with_dependencies.test",
-        "test/sql/catalog/view/recursive_view_with_dependencies.test",
         "test/sql/catalog/view/test_view_sql_with_dependencies.test",
-        "test/sql/catalog/view/test_view_schema_change.test",
         "test/sql/catalog/test_standard_schema.test",
         "test/sql/storage/wal/wal_view_storage.test"
       ]
@@ -305,30 +239,18 @@
     {
       "reason": "Hugeint is unsupported",
       "paths": [
-        "test/sql/types/hugeint/test_hugeint_aggregates.test",
-        "test/sql/function/numeric/test_bit_count.test",
-        "test/sql/function/list/aggregates/hugeint.test",
-        "test/sql/storage/types/test_hugeint_storage.test",
-        "test/sql/storage/wal/wal_hugeint_storage.test",
-        "test/sql/storage/wal/wal_uhugeint_storage.test",
-        "test/sql/transactions/types/test_uhugeint_transactions.test",
-        "test/sql/transactions/types/test_hugeint_transactions.test",
-        "test/sql/types/hugeint/test_hugeint_ops.test",
         "test/sql/types/bignum/test_int_varchar_bignum_compatibility.test"
       ]
     },
     {
       "reason": "Secret Manager Instantiation",
       "paths": [
-        "test/sql/secrets/create_secret_hffs_autoload.test",
-        "test/sql/secrets/create_secret_persistence_no_client_context.test",
         "test/sql/settings/test_external_access_metadata.test"
       ]
     },
     {
       "reason": "Comment On View Column unsupported",
       "paths": [
-        "test/sql/catalog/comment_on_pg_description.test",
         "test/sql/catalog/comment_on_column.test"
       ]
     },
@@ -363,8 +285,7 @@
         "test/sql/storage/metadata/partial_column_metadata_reuse.test",
         "test/sql/storage/metadata/partial_column_metadata_reuse_v7.test",
         "test/sql/storage/extended_string_stats.test",
-        "test/sql/storage/total_string_length_repeated_insert.test",
-        "test/sql/storage/prefetch/async_native_scan_read_ahead.test"
+        "test/sql/storage/total_string_length_repeated_insert.test"
       ]
     },
     {
@@ -382,10 +303,7 @@
     {
       "reason": "Interval Differences",
       "paths": [
-        "test/sql/function/interval/test_date_part.test",
-        "test/sql/function/interval/test_extract.test",
-        "test/sql/function/timetz/test_date_part.test",
-        "test/sql/function/operator/test_date_arithmetic.test"
+        "test/sql/function/timetz/test_date_part.test"
       ]
     },
     {
@@ -393,7 +311,6 @@
       "paths": [
         "test/sql/storage/optimistic_write/optimistic_write_large_strings.test",
         "test/sql/storage/optimistic_write/optimistic_write_nulls.test",
-        "test/sql/settings/allowed_directories.test",
         "test/sql/function/list/lambdas/test_lambda_storage.test",
         "test/sql/storage/wal/test_wal_bc.test",
         "test/sql/storage/bc/test_view_v092.test",
@@ -401,7 +318,6 @@
         "test/sql/storage/unzip.test",
         "test/sql/storage/icu_collation.test",
         "test/sql/attach/attach_read_only.test",
-        "test/sql/storage/checkpoint/checkpoint_with_outstanding_insertions.test",
         "test/sql/storage/temp_directory/test_runner_temp_directory.test",
         "test/sql/collate/collation_invalid_utf8.test"
       ]
@@ -463,26 +379,16 @@
       ]
     },
     {
-      "reason": "FIXME: DuckTransaction::Get called on non-DuckDB transaction",
-      "paths": [
-        "test/sql/function/timestamp/test_icu_makedate.test"
-      ]
-    },
-    {
       "reason": "Expected different behavior between duckdb and ducklake wrt macros. Notice these are not ducklake bugs just tests that do not fit.",
       "paths": [
-        "test/sql/catalog/function/test_table_macro_copy.test",
-        "test/sql/catalog/function/test_macro_type_overloads.test",
-        "test/sql/pragma/test_table_info.test"
+        "test/sql/catalog/function/test_table_macro_copy.test"
       ]
     },
     {
       "reason": "Checkpoint in DuckLake doesn't produce expected result. Notice these are not ducklake bugs just tests that do not fit.",
       "paths": [
-        "test/sql/storage/compression/rle/rle_filter.test",
         "test/fuzzer/pedro/incomplete_checkpoint.test",
         "test/sql/copy/csv/rejects/csv_rejects_read.test",
-        "test/sql/copy/csv/test_csv_timestamp_tz.test",
         "test/sql/copy/csv/test_timestamptz_12926.test",
         "test/sql/error/extension_function_error.test",
         "test/sql/storage/compression/bitpacking/bitpacking_delta_for.test",
@@ -519,13 +425,6 @@
         "test/sql/timezone/disable_timestamptz_casts.test",
         "test/sql/types/timestamp/test_timestamp_tz.test",
         "test/sql/update/test_cascading_updates.test",
-        "test/sql/storage/compression/string/simple.test",
-        "test/sql/storage/compression/string/filter_pushdown.test",
-        "test/sql/storage/compression/string/index_fetch.test",
-        "test/sql/storage/compression/string/big_strings.test",
-        "test/sql/storage/compression/string/blob.test",
-        "test/sql/storage/compression/string/empty.test",
-        "test/sql/storage/compression/rle/rle_bool.test",
         "test/sql/storage/optimistic_write/optimistic_write_not_trigger_checkpoint.test"
       ]
     },
@@ -664,7 +563,6 @@
         "test/sql/optimizer/substring_zonemap_pruning.test",
         "test/sql/optimizer/test_negated_filter_cardinality.test",
         "test/sql/optimizer/multiple_column_stats_pruning.test",
-        "test/sql/optimizer/struct_segment_pruning.test",
         "test/optimizer/joins/always_true_scan_filter_estimate.test",
         "test/sql/sql_export/pushed_column_paths.test",
         "test/sql/optimizer/plan/dense_or_filter_pushdown.test",
@@ -692,15 +590,6 @@
       ]
     },
     {
-      "reason": "DuckLake reports a different error message for a missing schema.",
-      "paths": [
-        "test/sql/attach/attach_enums.test",
-        "test/sql/catalog/sequence/test_sequence_google_fuzz.test",
-        "test/sql/attach/attach_hidden.test",
-        "test/sql/settings/test_disabled_file_systems.test"
-      ]
-    },
-    {
       "reason": "Test assumes tables vanish on restart (in-memory catalog); DuckLake persists them.",
       "paths": [
         "test/sql/aggregate/aggregate_state_export/test_state_export_quantile.test",
@@ -712,10 +601,6 @@
       "paths": [
         "test/sql/optimizer/secure_view_pushdown_compression.test",
         "test/sql/filter/test_throwing_filter_pushdown.test",
-        "test/sql/storage/compression/bitpacking/bitpacking_corrupt_count.test",
-        "test/sql/storage/compression/bitpacking/bitpacking_corrupt_group_offset.test",
-        "test/sql/storage/compression/bitpacking/bitpacking_corrupt_metadata_underflow.test",
-        "test/sql/storage/compression/bitpacking/bitpacking_corrupt_width.test",
         "test/sql/storage/compression/default_storage_dict_fsst.test",
         "test/sql/storage/compression/dict_fsst/dict_fsst_expression_filter.test",
         "test/sql/storage/compression/dict_fsst/repeated_string_stats.test",
@@ -725,9 +610,6 @@
         "test/sql/storage/compression/uncompressed/uncompressed_count.test",
         "test/sql/storage/compression/uncompressed/uncompressed_count_boundary.test",
         "test/sql/storage/compression/uncompressed/uncompressed_offset.test",
-        "test/sql/storage/compression/uncompressed/validity_corrupt_count.test",
-        "test/sql/storage/compression/uncompressed/validity_corrupt_count_boundary.test",
-        "test/sql/storage/compression/uncompressed/validity_corrupt_offset.test",
         "test/sql/storage/corrupt/row_group_count_mismatch.test",
         "test/sql/storage/overflow_strings/null_overflow_string_memory.test",
         "test/sql/storage/compression/constant/constant_negative_zero.test",
@@ -744,7 +626,6 @@
       "paths": [
         "test/sql/storage/attach/attach_invalidation_default_db.test",
         "test/sql/storage/checkpoint/initial_database_autocheckpoint_failure.test",
-        "test/sql/transactions/commit_revert_failure.test",
         "test/sql/storage/checkpoint/test_checkpoint_abort_truncate.test",
         "test/sql/storage/wal/wal_torn_uncommitted_row_group.test"
       ]

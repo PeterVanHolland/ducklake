@@ -3505,11 +3505,14 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 
 DuckLakeTransactionState::CommitOutcome
 DuckLakeTransactionState::VerifyCommit(const DuckLakeCommitContext &context, const DuckLakeCommitState &commit_state) {
-	auto snapshot_id = commit_state.commit_snapshot.snapshot_id;
+	auto &commit_snapshot = commit_state.commit_snapshot;
+	// a 2.0 catalog keys a snapshot by its branch too
+	auto branch_filter =
+	    context.SupportsBranching() ? StringUtil::Format(" AND branch_id = %llu", commit_snapshot.branch_id) : string();
 	try {
 		auto changes = context.query_metadata(StringUtil::Format(
 		    "SELECT changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id = %llu%s",
-		    snapshot_id, context.branch_keyed_lookups ? " AND branch_id = 0" : ""));
+		    commit_snapshot.snapshot_id, branch_filter));
 		changes->ThrowIfError("Failed to read the snapshot of a commit with an unknown outcome: ");
 		bool snapshot_found = false;
 		for (auto &row : *changes) {

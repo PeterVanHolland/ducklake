@@ -144,6 +144,30 @@ SELECT count(*) FROM glob('{DATA_PATH}/commit_response_lost/**/*.parquet')
 ----
 1
 
+# a commit at a branch is found under the snapshot key of the branch
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/commit_response_lost', METADATA_SCHEMA 'commit_response_lost', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET ducklake_debug_lose_commit_response = true
+
+statement ok
+INSERT INTO dev.t FROM range(10)
+
+statement ok
+RESET ducklake_debug_lose_commit_response
+
+query II
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dl.t)
+----
+21	11
+
+statement ok
+DETACH dev
+
 statement ok
 DETACH dl
 

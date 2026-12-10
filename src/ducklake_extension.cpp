@@ -10,6 +10,7 @@
 #include "storage/ducklake_secret.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "storage/ducklake_log_type.hpp"
 #include "rest/ducklake_rest_server.hpp"
@@ -27,6 +28,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	auto &config = DBConfig::GetConfig(instance);
 	StorageExtension::Register(config, "ducklake", make_shared_ptr<DuckLakeStorageExtension>());
+	PlannerExtension planner_extension;
+	planner_extension.post_bind_function = DuckLakeScanPostBind;
+	PlannerExtension::Register(config, std::move(planner_extension));
 
 	config.AddExtensionOption("ducklake_max_retry_count",
 	                          "The maximum amount of retry attempts for a ducklake transaction", LogicalType::UBIGINT,

@@ -801,6 +801,7 @@ string DuckLakeTransactionState::WriteSnapshotChanges(DuckLakeCommitState &commi
 	}
 	SnapshotChangeInfo change_info;
 	change_info.changes_made = StringUtil::Join(changes_made, ",");
+	commit_state.changes_made = change_info.changes_made;
 	return DuckLakeMetadataManager::WriteSnapshotChangesSql(change_info, commit_info, context.SupportsBranching());
 }
 
@@ -3505,6 +3506,67 @@ bool DuckLakeTransactionState::FindConflictWithOtherCommits(const TransactionCha
 	return found_conflict;
 }
 
+DuckLakeTransactionState::CommitOutcome
+DuckLakeTransactionState::VerifyCommit(const DuckLakeCommitContext &context, const DuckLakeCommitState &commit_state) {
+	auto &commit_snapshot = commit_state.commit_snapshot;
+	// a 2.0 catalog keys a snapshot by its branch too
+	auto branch_filter =
+	    context.SupportsBranching() ? StringUtil::Format(" AND branch_id = %llu", commit_snapshot.branch_id) : string();
+	try {
+		auto changes = context.query_metadata(StringUtil::Format(
+		    "SELECT changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE snapshot_id = %llu%s",
+		    commit_snapshot.snapshot_id, branch_filter));
+		changes->ThrowIfError("Failed to read the snapshot of a commit with an unknown outcome: ");
+		bool snapshot_found = false;
+		for (auto &row : *changes) {
+			snapshot_found = true;
+			// an empty description is stored as NULL
+			auto changes_made = row.IsNull(0) ? string() : row.GetValue<string>(0);
+			if (changes_made != commit_state.changes_made) {
+				// another commit took the snapshot id, so this one was rejected
+				return CommitOutcome::NOT_COMMITTED;
+			}
+		}
+		if (!snapshot_found) {
+			// the server can still be running the COMMIT
+			return CommitOutcome::UNKNOWN;
+		}
+		// a file DuckLake named is unique, an added file can share its name with the file of another transaction
+		vector<string> created_files;
+		local_changes.GetWrittenFiles(created_files, false);
+		string created_name;
+		for (auto &file : created_files) {
+			auto name = StringUtil::GetFileName(file);
+			if (StringUtil::StartsWith(name, "ducklake-")) {
+				created_name = name;
+				break;
+			}
+		}
+		if (created_name.empty()) {
+			// the snapshot cannot be told from a concurrent commit of the same changes
+			return CommitOutcome::UNKNOWN;
+		}
+		// the snapshot and the table the file is registered under can differ from the ones of the commit
+		auto file_name = SQLString::ToString("%" + created_name);
+		auto registered = context.query_metadata(StringUtil::Format(
+		    "SELECT COUNT(*) FROM (SELECT path FROM {METADATA_CATALOG}.ducklake_data_file WHERE path LIKE %s UNION ALL "
+		    "SELECT path FROM {METADATA_CATALOG}.ducklake_delete_file WHERE path LIKE %s UNION ALL "
+		    "SELECT path FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion WHERE path LIKE %s) files",
+		    file_name, file_name, file_name));
+		registered->ThrowIfError("Failed to read the files of a commit with an unknown outcome: ");
+		for (auto &row : *registered) {
+			if (row.GetValue<idx_t>(0) > 0) {
+				return CommitOutcome::TOOK_EFFECT;
+			}
+		}
+		// a missing file does not prove a rejection either
+		return CommitOutcome::UNKNOWN;
+	} catch (std::exception &) {
+		// the catalog cannot be read, the connection to it is likely gone
+		return CommitOutcome::UNKNOWN;
+	}
+}
+
 bool DuckLakeTransactionState::IsDurableCommitError(const ErrorData &error) {
 	// the one signal that the commit itself landed, the text of duckdb duck_transaction_manager.cpp
 	return StringUtil::Contains(error.RawMessage(), "Transaction COMMIT succeeded and is durable");
@@ -3582,6 +3644,31 @@ static string AttemptIdCounterMoveSql(const DuckLakeCommitState &commit_state) {
 	return DuckLakeMetadataManager::MoveIdCounterSql(read, ended);
 }
 
+void DuckLakeTransactionState::CommitConnection(const DuckLakeCommitContext &context,
+                                                const DuckLakeCommitState &commit_state, ErrorData &error_after_commit,
+                                                bool &commit_sent, bool &outcome_unknown, bool &commit_refused) {
+	try {
+		CommitMetadata(*this, context, error_after_commit, commit_sent);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (!context.commit_outcome_unknown(error.RawMessage())) {
+			throw;
+		}
+		// a retry of a COMMIT that took effect would commit the changes a second time
+		switch (VerifyCommit(context, commit_state)) {
+		case CommitOutcome::TOOK_EFFECT:
+			ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
+			return;
+		case CommitOutcome::NOT_COMMITTED:
+			commit_refused = true;
+			throw;
+		default:
+			outcome_unknown = true;
+			throw;
+		}
+	}
+}
+
 void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transaction_changes,
                                       const DuckLakeRetryConfig &retry_config, const DuckLakeCommitContext &context) {
 	SnapshotAndStats commit_stats_snapshot;
@@ -3590,6 +3677,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats;
 	bool flushed_inlined = false;
 	bool wrote_snapshot = true;
+	bool outcome_unknown = false;
 	if (context.SupportsBranching()) {
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
@@ -3601,6 +3689,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		bool commit_sent = false;
 		// the cast of a guarded counter fails in the commit batch and nowhere else
 		bool batch_failed = false;
+		// the catalog showed that the COMMIT of the attempt was not carried out
+		bool commit_refused = false;
 		auto attempt_changes = transaction_changes;
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
@@ -3700,7 +3790,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			flushed_inlined = !flushed_inlined_tables.empty();
 			context.flush_cache_if_pending();
-			CommitMetadata(*this, context, error_after_commit, commit_sent);
+			if (wrote_snapshot) {
+				CommitConnection(context, commit_state, error_after_commit, commit_sent, outcome_unknown,
+				                 commit_refused);
+			} else {
+				CommitMetadata(*this, context, error_after_commit, commit_sent);
+			}
 			// a swap cannot throw: nothing fails between the commit and the end of the attempt, which is never retried
 			committed_tables.swap(commit_state.committed_tables);
 			committed_entry_oids.swap(commit_state.new_entry_oids);
@@ -3715,7 +3810,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			    retryable_metadata_error || (can_retry && DuckLakeTransaction::RetryOnError(error_without_query));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
-			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
+			bool publication_unknown =
+			    commit_sent && !commit_refused && (outcome_unknown || !rejected || CommitMayHaveBeenPublished(error));
 			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);

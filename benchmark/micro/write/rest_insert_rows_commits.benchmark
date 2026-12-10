@@ -1,0 +1,41 @@
+# name: benchmark/micro/write/rest_insert_rows_commits.benchmark
+# description: 100 autocommit INSERTs of 10 inlined rows with timestamps through a REST server, which checks the rows
+# group: [write]
+
+name REST Insert Rows Commits
+group micro
+subgroup write
+
+require ducklake
+
+argument work rest_insert_rows_work
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+# Every INSERT is a commit with one insert_rows request
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+CREATE TABLE rest.ts (a BIGINT, s TIMESTAMP_S, m TIMESTAMP_MS, l TIMESTAMP_S[], f VARCHAR);
+@for k in range(100)
+INSERT INTO rest.ts SELECT i, make_timestamp(i * 1000000)::TIMESTAMP_S, make_timestamp(i * 1000)::TIMESTAMP_MS,
+[make_timestamp(i * 1000000)::TIMESTAMP_S], 'str' || i FROM range(@{k * 10}, @{k * 10 + 10}) t(i);
+@end
+SELECT count(*) AS row_count, sum(a) AS a_sum, count(DISTINCT s) AS seconds FROM rest.ts;
+
+cleanup
+DETACH DATABASE IF EXISTS rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+# Every commit added its rows, and a data file means the rows were not inlined
+result_query IIII
+SELECT row_count, a_sum, seconds, (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**')) FROM __answer
+----
+1000	499500	1000	0

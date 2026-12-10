@@ -24,7 +24,9 @@
 #include "metadata_manager/quack_metadata_manager.hpp"
 #include "metadata_manager/rest_metadata_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -8997,7 +8999,28 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 %s)",
 	                                filter);
 	SubstituteCatalogPlaceholders(query);
-	auto res = transaction.ExecuteRaw(query);
+	// a global file_search_path would list a relative data path below it instead of in the working directory
+	auto &metadata_context = *transaction.GetConnection().context;
+	auto search_path_index = FileSearchPathSetting::SettingIndex;
+	Value session_search_path;
+	bool has_session_search_path = ClientConfig::GetConfig(metadata_context).user_settings.IsSet(search_path_index);
+	if (has_session_search_path) {
+		metadata_context.TryGetCurrentUserSetting(search_path_index, session_search_path);
+	}
+	unique_ptr<QueryResult> res;
+	{
+		ScopedConfigSetting no_search_path(
+		    ClientConfig::GetConfig(metadata_context),
+		    [&](ClientConfig &config) { config.user_settings.SetUserSetting(search_path_index, Value(string())); },
+		    [&](ClientConfig &config) {
+			    if (has_session_search_path) {
+				    config.user_settings.SetUserSetting(search_path_index, session_search_path);
+			    } else {
+				    config.user_settings.ClearSetting(search_path_index);
+			    }
+		    });
+		res = transaction.ExecuteRaw(query);
+	}
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	transaction_manager.GetWrittenFiles(written_files);
 	for (auto &path : written_files) {

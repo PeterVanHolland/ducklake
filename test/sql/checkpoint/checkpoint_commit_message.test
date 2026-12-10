@@ -1,0 +1,122 @@
+# name: test/sql/checkpoint/checkpoint_commit_message.test
+# description: The steps of a CHECKPOINT commit with the commit message of the transaction that runs it
+# group: [checkpoint]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/checkpoint_commit_message')
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 3)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(10, 20)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(20, 30)
+
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+# a CHECKPOINT without a message cannot commit, as any other statement
+statement error
+CHECKPOINT lake
+----
+Commit Information for the snapshot is required but has not been provided
+
+query I
+SELECT count(*) FROM ducklake_snapshots('lake') WHERE snapshot_id > getvariable('last_snapshot')
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'me', 'checkpoint', extra_info => '{"k": 1}')
+
+statement ok
+CHECKPOINT lake
+
+statement ok
+COMMIT
+
+# the inlined row is flushed and the files are merged
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('lake', 't')), (SELECT count(*) FROM lake.t)
+----
+1	21
+
+# the flush and the merge each commit a snapshot, and every snapshot has the message
+query II
+SELECT count(*) >= 2, count(*) FILTER (author IS DISTINCT FROM 'me' OR commit_message IS DISTINCT FROM 'checkpoint'
+OR commit_extra_info IS DISTINCT FROM '{"k": 1}')
+FROM ducklake_snapshots('lake') WHERE snapshot_id > getvariable('last_snapshot')
+----
+true	0
+
+# the message is passed on also when the lake does not require one
+statement ok
+CALL lake.set_option('require_commit_message', false)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_set_commit_message('lake', 'you', 'second checkpoint')
+
+statement ok
+CHECKPOINT lake
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*) >= 1, count(*) FILTER (author IS DISTINCT FROM 'you'
+OR commit_message IS DISTINCT FROM 'second checkpoint' OR commit_extra_info IS NOT NULL)
+FROM ducklake_snapshots('lake') WHERE snapshot_id > getvariable('last_snapshot')
+----
+true	0
+
+# and a CHECKPOINT without a message commits without one
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*) >= 1, count(author) + count(commit_message) + count(commit_extra_info)
+FROM ducklake_snapshots('lake') WHERE snapshot_id > getvariable('last_snapshot')
+----
+true	0
+
+query I
+SELECT count(*) FROM lake.t
+----
+23

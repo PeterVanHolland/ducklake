@@ -282,6 +282,30 @@ identifier_set_t DuckLakeTableEntry::GetNotNullFields() const {
 	return result;
 }
 
+unordered_map<idx_t, Identifier> DuckLakeTableEntry::GetNotNullFieldsByIndex() const {
+	unordered_map<idx_t, Identifier> result;
+	auto not_null_fields = GetNotNullFields();
+	for (auto &field_id : GetFieldData().GetFieldIds()) {
+		if (not_null_fields.count(field_id->Name())) {
+			result.emplace(field_id->GetFieldIndex().index, field_id->Name());
+		}
+	}
+	return result;
+}
+
+void DuckLakeTableEntry::CheckNotNullStats(const unordered_map<idx_t, Identifier> &not_null_fields,
+                                           FieldIndex field_index, const DuckLakeColumnStats &stats,
+                                           idx_t deleted_rows) const {
+	if (!stats.has_null_count || stats.null_count <= deleted_rows) {
+		return;
+	}
+	auto column_name = not_null_fields.find(field_index.index);
+	if (column_name == not_null_fields.end()) {
+		return;
+	}
+	ThrowNotNullViolation(column_name->second);
+}
+
 unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &context, column_t column_id) {
 	if (IsVirtualColumn(column_id)) {
 		// virtual columns (rowid, filename, file_row_number, ...) carry no column statistics

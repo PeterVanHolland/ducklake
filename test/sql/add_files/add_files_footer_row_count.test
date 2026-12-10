@@ -1,0 +1,82 @@
+# name: test/sql/add_files/add_files_footer_row_count.test
+# description: A file is registered with the rows of its row groups, also when its footer states another count
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_files_footer_row_count')
+
+# the footer of this file states 0 rows, its row group has 6
+query II
+SELECT num_rows, (SELECT count(*) FROM read_parquet('duckdb/data/parquet-testing/arrow/repeated_no_annotation.parquet'))
+FROM parquet_file_metadata('duckdb/data/parquet-testing/arrow/repeated_no_annotation.parquet')
+----
+0	6
+
+statement ok
+CREATE TABLE lake.zero AS
+SELECT * FROM read_parquet('duckdb/data/parquet-testing/arrow/repeated_no_annotation.parquet') LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('lake', 'zero', 'duckdb/data/parquet-testing/arrow/repeated_no_annotation.parquet')
+
+query II
+SELECT count(*), list(id ORDER BY id) FROM lake.zero
+----
+6	[1, 2, 3, 4, 5, 6]
+
+# the footer of this file states 10 rows, its row group has 6
+query II
+SELECT num_rows, (SELECT count(*) FROM read_parquet('data/parquet/footer_row_count_too_large.parquet'))
+FROM parquet_file_metadata('data/parquet/footer_row_count_too_large.parquet')
+----
+10	6
+
+statement ok
+CREATE TABLE lake.ten (id BIGINT, s VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'ten', 'data/parquet/footer_row_count_too_large.parquet')
+
+query II
+SELECT count(*), list(id ORDER BY id) FROM lake.ten
+----
+6	[0, 1, 2, 3, 4, 5]
+
+# the row ids of the next rows follow the six
+statement ok
+INSERT INTO lake.ten VALUES (6, 'v6')
+
+query I
+SELECT list(rowid ORDER BY rowid) FROM lake.ten
+----
+[0, 1, 2, 3, 4, 5, 6]
+
+# a row group of this file states -1 rows
+statement error
+CALL ducklake_add_data_files('lake', 'ten', 'data/parquet/row_group_negative_row_count.parquet')
+----
+has a row group with an invalid number of rows
+
+query I
+SELECT count(*) FROM lake.ten
+----
+7
+
+# the two row groups of this file state more rows than a BIGINT holds
+statement error
+CALL ducklake_add_data_files('lake', 'ten', 'data/parquet/row_group_row_count_overflow.parquet')
+----
+has a row group with an invalid number of rows
+
+query I
+SELECT count(*) FROM lake.ten
+----
+7

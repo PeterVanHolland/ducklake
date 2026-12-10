@@ -1792,7 +1792,8 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 			string lost_response = "Failed to execute query \"COMMIT\": FATAL:  terminating connection due to "
 			                       "conflict with recovery";
 			if (metadata_manager->CommitOutcomeUnknown(lost_response)) {
-				throw IOException(lost_response);
+				// DuckDB reports the failed COMMIT of an attached database in this form
+				throw TransactionException("Failed to commit: %s", lost_response);
 			}
 		}
 	};

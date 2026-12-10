@@ -1649,6 +1649,18 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	return result;
 }
 
+//! Older releases left a file whose geometries have no range out of the range of its table
+static string GeometryTableRangesSql() {
+	// the file statistics that show it can be gone, so every table range of a geometry column becomes unknown
+	string table_stats = "REPLACE(extra_stats, ' ', '')";
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET extra_stats = NULL
+WHERE %s LIKE '{"bbox":{%%' AND %s NOT LIKE
+	'{"bbox":{"xmin":null,"xmax":null,"ymin":null,"ymax":null,"zmin":null,"zmax":null,"mmin":null,"mmax":null}%%';
+)",
+	                          table_stats, table_stats);
+}
+
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
@@ -1663,8 +1675,10 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
-	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
-	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
+	// first, so that a migration that is interrupted after the layout is complete has run it
+	auto migrate_query = GeometryTableRangesSql() + V2_0SnapshotAdditionsSql(layout.additions) +
+	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
+	                     V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);

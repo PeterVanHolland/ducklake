@@ -1,0 +1,199 @@
+# name: test/sql/migration/geometry_table_range_missing_dimension.test
+# description: the migration drops geometry table ranges that leave out z or m values or a file without statistics
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/geometry_table_range_missing_dimension.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_table_range_missing_dimension',
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.z (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO lake.z VALUES (1, 'POINT Z(1 1 10)'), (2, 'POINT Z(2 2 20)'), (3, 'POINT Z(3 3 nan)')
+
+statement ok
+INSERT INTO lake.z VALUES (10, 'POINT Z(1 1 100)'), (11, 'POINT Z(2 2 200)')
+
+statement ok
+CREATE TABLE lake.m (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO lake.m VALUES (1, 'POINT M(1 1 10)'), (2, 'POINT M(2 2 inf)')
+
+statement ok
+INSERT INTO lake.m VALUES (10, 'POINT M(1 1 100)')
+
+statement ok
+CREATE TABLE lake.rewritten (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO lake.rewritten VALUES (3, 'POINT(3 1)'), (99, 'POINT(nan 5)')
+
+statement ok
+INSERT INTO lake.rewritten VALUES (103, 'POINT(103 1)'), (104, 'POINT(104 1)'), (105, 'POINT(105 1)')
+
+statement ok
+CREATE TABLE lake.whole (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO lake.whole VALUES (1, 'POINT Z(1 1 10)')
+
+statement ok
+INSERT INTO lake.whole VALUES (10, 'POINT Z(1 1 100)')
+
+statement ok
+CREATE TABLE lake.v (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO lake.v VALUES (1, 42::VARIANT), (2, 43::VARIANT)
+
+# the statistics as DuckDB 2.0.1 wrote them, a table range leaves out the dimension its first file has no range for
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats =
+	'{"bbox":{"xmin":1.0,"xmax":3.0,"ymin":1.0,"ymax":3.0,"zmin":null,"zmax":null,"mmin":null,"mmax":null},' ||
+	'"types":["point_z"]}'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file
+	WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'z'))
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET extra_stats =
+	'{"bbox":{"xmin":1.0,"xmax":3.0,"ymin":1.0,"ymax":3.0,"zmin":100.0,"zmax":200.0,"mmin":null,"mmax":null},' ||
+	'"types":["point_z"]}'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'z')
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats =
+	'{"bbox":{"xmin":1.0,"xmax":2.0,"ymin":1.0,"ymax":2.0,"zmin":null,"zmax":null,"mmin":null,"mmax":null},' ||
+	'"types":["point_m"]}'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file
+	WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'm'))
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET extra_stats =
+	'{"bbox":{"xmin":1.0,"xmax":2.0,"ymin":1.0,"ymax":2.0,"zmin":null,"zmax":null,"mmin":100.0,"mmax":100.0},' ||
+	'"types":["point_m"]}'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'm')
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats =
+	'{"bbox":{"xmin":null,"xmax":null,"ymin":null,"ymax":null,"zmin":null,"zmax":null,"mmin":null,"mmax":null},' ||
+	'"types":["point"]}'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file
+	WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'rewritten'))
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET extra_stats =
+	'{"bbox":{"xmin":103.0,"xmax":105.0,"ymin":1.0,"ymax":1.0,"zmin":null,"zmax":null,"mmin":null,"mmax":null},' ||
+	'"types":["point"]}'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'rewritten')
+
+statement ok
+DETACH lake
+
+# before the migration the row with the NaN is deleted, its file rewritten and the older snapshots expired
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_table_range_missing_dimension',
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM lake.rewritten WHERE id IN (99, 105)
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 'rewritten', delete_threshold => 0.4)
+
+# a rewritten file stays until its rewrite snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA lake.later
+
+statement ok
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake')
+	WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+# no file of the table shows a missing range any more, and the table range is the one of the second file
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_file_column_stats WHERE column_id = 2 AND extra_stats LIKE '%"xmin":null%'
+	AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'rewritten')),
+	(SELECT extra_stats LIKE '%"xmin":103.0,"xmax":105.0%' FROM meta.ducklake_table_column_stats WHERE column_id = 2
+	AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'rewritten'))
+----
+0	true
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_table_range_missing_dimension',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.z WHERE vertex_extract(g, 'z') >= 100),
+	(SELECT list(id ORDER BY id) FROM lake.z WHERE vertex_extract(g, 'z') <= 50)
+----
+[10, 11]	[1, 2]
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.m WHERE vertex_extract(g, 'm') >= 100),
+	(SELECT list(id ORDER BY id) FROM lake.m WHERE vertex_extract(g, 'm') <= 50)
+----
+[2, 10]	[1]
+
+query I
+SELECT list(id) FROM lake.rewritten WHERE g && 'POINT(3 1)'::GEOMETRY
+----
+[3]
+
+# no geometry column has a table range after the migration, the variant column keeps its statistics
+query II
+SELECT count(*) FILTER (extra_stats LIKE '{%'), count(*) FILTER (extra_stats LIKE '[%')
+FROM meta.ducklake_table_column_stats
+----
+0	1
+
+# the range stays unknown after an insert
+statement ok
+INSERT INTO lake.z VALUES (20, 'POINT Z(1 1 150)')
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.z WHERE vertex_extract(g, 'z') <= 50),
+	(SELECT count(*) FROM meta.ducklake_table_column_stats WHERE extra_stats LIKE '{%')
+----
+[1, 2]	0
+
+# a delete by the dimension keeps the rows that do not match
+statement ok
+DELETE FROM lake.z WHERE vertex_extract(g, 'z') >= 100
+
+query I
+SELECT list(id ORDER BY id) FROM lake.z
+----
+[1, 2, 3]
+
+# a table gets its range back when its statistics are recomputed from its files
+statement ok
+DELETE FROM lake.whole WHERE id = 10
+
+query II
+EXPLAIN SELECT id FROM lake.whole WHERE vertex_extract(g, 'z') > 50
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# and a later insert widens that range
+statement ok
+INSERT INTO lake.whole VALUES (30, 'POINT Z(1 1 300)')
+
+query I
+SELECT list(id) FROM lake.whole WHERE vertex_extract(g, 'z') > 50
+----
+[30]

@@ -801,6 +801,8 @@ private:
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
+	//! Refuses a delete that names a data file that the table does not have at the snapshot of the transaction
+	void VerifyDataFiles(DuckLakeTableEntry &table, const RESTDeleteDataRequest &parameters);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
@@ -1182,9 +1184,39 @@ void DuckLakeRESTCommit::AddInlinedDeletes(DuckLakeTableEntry &table, const set<
 	}
 }
 
+void DuckLakeRESTCommit::VerifyDataFiles(DuckLakeTableEntry &table, const RESTDeleteDataRequest &parameters) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// the server that holds the metadata verifies the files of a commit that is passed on to it
+		return;
+	}
+	set<idx_t> data_file_ids;
+	for (auto &file : parameters.delete_files) {
+		// a delete file without a data file id belongs to a data file of the transaction itself
+		if (file.data_file_id.IsValid()) {
+			data_file_ids.insert(file.data_file_id.index);
+		}
+	}
+	for (auto &deletes : parameters.file_row_deletes) {
+		data_file_ids.insert(deletes.data_file_id);
+	}
+	for (auto &file : parameters.dropped_files) {
+		data_file_ids.insert(file.data_file_id);
+	}
+	auto live_files = metadata_manager.GetLiveDataFiles(table, transaction.GetSnapshot(), data_file_ids);
+	for (auto data_file_id : data_file_ids) {
+		if (live_files.find(data_file_id) == live_files.end()) {
+			throw TransactionException("Transaction conflict - attempting to delete from file with index \"%d\""
+			                           " - but another transaction has compacted or dropped it",
+			                           data_file_id);
+		}
+	}
+}
+
 void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	auto table_id = table.GetTableId();
+	VerifyDataFiles(table, parameters);
 	if (!parameters.delete_files.empty()) {
 		// a delete file replaces the delete file that its data file has
 		set<idx_t> data_file_ids;

@@ -748,11 +748,16 @@ string DuckLakeMetadataManager::GetDeleteFileVisibilityTableStatement(bool if_no
 }
 
 static string FileSourceOverEvents(const string &prefix, const string &file_table, const string &visibility_table,
-                                   const string &file_id_column, optional_idx table_id) {
+                                   const string &file_id_column, optional_idx table_id,
+                                   const string &file_ids = string()) {
 	// the aggregate gives the planners one row per file to join
 	string table_filter;
 	if (table_id.IsValid()) {
 		table_filter = StringUtil::Format(" AND table_id = %d", table_id.GetIndex());
+	}
+	if (!file_ids.empty()) {
+		// only the events of these files are aggregated
+		table_filter += StringUtil::Format(" AND %s IN (%s)", file_id_column, file_ids);
 	}
 	return StringUtil::Format("(SELECT f.*, v.begin_snapshot, v.end_snapshot FROM %s.%s f JOIN "
 	                          "(SELECT %s, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, "
@@ -762,11 +767,13 @@ static string FileSourceOverEvents(const string &prefix, const string &file_tabl
 	                          file_id_column, file_id_column, file_id_column);
 }
 
-string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix, optional_idx table_id) {
+string DuckLakeMetadataManager::DataFileSource(bool file_events, const string &prefix, optional_idx table_id,
+                                               const string &file_ids) {
 	if (!file_events) {
 		return prefix + ".ducklake_data_file";
 	}
-	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_id);
+	return FileSourceOverEvents(prefix, "ducklake_data_file", "ducklake_file_visibility", "data_file_id", table_id,
+	                            file_ids);
 }
 
 string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const string &prefix, optional_idx table_id) {
@@ -6586,6 +6593,37 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
 		delete_file.delete_file_id = DataFileIndex(row.GetValue<idx_t>(1));
 		delete_file.path = ReadDeleteFile(table, row, col_idx, IsEncrypted()).path;
 		result[row.GetValue<idx_t>(0)] = std::move(delete_file);
+	}
+	return result;
+}
+
+set<idx_t> DuckLakeMetadataManager::GetLiveDataFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                     const set<idx_t> &data_file_ids) {
+	set<idx_t> result;
+	vector<string> ids;
+	for (auto id : data_file_ids) {
+		// the catalog has no file with an id of the range of a transaction
+		if (!DuckLakeTransaction::IsTransactionLocal(id)) {
+			ids.push_back(to_string(id));
+		}
+	}
+	if (ids.empty()) {
+		return result;
+	}
+	auto id_list = StringUtil::Join(ids, ", ");
+	auto table_id = table.GetTableId().index;
+	// the ids limit the events that are aggregated and the rows that are read of the file table
+	auto data_files = DataFileSource(WritesFileVisibilityEvents(), "{METADATA_CATALOG}", table_id, id_list);
+	auto query = StringUtil::Format(R"(
+SELECT data.data_file_id
+FROM %s data
+WHERE data.table_id=%d AND data.data_file_id IN (%s) AND {SNAPSHOT_ID} >= data.begin_snapshot
+  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
+	                                data_files, table_id, id_list);
+	auto query_result = Query(snapshot, query);
+	query_result->ThrowIfError("Failed to get the data files of the table from DuckLake: ");
+	for (auto &row : *query_result) {
+		result.insert(row.GetValue<idx_t>(0));
 	}
 	return result;
 }

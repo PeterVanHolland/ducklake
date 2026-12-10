@@ -152,7 +152,7 @@ DETACH meta
 statement error con1
 CALL ducklake_flush_inlined_data('dl')
 ----
-Catalog "meta" does not exist
+Failed to query most recent snapshot for DuckLake
 
 statement ok con1
 ROLLBACK

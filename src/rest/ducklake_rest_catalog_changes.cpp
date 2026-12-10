@@ -51,12 +51,13 @@ Value DuckLakeRESTCatalogChanges::ReadInitialDefault(ClientContext &context, con
 	if (column.initial_default.has_value) {
 		return Value(column.initial_default.value).DefaultCastAs(column.column_type);
 	}
-	// a VARIANT column of a new table keeps only a string as initial default, which no time zone changes
-	if (!column.default_value.empty() && (add_column || column.column_type.id() != LogicalTypeId::VARIANT)) {
+	if (!column.default_value.empty()) {
 		auto expression = ReadExpression(column.default_value);
 		Value literal;
 		// the session casts a literal to or from a time zone type, a NULL is the same in every zone
+		// a VARIANT column of a new table keeps only a string as initial default, which no time zone changes
 		if (DuckLakeUtil::TryGetLiteralValue(*expression, literal, context) && !literal.IsNull() &&
+		    (add_column || column.column_type.id() != LogicalTypeId::VARIANT) &&
 		    (DuckLakeUtil::DependsOnTimeZone(column.column_type) || DuckLakeUtil::DependsOnTimeZone(literal.type()))) {
 			throw InvalidInputException("The default of column \"%s\" depends on the time zone, send the "
 			                            "initial_default of the column as well",

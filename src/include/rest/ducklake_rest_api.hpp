@@ -746,6 +746,8 @@ struct RESTSnapshotReference {
 	DuckLakeSnapshot snapshot;
 	//! The id of the snapshot.
 	optional_idx snapshot_id;
+	//! The `snapshot_token` that the client got with the snapshot.
+	string snapshot_token;
 };
 
 //! How a commit is retried on conflicts.
@@ -1065,20 +1067,26 @@ struct RESTSnapshotData {
 	DuckLakeSnapshot snapshot;
 	//! The catalog of the snapshot.
 	unique_ptr<DuckLakeCatalogInfo> catalog;
-	//! The statistics of the tables of the snapshot.
+	//! The statistics of the tables. They are not versioned: they are the statistics at the time of the request.
 	RESTOptional<vector<DuckLakeGlobalStatsInfo>> stats;
+	//! Identifies the snapshot together with its catalog.
+	string snapshot_token;
+	//! Whether the server does not know a `cached_snapshot_token` of the request as a token of this catalog.
+	bool cached_snapshot_unknown = false;
 };
 
 //! What a request for a snapshot returns besides the snapshot.
 struct RESTSnapshotIncludes {
 	//! Return the catalog of the snapshot.
 	bool include_catalog = false;
-	//! Return the table statistics of the snapshot.
+	//! Return the table statistics, which are not versioned.
 	bool include_stats = false;
 	//! The schema version of the latest catalog the client has loaded. If the snapshot has a different schema
 	optional_idx cached_metadata_version;
 	//! The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a
 	optional_idx cached_data_version;
+	//! The `snapshot_token` of the newest snapshot the client has read from the catalog.
+	string cached_snapshot_token;
 };
 
 struct RESTConfigRequest {
@@ -1093,6 +1101,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The `snapshot_token` of the latest snapshot of the catalog, as in the response of a snapshot.
+	string snapshot_token;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
@@ -1425,7 +1435,7 @@ struct DuckLakeRESTEndpoints {
 	                                          const RESTGetLatestSnapshotRequest &parameters);
 	//! Returns the global metadata of the DuckLake (the contents of `ducklake_metadata`).
 	static DuckLakeMetadata GetMetadata(DuckLakeRESTRequest &request, const RESTGetMetadataRequest &parameters);
-	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
+	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog of that snapshot and the table
 	static RESTSnapshotData GetSnapshotAt(DuckLakeRESTRequest &request, const RESTGetSnapshotAtRequest &parameters);
 	//! Returns the branches of the DuckLake.
 	static RESTListBranchesResponse ListBranches(DuckLakeRESTRequest &request,
@@ -1535,7 +1545,7 @@ public:
 	RESTSnapshotData GetLatestSnapshot(const RESTGetLatestSnapshotRequest &request);
 	//! Returns the global metadata of the DuckLake (the contents of `ducklake_metadata`).
 	DuckLakeMetadata GetMetadata(const RESTGetMetadataRequest &request);
-	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
+	//! Returns the snapshot of an `AT` clause together with (optionally) the catalog of that snapshot and the table
 	RESTSnapshotData GetSnapshotAt(const RESTGetSnapshotAtRequest &request);
 	//! Returns the branches of the DuckLake.
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);

@@ -40,6 +40,24 @@ process adds it to that server, under its own prefix. Serving a catalog under a 
 catalog. `ducklake_rest_stop` stops serving the catalog of a `listen_uri` with a prefix, and stops the server for a URI
 without one (`http://localhost:8181`).
 
+A client can stay attached while the server serves another catalog under its prefix. The responses of the snapshots and
+of the configuration have a `snapshot_token`, which starts with the id of a snapshot and a colon and names the snapshot
+together with its commit time, so two catalogs have the same token only for a snapshot of a history they share. A client
+passes the token of the newest snapshot it has read with every snapshot request whose answer it keeps
+(`cached_snapshot_token`). When the server does not know that token as one of its catalog (`cached_snapshot_unknown`),
+its catalog does not have that snapshot, as a restored backup that went its own way or a rebuilt lake, or the snapshot
+expired and the server does not remember it: at the start of a transaction the client forgets the catalog, the
+statistics and the column mappings it has loaded and takes the answer, later in a transaction it forgets them and the
+transaction fails. The same catalog on another server, after a restart or served again has the snapshot as long as it
+did not expire. A request that reads or commits at a snapshot carries the token of that snapshot (`snapshot_token`). The
+server refuses the request when the token is none of that snapshot, when its catalog has the snapshot with another token
+and when it has no snapshot with an id that high, so a transaction that is open while the server changes its catalog
+fails unless the other catalog has its snapshot with the same token or does not remember a token for the id. A server
+whose catalog is on another server refuses every token that server does not know, and asks that server about the token
+together with its own in one request. It answers `409` when its own newest snapshot moved three times while it asked,
+and the request can be sent again. A client of this extension asks to be attached again when the other catalog has
+another data path or encryption.
+
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
 another `Accept` header, e.g. `multipart/mixed` for the [Arrow](#arrow) responses, which are a `BLOB`:
@@ -240,6 +258,7 @@ Response:
 | `defaults` | object of `string` (default `{}`) | Properties that the client uses if it has no value for them. |
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` of the latest snapshot of the catalog, as in the response of a snapshot. |
 
 ### `get_latest_snapshot`
 
@@ -255,9 +274,10 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | Parameter | In | Type | Description |
 |-----------|----|------|-------------|
 | `include_catalog` | query | `bool` | Return the catalog of the snapshot. |
-| `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
+| `include_stats` | query | `bool` | Return the table statistics, which are not versioned. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `cached_snapshot_token` | query | `string` | The `snapshot_token` of the newest snapshot the client has read from the catalog. If the server does not know that token, the response says so (`cached_snapshot_unknown`). Several tokens are separated by commas, as a server sends them that passes the token of its client on with its own: the response says so if the server does not know one of them. |
 
 Request: no body.
 
@@ -277,8 +297,8 @@ Response: [`Metadata`](#metadata).
 
 ### `get_snapshot_at`
 
-Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
-snapshot. The request fails if there is no such snapshot, e.g. because it expired.
+Returns the snapshot of an `AT` clause together with (optionally) the catalog of that snapshot and the table
+statistics, which are not versioned. The request fails if there is no such snapshot, e.g. because it expired.
 
 `GET /v1/snapshots/at`
 
@@ -287,9 +307,10 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | Parameter | In | Type | Description |
 |-----------|----|------|-------------|
 | `include_catalog` | query | `bool` | Return the catalog of the snapshot. |
-| `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
+| `include_stats` | query | `bool` | Return the table statistics, which are not versioned. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `cached_snapshot_token` | query | `string` | The `snapshot_token` of the newest snapshot the client has read from the catalog. If the server does not know that token, the response says so (`cached_snapshot_unknown`). Several tokens are separated by commas, as a server sends them that passes the token of its client on with its own: the response says so if the server does not know one of them. |
 | `unit` | query | [`AtUnit`](#atunit) | The unit of the value of the `AT` clause. |
 | `value` | query | `string` | The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`). |
 | `bound` | query | [`SnapshotBound`](#snapshotbound) | Whether a timestamp finds the last snapshot before or the first snapshot after it. |
@@ -381,6 +402,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A server whose catalog is on another server also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
 | `aggregates` | list of [`Aggregate`](#aggregate) (default `[]`) | Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`. |
 | `extended` | `bool` (default `false`) | Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`. |
@@ -424,6 +446,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A server whose catalog is on another server also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
 | `start_snapshot` | [`Snapshot`](#snapshot) (optional) | The first snapshot of the range. |
 | `start_snapshot_id` | `uint64` (optional) | The id of the first snapshot of the range. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
@@ -1486,7 +1509,9 @@ A snapshot with its catalog and statistics.
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) | The snapshot. |
 | `catalog` | [`CatalogInfo`](#cataloginfo) (optional) | The catalog of the snapshot. |
-| `stats` | list of [`GlobalTableStats`](#globaltablestats) (optional) | The statistics of the tables of the snapshot. |
+| `stats` | list of [`GlobalTableStats`](#globaltablestats) (optional) | The statistics of the tables. They are not versioned: they are the statistics at the time of the request. |
+| `snapshot_token` | `string` (optional) | Identifies the snapshot together with its catalog. Two catalogs have the same token only for a snapshot of a history they share, as a catalog and its copy. A token starts with the id of its snapshot and a colon, and has no comma. |
+| `cached_snapshot_unknown` | `bool` (default `false`) | Whether the server does not know a `cached_snapshot_token` of the request as a token of this catalog. The server then serves another catalog than the one the client has read from, or the snapshot expired and this server does not remember it: what the client has loaded (its catalog, statistics and column mappings) is not valid for this catalog. |
 
 ### `SnapshotIncludes`
 
@@ -1495,9 +1520,10 @@ What a request for a snapshot returns besides the snapshot.
 | Field | Type | Description |
 |-------|------|-------------|
 | `include_catalog` | `bool` (default `false`) | Return the catalog of the snapshot. |
-| `include_stats` | `bool` (default `false`) | Return the table statistics of the snapshot. |
+| `include_stats` | `bool` (default `false`) | Return the table statistics, which are not versioned. |
 | `cached_metadata_version` | `uint64` (optional) | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | `uint64` (optional) | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `cached_snapshot_token` | `string` (optional) | The `snapshot_token` of the newest snapshot the client has read from the catalog. If the server does not know that token, the response says so (`cached_snapshot_unknown`). Several tokens are separated by commas, as a server sends them that passes the token of its client on with its own: the response says so if the server does not know one of them. |
 
 ### `SnapshotInfo`
 
@@ -1523,6 +1549,7 @@ have been expired since the client loaded them. Without `snapshot` and `snapshot
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A server whose catalog is on another server also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
 
 ### `SortDirection`
 

@@ -1934,7 +1934,7 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		ducklake_catalog.AdvanceColumnsWithValues(snapshot_id);
 	};
 	context.set_entry_oids = [&](const ducklake_entry_oids_t &oids) {
-		ducklake_catalog.SetEntryOids(oids);
+		ducklake_catalog.SetEntryOids(*this, oids);
 	};
 	context.set_table_options = [&](const vector<DuckLakeConfigOption> &options) {
 		for (auto &option : options) {
@@ -3505,10 +3505,37 @@ DuckLakeViewEntry &DuckLakeTransaction::GetTransactionView(DuckLakeViewEntry &vi
 }
 
 idx_t DuckLakeTransaction::GetCatalogVersion() {
-	if (catalog_version > 0) {
-		return catalog_version;
+	idx_t version = catalog_version;
+	bool uncommitted = version > 0;
+	if (!uncommitted) {
+		version = GetSnapshot().schema_version;
 	}
-	return GetSnapshot().schema_version;
+	// a plan that DuckDB kept has entries of the forgotten catalog
+	VerifyLoadedCatalog();
+	idx_t epoch = loaded_catalog_epoch;
+	if (uncommitted || epoch == DConstants::INVALID_INDEX) {
+		return version;
+	}
+	// another epoch gives another version, so DuckDB binds the statements it kept a plan for again
+	idx_t loaded_version = loaded_catalog_version;
+	if (loaded_version == 0) {
+		loaded_version = ducklake_catalog.GetLoadedCatalogVersion(epoch, version);
+		loaded_catalog_version = loaded_version;
+	}
+	return loaded_version;
+}
+
+bool DuckLakeTransaction::ReadsLoadedCatalog() const {
+	idx_t epoch = loaded_catalog_epoch;
+	return epoch == DConstants::INVALID_INDEX || epoch == ducklake_catalog.LoadedCatalogEpoch();
+}
+
+void DuckLakeTransaction::VerifyLoadedCatalog() const {
+	if (!ReadsLoadedCatalog()) {
+		throw TransactionException("The metadata server of DuckLake \"%s\" serves another catalog than the one "
+		                           "this transaction started on: run the transaction again",
+		                           ducklake_catalog.GetName().GetIdentifierName());
+	}
 }
 
 } // namespace duckdb

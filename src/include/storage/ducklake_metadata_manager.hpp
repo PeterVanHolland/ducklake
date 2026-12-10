@@ -1305,6 +1305,8 @@ private:
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	unordered_set<idx_t> delete_inlined_table_cache;
+	//! Guards delete_inlined_table_cache, the scans of one statement look it up from several threads
+	mutex delete_inlined_table_cache_lock;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 

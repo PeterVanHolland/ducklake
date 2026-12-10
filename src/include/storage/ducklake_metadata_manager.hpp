@@ -421,8 +421,9 @@ public:
 	//! The same on the main branch alone
 	static string RowVisibility(const string &alias, const RowVisibilityKind &kind, const string &read_snapshot);
 	//! Ends the version rows of a kind the filter selects, live at the commit snapshot, in its companion
-	static string EndRows(const RowVisibilityKind &kind, const string &filter);
-	static string EndRows(const string &kind, const string &filter);
+	//! With a filter that selects the ends of those rows (alias vis), the live rows are found as a set difference
+	static string EndRows(const RowVisibilityKind &kind, const string &filter, const string &end_filter = string());
+	static string EndRows(const string &kind, const string &filter, const string &end_filter = string());
 	//! The inlined rows to read, from 2.0 on those born on main with their end of main under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility);

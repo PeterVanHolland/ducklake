@@ -244,42 +244,47 @@ template <typename T>
 using compaction_map_t =
     unordered_map<DuckLakeCompactionGroup, T, DuckLakeCompactionGroupHash, DuckLakeCompactionGroupEquality>;
 
-//! Returns true if every field in `older_fields` still exists in `latest` with an identical field id, name and type.
-//! New fields in `latest` (ADD COLUMN) are allowed; a dropped, renamed, retyped or nested-changed field is not.
-static bool FieldsPreservedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
-                                    const DuckLakeFieldData &latest) {
-	for (auto &older_field : older_fields) {
-		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
-		if (!latest_field) {
-			return false;
-		}
-		// a rename that only changes the case is still a rename, which `Identifier` equality would not see
-		if (older_field->Name().GetIdentifierName() != latest_field->Name().GetIdentifierName()) {
-			return false;
-		}
-		if (older_field->Type() != latest_field->Type()) {
-			return false;
-		}
-		if (!FieldsPreservedInLatest(older_field->Children(), latest)) {
-			return false;
-		}
-	}
-	return true;
-}
+//! A check of an older field against its field in the latest schema, which is null when the field was dropped
+using field_check_t = bool (*)(const DuckLakeFieldId &older_field, optional_ptr<const DuckLakeFieldId> latest_field);
 
-static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
-                                     const DuckLakeFieldData &latest) {
+//! Returns true if `check` holds for any of `older_fields` or their nested fields
+static bool AnyFieldMatches(const vector<unique_ptr<DuckLakeFieldId>> &older_fields, const DuckLakeFieldData &latest,
+                            field_check_t check) {
 	for (auto &older_field : older_fields) {
-		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
-		if (latest_field && LogicalType::TypeIsTimestamp(older_field->Type()) &&
-		    older_field->Type() != latest_field->Type()) {
+		if (check(*older_field, latest.GetByFieldIndex(older_field->GetFieldIndex()))) {
 			return true;
 		}
-		if (TimestampRetypedInLatest(older_field->Children(), latest)) {
+		if (AnyFieldMatches(older_field->Children(), latest, check)) {
 			return true;
 		}
 	}
 	return false;
+}
+
+static bool FieldChangedInLatest(const DuckLakeFieldId &older_field, optional_ptr<const DuckLakeFieldId> latest_field) {
+	if (!latest_field) {
+		return true;
+	}
+	// a rename that only changes the case is still a rename, which `Identifier` equality would not see
+	return older_field.Name().GetIdentifierName() != latest_field->Name().GetIdentifierName() ||
+	       older_field.Type() != latest_field->Type();
+}
+
+static bool TimestampRetyped(const DuckLakeFieldId &older_field, optional_ptr<const DuckLakeFieldId> latest_field) {
+	return latest_field && LogicalType::TypeIsTimestamp(older_field.Type()) &&
+	       older_field.Type() != latest_field->Type();
+}
+
+//! Returns true if every field in `older_fields` still exists in `latest` with an identical field id, name and type.
+//! New fields in `latest` (ADD COLUMN) are allowed, a dropped, renamed, retyped or nested changed field is not.
+static bool FieldsPreservedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                    const DuckLakeFieldData &latest) {
+	return !AnyFieldMatches(older_fields, latest, FieldChangedInLatest);
+}
+
+static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                     const DuckLakeFieldData &latest) {
+	return AnyFieldMatches(older_fields, latest, TimestampRetyped);
 }
 
 void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,

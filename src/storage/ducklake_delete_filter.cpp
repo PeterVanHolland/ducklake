@@ -2,6 +2,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "storage/ducklake_deletion_vector.hpp"
+#include "storage/ducklake_insert.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "common/parquet_file_scanner.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -168,8 +169,7 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeleteFile(ClientContext &context
 	// is this from ducklake?
 	bool has_snapshot_id = false;
 	if (return_types.size() == 3 && return_types[2].id() == LogicalTypeId::BIGINT) {
-		// check if the name matches _ducklake_internal_snapshot_id
-		if (return_names.size() > 2 && return_names[2] == "_ducklake_internal_snapshot_id") {
+		if (return_names.size() > 2 && return_names[2] == DuckLakeInsert::SNAPSHOT_ID_COLUMN) {
 			has_snapshot_id = true;
 		}
 	}

@@ -42,6 +42,14 @@ public:
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 	void ClearCache() override;
 
+protected:
+	static constexpr idx_t ROLLBACK_LOOKUP_ATTEMPTS = 3;
+
+	void RollbackFailedTransaction() override;
+	//! The database that the last failed query found under the name of the metadata database
+	weak_ptr<AttachedDatabase> failed_query_database;
+
+public:
 	bool MetadataExists() override;
 	bool ListsInlinedDeletionTables() const override {
 		return true;

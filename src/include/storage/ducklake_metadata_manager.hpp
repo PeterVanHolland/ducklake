@@ -469,6 +469,8 @@ public:
 	virtual unique_ptr<QueryResult> Execute(string &query);
 	//! Runs the statements in a transaction of their own, rolled back when one of them fails
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
+	//! Rolls back the transaction that a failed statement of ExecuteInTransaction left open
+	virtual void RollbackFailedTransaction();
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
 

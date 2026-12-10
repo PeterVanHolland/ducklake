@@ -11,8 +11,9 @@ namespace duckdb {
 
 DuckLakeRESTClient::DuckLakeRESTClient(DatabaseInstance &db_p, string base_url, string token_p)
     : token(std::move(token_p)), db(db_p.shared_from_this()) {
+	// a scheme has no slash in front of it
 	auto scheme_end = base_url.find("://");
-	auto host_start = scheme_end == string::npos ? 0 : scheme_end + 3;
+	auto host_start = scheme_end < base_url.find('/') ? scheme_end + 3 : 0;
 	// the slashes of the scheme stay when nothing follows them
 	while (base_url.size() > host_start && base_url.back() == '/') {
 		base_url.pop_back();

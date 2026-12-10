@@ -9680,11 +9680,9 @@ WHERE data_file_id IN (%s);
 		schedule_for_cleanup(cleanup_files);
 	}
 
-	// get a list of delete files that are no longer required after these deletions
-	string file_id_filter;
-	if (!deleted_file_ids.empty()) {
-		file_id_filter = StringUtil::Format("f.data_file_id IN (%s) OR ", deleted_file_ids);
-	}
+	// a delete file goes when its data file is no longer in the catalog
+	string file_id_filter =
+	    "f.data_file_id NOT IN (SELECT data_file_id FROM {METADATA_CATALOG}.ducklake_data_file) OR ";
 
 	result = Query(
 	    UnusedFilesQuery(DeleteFiles(), "delete_file_id", table_id_filter + file_id_filter, rewritten_files_filter,

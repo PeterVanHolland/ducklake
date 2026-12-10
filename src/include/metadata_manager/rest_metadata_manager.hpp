@@ -59,6 +59,10 @@ public:
 	unique_ptr<DuckLakeSnapshot> GetSnapshot() override;
 	unique_ptr<DuckLakeSnapshot> GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
 	                                         idx_t newest_snapshot_id) override;
+	string GetSnapshotToken(idx_t snapshot_id) override;
+	bool HasSnapshotTokens(const vector<string> &tokens) override;
+	void VerifySnapshotToken(const DuckLakeSnapshot &snapshot, const string &token) override;
+	void VerifyServedCatalog() override;
 	DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot) override;
 	vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                    const vector<TableIndex> &table_ids = {}) override;
@@ -133,6 +137,29 @@ private:
 	                                              DuckLakeSnapshot snapshot, const string &inlined_table_name,
 	                                              const vector<string> &columns_to_read);
 	RESTSnapshotData GetSnapshotData(DuckLakeSnapshot snapshot, bool include_catalog, bool include_stats);
+	//! Sends a snapshot request with the token of the newest snapshot that the DuckLake has read, and takes the
+	//! snapshot of the answer as the newest one if it is newer. The first answer of a transaction makes the DuckLake
+	//! forget what it loaded if the server does not know the token, a later one throws then. With prefetch the first
+	//! request asks for the catalog and statistics that the DuckLake has not loaded
+	template <class REQUEST, class SEND>
+	RESTSnapshotData ReadSnapshot(const REQUEST &request, bool prefetch, const SEND &send);
+	RESTSnapshotData ReadLatestSnapshot(bool include_catalog, bool include_stats, bool prefetch);
+	//! Requires the lock of the newest snapshot of the client
+	void TakeSnapshot(const RESTSnapshotData &response);
+	//! Forgets what the DuckLake loaded, requires the lock of the newest snapshot of the client
+	void ForgetLoadedCatalog();
+	//! The transaction met another catalog than the one it started on: its DuckLake forgets what it loaded
+	void ThrowOtherCatalog();
+	//! Keeps the token of a snapshot that the transaction reads, throws if the snapshot had another token before
+	void KeepSnapshotToken(idx_t snapshot_id, const string &token);
+	//! Keeps the token of a snapshot, returns false if the transaction has the snapshot with another token
+	bool TryKeepSnapshotToken(idx_t snapshot_id, const string &token);
+	//! Asks the server about tokens together with the token of the newest snapshot that this DuckLake has read.
+	//! When the server knows them all, a snapshot of the first token becomes the newest one read if it is newer
+	bool AskSnapshotTokens(const vector<string> &tokens, optional_ptr<const DuckLakeSnapshot> snapshot);
+	//! Sets the snapshot of a request with the token that the transaction read it with
+	template <class REQUEST>
+	void SetSnapshot(REQUEST &request, const DuckLakeSnapshot &snapshot);
 	//! Scans the files of a table, the response has the files of all pages of the scan
 	RESTSelectResponse SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                               const FilterPushdownInfo *filter_info,
@@ -161,6 +188,11 @@ private:
 	unordered_map<idx_t, vector<DuckLakeGlobalStatsInfo>> table_stats;
 	//! The data files dropped by the transaction, by table
 	map<TableIndex, vector<RESTDroppedFile>> dropped_files;
+	//! The tokens of the snapshots that the transaction has read
+	unordered_map<idx_t, string> snapshot_tokens;
+	atomic<bool> has_first_snapshot {false};
+	//! The latest snapshot that the request of a server began with
+	unique_ptr<DuckLakeSnapshot> served_snapshot;
 };
 
 } // namespace duckdb

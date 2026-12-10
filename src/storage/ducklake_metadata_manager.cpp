@@ -8246,6 +8246,69 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	return snapshot;
 }
 
+string DuckLakeMetadataManager::GetSnapshotToken(idx_t snapshot_id) {
+	auto &catalog = transaction.GetCatalog();
+	auto token = catalog.GetSnapshotToken(snapshot_id);
+	if (!token.empty()) {
+		return token;
+	}
+	auto result = Query(StringUtil::Format(R"(
+SELECT epoch_us(snapshot_time::TIMESTAMPTZ)
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE snapshot_id = %llu%s;)",
+	                                       snapshot_id, BranchLineageFilter()));
+	for (auto &row : *result) {
+		token = StringUtil::Format("%llu:%lld", snapshot_id, row.GetValue<int64_t>(0));
+		// a snapshot written by this transaction can still be rolled back
+		if (!transaction.ChangesMade()) {
+			catalog.KeepSnapshotToken(snapshot_id, token);
+		}
+	}
+	return token;
+}
+
+bool DuckLakeMetadataManager::HasSnapshotTokens(const vector<string> &tokens) {
+	for (auto &token : tokens) {
+		idx_t snapshot_id;
+		auto id_end = token.find(':');
+		if (id_end == string::npos ||
+		    !TryCast::Operation<string_t, idx_t>(string_t(token.c_str(), NumericCast<uint32_t>(id_end)), snapshot_id)) {
+			return false;
+		}
+		if (GetSnapshotToken(snapshot_id) != token) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void DuckLakeMetadataManager::VerifySnapshotToken(const DuckLakeSnapshot &snapshot, const string &token) {
+	if (token.empty()) {
+		return;
+	}
+	auto catalog_token = GetSnapshotToken(snapshot.snapshot_id);
+	if (catalog_token == token) {
+		return;
+	}
+	// a snapshot that expired has no token, a snapshot above the latest one never was one of this catalog
+	if (catalog_token.empty() && IsSnapshotToken(token, snapshot.snapshot_id) &&
+	    snapshot.snapshot_id <= transaction.GetSnapshot().snapshot_id) {
+		return;
+	}
+	ThrowSnapshotOfOtherCatalog(snapshot);
+}
+
+bool DuckLakeMetadataManager::IsSnapshotToken(const string &token, idx_t snapshot_id) {
+	// a comma separates the tokens of a request that has several
+	return StringUtil::StartsWith(token, to_string(snapshot_id) + ":") && token.find(',') == string::npos;
+}
+
+void DuckLakeMetadataManager::ThrowSnapshotOfOtherCatalog(const DuckLakeSnapshot &snapshot) {
+	throw TransactionException("Snapshot %llu of the request is not a snapshot of this catalog: the server serves "
+	                           "another catalog than the one the snapshot was read from",
+	                           snapshot.snapshot_id);
+}
+
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAtClause &at_clause, SnapshotBound bound,
                                                                    idx_t newest_snapshot_id,
                                                                    const DuckLakeBranchChain &chain) {

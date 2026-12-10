@@ -246,10 +246,10 @@ private:
 	//! The fields a nested target adds are numbered from the next column id, which moves behind them
 	unique_ptr<DuckLakeFieldId> GetNestedEvolution(const DuckLakeFieldId &source_id, const LogicalType &target,
 	                                               ColumnChangeInfo &result, optional_idx parent_idx,
-	                                               optional_idx &next_column_id);
+	                                               optional_idx &next_column_id, optional_ptr<ClientContext> context);
 	unique_ptr<DuckLakeFieldId> TypePromotion(const DuckLakeFieldId &source_id, const LogicalType &target,
 	                                          ColumnChangeInfo &result, optional_idx parent_idx,
-	                                          optional_idx &next_column_id);
+	                                          optional_idx &next_column_id, optional_ptr<ClientContext> context);
 
 	void CheckSupportedType(const LogicalType &type);
 

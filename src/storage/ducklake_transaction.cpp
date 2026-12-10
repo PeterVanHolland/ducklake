@@ -2651,6 +2651,13 @@ const vector<DuckLakeConfigOption> &DuckLakeTransaction::GetCommittedTableOption
 	return state->committed_table_options;
 }
 
+void DuckLakeTransaction::SetServerSideCommitResult(const DuckLakeSnapshot &snapshot, ducklake_entry_oids_t entry_oids,
+                                                    vector<DuckLakeConfigOption> table_options) {
+	committed_snapshot = snapshot;
+	state->committed_entry_oids = std::move(entry_oids);
+	state->committed_table_options = std::move(table_options);
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot() {
 	auto catalog_snapshot = ducklake_catalog.CatalogSnapshot();
 	if (catalog_snapshot) {

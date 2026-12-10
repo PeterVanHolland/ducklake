@@ -404,8 +404,8 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, TableFunctionBindInput &input,
                                                         TableIndex bind_index, vector<Identifier> &return_names) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	DuckLakeBaseMetadataFunction::RegisterModification(context, input, ducklake_catalog,
-	                                                   DatabaseModificationType::UPDATE_DATA);
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, ducklake_catalog,
+	                                                DatabaseModificationType::UPDATE_DATA);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 	return_names.push_back("schema_name");
 	return_names.push_back("table_name");

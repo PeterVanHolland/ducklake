@@ -183,15 +183,6 @@ DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context
 	return catalog.Cast<DuckLakeCatalog>();
 }
 
-void DuckLakeBaseMetadataFunction::RegisterModification(ClientContext &context, TableFunctionBindInput &input,
-                                                        DuckLakeCatalog &catalog,
-                                                        DatabaseModificationType modification) {
-	catalog.VerifyWritable();
-	if (input.binder) {
-		input.binder->GetStatementProperties().RegisterDBModify(catalog, context, modification);
-	}
-}
-
 DuckLakeTableEntry &DuckLakeBaseMetadataFunction::GetTableEntry(ClientContext &context, DuckLakeCatalog &catalog,
                                                                 const string &schema, const EntryLookupInfo &lookup,
                                                                 const string &not_a_table_hint) {

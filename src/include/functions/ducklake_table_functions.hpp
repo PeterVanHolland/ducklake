@@ -92,9 +92,6 @@ public:
 	DuckLakeBaseMetadataFunction(Identifier name, table_function_bind_t bind);
 
 	static DuckLakeCatalog &GetCatalog(ClientContext &context, TableFunctionBindInput &input);
-	//! Checks that the catalog is writable and registers the change with the statement
-	static void RegisterModification(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
-	                                 DatabaseModificationType modification);
 	static DuckLakeTableEntry &GetTableEntry(ClientContext &context, DuckLakeCatalog &catalog, const string &schema,
 	                                         const EntryLookupInfo &lookup, const string &not_a_table_hint = "");
 	static DuckLakeTableEntry &GetTableEntry(ClientContext &context, DuckLakeCatalog &catalog, const string &schema,

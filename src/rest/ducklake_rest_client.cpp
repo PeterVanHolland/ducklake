@@ -61,8 +61,7 @@ static void VerifyServerURL(const string &server_url) {
 	}
 	// httplib takes a number in front of other text for the port
 	int32_t port = 0;
-	if (!std::all_of(url.port.begin(), url.port.end(), StringUtil::CharacterIsDigit) ||
-	    !duckdb_httplib::detail::parse_port(url.port, port)) {
+	if (!duckdb_httplib::detail::is_numeric(url.port) || !duckdb_httplib::detail::parse_port(url.port, port)) {
 		throw InvalidServerURL(server_url, ": the port has to be a number from 1 to 65535");
 	}
 }

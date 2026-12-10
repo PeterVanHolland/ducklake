@@ -584,6 +584,10 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction t
                                                             const EntryLookupInfo &lookup_info) {
 	auto catalog_type = lookup_info.GetCatalogType();
 	auto &entry_name = lookup_info.GetEntryIdentifier();
+	if (catalog_type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		// a macro answers the lookup of an aggregate of its name, as in a schema of DuckDB
+		catalog_type = CatalogType::SCALAR_FUNCTION_ENTRY;
+	}
 	if (catalog_type == CatalogType::TABLE_FUNCTION_ENTRY) {
 		auto entry = TryLoadBuiltInFunction(entry_name);
 		if (entry) {

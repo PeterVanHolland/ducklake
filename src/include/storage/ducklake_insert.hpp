@@ -130,10 +130,11 @@ public:
 	static unique_ptr<CopyInfo> GetParquetCopyInfo(const string &file_path, Value field_ids,
 	                                               const string &encryption_key);
 	static DuckLakeCopyOptions GetCopyOptions(ClientContext &context, DuckLakeCopyInput &copy_input);
-	//! The field ids of the internal columns that a write with these virtual columns adds, in file order
-	static vector<int32_t> InternalFieldIds(InsertVirtualColumns virtual_columns);
-	//! The name under which a file stores the internal column with this field id, one that no column of the table has
-	static Identifier InternalColumnName(const DuckLakeFieldData &field_data, int32_t field_id);
+	//! The internal columns that data and delete files can hold besides the columns of the table
+	static constexpr const char *ROW_ID_COLUMN = "_ducklake_internal_row_id";
+	static constexpr const char *SNAPSHOT_ID_COLUMN = "_ducklake_internal_snapshot_id";
+	//! The name under which a file stores an internal column, one that no column of the table has
+	static Identifier InternalColumnName(const DuckLakeFieldData &field_data, const Identifier &name);
 	static DuckLakeInsertPipeline PlanInsertPipeline(ClientContext &context, PhysicalPlanGenerator &planner,
 	                                                 PhysicalOperator &plan, SchemaCatalogEntry &schema,
 	                                                 const ColumnList &columns, const Identifier &table_name,

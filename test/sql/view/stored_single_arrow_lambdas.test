@@ -1,0 +1,128 @@
+# name: test/sql/view/stored_single_arrow_lambdas.test
+# description: Views, macros and defaults stored with the single arrow lambda are read like those of a database file
+# group: [view]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/stored_single_arrow_lambdas.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/stored_single_arrow_lambdas')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, l INTEGER[])
+
+statement ok
+INSERT INTO lake.t VALUES (1, [1, 2, 3]), (2, [10])
+
+# DuckDB 1.5 took the arrow without this setting
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW'
+
+statement ok
+CREATE VIEW lake.v_arrow AS SELECT id, list_transform(l, x -> x + 1) AS l2 FROM lake.t
+
+statement ok
+CREATE VIEW lake.v_on_view AS SELECT id FROM lake.v_arrow WHERE len(l2) > 1
+
+statement ok
+CREATE VIEW lake.v_nested AS
+SELECT (SELECT list_transform(l, x -> list_filter([x, 0], y -> y > 1)) FROM lake.t WHERE id = 1) AS n
+
+statement ok
+CREATE VIEW lake.v_json AS SELECT '{"a": 42}'::JSON -> 'a' AS a
+
+statement ok
+CREATE VIEW lake.v_pivot AS
+SELECT * FROM (PIVOT lake.t ON len(list_filter(l, x -> x > 1)) IN (1, 2) USING count(*) GROUP BY id)
+
+statement ok
+CREATE VIEW lake.v_at AS SELECT count(*) AS c FROM lake.t AT (VERSION => len(list_filter([1, 2], x -> true)))
+
+statement ok
+CREATE MACRO lake.m_arrow(l) AS list_filter(l, x -> x > 1)
+
+statement ok
+CREATE MACRO lake.tm_arrow() AS TABLE SELECT id, list_reduce(l, (a, b) -> a + b) AS s FROM lake.t
+
+statement ok
+CREATE TABLE lake.d (id INTEGER, n BIGINT DEFAULT (len(list_filter([1, 2, 3], x -> true))))
+
+statement ok
+RESET lambda_syntax
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/stored_single_arrow_lambdas')
+
+query II
+SELECT * FROM lake.v_arrow ORDER BY id
+----
+1	[2, 3, 4]
+2	[11]
+
+query I
+SELECT id FROM lake.v_on_view
+----
+1
+
+query I
+SELECT * FROM lake.v_nested
+----
+[[], [2], [3]]
+
+query I
+SELECT * FROM lake.v_json
+----
+42
+
+query III
+SELECT * FROM lake.v_pivot ORDER BY id
+----
+1	0	1
+2	1	0
+
+query I
+SELECT * FROM lake.v_at
+----
+2
+
+query I
+SELECT lake.m_arrow(l) FROM lake.t ORDER BY id
+----
+[2, 3]
+[10]
+
+query II
+SELECT * FROM lake.tm_arrow() ORDER BY id
+----
+1	6
+2	10
+
+statement ok
+INSERT INTO lake.d (id) VALUES (1)
+
+query II
+SELECT * FROM lake.d
+----
+1	3
+
+# the stored text keeps the arrow
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'lake' AND view_name = 'v_arrow' AND contains(sql, '->')
+----
+1
+
+# a lambda of a statement still needs the keyword
+statement error
+CREATE VIEW lake.v_new AS SELECT list_transform(l, x -> x + 1) AS l2 FROM lake.t
+----
+Deprecated lambda arrow

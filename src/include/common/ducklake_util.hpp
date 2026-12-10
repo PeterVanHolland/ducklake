@@ -29,6 +29,8 @@ class DuckLakeTransaction;
 class FileSystem;
 class Expression;
 class LogicalType;
+class QueryNode;
+class TableRef;
 
 struct ParsedCatalogEntry {
 	vector<Identifier> schema_path;
@@ -84,6 +86,13 @@ public:
 	static string ReplaceSkippingQuotes(const string &sql, const string &from, const string &to);
 	//! Replace placeholders outside of literals and quoted identifiers in one pass, without tokenizing generated SQL
 	static string ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements);
+	//! Calls the callback for the expressions of a pivot, which the iterator of DuckDB over a query leaves out
+	static void EnumeratePivotExpressions(TableRef &ref, const std::function<void(ParsedExpression &)> &callback);
+	//! Marks the single arrow lambdas of stored text as read from storage, DuckDB refuses those of a statement
+	static void MarkStoredLambdas(ParsedExpression &expr);
+	static void MarkStoredLambdas(QueryNode &node);
+	static unique_ptr<ParsedExpression> ParseStoredExpression(const string &sql);
+	static unique_ptr<QueryNode> ParseStoredQuery(const string &sql);
 
 	//! Returns true if the given column name conflicts with inlined data system columns
 	static bool IsInlinedSystemColumn(const Identifier &name, bool prefixed_inlined_columns);

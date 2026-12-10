@@ -594,6 +594,9 @@ static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo 
 				throw NotImplementedException("Column type %s is not supported", col.default_value_type);
 			}
 		}
+		if (col_data.default_value) {
+			DuckLakeUtil::MarkStoredLambdas(*col_data.default_value);
+		}
 		return make_uniq<DuckLakeFieldId>(std::move(col_data), col.name, std::move(col_type));
 	}
 	auto type = DuckLakeTypes::FromColumnInfo(col);
@@ -689,9 +692,9 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	for (auto &impl : macro.implementations) {
 		unique_ptr<MacroFunction> macro_function;
 		if (impl.type == "scalar") {
-			macro_function = make_uniq<ScalarMacroFunction>(Parser::GetBuiltinParser().ParseSingleExpression(impl.sql));
+			macro_function = make_uniq<ScalarMacroFunction>(DuckLakeUtil::ParseStoredExpression(impl.sql));
 		} else if (impl.type == "table") {
-			macro_function = make_uniq<TableMacroFunction>(Parser::GetBuiltinParser().ParseSelectNode(impl.sql));
+			macro_function = make_uniq<TableMacroFunction>(DuckLakeUtil::ParseStoredQuery(impl.sql));
 		} else {
 			throw InternalException("Unrecognized macro type %s in CreateMacroInfoFromDucklake", impl.type);
 		}

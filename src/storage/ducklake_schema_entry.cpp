@@ -251,19 +251,8 @@ static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_na
 	};
 	auto strip_ref = [&](TableRef &ref) {
 		RemotePushdownOptimizer::StripCatalogName(ref, catalog_name);
-		if (ref.type != TableReferenceType::PIVOT) {
-			return;
-		}
-		for (auto &pivot : ref.Cast<PivotRef>().pivots) {
-			for (auto &expr : pivot.pivot_expressions) {
-				StripCatalogFromPivots(*expr, catalog_name);
-			}
-			for (auto &entry : pivot.entries) {
-				if (entry.expr) {
-					StripCatalogFromPivots(*entry.expr, catalog_name);
-				}
-			}
-		}
+		DuckLakeUtil::EnumeratePivotExpressions(
+		    ref, [&](ParsedExpression &expr) { StripCatalogFromPivots(expr, catalog_name); });
 	};
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(node, strip_expression, strip_ref);
 }

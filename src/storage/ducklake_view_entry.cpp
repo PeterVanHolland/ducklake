@@ -137,7 +137,9 @@ unique_ptr<SelectStatement> DuckLakeViewEntry::ParseSelectStatement() const {
 	auto parser = Parser::GetBuiltinParser();
 	// switcharoo of generic {DUCKLAKE_CATALOG}. with actual catalog name
 	auto resolved_sql = DuckLakeUtil::ReplaceSkippingQuotes(query_sql, "{DUCKLAKE_CATALOG}.", catalog.GetName() + ".");
-	return CreateViewInfo::ParseSelect(parser, resolved_sql);
+	auto statement = CreateViewInfo::ParseSelect(parser, resolved_sql);
+	DuckLakeUtil::MarkStoredLambdas(*statement->node);
+	return statement;
 }
 
 const SelectStatement &DuckLakeViewEntry::GetQuery() {

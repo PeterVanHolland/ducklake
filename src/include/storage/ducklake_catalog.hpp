@@ -556,8 +556,14 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
+	//! Registers this DuckLake, waits while one with the same metadata catalog is still attaching
+	void RegisterCatalog(ClientContext &context);
 	//! Fails when the name or the metadata catalog of this DuckLake belongs to another DuckLake
-	void RegisterCatalog();
+	void CheckAttachConflicts(vector<shared_ptr<AttachedDatabase>> &lookups);
+	//! Whether a DuckLake with the same metadata catalog is still attaching, requires the registry lock
+	bool WaitsForOtherCatalog(vector<shared_ptr<AttachedDatabase>> &lookups);
+	//! Ends the load that began with the registration
+	void FinishLoad(bool success);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
@@ -634,6 +640,10 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! Set from the registration to the end of the load, guarded by the registry lock
+	bool loading = false;
+	//! The monotonic time in milliseconds at which the load succeeded, guarded by the registry lock
+	optional_idx loaded_at_ms;
 };
 
 } // namespace duckdb

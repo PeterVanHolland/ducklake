@@ -3,6 +3,8 @@
 #include "rest/ducklake_rest_client.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/common/thread.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/main/database_manager.hpp"
 
 #include "common/ducklake_types.hpp"
@@ -388,16 +390,22 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
-	RegisterCatalog();
-	DuckLakeInitializer initializer(*context, *this, options);
-	initializer.Initialize();
-	db.tags["data_path"] = DataPath();
-	if (con) {
-		// only reached when a lake opens as the main database, see pdet/ducklake_internal#115
-		// LCOV_EXCL_START
-		con->Commit();
-		// LCOV_EXCL_STOP
+	RegisterCatalog(*context);
+	try {
+		DuckLakeInitializer initializer(*context, *this, options);
+		initializer.Initialize();
+		db.tags["data_path"] = DataPath();
+		if (con) {
+			// only reached when a lake opens as the main database, see pdet/ducklake_internal#115
+			// LCOV_EXCL_START
+			con->Commit();
+			// LCOV_EXCL_STOP
+		}
+	} catch (...) {
+		FinishLoad(false);
+		throw;
 	}
+	FinishLoad(true);
 	initialized = true;
 }
 
@@ -1738,18 +1746,54 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
-void DuckLakeCatalog::RegisterCatalog() {
+//! The longest wait for DuckDB to give a DuckLake its name after its load, DuckDB has no hook for that
+static constexpr idx_t ATTACH_NAME_WAIT_MS = 1000;
+
+void DuckLakeCatalog::FinishLoad(bool success) {
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	loading = false;
+	if (success) {
+		loaded_at_ms = NumericCast<idx_t>(TimePoint::GetTickMs());
+	}
+}
+
+bool DuckLakeCatalog::WaitsForOtherCatalog(vector<shared_ptr<AttachedDatabase>> &lookups) {
+	if (!OwnsMetadataDatabase()) {
+		return false;
+	}
+	auto now_ms = NumericCast<idx_t>(TimePoint::GetTickMs());
+	for (const auto &entry : attached_catalogs->catalogs) {
+		const auto &other = entry.get();
+		if (!other.OwnsMetadataDatabase() || !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
+			continue;
+		}
+		if (other.loading) {
+			return true;
+		}
+		// a DuckLake that has no name some time after its load failed to get it or lost it in a rollback
+		if (!other.loaded_at_ms.IsValid() || now_ms - other.loaded_at_ms.GetIndex() >= ATTACH_NAME_WAIT_MS) {
+			continue;
+		}
+		lookups.emplace_back();
+		lookups.back() = DatabaseManager::Get(GetDatabase()).GetDatabase(other.GetAttached().GetName());
+		if (lookups.back().get() != &other.GetAttached()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void DuckLakeCatalog::CheckAttachConflicts(vector<shared_ptr<AttachedDatabase>> &lookups) {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
 	bool replace = options.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
 	// a main database is registered before it is loaded, so it finds itself
-	auto existing = DatabaseManager::Get(GetDatabase()).GetDatabase(name);
+	lookups.emplace_back();
+	lookups.back() = DatabaseManager::Get(GetDatabase()).GetDatabase(name);
+	const auto &existing = lookups.back();
 	if (!replace && existing && existing.get() != &GetAttached()) {
 		throw BinderException("Failed to attach database: database with name %s already exists", name);
 	}
-	attached_catalogs =
-	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
-	lock_guard<mutex> guard(attached_catalogs->lock);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
@@ -1767,7 +1811,34 @@ void DuckLakeCatalog::RegisterCatalog() {
 			                      MetadataDatabaseName(), other_name);
 		}
 	}
+}
+
+void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
+	attached_catalogs =
+	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
+	vector<shared_ptr<AttachedDatabase>> lookups;
+	// a connection of a DuckLake attaches the metadata database of a DuckLake that is loading and waits for it
+	auto &states = *context.registered_state;
+	bool waits = !states.Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY);
+	unique_lock<mutex> guard(attached_catalogs->lock);
+	while (true) {
+		// an ATTACH that cannot succeed fails before it waits, the DuckLake it would wait for can depend on it
+		CheckAttachConflicts(lookups);
+		// a DuckLake that gets its name after another one replaced its metadata database would use that of the other
+		if (!waits || !WaitsForOtherCatalog(lookups)) {
+			break;
+		}
+		guard.unlock();
+		lookups.clear();
+		context.InterruptCheck();
+#ifndef DUCKDB_NO_THREADS
+		ThreadUtil::SleepMs(1, context);
+#endif
+		guard.lock();
+	}
 	attached_catalogs->catalogs.push_back(*this);
+	loading = true;
 }
 
 bool DuckLakeCatalog::UnregisterCatalog() {

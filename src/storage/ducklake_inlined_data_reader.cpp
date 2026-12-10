@@ -315,10 +315,20 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 			case InlinedVirtualColumn::COLUMN_FILE_ROW_NUMBER: {
 				Vector ordinal_vector(LogicalType::BIGINT);
 				if (virtual_columns[c] == InlinedVirtualColumn::COLUMN_ROW_ID) {
-					// use preserved row_ids from update inlining
+					// offset inserted row ids past local file rows
+					idx_t row_id_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
+					if (file.extended_info) {
+						file.extended_info->TryGetOption("row_id_start", row_id_start);
+					}
+					auto local_file_rows =
+					    NumericCast<int64_t>(row_id_start - DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START);
 					auto ordinal_data = FlatVector::GetDataMutable<int64_t>(ordinal_vector);
 					for (idx_t r = 0; r < scan_chunk.size(); r++) {
-						ordinal_data[r] = data->row_ids[file_row_number + r];
+						auto row_id = data->GetOutputRowId(file_row_number + r);
+						if (DuckLakeConstants::IsTransactionLocalRowId(row_id)) {
+							row_id += local_file_rows;
+						}
+						ordinal_data[r] = row_id;
 					}
 					FlatVector::SetSize(ordinal_vector, scan_chunk.size());
 				} else {

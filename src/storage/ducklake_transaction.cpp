@@ -739,20 +739,47 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 }
 
 void LocalTableChanges::CleanupFiles(ClientContext &context, TableIndex table_id) {
-	lock_guard<mutex> guard(lock);
-	auto table_entry = changes.find(table_id);
-	if (table_entry != changes.end()) {
-		auto &fs = FileSystem::GetFileSystem(context);
-		vector<string> data_files;
-		vector<string> other_files;
+	vector<string> data_files;
+	vector<string> other_files;
+	{
+		lock_guard<mutex> guard(lock);
+		auto table_entry = changes.find(table_id);
+		if (table_entry == changes.end()) {
+			return;
+		}
 		table_entry->second.AddWrittenFiles(data_files, other_files, false);
-		for (auto &file_name : data_files) {
-			fs.RemoveFile(file_name);
-		}
-		for (auto &file_name : other_files) {
-			fs.TryRemoveFile(file_name);
-		}
 		changes.erase(table_entry);
+	}
+	// the table is dropped, so files that cannot be removed stay behind and do not fail the statement
+	auto &fs = FileSystem::GetFileSystem(context);
+	idx_t remaining_files = 0;
+	string first_error;
+	auto add_remaining_file = [&](std::exception &ex) {
+		if (remaining_files++ == 0) {
+			first_error = ErrorData(ex).Message();
+		}
+	};
+	for (auto &file_name : data_files) {
+		try {
+			fs.RemoveFile(file_name);
+		} catch (std::exception &ex) {
+			add_remaining_file(ex);
+		}
+	}
+	for (auto &file_name : other_files) {
+		try {
+			fs.TryRemoveFile(file_name);
+		} catch (std::exception &ex) {
+			add_remaining_file(ex);
+		}
+	}
+	if (remaining_files == 0) {
+		return;
+	}
+	try {
+		DUCKDB_LOG_WARNING(context, "DuckLake could not remove all files of a dropped table (remaining files: %d): %s",
+		                   remaining_files, first_error);
+	} catch (...) { // NOLINT
 	}
 }
 

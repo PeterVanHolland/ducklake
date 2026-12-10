@@ -441,8 +441,6 @@ FROM parquet_full_metadata(%s)
 						}
 						bound_idx++;
 					});
-				} else {
-					geo_stats.SetUnknownExtent();
 				}
 				auto geo_types = stats_entry.GetChildValue<7>();
 				if (geo_types.IsValid()) {
@@ -454,6 +452,7 @@ FROM parquet_full_metadata(%s)
 				if (geo_stats.geo_types.empty()) {
 					geo_stats.SetUnknownTypes();
 				}
+				geo_stats.SetMissingExtentUnknown();
 			}
 
 			column.column_stats.push_back(std::move(stats));

@@ -1,0 +1,157 @@
+# name: test/sql/geo/ducklake_geometry_non_finite_bbox.test
+# description: A file with a NaN or infinite coordinate has an unknown bounding box, so a box filter keeps its rows
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/geometry_non_finite_bbox')
+
+statement ok
+CREATE TABLE special (name VARCHAR, wkt VARCHAR)
+
+statement ok
+INSERT INTO special VALUES ('nan_point', 'POINT(nan 5)'), ('nan_vertex', 'LINESTRING(0 5, nan 5)'),
+	('infinite_point', 'POINT(inf 5)')
+
+foreach name nan_point nan_vertex infinite_point
+
+statement ok
+CREATE TABLE ducklake.${name} (id INTEGER, g GEOMETRY)
+
+# the writer reports no box for the first file, the second file gives the table a box
+statement ok
+INSERT INTO ducklake.${name}
+SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
+UNION ALL SELECT 99, wkt::GEOMETRY FROM special WHERE name = '${name}'
+
+statement ok
+INSERT INTO ducklake.${name} SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
+
+query II
+SELECT (SELECT list(id) FROM ducklake.${name} WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.${name} WHERE g && 'POINT(103 1)'::GEOMETRY)
+----
+[3]	[103]
+
+# the file without a box comes second
+statement ok
+CREATE TABLE ducklake.${name}_last (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.${name}_last SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+INSERT INTO ducklake.${name}_last
+SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
+UNION ALL SELECT 99, wkt::GEOMETRY FROM special WHERE name = '${name}'
+
+query II
+SELECT (SELECT list(id) FROM ducklake.${name}_last WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.${name}_last WHERE g && 'POINT(103 1)'::GEOMETRY)
+----
+[3]	[103]
+
+endloop
+
+# a NaN x intersects every x
+query I
+SELECT list(id) FROM ducklake.nan_point WHERE g && 'POINT(500 5)'::GEOMETRY
+----
+[99]
+
+# an UPDATE writes the NaN coordinate to a new file
+statement ok
+CREATE TABLE ducklake.updated (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.updated SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+UPDATE ducklake.updated SET g = 'POINT(nan 7)'::GEOMETRY WHERE id = 5
+
+query I
+SELECT list(id) FROM ducklake.updated WHERE g && 'POINT(500 7)'::GEOMETRY
+----
+[5]
+
+# a geometry in a struct
+statement ok
+CREATE TABLE ducklake.nested (id INTEGER, st STRUCT(g GEOMETRY))
+
+statement ok
+INSERT INTO ducklake.nested
+SELECT range, {'g': ('POINT(' || range || ' 1)')::GEOMETRY} FROM range(10)
+UNION ALL SELECT 99, {'g': 'POINT(nan 5)'::GEOMETRY}
+
+statement ok
+INSERT INTO ducklake.nested SELECT 100 + range, {'g': ('POINT(' || 100 + range || ' 1)')::GEOMETRY} FROM range(10)
+
+query I
+SELECT list(id) FROM ducklake.nested WHERE st.g && 'POINT(3 1)'::GEOMETRY
+----
+[3]
+
+# the writer leaves out the Z or the M range the same way, x and y keep their range
+statement ok
+CREATE TABLE ducklake.z_range (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.z_range VALUES (1, 'POINT Z (0 0 3)'), (2, 'POINT Z (0 0 inf)')
+
+statement ok
+INSERT INTO ducklake.z_range VALUES (3, 'POINT Z (0 0 103)')
+
+statement ok
+CREATE TABLE ducklake.m_range (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.m_range VALUES (1, 'POINT M (0 0 3)'), (2, 'POINT M (0 0 nan)')
+
+statement ok
+INSERT INTO ducklake.m_range VALUES (3, 'POINT M (0 0 103)')
+
+query II
+SELECT (SELECT list(id) FROM ducklake.z_range WHERE vertex_extract(g, 'z') = 3),
+	(SELECT list(id) FROM ducklake.m_range WHERE vertex_extract(g, 'm') = 3)
+----
+[1]	[1]
+
+query II
+EXPLAIN SELECT id FROM ducklake.z_range WHERE g && 'POINT(500 500)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# a file of NULL values has no geometries, the table keeps its box
+statement ok
+CREATE TABLE ducklake.nulls (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.nulls SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+INSERT INTO ducklake.nulls VALUES (50, NULL), (51, NULL)
+
+query II
+EXPLAIN SELECT id FROM ducklake.nulls WHERE g && 'POINT(500 1)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# the statistics read back from the catalog stay unknown
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/geometry_non_finite_bbox')
+
+query II
+SELECT (SELECT list(id) FROM ducklake.nan_point WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.nested WHERE st.g && 'POINT(3 1)'::GEOMETRY)
+----
+[3]	[3]

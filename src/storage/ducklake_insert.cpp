@@ -144,6 +144,9 @@ DuckLakeColumnStats DuckLakeInsert::ParseColumnStats(const LogicalType &type, co
 			throw NotImplementedException("Unsupported stats type \"%s\" in DuckLakeInsert::Sink()", stats_name);
 		}
 	}
+	if (column_stats.extra_stats && column_stats.extra_stats->GetStatsType() == DuckLakeExtraStatsType::GEOMETRY) {
+		column_stats.extra_stats->Cast<DuckLakeColumnGeoStats>().SetMissingExtentUnknown();
+	}
 	return column_stats;
 }
 

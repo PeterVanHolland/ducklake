@@ -86,6 +86,7 @@ void DuckLakeColumnGeoStats::Deserialize(const string &stats) {
 			geo_types.insert(type_val.GetString());
 		}
 	});
+	SetMissingExtentUnknown();
 }
 
 bool DuckLakeColumnGeoStats::ParseStats(const string &stats_name, const vector<Value> &stats_children) {
@@ -107,9 +108,33 @@ bool DuckLakeColumnGeoStats::ParseStats(const string &stats_name, const vector<V
 	// LCOV_EXCL_STOP
 }
 
-void DuckLakeColumnGeoStats::SetUnknownExtent() {
-	auto max = std::numeric_limits<double>::max();
-	extent = GeometryExtent {-max, -max, -max, -max, max, max, max, max};
+static GeometryTypeSet ToTypeSet(const set<string> &geo_types) {
+	auto types = GeometryTypeSet::Empty();
+	for (auto &type : geo_types) {
+		types.TryAdd(type);
+	}
+	return types;
+}
+
+static void SetUnknownRange(double &min, double &max) {
+	max = std::numeric_limits<double>::max();
+	min = -max;
+}
+
+void DuckLakeColumnGeoStats::SetMissingExtentUnknown() {
+	auto types = ToTypeSet(geo_types);
+	if (!geo_types.empty() && !extent.HasX()) {
+		SetUnknownRange(extent.x_min, extent.x_max);
+	}
+	if (!geo_types.empty() && !extent.HasY()) {
+		SetUnknownRange(extent.y_min, extent.y_max);
+	}
+	if ((types.Has(VertexType::XYZ) || types.Has(VertexType::XYZM)) && !extent.HasZ()) {
+		SetUnknownRange(extent.z_min, extent.z_max);
+	}
+	if ((types.Has(VertexType::XYM) || types.Has(VertexType::XYZM)) && !extent.HasM()) {
+		SetUnknownRange(extent.m_min, extent.m_max);
+	}
 }
 
 void DuckLakeColumnGeoStats::SetUnknownTypes() {
@@ -131,10 +156,7 @@ unique_ptr<BaseStatistics> DuckLakeColumnGeoStats::ToStats() const {
 		}
 	}
 
-	auto &types = GeometryStats::GetTypes(stats);
-	for (auto &type : geo_types) {
-		types.TryAdd(type);
-	}
+	GeometryStats::GetTypes(stats) = ToTypeSet(geo_types);
 
 	// DuckLake doesn't store flags for empty/non-empty geometry/parts, so assume the worst.
 	auto &flags = GeometryStats::GetFlags(stats);

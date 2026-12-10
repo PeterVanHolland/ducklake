@@ -1,0 +1,50 @@
+# name: test/sql/add_files/add_files_geometry_missing_range.test
+# description: An added GEOMETRY file whose statistics have a box without the Z range has an unknown Z range
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_geometry_missing_range')
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'POINT Z (0 0 3)'::GEOMETRY), (2, 'POINT Z (0 0 inf)'::GEOMETRY)) t(id, g))
+TO '{DATA_PATH}/add_files_geometry_missing_range_inf.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE)
+
+statement ok
+COPY (SELECT * FROM (VALUES (3, 'POINT Z (0 0 103)'::GEOMETRY)) t(id, g))
+TO '{DATA_PATH}/add_files_geometry_missing_range_far.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE)
+
+# the writer leaves the Z range of the first file out
+query II
+SELECT geo_bbox.xmin, geo_bbox.zmin FROM parquet_metadata('{DATA_PATH}/add_files_geometry_missing_range_inf.parquet')
+WHERE path_in_schema = 'g'
+----
+0.0	NULL
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, g GEOMETRY)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/add_files_geometry_missing_range_far.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/add_files_geometry_missing_range_inf.parquet')
+
+query II
+SELECT (SELECT list(id) FROM ducklake.t WHERE vertex_extract(g, 'z') = 3),
+	(SELECT list(id) FROM ducklake.t WHERE vertex_extract(g, 'z') = 103)
+----
+[1]	[3]
+
+# x and y keep the box of the files
+query II
+EXPLAIN SELECT id FROM ducklake.t WHERE g && 'POINT(500 500)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*

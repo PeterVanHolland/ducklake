@@ -672,6 +672,25 @@ static unique_ptr<ParsedExpression> LegacyNestedDefault(ClientContext &context, 
 	return make_uniq<FunctionExpression>(function_name, std::move(children));
 }
 
+//! Stored text that has to be one expression, any other text that parses is a parser error
+static unique_ptr<ParsedExpression> ParseMacroExpression(const string &sql) {
+	auto expressions = Parser::GetBuiltinParser().ParseExpressionList(sql);
+	if (expressions.size() != 1) {
+		throw ParserException("Expected a single expression");
+	}
+	return std::move(expressions[0]);
+}
+
+//! Stored text that has to be one SELECT statement
+static unique_ptr<QueryNode> ParseMacroQuery(const string &sql) {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery(sql);
+	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::SELECT_STATEMENT) {
+		throw ParserException("Expected a single SELECT statement");
+	}
+	return std::move(parser.statements[0]->Cast<SelectStatement>().node);
+}
+
 unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, DuckLakeMacroInfo &macro,
                                                         const Identifier &schema_name) {
 	CatalogType type;
@@ -690,9 +709,9 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	for (auto &impl : macro.implementations) {
 		unique_ptr<MacroFunction> macro_function;
 		if (impl.type == "scalar") {
-			macro_function = make_uniq<ScalarMacroFunction>(Parser::GetBuiltinParser().ParseSingleExpression(impl.sql));
+			macro_function = make_uniq<ScalarMacroFunction>(ParseMacroExpression(impl.sql));
 		} else if (impl.type == "table") {
-			macro_function = make_uniq<TableMacroFunction>(Parser::GetBuiltinParser().ParseSelectNode(impl.sql));
+			macro_function = make_uniq<TableMacroFunction>(ParseMacroQuery(impl.sql));
 		} else {
 			throw InternalException("Unrecognized macro type %s in CreateMacroInfoFromDucklake", impl.type);
 		}
@@ -700,9 +719,8 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 			macro_function->parameters.push_back(make_uniq<ColumnRefExpression>(param.parameter_name));
 			macro_function->types.push_back(ParseMacroParameterType(param.parameter_type));
 			if (param.default_value_type == "expression") {
-				macro_function->default_parameters.insert(
-				    param.parameter_name,
-				    Parser::GetBuiltinParser().ParseSingleExpression(param.default_value.GetValue<string>()));
+				macro_function->default_parameters.insert(param.parameter_name,
+				                                          ParseMacroExpression(param.default_value.GetValue<string>()));
 				continue;
 			}
 			auto expr_type = DuckLakeTypes::FromString(param.default_value_type);
@@ -731,27 +749,47 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	return macro_info;
 }
 
-//! Keeps the implementations of DuckDB or installs an error placeholder
-static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
-	vector<DuckLakeMacroImplementation> callable;
+//! The macro with the implementations that DuckDB can call, or with one that fails if it has none
+static unique_ptr<CreateMacroInfo> CreateCallableMacroInfo(ClientContext &context, DuckLakeMacroInfo &macro,
+                                                           const Identifier &schema_name) {
+	unique_ptr<CreateMacroInfo> callable;
 	set<string> uncallable;
 	// scalar for a macro of types that DuckDB does not have, its schema is not empty
 	string macro_type;
-	DuckLakeMacroImplementation failing;
+	DuckLakeMacroInfo failing;
+	failing.macro_name = macro.macro_name;
+	failing.implementations.emplace_back();
 	identifier_set_t parameter_names;
 	for (auto &impl : macro.implementations) {
 		bool known_type = impl.type == "scalar" || impl.type == "table";
 		if (known_type && macro_type.empty()) {
 			macro_type = impl.type;
 		}
-		if (IsDuckDBDialect(impl.dialect) && known_type) {
+		if (!known_type) {
+			uncallable.insert("one of the type " + impl.type);
+		} else if (!IsDuckDBDialect(impl.dialect)) {
+			uncallable.insert("one of the dialect " + impl.dialect);
+		} else if (callable && (impl.type == "table") != (callable->type == CatalogType::TABLE_MACRO_ENTRY)) {
 			// an entry has one kind, the first implementation that DuckDB can call decides it
-			if (callable.empty() || impl.type == callable.front().type) {
-				callable.push_back(std::move(impl));
-			}
 			continue;
+		} else {
+			// one implementation at a time, the others stay callable when its text does not parse
+			DuckLakeMacroInfo single;
+			single.macro_name = macro.macro_name;
+			single.implementations.push_back(std::move(impl));
+			try {
+				auto single_info = CreateMacroInfoFromDucklake(context, single, schema_name);
+				if (callable) {
+					callable->macros.push_back(std::move(single_info->macros.front()));
+				} else {
+					callable = std::move(single_info);
+				}
+				continue;
+			} catch (ParserException &ex) {
+				uncallable.insert("one that DuckDB cannot parse (" + ErrorData(ex).RawMessage() + ")");
+				impl = std::move(single.implementations.front());
+			}
 		}
-		uncallable.insert(known_type ? "one of the dialect " + impl.dialect : "one of the type " + impl.type);
 		// the parameters of every overload, each optional
 		for (auto &param : impl.parameters) {
 			if (!parameter_names.insert(param.parameter_name).second) {
@@ -762,24 +800,26 @@ static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 			optional_param.parameter_type = "unknown";
 			optional_param.default_value = Value("NULL");
 			optional_param.default_value_type = "expression";
-			failing.parameters.push_back(std::move(optional_param));
+			failing.implementations.front().parameters.push_back(std::move(optional_param));
 		}
 	}
-	if (callable.empty()) {
-		auto message = StringUtil::Format("Macro %s has no implementation that DuckDB can call, the catalog has %s",
-		                                  SQLIdentifier::ToString(macro.macro_name.GetIdentifierName()),
-		                                  uncallable.empty() ? "none" : StringUtil::Join(uncallable, ", "));
-		failing.dialect = "duckdb";
-		// by its full name, a macro of the lake cannot stand in for the function
-		failing.sql = StringUtil::Format("\"system\".main.ducklake_uncallable_macro(%s)", SQLString::ToString(message));
-		failing.type = "scalar";
-		if (macro_type == "table") {
-			failing.sql = "SELECT " + failing.sql;
-			failing.type = macro_type;
-		}
-		callable.push_back(std::move(failing));
+	if (callable) {
+		return callable;
 	}
-	macro.implementations = std::move(callable);
+	auto message = StringUtil::Format("Macro %s has no implementation that DuckDB can call, the catalog has %s",
+	                                  SQLIdentifier::ToString(macro.macro_name.GetIdentifierName()),
+	                                  uncallable.empty() ? "none" : StringUtil::Join(uncallable, ", "));
+	auto &failing_impl = failing.implementations.front();
+	failing_impl.dialect = "duckdb";
+	// by its full name, a macro of the lake cannot stand in for the function
+	failing_impl.sql =
+	    StringUtil::Format("\"system\".main.ducklake_uncallable_macro(%s)", SQLString::ToString(message));
+	failing_impl.type = "scalar";
+	if (macro_type == "table") {
+		failing_impl.sql = "SELECT " + failing_impl.sql;
+		failing_impl.type = macro_type;
+	}
+	return CreateMacroInfoFromDucklake(context, failing, schema_name);
 }
 
 static void SplitTags(const vector<DuckLakeTag> &tags, Value &comment,
@@ -988,9 +1028,8 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		if (!schema) {
 			continue;
 		}
-		KeepCallableImplementations(macro);
 		auto &schema_entry = *schema;
-		auto create_macro = CreateMacroInfoFromDucklake(*transaction.context.lock(), macro, schema_entry.name);
+		auto create_macro = CreateCallableMacroInfo(*transaction.context.lock(), macro, schema_entry.name);
 		unique_ptr<CatalogEntry> macro_catalog_entry;
 		if (create_macro->type == CatalogType::MACRO_ENTRY) {
 			macro_catalog_entry =

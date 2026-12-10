@@ -145,6 +145,8 @@ private:
 	vector<RESTDroppedFile> GetDroppedFiles(TableIndex table_id);
 
 private:
+	//! Guards the catalog changes: a table function adds one while another scan of the statement reads them
+	mutable mutex requests_lock;
 	//! The catalog changes of the transaction, in the order in which they were made
 	vector<unique_ptr<RESTCommitRequest>> catalog_requests;
 	//! The oids of the entries that the transaction created, by their placeholder ids

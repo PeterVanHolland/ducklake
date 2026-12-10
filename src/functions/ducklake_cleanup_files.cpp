@@ -42,6 +42,10 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetDryRunOption(input, ducklake_catalog);
+	if (!result->dry_run && ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch(type == CleanupType::OLD_FILES ? "cleaning up files"
+		                                                                         : "deleting orphaned files");
+	}
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
 	bool has_timestamp = DuckLakeTableFunctionUtil::TryGetTimestampOption(input, "older_than", older_than);

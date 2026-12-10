@@ -29,6 +29,9 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("expire_older_than", {}, "");
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetDryRunOption(input, ducklake_catalog);
+	if (!result->dry_run && ducklake_catalog.OnBranch()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("expiring snapshots");
+	}
 	auto &filter = result->filter;
 	auto versions_entry = input.named_parameters.find("versions");
 	bool has_versions = versions_entry != input.named_parameters.end();

@@ -1,0 +1,125 @@
+# name: test/sql/migration/geometry_file_range_added_file.test
+# description: the migration makes the geometry range of an added file and of statistics in the text of 1.5 unknown
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/geometry_file_range_added_file.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_file_range_added_file',
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT range::INTEGER AS id, 'POINT Z(1 1 10)'::GEOMETRY AS g, range::INTEGER::VARIANT AS v FROM range(3))
+TO '{TEST_DIR}/geometry_file_range_added_file.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE)
+
+statement ok
+CREATE TABLE lake.added (id INTEGER, g GEOMETRY, v VARIANT)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'added', '{TEST_DIR}/geometry_file_range_added_file.parquet')
+
+statement ok
+INSERT INTO lake.added VALUES (10, 'POINT Z(1 1 200)', 10::VARIANT)
+
+statement ok
+CREATE TABLE lake.old_text (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO lake.old_text VALUES (1, 'POINT(0.1234567 0.1234567)')
+
+statement ok
+INSERT INTO lake.old_text VALUES (2, 'POINT(100 100)')
+
+statement ok
+CREATE TABLE lake.kept (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO lake.kept VALUES (1, 'POINT(1 1)')
+
+statement ok
+INSERT INTO lake.kept VALUES (2, 'POINT(2 2)')
+
+# the z range a release stored for an added file whose first row group has none, it leaves the values of that group out
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats =
+	'{"bbox":{"xmin":1.0,"xmax":1.0,"ymin":1.0,"ymax":1.0,"zmin":100.0,"zmax":100.0,"mmin":null,"mmax":null},' ||
+	'"types":["point_z"]}'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file
+	WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'added'))
+
+# statistics of another kind for the added file, which the migration leaves alone
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats =
+	'[{"field_name":"root","shredded_type":"int32","null_count":0,"min":"0","max":"2","num_values":3,' ||
+	'"column_size_bytes":33,"any_valid":true}]'
+WHERE column_id = 3 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file
+	WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'added'))
+
+# the statistics as DuckDB 1.5.6 wrote them, with six decimals
+statement ok
+UPDATE meta.ducklake_file_column_stats SET extra_stats =
+	'{"bbox": {"xmin": 0.123457, "xmax": 0.123457, "ymin": 0.123457, "ymax": 0.123457, "zmin": null, ' ||
+	'"zmax": null, "mmin": null, "mmax": null}, "types": ["point"]}'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta.ducklake_data_file
+	WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'old_text'))
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_file_range_added_file',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+# the delete of a whole file recomputes the table statistics from the files that are left
+statement ok
+DELETE FROM lake.added WHERE id = 10
+
+query II
+SELECT (SELECT count(*) FROM lake.added WHERE vertex_extract(g, 'z') < 50),
+	(SELECT count(*) FROM lake.added WHERE vertex_extract(g, 'z') >= 100)
+----
+3	0
+
+statement ok
+DELETE FROM lake.old_text WHERE id = 2
+
+query I
+SELECT count(*) FROM lake.old_text WHERE vertex_extract(g, 'x') < 0.1234568
+----
+1
+
+# a file that this version wrote keeps its range
+statement ok
+DELETE FROM lake.kept WHERE id = 2
+
+query II
+EXPLAIN SELECT id FROM lake.kept WHERE vertex_extract(g, 'x') > 50
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query II
+SELECT list(table_name ORDER BY table_name) FILTER (extra_stats LIKE '%"xmin":-1.7976931348623157e308,%'),
+	count(*) FILTER (extra_stats = '[{"field_name":"root","shredded_type":"int32","null_count":0,"min":"0",' ||
+	'"max":"2","num_values":3,"column_size_bytes":33,"any_valid":true}]')
+FROM meta.ducklake_file_column_stats JOIN meta.ducklake_table USING (table_id)
+----
+[added, old_text]	1
+
+# they have the statistics of a file that is added without geometry statistics, every type and no range
+statement ok
+CREATE TABLE lake.no_stats (g GEOMETRY)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'no_stats', 'data/parquet/geometry_point_no_stats.parquet')
+
+query II
+SELECT count(*), count(DISTINCT extra_stats) FROM meta.ducklake_file_column_stats
+WHERE extra_stats LIKE '%"xmin":-1.7976931348623157e308,%'
+----
+3	1

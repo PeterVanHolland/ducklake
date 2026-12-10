@@ -9,6 +9,7 @@
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_variant_stats.hpp"
+#include "storage/ducklake_geo_stats.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -1188,6 +1189,15 @@ static string FinerTimestampBoundSql(const string &bound) {
 	                          bound);
 }
 
+//! Whether the file of a row of file statistics was registered with ducklake_add_data_files
+static string AddedFileSql(const string &file_table) {
+	return StringUtil::Format(R"(EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.%s AS added
+	WHERE added.data_file_id = stats.data_file_id AND added.mapping_id IS NOT NULL
+))",
+	                          file_table);
+}
+
 void DuckLakeMetadataManager::MigrateRetypedBounds() {
 	// older versions stored the bounds of added files in the type of the file and kept the bounds of a file across a
 	// type change, while the column history does not show the type of every file, so those bounds become unknown
@@ -1202,10 +1212,7 @@ void DuckLakeMetadataManager::MigrateRetypedBounds() {
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS col
 	WHERE col.table_id = stats.table_id AND col.column_id = stats.column_id AND col.column_type <> 'float64'
 ))");
-	auto added_file = string(R"(EXISTS (
-	SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file AS added
-	WHERE added.data_file_id = stats.data_file_id AND added.mapping_id IS NOT NULL
-))");
+	auto added_file = AddedFileSql("ducklake_data_file");
 	auto table_has_added_file = string(R"(EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file AS added
 	WHERE added.table_id = stats.table_id AND added.mapping_id IS NOT NULL
@@ -1649,16 +1656,37 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 	return result;
 }
 
+//! Selects the geometry statistics that have a range, in the text of the 1.5 and of the 2.0 releases
+static string GeometryRangeSql() {
+	string stats = "REPLACE(extra_stats, ' ', '')";
+	return StringUtil::Format(R"(%s LIKE '{"bbox":{%%' AND %s NOT LIKE
+	'{"bbox":{"xmin":null,"xmax":null,"ymin":null,"ymax":null,"zmin":null,"zmax":null,"mmin":null,"mmax":null}%%')",
+	                          stats, stats);
+}
+
 //! Older releases left a file whose geometries have no range out of the range of its table
 static string GeometryTableRangesSql() {
 	// the file statistics that show it can be gone, so every table range of a geometry column becomes unknown
-	string table_stats = "REPLACE(extra_stats, ' ', '')";
 	return StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats SET extra_stats = NULL
-WHERE %s LIKE '{"bbox":{%%' AND %s NOT LIKE
-	'{"bbox":{"xmin":null,"xmax":null,"ymin":null,"ymax":null,"zmin":null,"zmax":null,"mmin":null,"mmax":null}%%';
+WHERE %s;
 )",
-	                          table_stats, table_stats);
+	                          GeometryRangeSql());
+}
+
+//! Older releases stored file ranges that leave values out, a recompute would take them into the range of the table
+static string GeometryFileRangesSql(const string &file_table) {
+	DuckLakeColumnGeoStats unknown;
+	unknown.SetUnknownTypes();
+	unknown.SetMissingExtentUnknown();
+	string unknown_stats;
+	unknown.TrySerialize(unknown_stats);
+	// every range in the text of 1.5 is suspect, and so is the range of a file that a release added
+	return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats SET extra_stats = %s
+WHERE %s AND (extra_stats LIKE '{"bbox": {%%' OR %s);
+)",
+	                          unknown_stats, GeometryRangeSql(), AddedFileSql(file_table));
 }
 
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
@@ -1675,10 +1703,10 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
-	// first, so that a migration that is interrupted after the layout is complete has run it
-	auto migrate_query = GeometryTableRangesSql() + V2_0SnapshotAdditionsSql(layout.additions) +
-	                     V2_0FileEventsSql(layout.ranges) + V2_0RowCompanionsSql(layout.rows) +
-	                     V2_0InlinedCompanionSql(layout.inlined);
+	// first, so that a migration that is interrupted after the layout is complete has run them
+	auto migrate_query = GeometryTableRangesSql() + GeometryFileRangesSql(V2_0DataFileTable(layout.ranges)) +
+	                     V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
+	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
@@ -1715,6 +1743,15 @@ string DuckLakeMetadataManager::V2_0FileRenameSql(const V2_0FileRanges &ranges) 
 		query += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", table, RangeTableName(table));
 	}
 	return query;
+}
+
+string DuckLakeMetadataManager::V2_0DataFileTable(const V2_0FileRanges &ranges) {
+	for (auto &table : ranges.tables_to_convert) {
+		if (table.name == "ducklake_data_file") {
+			return RangeTableName(table.name);
+		}
+	}
+	return "ducklake_data_file";
 }
 
 string DuckLakeMetadataManager::V2_0FileEventsSql(const V2_0FileRanges &ranges) {

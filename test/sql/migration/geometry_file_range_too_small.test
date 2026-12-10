@@ -1,0 +1,81 @@
+# name: test/sql/migration/geometry_file_range_too_small.test
+# description: the migration makes the geometry file ranges of older releases unknown where they can leave values out
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 and 2.0.1, the first row group of the file that table added got from outside has no z range
+unzip data/old_ducklake/geometry_file_ranges_v156.db.gz {TEST_DIR}/geometry_file_range_too_small_v156.db
+
+unzip data/old_ducklake/geometry_file_ranges_v201.db.gz {TEST_DIR}/geometry_file_range_too_small_v201.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_file_range_too_small_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/geometry_file_ranges_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v156'
+)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_file_range_too_small_v201.db' AS v201 (
+	DATA_PATH 'data/old_ducklake/geometry_file_ranges_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v201'
+)
+
+foreach lake v156 v201
+
+# the delete of a whole file recomputes the table statistics from the files that are left
+statement ok
+DELETE FROM {lake}.added WHERE id = 5000
+
+query II
+SELECT (SELECT count(*) FROM {lake}.added WHERE vertex_extract(g, 'z') < 50),
+	(SELECT count(*) FROM {lake}.added WHERE vertex_extract(g, 'z') >= 100)
+----
+2047	2049
+
+statement ok
+DELETE FROM {lake}.decimals WHERE id = 2
+
+query I
+SELECT count(*) FROM {lake}.decimals WHERE vertex_extract(g, 'x') < 0.1234568
+----
+1
+
+statement ok
+DELETE FROM {lake}.middle WHERE id = 200
+
+statement ok
+DELETE FROM {lake}.plain WHERE id = 2
+
+endloop
+
+# the table of the file with a NaN between two points has an unknown range, in 1.5 the file left the first point out
+query II
+SELECT (SELECT count(*) FROM meta_v156.ducklake_table_column_stats JOIN meta_v156.ducklake_table USING (table_id)
+	WHERE table_name = 'middle' AND column_id = 2 AND extra_stats LIKE '%"xmin":-1.7976931348623157e308,%'),
+	(SELECT count(*) FROM meta_v201.ducklake_table_column_stats JOIN meta_v201.ducklake_table USING (table_id)
+	WHERE table_name = 'middle' AND column_id = 2 AND extra_stats LIKE '%"xmin":-1.7976931348623157e308,%')
+----
+1	1
+
+# a file that DuckDB 2.0.1 wrote keeps its range
+query II
+EXPLAIN SELECT id FROM v201.plain WHERE vertex_extract(g, 'x') > 50
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query II
+EXPLAIN SELECT id FROM v156.plain WHERE vertex_extract(g, 'x') > 50
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# the added file has an unknown range in both catalogs, and so has every file with the statistics text of 1.5
+query II
+SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta_v156.ducklake_file_column_stats
+	WHERE column_id = 2 AND extra_stats LIKE '%"xmin":-1.7976931348623157e308,%'),
+	(SELECT list(data_file_id ORDER BY data_file_id) FROM meta_v201.ducklake_file_column_stats
+	WHERE column_id = 2 AND extra_stats LIKE '%"xmin":-1.7976931348623157e308,%')
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[1]

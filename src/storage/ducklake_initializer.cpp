@@ -44,8 +44,10 @@ string DuckLakeInitializer::GetAttachOptions() {
 		// open a visible metadata catalog as DuckDB explicitly so DuckDB does not warn that it is a DuckLake catalog
 		attach_options.push_back("TYPE duckdb");
 	}
-	if (metadata_type.empty() || metadata_type == "duckdb") {
-		// this is duckdb, we always do latest storage
+	bool user_set_storage_version =
+	    options.metadata_parameters.find("storage_version") != options.metadata_parameters.end();
+	if ((metadata_type.empty() || metadata_type == "duckdb") && !user_set_storage_version) {
+		// this is duckdb, we do latest storage unless the user chose one
 		attach_options.push_back(StringUtil::Format("STORAGE_VERSION '%s'", "latest"));
 	}
 	// scope the underlying Postgres attach to the metadata schema - otherwise the postgres extension reflects

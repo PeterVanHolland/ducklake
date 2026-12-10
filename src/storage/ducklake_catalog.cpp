@@ -318,8 +318,8 @@ DuckLakeCatalog::DuckLakeCatalog(AttachedDatabase &db_p, DuckLakeOptions options
 	// figure out the metadata server type
 	auto entry = options.metadata_parameters.find("type");
 	if (entry != options.metadata_parameters.end()) {
-		// metadata type is explicitly provided - fetch it
-		metadata_type = entry->second.ToString();
+		// metadata type is explicitly provided - fetch it, in lower case as the prefix of a path
+		metadata_type = StringUtil::Lower(entry->second.ToString());
 	} else {
 		// extract from the connection string
 		string path = options.metadata_path;
@@ -343,7 +343,7 @@ DuckLakeCatalog::~DuckLakeCatalog() {
 
 void DuckLakeCatalog::ConnectREST() {
 	auto url = MetadataPath();
-	if (StringUtil::StartsWith(url, "rest:")) {
+	if (StringUtil::CIStartsWith(url, "rest:")) {
 		url = url.substr(5);
 	}
 	string token;

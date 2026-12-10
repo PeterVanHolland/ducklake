@@ -80,7 +80,12 @@ static void HandleDuckLakeOption(ClientContext &context, DuckLakeOptions &option
 
 //! ducklake:rest: connects to a DuckLake REST server, it does not start one (see ducklake_rest_serve)
 static void CheckRESTPath(const DuckLakeOptions &options) {
-	if (!StringUtil::StartsWith(options.metadata_path, "rest:")) {
+	// with the META_TYPE of another database the path is the name of a file
+	auto type = options.metadata_parameters.find("type");
+	if (type != options.metadata_parameters.end() && !StringUtil::CIEquals(type->second.ToString(), "rest")) {
+		return;
+	}
+	if (!StringUtil::CIStartsWith(options.metadata_path, "rest:")) {
 		return;
 	}
 	auto url = options.metadata_path.substr(5);

@@ -67,10 +67,12 @@ mutex DuckLakeMetadataManager::metadata_managers_lock;
 // LCOV_EXCL_START
 void DuckLakeMetadataManager::Register(const string &name, DuckLakeMetadataManager::create_t create) {
 	lock_guard<mutex> lock(metadata_managers_lock);
-	if (metadata_managers.find(name) != metadata_managers.end()) {
+	// the type of a catalog is looked up in lower case
+	auto type = StringUtil::Lower(name);
+	if (metadata_managers.find(type) != metadata_managers.end()) {
 		throw InternalException("Metadata manager with name \"%s\" already exists!", name);
 	}
-	metadata_managers[name] = create;
+	metadata_managers[type] = create;
 }
 // LCOV_EXCL_STOP
 
@@ -5740,7 +5742,9 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 		// Postgres stores VARCHAR and JSON as BYTEA.
 		expression = "decode(" + expression + ")";
 	}
-	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
+	if (type.id() != LogicalTypeId::VARIANT || !ReadsInlinedVariantBytes()) {
+		expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
+	}
 	if (storage_type != type) {
 		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
 	}
@@ -6336,6 +6340,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 				if (transaction.GetCatalog().SupportsRowVisibility()) {
 					VerifyInlinedTableName(inlined_table_name, entry.table_id);
 				}
+				VerifyInlinedTableStorage(inlined_table_name, entry.data->data->Types());
 				insert_inlined_table_name_cache[entry.table_id.index] = inlined_table_name;
 			}
 		}

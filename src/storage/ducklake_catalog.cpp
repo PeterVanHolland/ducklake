@@ -301,6 +301,50 @@ void DuckLakeSchemaPinState::Clear() {
 	pins.clear();
 }
 
+optional_ptr<CatalogEntry> DuckLakeSchemaPinState::GetMacro(MacroIndex macro_id) {
+	lock_guard<mutex> guard(lock);
+	for (auto &pin : pins) {
+		auto macro = pin.second->catalog_set.GetEntryById(macro_id);
+		if (macro) {
+			return macro;
+		}
+	}
+	return nullptr;
+}
+
+vector<reference<CatalogEntry>> DuckLakeSchemaPinState::GetScalarMacros() {
+	lock_guard<mutex> guard(lock);
+	// keep the newest pinned definition of each scalar macro
+	map<SchemaIndex, identifier_map_t<MacroIndex>> newest;
+	for (auto &pin : pins) {
+		for (auto &entry : pin.second->catalog_set.GetMacroIdMap()) {
+			auto &macro = entry.second.get();
+			if (macro.type != CatalogType::MACRO_ENTRY) {
+				continue;
+			}
+			auto &names = newest[macro.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId()];
+			auto name = names.emplace(macro.name, entry.first).first;
+			if (name->second < entry.first) {
+				name->second = entry.first;
+			}
+		}
+	}
+	vector<reference<CatalogEntry>> result;
+	for (auto &pin : pins) {
+		for (auto &entry : pin.second->catalog_set.GetMacroIdMap()) {
+			auto &macro = entry.second.get();
+			if (macro.type != CatalogType::MACRO_ENTRY) {
+				continue;
+			}
+			auto &names = newest[macro.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId()];
+			if (names.at(macro.name) == entry.first) {
+				result.push_back(macro);
+			}
+		}
+	}
+	return result;
+}
+
 void DuckLakeSchemaPinState::Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	D_ASSERT(entry);
 	lock_guard<mutex> guard(lock);

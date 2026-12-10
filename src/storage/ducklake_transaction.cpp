@@ -1845,6 +1845,12 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		// a table keeps the path it was created with, the commit does not load the catalog for it
 		return ducklake_catalog.GetLoadedTableDataPath(transaction_snapshot, table_id);
 	};
+	context.get_scalar_macro = [&](MacroIndex macro_id) {
+		return schema_pins->GetMacro(macro_id);
+	};
+	context.get_scalar_macros = [&]() {
+		return schema_pins->GetScalarMacros();
+	};
 	context.column_holds_values = [&](TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 		auto cached_snapshot = ducklake_catalog.OlderColumnsWithValuesSnapshot(table_id, column_id, snapshot_id);
 		if (cached_snapshot.IsValid()) {

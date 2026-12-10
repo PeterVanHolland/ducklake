@@ -7639,6 +7639,45 @@ string DuckLakeMetadataManager::GetExistingDataFilesSql(const set<DataFileIndex>
 	    GenerateIDList(files));
 }
 
+//! The version rows of a kind that are live in the latest snapshot
+static string LatestRows(bool row_visibility, const string &alias, const string &kind) {
+	if (row_visibility) {
+		return DuckLakeMetadataManager::RowVisibility(alias, DuckLakeMetadataManager::RowKind(kind), string());
+	}
+	return alias + ".end_snapshot IS NULL";
+}
+
+string DuckLakeMetadataManager::GetLatestExpressionsSql(bool row_visibility) {
+	return StringUtil::Format(R"(
+SELECT c.table_id, c.default_value
+FROM {METADATA_CATALOG}.ducklake_column c
+WHERE %s AND c.default_value_type = 'expression' AND c.default_value <> ''
+UNION ALL
+SELECT s.table_id, e.expression
+FROM {METADATA_CATALOG}.ducklake_sort_info s
+JOIN {METADATA_CATALOG}.ducklake_sort_expression e ON e.sort_id = s.sort_id
+WHERE %s AND e.dialect = 'duckdb')",
+	                          LatestRows(row_visibility, "c", "column"), LatestRows(row_visibility, "s", "sort"));
+}
+
+string DuckLakeMetadataManager::GetScalarMacrosAfterSnapshotSql(bool row_visibility) {
+	auto macros = StringUtil::Format(R"(%s AS live
+FROM {METADATA_CATALOG}.ducklake_macro m
+JOIN {METADATA_CATALOG}.ducklake_macro_impl i ON i.macro_id = m.macro_id AND i.type = 'scalar')",
+	                                 LatestRows(row_visibility, "m", "macro"));
+	string created =
+	    row_visibility ? "m.branch_id = 0 AND m.begin_snapshot > {SNAPSHOT_ID}" : "m.begin_snapshot > {SNAPSHOT_ID}";
+	// the bodies, and the defaults of parameters that are stored as expressions
+	return StringUtil::Format(R"(
+SELECT m.schema_id, m.macro_name, i.sql, %s
+WHERE %s
+UNION ALL
+SELECT m.schema_id, m.macro_name, p.default_value, %s
+JOIN {METADATA_CATALOG}.ducklake_macro_parameters p ON p.macro_id = i.macro_id AND p.impl_id = i.impl_id
+WHERE %s AND p.default_value_type = 'expression')",
+	                          macros, created, macros, created);
+}
+
 string DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
                                                            const set<TableIndex> &ids, bool row_visibility) {
 	if (row_visibility) {

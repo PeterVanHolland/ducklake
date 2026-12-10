@@ -23,6 +23,9 @@
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "functions/ducklake_compaction_functions.hpp"
+#include "duckdb/common/identifier.hpp"
 
 namespace duckdb {
 
@@ -97,7 +100,7 @@ bool DuckLakeSchemaEntry::HandleCreateConflict(CatalogTransaction transaction, C
 		DropInfo info;
 		info.type = catalog_type;
 		info.SetName(entry_name);
-		DropEntry(transaction.GetContext(), info);
+		DropEntry(transaction.GetContext(), info, true);
 		break;
 	}
 	default:
@@ -110,7 +113,7 @@ optional_ptr<CatalogEntry>
 DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCreateTableInfo &info, string table_uuid,
                                          string table_data_path, unique_ptr<DuckLakePartition> prebuilt_partition_data,
                                          unique_ptr<DuckLakeSort> prebuilt_sort_data,
-                                         map<string, string> prebuilt_table_options) {
+                                         map<string, string> prebuilt_table_options, vector<Value> initial_defaults) {
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto &base_info = info.Base();
 	// check if we have an existing entry with this name
@@ -121,7 +124,8 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	auto table_id = TableIndex(duck_transaction.GetLocalCatalogId());
 	// generate field ids based on the column ids
 	idx_t column_id = 1;
-	auto field_data = DuckLakeFieldData::FromColumns(base_info.columns, column_id);
+	auto field_data =
+	    DuckLakeFieldData::FromColumns(base_info.columns, column_id, transaction.GetContext(), initial_defaults);
 	vector<DuckLakeInlinedTableInfo> inlined_tables;
 	auto table_entry = make_uniq<DuckLakeTableEntry>(ParentCatalog(), *this, base_info, table_id, std::move(table_uuid),
 	                                                 std::move(table_data_path), std::move(field_data), column_id,
@@ -148,6 +152,7 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 	}
 	DuckLakeUtil::ValidateNoInlinedSystemColumns(catalog.Cast<DuckLakeCatalog>(), transaction.GetContext(), schema_id,
 	                                             table_entry->GetColumns(), &table_entry->GetTableOptions());
+	duck_transaction.GetMetadataManager().OnCreateTable(*this, base_info, *table_entry);
 	auto result = table_entry.get();
 	duck_transaction.CreateEntry(std::move(table_entry));
 	return result;
@@ -217,6 +222,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	auto result = macro_entry.get();
 	duck_transaction.CreateEntry(std::move(macro_entry));
+	duck_transaction.GetMetadataManager().OnCreateMacro(result->Cast<MacroCatalogEntry>());
 	return result;
 }
 
@@ -299,6 +305,11 @@ static bool IsIdenticalView(DuckLakeViewEntry &view, const CreateViewInfo &info,
 }
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateView(CatalogTransaction transaction, CreateViewInfo &info) {
+	return CreateViewExtended(transaction, info, string());
+}
+
+optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransaction transaction, CreateViewInfo &info,
+                                                                   string view_uuid) {
 	if (info.security_type == ViewSecurityType::SECURE_VIEW) {
 		throw NotImplementedException("DuckLake does not support secure views");
 	}
@@ -326,12 +337,15 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateView(CatalogTransaction tr
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	// get a local view-id
 	auto view_id = TableIndex(duck_transaction.GetLocalCatalogId());
-	auto view_uuid = UUID::ToString(UUID::GenerateRandomUUID());
+	if (view_uuid.empty()) {
+		view_uuid = UUID::ToString(UUID::GenerateRandomUUID());
+	}
 
 	auto view_entry = make_uniq<DuckLakeViewEntry>(ParentCatalog(), *this, info, view_id, std::move(view_uuid),
 	                                               query_sql, LocalChangeType::CREATED);
 	auto result = view_entry.get();
 	duck_transaction.CreateEntry(std::move(view_entry));
+	duck_transaction.GetMetadataManager().OnCreateView(*result);
 	return result;
 }
 
@@ -349,126 +363,70 @@ namespace {
 constexpr const char *NOT_A_TABLE_MESSAGE = "Cannot use ALTER TABLE on entry %s - it is not a table";
 constexpr const char *NOT_A_VIEW_MESSAGE = "Cannot use ALTER VIEW on entry %s - it is not a view";
 
+//! Applies an alter to the table or view (T) that it names, returns false if there is none
 template <class T>
-optional_ptr<T> TryGetAlterEntry(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction,
-                                 const AlterInfo &alter) {
-	optional_ptr<CatalogEntry> entry = schema.GetEntry(catalog_transaction, T::Type, alter.GetQualifiedName().Name());
+bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info) {
+	auto &old_name = info.GetQualifiedName().Name();
+	optional_ptr<CatalogEntry> entry = schema.GetEntry(catalog_transaction, T::Type, old_name);
 	if (!entry || entry->type != T::Type) {
-		return nullptr;
-	}
-	return entry->Cast<T>();
-}
-
-template <class T>
-T &GetAlterEntry(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, const AlterInfo &alter,
-                 const char *wrong_type_message) {
-	auto entry = TryGetAlterEntry<T>(schema, catalog_transaction, alter);
-	if (!entry) {
-		throw BinderException(wrong_type_message, alter.GetQualifiedName().Name());
-	}
-	return *entry;
-}
-
-bool TryApplySetColumnCommentToTable(DuckLakeTransaction &transaction, CatalogTransaction catalog_transaction,
-                                     DuckLakeSchemaEntry &schema, SetColumnCommentInfo &alter) {
-	auto table = TryGetAlterEntry<DuckLakeTableEntry>(schema, catalog_transaction, alter);
-	if (!table) {
-		// LCOV_EXCL_START
 		return false;
-		// LCOV_EXCL_STOP
 	}
-	auto new_table = table->Alter(transaction, alter);
-	transaction.AlterEntry(*table, std::move(new_table));
+	auto &context = catalog_transaction.GetContext();
+	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
+	// recorded before the alter is applied, applying it can move expressions out of the info
+	transaction.GetMetadataManager().OnAlterEntry(*entry, info);
+	auto new_entry = entry->Cast<T>().Alter(context, transaction, info);
+	if (new_entry && old_name != new_entry->name && schema.GetEntry(catalog_transaction, T::Type, new_entry->name)) {
+		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
+		                       T::Type == CatalogType::VIEW_ENTRY ? "view " : "", old_name, new_entry->name);
+	}
+	transaction.AlterEntry(*entry, std::move(new_entry));
 	return true;
 }
 
-void ApplySetColumnCommentToTable(DuckLakeTransaction &transaction, CatalogTransaction catalog_transaction,
-                                  DuckLakeSchemaEntry &schema, SetColumnCommentInfo &alter,
-                                  const char *not_a_table_message) {
-	if (!TryApplySetColumnCommentToTable(transaction, catalog_transaction, schema, alter)) {
-		throw BinderException(not_a_table_message, alter.GetQualifiedName().Name());
+//! Applies an alter to the table or view (T) that it names, throws the message if there is none
+template <class T>
+void AlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction, AlterInfo &info,
+             const char *wrong_type_message) {
+	if (!TryAlterAs<T>(schema, catalog_transaction, info)) {
+		throw BinderException(wrong_type_message, info.GetQualifiedName().Name());
 	}
-}
-
-void ApplySetColumnCommentToView(DuckLakeTransaction &transaction, CatalogTransaction catalog_transaction,
-                                 DuckLakeSchemaEntry &schema, SetColumnCommentInfo &alter,
-                                 const char *not_a_view_message) {
-	auto &view = GetAlterEntry<DuckLakeViewEntry>(schema, catalog_transaction, alter, not_a_view_message);
-	auto new_view = view.Alter(transaction, alter);
-	transaction.AlterEntry(view, std::move(new_view));
 }
 
 } // namespace
 
 void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
-	auto &context = catalog_transaction.GetContext();
-	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	switch (info.type) {
-	case AlterType::ALTER_TABLE: {
-		auto &alter = info.Cast<AlterTableInfo>();
-		auto &table = GetAlterEntry<DuckLakeTableEntry>(*this, catalog_transaction, alter, NOT_A_TABLE_MESSAGE);
-		auto new_table = table.Alter(context, transaction, alter);
-		if (alter.alter_table_type == AlterTableType::RENAME_TABLE) {
-			auto existing_table = GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, new_table->name);
-			if (alter.GetQualifiedName().Name() != new_table->name && existing_table) {
-				throw CatalogException("Could not rename %s to %s: another entry with this name already exists!",
-				                       alter.GetQualifiedName().Name(), new_table->name);
-			}
-		}
-		transaction.AlterEntry(table, std::move(new_table));
-		break;
-	}
-	case AlterType::ALTER_VIEW: {
-		auto &alter = info.Cast<AlterViewInfo>();
-		auto &view = GetAlterEntry<DuckLakeViewEntry>(*this, catalog_transaction, alter, NOT_A_VIEW_MESSAGE);
-		auto new_view = view.AlterEntry(context, alter);
-		if (alter.alter_view_type == AlterViewType::RENAME_VIEW) {
-			// We must check if this view name does not yet exist.
-			auto existing_view = GetEntry(catalog_transaction, CatalogType::VIEW_ENTRY, new_view->name);
-			if (alter.GetQualifiedName().Name() != new_view->name && existing_view) {
-				throw CatalogException("Could not rename view %s to %s: another entry with this name already exists!",
-				                       alter.GetQualifiedName().Name(), new_view->name);
-			}
-		}
-		transaction.AlterEntry(view, std::move(new_view));
-		break;
-	}
-	case AlterType::SET_COMMENT: {
-		auto &alter = info.Cast<SetCommentInfo>();
-		switch (alter.entry_catalog_type) {
-		case CatalogType::TABLE_ENTRY: {
-			auto &table = GetAlterEntry<DuckLakeTableEntry>(*this, catalog_transaction, alter, NOT_A_TABLE_MESSAGE);
-			auto new_table = table.Alter(transaction, alter);
-			transaction.AlterEntry(table, std::move(new_table));
-			break;
-		}
-		case CatalogType::VIEW_ENTRY: {
-			auto &view = GetAlterEntry<DuckLakeViewEntry>(*this, catalog_transaction, alter, NOT_A_VIEW_MESSAGE);
-			auto new_view = view.AlterEntry(context, alter);
-			transaction.AlterEntry(view, std::move(new_view));
-			break;
-		}
+	case AlterType::ALTER_TABLE:
+		return AlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info, NOT_A_TABLE_MESSAGE);
+	case AlterType::ALTER_VIEW:
+		return AlterAs<DuckLakeViewEntry>(*this, catalog_transaction, info, NOT_A_VIEW_MESSAGE);
+	case AlterType::SET_COMMENT:
+		switch (info.Cast<SetCommentInfo>().entry_catalog_type) {
+		case CatalogType::TABLE_ENTRY:
+			return AlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info, NOT_A_TABLE_MESSAGE);
+		case CatalogType::VIEW_ENTRY:
+			return AlterAs<DuckLakeViewEntry>(*this, catalog_transaction, info, NOT_A_VIEW_MESSAGE);
 		default:
 			throw BinderException("Unsupported catalog type for SET COMMENT in DuckLake");
 		}
-		break;
-	}
-	case AlterType::SET_COLUMN_COMMENT: {
-		auto &alter = info.Cast<SetColumnCommentInfo>();
-		if (alter.catalog_entry_type == CatalogType::VIEW_ENTRY) {
-			ApplySetColumnCommentToView(transaction, catalog_transaction, *this, alter,
-			                            "Cannot comment on columns for entry %s - it is not a view");
-		} else if (alter.catalog_entry_type == CatalogType::TABLE_ENTRY) {
-			ApplySetColumnCommentToTable(transaction, catalog_transaction, *this, alter,
-			                             "Cannot comment on columns for entry %s - it is not a table");
-		} else if (!TryApplySetColumnCommentToTable(transaction, catalog_transaction, *this, alter)) {
+	case AlterType::SET_COLUMN_COMMENT:
+		switch (info.Cast<SetColumnCommentInfo>().catalog_entry_type) {
+		case CatalogType::VIEW_ENTRY:
+			return AlterAs<DuckLakeViewEntry>(*this, catalog_transaction, info,
+			                                  "Cannot comment on columns for entry %s - it is not a view");
+		case CatalogType::TABLE_ENTRY:
+			return AlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info,
+			                                   "Cannot comment on columns for entry %s - it is not a table");
+		default:
 			// LCOV_EXCL_START
-			ApplySetColumnCommentToView(transaction, catalog_transaction, *this, alter,
-			                            "Cannot comment on columns for entry %s - could not find table or view");
+			if (!TryAlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info)) {
+				AlterAs<DuckLakeViewEntry>(*this, catalog_transaction, info,
+				                           "Cannot comment on columns for entry %s - could not find table or view");
+			}
+			return;
 			// LCOV_EXCL_STOP
 		}
-		break;
-	}
 	default:
 		throw BinderException("Unsupported ALTER type for DuckLake");
 	}
@@ -524,7 +482,80 @@ void DuckLakeSchemaEntry::Scan(CatalogType type, const std::function<void(Catalo
 	}
 }
 
+//! The first of the names the expression calls, matched by name alone, as a default resolves through the table
+//! schema and the search path, and x.f() can be f(x)
+static Identifier CalledFunctionIn(const ParsedExpression &expr, const identifier_set_t &names) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		Identifier name = expr.Cast<FunctionExpression>().GetQualifiedName().Name();
+		if (names.count(name)) {
+			return name;
+		}
+	}
+	Identifier called;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		if (called.empty()) {
+			called = CalledFunctionIn(child, names);
+		}
+	});
+	return called;
+}
+
+static Identifier SortKeyCallsFunctionIn(const DuckLakeSort &sort_data, const identifier_set_t &names) {
+	for (auto &order : DuckLakeCompactor::ParseSortOrders(sort_data)) {
+		auto called = CalledFunctionIn(*order.expression, names);
+		if (!called.empty()) {
+			return called;
+		}
+	}
+	return Identifier();
+}
+
+//! A table can no longer be written or flushed once a macro that its defaults or sort key call is dropped
+static void ThrowIfTableCallsMacro(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names,
+                                   const reference_set_t<SchemaCatalogEntry> &dropped_schemas = {}) {
+	catalog.ScanSchemas(context, [&](SchemaCatalogEntry &schema) {
+		if (dropped_schemas.find(schema) != dropped_schemas.end()) {
+			return;
+		}
+		schema.Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+			if (entry.type != CatalogType::TABLE_ENTRY) {
+				return;
+			}
+			auto &table = entry.Cast<DuckLakeTableEntry>();
+			for (auto &column : table.GetColumns().Logical()) {
+				if (!column.HasDefaultValue()) {
+					continue;
+				}
+				auto called = CalledFunctionIn(column.DefaultValue(), macro_names);
+				if (!called.empty()) {
+					throw DependencyException(
+					    "Cannot drop macro %s because the default of column %s of table %s calls it", called,
+					    column.Name(), entry.name);
+				}
+			}
+			auto sort_data = table.GetSortData();
+			if (!sort_data) {
+				return;
+			}
+			auto called = SortKeyCallsFunctionIn(*sort_data, macro_names);
+			if (!called.empty()) {
+				throw DependencyException("Cannot drop macro %s because the sort key of table %s calls it", called,
+				                          entry.name);
+			}
+		});
+	});
+}
+
+void DuckLakeSchemaEntry::ThrowIfTablesCallMacros(ClientContext &context, Catalog &catalog,
+                                                  const identifier_set_t &macro_names) {
+	ThrowIfTableCallsMacro(context, catalog, macro_names);
+}
+
 void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
+	DropEntry(context, info, false);
+}
+
+void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool replacing) {
 	if (info.cascade) {
 		throw NotImplementedException("Cascade Drop not supported in DuckLake");
 	}
@@ -540,6 +571,10 @@ void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 	if (catalog_entry->type != info.type) {
 		throw CatalogException("Existing object %s is of type %s, trying to drop type %s", catalog_entry->name,
 		                       CatalogTypeToString(catalog_entry->type), CatalogTypeToString(info.type));
+	}
+	// a replaced macro stays callable
+	if (info.type == CatalogType::MACRO_ENTRY && !replacing) {
+		ThrowIfTableCallsMacro(context, catalog, identifier_set_t {Identifier(catalog_entry->name)});
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	transaction.DropEntry(*catalog_entry);
@@ -608,6 +643,16 @@ void DuckLakeSchemaEntry::TryDropSchema(CatalogTransaction transaction, bool cas
 			schema.Scan(transaction.GetContext(), type, [&](CatalogEntry &entry) { entries.emplace_back(entry); });
 		}
 	});
+	reference_set_t<SchemaCatalogEntry> dropped_schemas;
+	identifier_set_t dropped_macros;
+	ScanSchemaTree(transaction, [&](SchemaCatalogEntry &schema) {
+		dropped_schemas.insert(schema);
+		schema.Scan(transaction.GetContext(), CatalogType::MACRO_ENTRY,
+		            [&](CatalogEntry &entry) { dropped_macros.insert(Identifier(entry.name)); });
+	});
+	if (!dropped_macros.empty()) {
+		ThrowIfTableCallsMacro(transaction.GetContext(), ParentCatalog(), dropped_macros, dropped_schemas);
+	}
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	for (idx_t i = entries.size(); i > 0; i--) {
 		duck_transaction.DropEntry(entries[i - 1].get());

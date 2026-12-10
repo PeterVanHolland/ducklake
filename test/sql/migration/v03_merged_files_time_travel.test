@@ -1,0 +1,146 @@
+# name: test/sql/migration/v03_merged_files_time_travel.test
+# description: Time travel reads the rows of each snapshot from the files that DuckDB 1.4 merged
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, which merged files of every table but r, where it rewrote a file, and g, which it flushed
+unzip data/old_ducklake/merged_files.db.gz {TEST_DIR}/v03_merged_files_time_travel.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_merged_files_time_travel.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# before the snapshot that wrote each merged file and before the next one that changed the fields of its table
+# the rewritten file 25 has none, the flushed file 72 keeps its own, the sources of file 44 are of one snapshot
+query II
+SELECT data_file_id, partial_max FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL ORDER BY 1
+----
+4	5
+19	22
+20	22
+21	22
+28	31
+35	41
+37	43
+41	48
+44	51
+47	55
+50	60
+53	65
+56	70
+59	75
+66	87
+71	94
+72	81
+
+query I
+SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 2)
+----
+[1, 2]
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 3)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
+----
+[1, 2, 3]	[1, 2, 3, 4, 5, 6]
+
+query I
+SELECT count(*) FROM x.t AT (VERSION => 3)
+----
+3
+
+# a change feed that ends inside the merged file
+query II
+SELECT snapshot_id, list(id ORDER BY id) FROM ducklake_table_insertions('x', 'main', 't', 3, 4) GROUP BY ALL ORDER BY ALL
+----
+3	[3]
+4	[4, 5, 6]
+
+# the second merged file holds the rows of snapshots 7 to 13, rows 2 and 5 are deleted in snapshot 8
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 7)), (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 9)),
+       (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 12))
+----
+[1, 2, 3, 4, 5, 6, 7, 8]	[1, 3, 4, 6, 7, 8, 9]	[1, 3, 4, 6, 7, 8, 9, 10]
+
+# the file of n was merged from files whose row ids do not follow each other
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.n AT (VERSION => 15)), (SELECT list(id ORDER BY id) FROM x.n AT (VERSION => 16)),
+       (SELECT list(id ORDER BY id) FROM x.n AT (VERSION => 18))
+----
+[1, 2]	[1, 2, 3]	[1, 2, 4]
+
+# the merged file of u begins with the update of snapshot 21, which ended the file of snapshot 20
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 20)), (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 21)),
+       (SELECT list(id ORDER BY id) FROM x.u AT (VERSION => 22))
+----
+[1, 2]	[11, 12]	[3, 11, 12]
+
+# the rewritten file of r begins with the delete of snapshot 26
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.r AT (VERSION => 25)), (SELECT list(id ORDER BY id) FROM x.r AT (VERSION => 26)),
+       (SELECT list(id ORDER BY id) FROM x.r AT (VERSION => 28))
+----
+[1, 2, 3]	[1, 3]	[1, 3, 4]
+
+# c lost its column b in snapshot 32, before its files were merged
+query II
+SELECT (SELECT list((a, b) ORDER BY a) FROM x.c AT (VERSION => 30)),
+       (SELECT list((a, b) ORDER BY a) FROM x.c AT (VERSION => 31))
+----
+[(1, 10)]	[(1, 10), (2, 20)]
+
+# the merged file of d begins in snapshot 38, which ended as many rows of d and more of e, its row ids have a gap
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.d AT (VERSION => 38)), (SELECT list(id ORDER BY id) FROM x.d AT (VERSION => 39)),
+       (SELECT list(id ORDER BY id) FROM x.d AT (VERSION => 41))
+----
+[2]	[2, 3]	[2, 4]
+
+# the merged file of e begins in snapshot 38, which ended a file with more rows, its row ids have no gap
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.e AT (VERSION => 38)), (SELECT list(id ORDER BY id) FROM x.e AT (VERSION => 43))
+----
+[4]	[4, 5]
+
+# the merged file of k begins in snapshot 47, which also dropped a column of k
+query II
+SELECT (SELECT list(a ORDER BY a) FROM x.k AT (VERSION => 47)), (SELECT list(a ORDER BY a) FROM x.k AT (VERSION => 48))
+----
+[1, 2]	[1, 2, 3]
+
+# a column of w was renamed, one of y retyped and one of z renamed to another case before their files were merged
+query III
+SELECT (SELECT list(a ORDER BY a) FROM x.w AT (VERSION => 54)), (SELECT list(a ORDER BY a) FROM x.y AT (VERSION => 59)),
+       (SELECT list(a ORDER BY a) FROM x.z AT (VERSION => 64))
+----
+[1]	[1]	[1]
+
+# q got a column before its files were merged, and one transaction dropped and added the column b of j
+query II
+SELECT (SELECT list(a ORDER BY a) FROM x.q AT (VERSION => 69)), (SELECT list((a, b) ORDER BY a) FROM x.j AT (VERSION => 74))
+----
+[1]	[(1, 10)]
+
+# the merged file of f holds a flushed file with the rows of snapshots 84 and 86, h lost a column in snapshot 85
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 84)), (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 85)),
+       (SELECT list(id ORDER BY id) FROM x.f AT (VERSION => 86))
+----
+[1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
+
+# the merged file of v holds a flushed file with the rows of snapshots 91 and 93, v got a default in snapshot 92
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 91)), (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 92)),
+       (SELECT list(id ORDER BY id) FROM x.v AT (VERSION => 93))
+----
+[1, 2, 3]	[1, 2, 3]	[1, 2, 3, 4]
+
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM x.t), (SELECT list(id ORDER BY id) FROM x.n),
+       (SELECT list(id ORDER BY id) FROM x.u), (SELECT list(id ORDER BY id) FROM x.r)
+----
+[1, 3, 4, 6, 7, 8, 9, 10, 11]	[1, 2, 4]	[3, 11, 12]	[1, 3, 4]

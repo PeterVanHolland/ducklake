@@ -1056,6 +1056,7 @@ DELETE FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE table_id IS NULL;
 }
 
 void DuckLakeMetadataManager::MigrateV04() {
+	MigrateMergedPartialMax();
 	auto result = Execute(R"(
 UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '1.0' WHERE key = 'version';
 	)");
@@ -1246,12 +1247,55 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 	result->ThrowIfError("Failed to clear the bounds of retyped columns while migrating to v1.1: ");
 }
 
+void DuckLakeMetadataManager::MigrateMergedPartialMax() {
+	// a migration to 2.0 that began has taken away tables or columns that tell when a file or a field was valid
+	vector<std::pair<string, string>> ranges {{"ducklake_data_file", "begin_snapshot"},
+	                                          {"ducklake_column", "end_snapshot"}};
+	if (!HasV1_1Layout() || Query(ColumnProbeSql(ranges))->HasError()) {
+		return;
+	}
+	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
+	// its rows are older than the snapshot that wrote it and than the next one that changed the fields of its table
+	auto column_name = DuckLakeUtil::WithBinaryCollation("column_name");
+	auto result = Execute(StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
+SET partial_max = merged.partial_max
+FROM (
+	SELECT f.data_file_id, LEAST(created.snapshot_id, changed.snapshot_id) - 1 AS partial_max
+	FROM {METADATA_CATALOG}.ducklake_data_file f
+	ASOF JOIN {METADATA_CATALOG}.ducklake_snapshot own ON own.snapshot_id >= f.begin_snapshot
+	ASOF JOIN (
+		SELECT next_file_id, MIN(snapshot_id) AS snapshot_id
+		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
+	) created ON created.next_file_id > f.data_file_id
+	ASOF LEFT JOIN (
+		SELECT table_id, snapshot_id FROM (
+			SELECT table_id, column_id, %s AS column_name, column_type, begin_snapshot AS snapshot_id
+			FROM {METADATA_CATALOG}.ducklake_column
+			UNION ALL
+			SELECT table_id, column_id, %s, column_type, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
+		) GROUP BY table_id, snapshot_id, column_id, column_name, column_type HAVING COUNT(*) = 1
+	) changed ON changed.table_id = f.table_id AND changed.snapshot_id > f.begin_snapshot
+	LEFT JOIN (
+		SELECT table_id, end_snapshot, SUM(record_count) AS record_count
+		FROM {METADATA_CATALOG}.ducklake_data_file GROUP BY table_id, end_snapshot
+	) ended ON ended.table_id = f.table_id AND ended.end_snapshot = f.begin_snapshot
+	WHERE f.partial_max IS NULL AND f.data_file_id >= own.next_file_id
+	AND (f.row_id_start IS NOT NULL OR f.record_count >= COALESCE(ended.record_count, 0))
+) merged
+WHERE data.data_file_id = merged.data_file_id;
+)",
+	                                         column_name, column_name));
+	result->ThrowIfError("Failed to set the newest snapshot of merged files while migrating DuckLake: ");
+}
+
 void DuckLakeMetadataManager::MigrateV10(bool from_dev1) {
 	// rename first so a conflict aborts before the version is updated, dev catalogs may already be renamed
 	MigrateInlinedColumnNames(from_dev1);
 	MigrateInlinedSchemaVersions();
 	MigrateRenamedFieldDefaults();
 	MigrateRetypedBounds();
+	MigrateMergedPartialMax();
 	MigrateInlinedDataTypes();
 	// DDL locks the metadata tables exclusively on Postgres, skip it when a dev catalog has every addition
 	auto has_additions = from_dev1 && HasV1_1Additions();
@@ -1617,6 +1661,7 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 }
 
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
+	MigrateMergedPartialMax();
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();

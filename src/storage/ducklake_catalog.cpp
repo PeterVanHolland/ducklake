@@ -731,8 +731,7 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 	return macro_info;
 }
 
-//! Keeps the implementations of DuckDB or installs an error placeholder
-static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
+void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 	vector<DuckLakeMacroImplementation> callable;
 	set<string> uncallable;
 	// scalar for a macro of types that DuckDB does not have, its schema is not empty
@@ -744,14 +743,18 @@ static void KeepCallableImplementations(DuckLakeMacroInfo &macro) {
 		if (known_type && macro_type.empty()) {
 			macro_type = impl.type;
 		}
-		if (IsDuckDBDialect(impl.dialect) && known_type) {
+		if (IsDuckDBDialect(impl.dialect) && known_type && impl.missing_column.empty()) {
 			// an entry has one kind, the first implementation that DuckDB can call decides it
 			if (callable.empty() || impl.type == callable.front().type) {
 				callable.push_back(std::move(impl));
 			}
 			continue;
 		}
-		uncallable.insert(known_type ? "one of the dialect " + impl.dialect : "one of the type " + impl.type);
+		if (!impl.missing_column.empty()) {
+			uncallable.insert("one without " + impl.missing_column);
+		} else {
+			uncallable.insert(known_type ? "one of the dialect " + impl.dialect : "one of the type " + impl.type);
+		}
 		// the parameters of every overload, each optional
 		for (auto &param : impl.parameters) {
 			if (!parameter_names.insert(param.parameter_name).second) {

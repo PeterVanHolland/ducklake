@@ -2750,23 +2750,41 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::LoadInlinedDataTables(
 	return result;
 }
 
+//! The text of a catalog column, or the default where the column is NULL
+static string TextOrDefault(const Value &value, const string &default_text = string()) {
+	return value.IsNull() ? default_text : StringValue::Get(value);
+}
+
 vector<DuckLakeMacroImplementation> DuckLakeMetadataManager::LoadMacroImplementations(const Value &list) {
 	vector<DuckLakeMacroImplementation> result;
 	for (auto &val : ListValue::GetChildren(list)) {
 		auto &struct_children = StructValue::GetChildren(val);
 		DuckLakeMacroImplementation impl_info;
-		impl_info.dialect = StringValue::Get(struct_children[0]);
-		impl_info.sql = StringValue::Get(struct_children[1]);
-		impl_info.type = StringValue::Get(struct_children[2]);
+		// without a dialect the implementation is one of DuckDB
+		impl_info.dialect = TextOrDefault(struct_children[0]);
+		impl_info.sql = TextOrDefault(struct_children[1]);
+		impl_info.type = TextOrDefault(struct_children[2]);
+		if (struct_children[1].IsNull()) {
+			impl_info.missing_column = "sql";
+		} else if (struct_children[2].IsNull()) {
+			impl_info.missing_column = "type";
+		}
 		auto param_list = struct_children[3].GetValue<Value>();
 		if (!param_list.IsNull()) {
 			for (auto &param_value : ListValue::GetChildren(param_list)) {
 				auto &param_struct_children = StructValue::GetChildren(param_value);
+				if (param_struct_children[0].IsNull()) {
+					if (impl_info.missing_column.empty()) {
+						impl_info.missing_column = "parameter_name";
+					}
+					continue;
+				}
 				DuckLakeMacroParameters param;
 				param.parameter_name = param_struct_children[0].GetValue<Identifier>();
-				param.parameter_type = StringValue::Get(param_struct_children[1]);
-				param.default_value = StringValue::Get(param_struct_children[2]);
-				param.default_value_type = StringValue::Get(param_struct_children[3]);
+				// without its type a parameter is untyped and a default is none
+				param.parameter_type = TextOrDefault(param_struct_children[1], "unknown");
+				param.default_value = param_struct_children[2];
+				param.default_value_type = TextOrDefault(param_struct_children[3], "unknown");
 				impl_info.parameters.push_back(std::move(param));
 			}
 		}
@@ -3421,6 +3439,10 @@ WHERE  %s
 	result->ThrowIfError("Failed to get macro information from DuckLake: ");
 	auto &macros = catalog.macros;
 	for (auto &row : *result) {
+		if (row.IsNull(0) || row.IsNull(1)) {
+			// a macro without its schema or its id has no place in the catalog
+			continue;
+		}
 		DuckLakeMacroInfo macro_info;
 		macro_info.schema_id = SchemaIndex(row.GetValue<uint64_t>(0));
 		macro_info.macro_id = MacroIndex(row.GetValue<uint64_t>(1));

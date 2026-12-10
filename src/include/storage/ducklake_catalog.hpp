@@ -162,6 +162,8 @@ private:
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
 
+//! Keeps the implementations of DuckDB or installs an error placeholder
+void KeepCallableImplementations(DuckLakeMacroInfo &macro);
 //! The CREATE MACRO info of a macro stored in DuckLake
 unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, DuckLakeMacroInfo &macro,
                                                         const Identifier &schema_name);

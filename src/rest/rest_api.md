@@ -20,6 +20,11 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
                                            attach_options := 'DATA_PATH ''data/''');
 ```
 
+The database of a DuckLake that is served from a `ducklake:` path gets a copy of the temporary and the persistent
+secrets that the database of the caller has at that moment. The server opens the catalog and reads and writes the data
+files with them, and it reads no secrets from a directory itself. A secret that was created `IN connection` stays with
+its connection.
+
 | Parameter        | Description                                                                              |
 |------------------|------------------------------------------------------------------------------------------|
 | `catalog`        | The name of an attached DuckLake catalog, or a `ducklake:` path to attach in isolation.  |

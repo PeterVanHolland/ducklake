@@ -107,11 +107,12 @@ public:
 	//! Whether the statistics of a type are built from its min, max and NaN flag
 	static bool StatsFromBounds(const LogicalType &type);
 	unique_ptr<BaseStatistics> ToStats() const;
+	//! Apply the null and value counts to statistics of the column
+	void SetValidity(BaseStatistics &stats) const;
 	void MergeStats(const DuckLakeColumnStats &new_stats);
 
 private:
 	void MergeBound(const DuckLakeColumnStats &new_stats, bool is_min);
-	void SetValidity(BaseStatistics &stats) const;
 	unique_ptr<BaseStatistics> CreateNumericStats() const;
 	unique_ptr<BaseStatistics> CreateStringStats() const;
 	unique_ptr<BaseStatistics> CreateVariantStats() const;

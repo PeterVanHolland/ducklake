@@ -1,0 +1,34 @@
+# name: benchmark/micro/read/transaction_local_file_pruning.benchmark
+# description: 100 point reads in a transaction that wrote 2000 single-row data files, rolled back after each run
+# group: [read]
+
+name Transaction Local File Pruning
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work local_pruning_work
+
+include benchmark/micro/fixtures/transaction_files.benchmark.in
+
+# The INSERT writes one file per partition, and the reads filter on a column that is not the partition key
+run
+CREATE OR REPLACE TEMP TABLE point_reads (v BIGINT);
+BEGIN;
+INSERT INTO lake.p SELECT i, i * 10, i FROM range(2000) r(i);
+@for q in range(100)
+INSERT INTO point_reads SELECT v FROM lake.p WHERE id = @{q * 19 + 7};
+@end
+
+# The rollback discards the files, so a missed reset doubles the rows in the next run
+cleanup
+@rollback ${lake}_pristine TO ${work}
+
+# Every read returns the row it names
+result_query IIII
+SELECT (SELECT count(*) FROM lake.p), (SELECT sum(v) FROM lake.p), count(*), sum(v) FROM point_reads
+----
+2000	19990000	100	947500

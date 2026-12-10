@@ -1,0 +1,434 @@
+# name: test/sql/stats/transaction_local_file_pruning.test
+# description: Filters prune the data files a transaction wrote by their statistics, as they prune committed files
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/transaction_local_file_pruning', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id BIGINT, v BIGINT, s VARCHAR, f DOUBLE, st STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (0, 0, 'k0', 0.5, {'a': 0})
+
+statement ok
+BEGIN
+
+loop i 1 9
+
+statement ok
+INSERT INTO dl.t VALUES ({i}, {i} * 10, concat('k', {i}), {i} + 0.5, {'a': {i}})
+
+endloop
+
+# one of the eight files of the transaction holds the row
+query II
+SELECT v, rowid FROM dl.t WHERE id = 7
+----
+70	1000000000000000006
+
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# the row ids are the ones of a scan of all files
+query I
+SELECT max(rowid) FILTER (id = 7) FROM dl.t
+----
+1000000000000000006
+
+query II
+EXPLAIN ANALYZE SELECT max(rowid) FILTER (id = 7) FROM dl.t
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 9[^0-9].*
+
+query I
+SELECT sum(v) FROM dl.t WHERE id >= 7
+----
+150
+
+query II
+EXPLAIN ANALYZE SELECT sum(v) FROM dl.t WHERE id >= 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# the committed file alone, and no file at all
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id = 0
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT count(*) FROM dl.t WHERE id = 100
+----
+0
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE id = 100
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 0[^0-9].*
+
+# strings, doubles, a field of a struct and two columns at once
+query I
+SELECT id FROM dl.t WHERE s = 'k3'
+----
+3
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE s = 'k3'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT id FROM dl.t WHERE f > 7.75 ORDER BY id
+----
+8
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE f > 7.75
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT id FROM dl.t WHERE st.a = 5
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE st.a = 5
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT id FROM dl.t WHERE id > 2 AND v < 50 ORDER BY id
+----
+3
+4
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE id > 2 AND v < 50
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# a disjunction over two columns
+query I
+SELECT id FROM dl.t WHERE id = 2 OR s = 'k6' ORDER BY id
+----
+2
+6
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE id = 2 OR s = 'k6'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# a conjunction inside a disjunction, and a disjunction that matches no row
+query I
+SELECT id FROM dl.t WHERE (id >= 2 AND v = 30) OR s = 'k6' ORDER BY id
+----
+3
+6
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE (id >= 2 AND v = 30) OR s = 'k6'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query I
+SELECT count(*) FROM dl.t WHERE (id = 1 AND id = 2) OR (v = 10 AND v = 20)
+----
+0
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE (id = 1 AND id = 2) OR (v = 10 AND v = 20)
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 0[^0-9].*
+
+# a top-N and a join read the rows of the transaction
+query I
+SELECT id FROM dl.t WHERE id > 3 ORDER BY id LIMIT 2
+----
+4
+5
+
+query II
+SELECT t.id, t.v FROM dl.t JOIN (VALUES (6), (60)) k(id) ON t.id = k.id
+----
+6	60
+
+# a top-N that reads the other columns in a second scan of the table
+query IIIII
+SELECT * FROM dl.t WHERE id = 5 ORDER BY v DESC LIMIT 1
+----
+5	50	k5	5.5	{'a': 5}
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.t WHERE id = 5 ORDER BY v DESC LIMIT 1
+----
+analyzed_plan	<!REGEX>:.*Total Files (Read: [2-9]|Skipped).*
+
+# NULL and NaN rows next to rows with other values
+statement ok
+INSERT INTO dl.t VALUES (NULL, 90, NULL, 'NaN', NULL), (11, 110, 'k11', 11.5, {'a': 11})
+
+statement ok
+INSERT INTO dl.t VALUES (10, NULL, 'k10', NULL, {'a': NULL}), (12, 120, 'k12', 12.5, {'a': 12})
+
+query I
+SELECT v FROM dl.t WHERE id IS NULL
+----
+90
+
+# the null counts of the files decide a branch of a disjunction
+query I
+SELECT v FROM dl.t WHERE id IS NULL OR s = 'none'
+----
+90
+
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id IS NULL OR s = 'none'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT id FROM dl.t WHERE v IS NULL
+----
+10
+
+query I
+SELECT v FROM dl.t WHERE f > 8.75 ORDER BY v
+----
+90
+110
+120
+
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE f > 8.75
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query I
+SELECT count(*) FROM dl.t WHERE id < 100
+----
+12
+
+query I
+SELECT count(*) FROM dl.t WHERE st.a IS NULL
+----
+2
+
+query I
+SELECT count(*) FROM dl.t WHERE st.a IS NULL OR s = 'none'
+----
+2
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE st.a IS NULL OR s = 'none'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# an UPDATE and a DELETE with a filter find the rows of the transaction
+statement ok
+UPDATE dl.t SET v = 71 WHERE id = 7
+
+statement ok
+DELETE FROM dl.t WHERE id = 8
+
+query III
+SELECT count(*), sum(v), sum(id) FROM dl.t
+----
+12	601	61
+
+query I
+SELECT v FROM dl.t WHERE id = 7
+----
+71
+
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# files with several rows, one of them with a deleted row
+statement ok
+INSERT INTO dl.t SELECT 20 + range, 0, 'r', 0, NULL FROM range(10)
+
+statement ok
+INSERT INTO dl.t SELECT 30 + range, 0, 'r', 0, NULL FROM range(10)
+
+statement ok
+DELETE FROM dl.t WHERE id = 25
+
+query I
+SELECT id FROM dl.t WHERE id BETWEEN 24 AND 26 ORDER BY id
+----
+24
+26
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE id BETWEEN 24 AND 26
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT count(*) FROM dl.t WHERE id BETWEEN 28 AND 31
+----
+4
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE id BETWEEN 28 AND 31
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# a file written before a column was added reads the default of the column
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER DEFAULT 5
+
+statement ok
+INSERT INTO dl.t VALUES (40, 0, 'c', 0, NULL, 6)
+
+query II
+SELECT count(*), sum(id) FROM dl.t WHERE c = 5
+----
+31	626
+
+query I
+SELECT id FROM dl.t WHERE c = 6
+----
+40
+
+query I
+SELECT id FROM dl.t WHERE c = 5 AND id = 4
+----
+4
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE c = 5 AND id = 4
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# without a default it reads NULL
+statement ok
+ALTER TABLE dl.t ADD COLUMN d VARCHAR
+
+statement ok
+INSERT INTO dl.t VALUES (41, 0, 'd', 0, NULL, 7, 'x')
+
+query I
+SELECT count(*) FROM dl.t WHERE d IS NULL
+----
+32
+
+query I
+SELECT id FROM dl.t WHERE d = 'x'
+----
+41
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.t WHERE d = 'x'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# a file that holds NULL alone
+statement ok
+INSERT INTO dl.t VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+
+query I
+SELECT count(*) FROM dl.t WHERE id IS NULL
+----
+2
+
+query I
+SELECT v FROM dl.t WHERE id = 7
+----
+71
+
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query I
+SELECT count(*) FROM dl.t WHERE c IS NULL
+----
+1
+
+statement ok
+COMMIT
+
+query I
+SELECT v FROM dl.t WHERE id = 7
+----
+71
+
+query II
+EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id = 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query III
+SELECT count(*), sum(v), sum(id) FROM dl.t
+----
+34	601	707
+
+# a table of the transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.n (id INTEGER, w FLOAT)
+
+loop i 0 4
+
+statement ok
+INSERT INTO dl.n VALUES ({i}, {i} + 0.1)
+
+endloop
+
+query I
+SELECT id FROM dl.n WHERE id = 2
+----
+2
+
+query II
+EXPLAIN ANALYZE SELECT id FROM dl.n WHERE id = 2
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+# the statistics of a retyped column were written under the old type and prune nothing
+statement ok
+ALTER TABLE dl.n ALTER COLUMN w TYPE DOUBLE
+
+query I
+SELECT id FROM dl.n WHERE w > 0.1 ORDER BY id
+----
+0
+1
+2
+3
+
+query I
+SELECT id FROM dl.n WHERE id = 2
+----
+2
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM dl.n WHERE w > 0.1 ORDER BY id
+----
+0
+1
+2
+3

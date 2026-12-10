@@ -139,7 +139,7 @@ a single transaction can only write to a single attached database
 statement ok con1
 ROLLBACK
 
-# a lake whose metadata catalog is gone keeps the error of that
+# a missing metadata catalog reports a query error
 statement ok con1
 BEGIN
 

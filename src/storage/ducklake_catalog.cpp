@@ -751,6 +751,9 @@ static unique_ptr<CreateMacroInfo> CreateCallableMacroInfo(ClientContext &contex
 			uncallable.insert("one of the type " + impl.type);
 		} else if (!IsDuckDBDialect(impl.dialect)) {
 			uncallable.insert("one of the dialect " + impl.dialect);
+		} else if (callable && (impl.type == "table") != (callable->type == CatalogType::TABLE_MACRO_ENTRY)) {
+			// an entry has one kind, the first implementation that DuckDB can call decides it
+			continue;
 		} else {
 			// one implementation at a time, the others stay callable when its text does not parse
 			DuckLakeMacroInfo single;
@@ -758,11 +761,10 @@ static unique_ptr<CreateMacroInfo> CreateCallableMacroInfo(ClientContext &contex
 			single.implementations.push_back(std::move(impl));
 			try {
 				auto single_info = CreateMacroInfoFromDucklake(context, single, schema_name);
-				// an entry has one kind, the first implementation that DuckDB can call decides it
-				if (!callable) {
-					callable = std::move(single_info);
-				} else if (single_info->type == callable->type) {
+				if (callable) {
 					callable->macros.push_back(std::move(single_info->macros.front()));
+				} else {
+					callable = std::move(single_info);
 				}
 				continue;
 			} catch (ParserException &ex) {

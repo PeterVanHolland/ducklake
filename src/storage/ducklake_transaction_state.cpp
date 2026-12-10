@@ -3522,17 +3522,19 @@ bool DuckLakeTransactionState::CommitMayHaveBeenPublished(const ErrorData &error
 	return error.Type() == ExceptionType::IO || IsDurableCommitError(error) || checkpoint_failed;
 }
 
+static constexpr const char *PUBLISHED_WITHOUT_RESPONSE =
+    "The transaction was committed, but the server failed to respond: ";
+static constexpr const char *UNKNOWN_PUBLICATION = "It is unknown whether the transaction was committed, ";
+
 ErrorData ErrorOfCommitOutcome(DuckLakeCommitOutcome outcome, const ErrorData &error) {
+	auto &message = error.RawMessage();
 	switch (outcome) {
 	case DuckLakeCommitOutcome::PUBLISHED:
-		return ErrorData(ExceptionType::IO,
-		                 "The transaction was committed, but the server failed to respond: " + error.RawMessage());
+		return ErrorData(ExceptionType::IO, PUBLISHED_WITHOUT_RESPONSE + message);
 	case DuckLakeCommitOutcome::PUBLICATION_UNKNOWN: {
-		const string sentence = "It is unknown whether the transaction was committed, its commit was sent and failed "
-		                        "without a rejection: ";
-		auto &message = error.RawMessage();
-		// a message that holds the sentence keeps its text
-		if (StringUtil::Contains(message, sentence)) {
+		const string sentence = string(UNKNOWN_PUBLICATION) + "its commit was sent and failed without a rejection: ";
+		// a message that says the outcome is unknown keeps its text
+		if (StringUtil::Contains(message, UNKNOWN_PUBLICATION)) {
 			return ErrorData(ExceptionType::IO, message);
 		}
 		return ErrorData(ExceptionType::IO, sentence + message);
@@ -3540,6 +3542,16 @@ ErrorData ErrorOfCommitOutcome(DuckLakeCommitOutcome outcome, const ErrorData &e
 	default:
 		return error;
 	}
+}
+
+ErrorData ErrorOfUnconfirmedCommit(const ErrorData &error) {
+	auto &message = error.RawMessage();
+	if (StringUtil::Contains(message, PUBLISHED_WITHOUT_RESPONSE) ||
+	    StringUtil::Contains(message, UNKNOWN_PUBLICATION) || DuckLakeTransactionState::IsDurableCommitError(error)) {
+		return error;
+	}
+	return ErrorData(ExceptionType::IO,
+	                 string(UNKNOWN_PUBLICATION) + "the server did not confirm or reject its commit: " + message);
 }
 
 //! Whether a test asked for an internal error of a commit that was sent, with ducklake_debug_internal_commit_error

@@ -452,5 +452,7 @@ public:
 
 //! The error of a failed commit: an IO error once it is or can be published, so that its client keeps the files
 ErrorData ErrorOfCommitOutcome(DuckLakeCommitOutcome outcome, const ErrorData &error);
+//! The error of a commit that a server neither confirmed nor rejected
+ErrorData ErrorOfUnconfirmedCommit(const ErrorData &error);
 
 } // namespace duckdb

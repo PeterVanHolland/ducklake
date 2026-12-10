@@ -29,10 +29,11 @@ SET wal_autocheckpoint_entries = 1
 statement ok rest_db:rest_server_con
 PRAGMA debug_checkpoint_abort = 'before_header_non_fatal'
 
+# the client reports the answer of the server as it is
 statement error
 COMMIT
 ----
-Transaction COMMIT succeeded
+<REGEX>:.*Failed to commit: The transaction was committed, but the server failed to respond.*
 
 statement ok rest_db:rest_server_con
 PRAGMA debug_checkpoint_abort = 'none'

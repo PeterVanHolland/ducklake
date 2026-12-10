@@ -162,6 +162,7 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 	if (result->HasError() && DuckLakeTransactionState::CommitMayHaveBeenPublished(result->GetErrorObject())) {
 		// LCOV_EXCL_START: the server did not answer, or its checkpoint failed after it committed
 		flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		ErrorOfUnconfirmedCommit(result->GetErrorObject()).Throw("Failed to invoke server-side ducklake_commit: ");
 		// LCOV_EXCL_STOP
 	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");

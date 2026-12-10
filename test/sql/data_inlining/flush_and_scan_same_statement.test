@@ -1,0 +1,85 @@
+# name: test/sql/data_inlining/flush_and_scan_same_statement.test
+# description: A scan reads the rows of its table when the same statement flushes the inlined data of that table
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 500)
+
+foreach tbl u w s d p
+
+statement ok
+CREATE TABLE dl.{tbl} AS SELECT i FROM range(100) t(i)
+
+endloop
+
+# the filter needs the result of the flush, so the scan starts after it
+query III
+SELECT count(*), min(i), max(i) FROM dl.u
+WHERE i >= (SELECT min(rows_flushed) - 100 FROM ducklake_flush_inlined_data('dl', table_name => 'u'))
+----
+100	0	99
+
+query II
+SELECT (SELECT count(*) FROM dl.u), (SELECT count(*) FROM ducklake_list_files('dl', 'u'))
+----
+100	1
+
+# in a transaction the next statement reads the file of the flush
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.w
+WHERE i >= (SELECT min(rows_flushed) - 100 FROM ducklake_flush_inlined_data('dl', table_name => 'w'))
+----
+100
+
+query I
+SELECT count(*) FROM dl.w
+----
+100
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM dl.w
+----
+100
+
+# an INSERT that reads the table it flushes
+statement ok
+INSERT INTO dl.s SELECT i + 100 FROM dl.s
+WHERE i >= (SELECT min(rows_flushed) - 100 FROM ducklake_flush_inlined_data('dl', table_name => 's'))
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.s
+----
+200	0	199
+
+# the flush has moved the rows to a file, where the deletes of the statement that read them would be lost
+statement error
+DELETE FROM dl.d
+WHERE i >= (SELECT min(rows_flushed) - 50 FROM ducklake_flush_inlined_data('dl', table_name => 'd'))
+----
+in the statement that flushes its inlined data
+
+statement error
+UPDATE dl.p SET i = i + 1000
+WHERE i >= (SELECT min(rows_flushed) - 50 FROM ducklake_flush_inlined_data('dl', table_name => 'p'))
+----
+in the statement that flushes its inlined data
+
+query IIII
+SELECT (SELECT count(*) FROM dl.d), (SELECT max(i) FROM dl.d), (SELECT count(*) FROM dl.p), (SELECT max(i) FROM dl.p)
+----
+100	99	100	99

@@ -144,6 +144,7 @@
         "test/sql/data_inlining/data_inlining_partitions.test",
         "test/sql/data_inlining/data_inlining_variant_types.test",
         "test/sql/data_inlining/data_inlining_variant_unencodable.test",
+        "test/sql/data_inlining/flush_and_scan_same_statement.test",
         "test/sql/data_inlining/flush_concurrent_insert.test",
         "test/sql/data_inlining/partition_inlining.test",
         "test/sql/delete/delete_file_required_columns.test",

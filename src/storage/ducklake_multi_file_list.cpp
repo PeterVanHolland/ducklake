@@ -28,9 +28,11 @@ namespace duckdb {
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
                                              vector<DuckLakeDataFile> transaction_local_files_p,
                                              shared_ptr<DuckLakeInlinedData> transaction_local_data_p,
+                                             identifier_set_t flushed_inlined_tables_p,
                                              unique_ptr<FilterPushdownInfo> filter_info_p)
     : read_info(read_info), read_file_list(false), transaction_local_files(std::move(transaction_local_files_p)),
-      transaction_local_data(std::move(transaction_local_data_p)), filter_info(std::move(filter_info_p)) {
+      transaction_local_data(std::move(transaction_local_data_p)),
+      flushed_inlined_tables(std::move(flushed_inlined_tables_p)), filter_info(std::move(filter_info_p)) {
 }
 
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
@@ -226,7 +228,7 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 	}
 
 	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	                                        flushed_inlined_tables, std::move(pushdown_info));
 }
 
 template <class FUNC>
@@ -425,7 +427,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 	}
 
 	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	                                        flushed_inlined_tables, std::move(pushdown_info));
 }
 
 FileExpandResult DuckLakeMultiFileList::GetExpandResult() const {
@@ -525,7 +527,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	}
 
 	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                               std::move(filter_copy));
+	                                               flushed_inlined_tables, std::move(filter_copy));
 	result->files = GetFiles();
 	result->has_projection = has_projection;
 	result->projection = projection;
@@ -592,9 +594,19 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 	}
 }
 
+vector<DuckLakeInlinedTableInfo> DuckLakeMultiFileList::GetInlinedDataTables(DuckLakeTransaction &transaction) const {
+	// a flush that ran after the scan was bound gave it no files, so the scan still reads the inlined table
+	auto result = read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, false);
+	result.erase(std::remove_if(result.begin(), result.end(),
+	                            [&](const DuckLakeInlinedTableInfo &inlined_table) {
+		                            return flushed_inlined_tables.count(inlined_table.table_name) > 0;
+	                            }),
+	             result.end());
+	return result;
+}
+
 void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
-	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	inlined_data_tables = GetInlinedDataTables(transaction);
 	for (auto &table : inlined_data_tables) {
 		files.push_back(InlinedDataEntry(table));
 	}
@@ -692,8 +704,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		inlined_rows.clear();
 		if (attempt > 0) {
 			// the flush can have dropped an inlined table it emptied
-			inlined_data_tables =
-			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+			inlined_data_tables = GetInlinedDataTables(transaction);
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;
@@ -735,8 +746,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
-	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	inlined_data_tables = GetInlinedDataTables(transaction);
 	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
 	if (!IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);

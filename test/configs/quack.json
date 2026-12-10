@@ -243,6 +243,13 @@
       ]
     },
     {
+      "reason": "A data-only commit of a quack catalog runs on the server and takes no turn among the commits of the attachment, so the retry of an expiry can lose again",
+      "paths": [
+        "test/sql/concurrent/expire_snapshots_beside_writer.test",
+        "test/sql/concurrent/expire_snapshots_beside_writer_immediate.test"
+      ]
+    },
+    {
       "reason": "Test relies on a file-based metadata catalog.",
       "paths": [
         "test/sql/general/default_path.test",

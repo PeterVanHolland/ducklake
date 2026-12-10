@@ -1,0 +1,13 @@
+# name: test/sql/concurrent/expire_snapshots_beside_writer.test
+# description: An expiry commits while another connection of the instance keeps committing
+# group: [concurrent]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+include test/template/gate_wait.test_template
+
+include test/template/expire_snapshots_beside_writer.test_template

@@ -44,6 +44,8 @@ public:
 
 	//! Whether a cast to or from the type reads an instant in the time zone of the session, also in a nested type
 	static bool DependsOnTimeZone(const LogicalType &type);
+	//! Whether the text of a value of the type reads the same in every time zone, nested types are not checked
+	static bool HasExplicitOffset(const string &text, const LogicalType &type);
 	//! The value of a literal or of a cast over one, a cast of a time zone type needs the context
 	static bool TryGetLiteralValue(const ParsedExpression &expr, Value &result,
 	                               optional_ptr<ClientContext> context = nullptr);

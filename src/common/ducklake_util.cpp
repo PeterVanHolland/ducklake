@@ -6,6 +6,8 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/encryption_state.hpp"
@@ -851,6 +853,28 @@ bool DuckLakeUtil::DependsOnTimeZone(const LogicalType &type) {
 			return false;
 		}
 	});
+}
+
+bool DuckLakeUtil::HasExplicitOffset(const string &text, const LogicalType &type) {
+	bool has_offset = false;
+	switch (type.id()) {
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		timestamp_t timestamp;
+		string_t time_zone;
+		auto result =
+		    Timestamp::TryConvertTimestampTZ(text.c_str(), text.size(), timestamp, true, has_offset, time_zone);
+		// an infinite value is the same in every time zone
+		return result == TimestampCastResult::SUCCESS && (has_offset || !timestamp.IsFinite());
+	}
+	case LogicalTypeId::TIME_TZ: {
+		idx_t pos = 0;
+		dtime_tz_t time;
+		return Time::TryConvertTimeTZ(text.c_str(), text.size(), pos, time, has_offset) && has_offset;
+	}
+	default:
+		return true;
+	}
 }
 
 bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &result,

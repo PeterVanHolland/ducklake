@@ -1,11 +1,11 @@
 #include "storage/ducklake_stats.hpp"
 #include "common/ducklake_data_file.hpp"
+#include "common/ducklake_util.hpp"
 #include "storage/ducklake_field_data.hpp"
 #include "storage/ducklake_geo_stats.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/common/types/string.hpp"
-#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/common/helper.hpp"
@@ -227,15 +227,8 @@ bool DuckLakeColumnStats::BoundsSurviveTypePromotion(const LogicalType &source, 
 }
 
 optional<Value> TryCastStatsBound(const string &bound, const LogicalType &type) {
-	if (StatsBoundsRequireOffset(type)) {
-		timestamp_t result;
-		bool has_offset;
-		string_t time_zone;
-		auto cast_result =
-		    Timestamp::TryConvertTimestampTZ(bound.c_str(), bound.size(), result, true, has_offset, time_zone);
-		if (cast_result != TimestampCastResult::SUCCESS || (!has_offset && result.IsFinite())) {
-			return nullopt;
-		}
+	if (StatsBoundsRequireOffset(type) && !DuckLakeUtil::HasExplicitOffset(bound, type)) {
+		return nullopt;
 	}
 	return Value(bound).DefaultTryCastAs(type);
 }

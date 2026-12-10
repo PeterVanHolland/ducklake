@@ -380,6 +380,10 @@ public:
 	bool SupportsBranching() const {
 		return duckdb::SupportsBranching(ducklake_version);
 	}
+	//! Whether the geometry ranges of the table statistics are relied on, the migration to 2.0 repairs them
+	bool HasReliableGeometryRanges() const {
+		return ducklake_version >= DuckLakeVersion::V2_0_DEV1;
+	}
 	bool SupportsFileVisibilityEvents() const {
 		return duckdb::SupportsFileVisibilityEvents(ducklake_version);
 	}

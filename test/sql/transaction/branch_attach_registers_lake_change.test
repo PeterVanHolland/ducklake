@@ -138,3 +138,21 @@ a single transaction can only write to a single attached database
 
 statement ok con1
 ROLLBACK
+
+# a lake whose metadata catalog is gone keeps the error of that
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+DETACH reused
+
+statement error con1
+CALL ducklake_flush_inlined_data('b')
+----
+Catalog "reused" does not exist
+
+statement ok con1
+ROLLBACK

@@ -18,6 +18,7 @@
 #include "rest/ducklake_rest_client.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "common/ducklake_version.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 
@@ -37,7 +38,8 @@ string DuckLakeInitializer::GetAttachOptions() {
 		attach_options.push_back(EnumUtil::ToString(options.access_mode));
 	}
 	for (auto &option : options.metadata_parameters) {
-		attach_options.push_back(option.first + " " + option.second.ToSQLString());
+		auto value = DuckLakeSecretVariables::ParameterSQL(catalog, option.first, option.second);
+		attach_options.push_back(option.first + " " + value);
 	}
 	bool user_set_type = options.metadata_parameters.find("type") != options.metadata_parameters.end();
 	if (metadata_type.empty() && !user_set_type && !options.hide_metadata_catalog) {

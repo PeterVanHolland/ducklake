@@ -25,6 +25,8 @@ using option_map_t = unordered_map<string, string>;
 struct DuckLakeOptions {
 	Identifier metadata_database;
 	string metadata_path;
+	//! The secret that the options were read from, if any
+	string secret_name;
 	Identifier metadata_schema;
 	string data_path;
 	bool override_data_path = false;

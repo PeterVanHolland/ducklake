@@ -210,6 +210,10 @@ public:
 	const case_insensitive_map_t<Value> &MetadataParameters() const {
 		return options.metadata_parameters;
 	}
+	//! The secret that the lake was attached through, empty if it was attached without one
+	const string &SecretName() const {
+		return options.secret_name;
+	}
 	const string &MetadataType() const {
 		return metadata_type;
 	}

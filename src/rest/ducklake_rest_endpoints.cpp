@@ -7,7 +7,9 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
@@ -799,6 +801,16 @@ protected:
 
 private:
 	void RemapNameMap(DuckLakeDataFile &file);
+	//! The table as the transaction has it after the requests so far
+	DuckLakeTableEntry &GetCurrentTable(TableIndex table_id);
+	//! The rows of a request have the columns of the table
+	void CheckRowColumns(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
+	//! The rows of a request have no TIMESTAMP_S or TIMESTAMP_MS out of the range of a TIMESTAMP
+	void CheckRowTimestamps(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
+	//! The rows of a request have no NULL in a NOT NULL column
+	void CheckRowNotNull(const DuckLakeTableEntry &table, const ColumnDataCollection &rows);
+	//! The rows of a request can be added to the rows that the transaction already holds for the table
+	void CheckHeldRows(const DuckLakeTableEntry &table, const RESTInsertRowsRequest &parameters);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
@@ -839,6 +851,8 @@ private:
 	map<int64_t, vector<string>> schema_paths;
 	//! The names of the entries that the requests refer to, by their ids
 	map<int64_t, RESTEntryName> entry_names;
+	//! The types that the columns of a table had before a type change of this transaction, per field
+	map<TableIndex, map<FieldIndex, vector<LogicalType>>> earlier_column_types;
 	//! The name maps of the client transaction, by their id in the client transaction
 	map<idx_t, MappingIndex> name_map_ids;
 	//! The partitionings set by the client transaction, by their id in the client transaction
@@ -1080,6 +1094,14 @@ void DuckLakeRESTCommit::Alter(RESTAlterRequest &parameters) {
 	}
 	AlterEntryData entry(GetEntryQualifiedName(name.schema_path, name.name), OnEntryNotFound::THROW_EXCEPTION);
 	auto info = DuckLakeRESTCatalogChanges::ReadAlter(context, *parameters.alter, entry);
+	if (parameters.alter->type == RESTAlterationType::CHANGE_COLUMN_TYPE && name.type == CatalogType::TABLE_ENTRY) {
+		// rows that the transaction inserted before the change still have the type of before
+		auto &table = GetCurrentTable(GetTableId(parameters.entry_id));
+		for (auto &column : table.GetColumns().Physical()) {
+			auto field_index = table.GetFieldId(column.Physical()).GetFieldIndex();
+			earlier_column_types[table.GetTableId()][field_index].push_back(column.Type());
+		}
+	}
 	transaction.SetInitialDefault(GetAddedInitialDefault(context, *parameters.alter));
 	catalog.Alter(context, *info);
 	transaction.SetInitialDefault(Value());
@@ -1275,11 +1297,124 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
+DuckLakeTableEntry &DuckLakeRESTCommit::GetCurrentTable(TableIndex table_id) {
+	auto local_entry = transaction.GetLocalEntryById(table_id);
+	if (local_entry) {
+		return local_entry->Cast<DuckLakeTableEntry>();
+	}
+	return GetTable(table_id);
+}
+
+void DuckLakeRESTCommit::CheckRowColumns(const DuckLakeTableEntry &table, const ColumnDataCollection &rows) {
+	auto &columns = table.GetColumns();
+	auto &row_types = rows.Types();
+	if (row_types.size() != columns.PhysicalColumnCount()) {
+		throw InvalidInputException("The rows of insert_rows have %llu columns, the table \"%s\" has %llu",
+		                            row_types.size(), table.name.GetIdentifierName(), columns.PhysicalColumnCount());
+	}
+	auto earlier_types = earlier_column_types.find(table.GetTableId());
+	idx_t col_idx = 0;
+	for (auto &column : columns.Physical()) {
+		auto &row_type = row_types[col_idx];
+		bool has_column_type = row_type == column.Type();
+		if (!has_column_type && earlier_types != earlier_column_types.end()) {
+			// rows that the transaction inserted before it changed the type of the column have the type of before
+			auto entry = earlier_types->second.find(table.GetFieldId(column.Physical()).GetFieldIndex());
+			has_column_type = entry != earlier_types->second.end() &&
+			                  std::find(entry->second.begin(), entry->second.end(), row_type) != entry->second.end();
+		}
+		if (!has_column_type) {
+			throw InvalidInputException(
+			    "The rows of insert_rows have the type %s for the column \"%s\" of the table \"%s\", which has "
+			    "the type %s",
+			    row_type.ToString(), column.Name().GetIdentifierName(), table.name.GetIdentifierName(),
+			    column.Type().ToString());
+		}
+		col_idx++;
+	}
+}
+
+void DuckLakeRESTCommit::CheckRowTimestamps(const DuckLakeTableEntry &table, const ColumnDataCollection &rows) {
+	idx_t col_idx = 0;
+	for (auto &column : table.GetColumns().Physical()) {
+		auto &row_type = rows.Types()[col_idx];
+		// more seconds or milliseconds than a TIMESTAMP holds have no text and no Parquet value in DuckDB
+		auto micros_type = TypeVisitor::VisitReplace(row_type, [](const LogicalType &type) {
+			if (type.id() == LogicalTypeId::TIMESTAMP_SEC || type.id() == LogicalTypeId::TIMESTAMP_MS) {
+				return LogicalType(LogicalType::TIMESTAMP);
+			}
+			return type;
+		});
+		if (micros_type != row_type) {
+			for (auto &chunk : rows.Chunks({col_idx})) {
+				Vector micros(micros_type);
+				string error;
+				if (!VectorOperations::TryCast(context, chunk.data[0], micros, chunk.size(), &error)) {
+					throw InvalidInputException("The rows of insert_rows have a value in the column \"%s\" of the "
+					                            "table \"%s\" that is out of the range of a TIMESTAMP",
+					                            column.Name().GetIdentifierName(), table.name.GetIdentifierName());
+				}
+			}
+		}
+		col_idx++;
+	}
+}
+
+void DuckLakeRESTCommit::CheckRowNotNull(const DuckLakeTableEntry &table, const ColumnDataCollection &rows) {
+	auto not_null_fields = table.GetNotNullFields();
+	idx_t col_idx = 0;
+	for (auto &column : table.GetColumns().Physical()) {
+		if (not_null_fields.count(column.Name())) {
+			for (auto &chunk : rows.Chunks({col_idx})) {
+				if (VectorOperations::HasNull(chunk.data[0])) {
+					table.ThrowNotNullViolation(column.Name());
+				}
+			}
+		}
+		col_idx++;
+	}
+}
+
+void DuckLakeRESTCommit::CheckHeldRows(const DuckLakeTableEntry &table, const RESTInsertRowsRequest &parameters) {
+	for (auto &entry : transaction.GetLocalChanges().Changes()) {
+		if (entry.first != table.GetTableId() || !entry.second.new_inlined_data ||
+		    !entry.second.new_inlined_data->data) {
+			continue;
+		}
+		// the rows are appended to these, which would cast them to the types of the new rows
+		auto &held_rows = *entry.second.new_inlined_data;
+		if (held_rows.data->Types() != parameters.rows.owned_rows->Types()) {
+			throw InvalidInputException("The rows of insert_rows do not have the column types of the rows that the "
+			                            "transaction already inserts into the table \"%s\"",
+			                            table.name.GetIdentifierName());
+		}
+		for (auto &stats : parameters.column_stats) {
+			if (held_rows.column_stats.find(stats.first) == held_rows.column_stats.end()) {
+				throw InvalidInputException("The column_stats of insert_rows have the column %llu, which the rows "
+				                            "that the transaction already inserts into the table \"%s\" have no "
+				                            "statistics for",
+				                            stats.first.index, table.name.GetIdentifierName());
+			}
+		}
+	}
+}
+
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
-	auto &table = GetTable(GetTableId(parameters.table_id));
+	auto table_id = GetTableId(parameters.table_id);
+	auto &table = GetTable(table_id);
 	auto new_data = make_uniq<DuckLakeInlinedData>();
 	// the server reads the rows of a request into a collection of its own
 	D_ASSERT(parameters.rows.owned_rows);
+	auto &rows = *parameters.rows.owned_rows;
+	if (!parameters.row_ids.empty() && parameters.row_ids.size() != rows.Count()) {
+		throw InvalidInputException("insert_rows has %llu row_ids for %llu rows", parameters.row_ids.size(),
+		                            rows.Count());
+	}
+	auto &current_table = GetCurrentTable(table_id);
+	CheckRowColumns(current_table, rows);
+	CheckRowTimestamps(current_table, rows);
+	CheckRowNotNull(current_table, rows);
+	CheckHeldRows(current_table, parameters);
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);

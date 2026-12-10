@@ -358,7 +358,7 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 	auto &connection = request.transaction->GetConnection();
 	Value current_time_zone;
 	if (connection.context->TryGetCurrentSetting("TimeZone", current_time_zone)) {
-		connection.Query("SET TimeZone = 'UTC'")->ThrowIfError();
+		DuckLakeUtil::SetExtensionSetting(*connection.context, "TimeZone", Value("UTC"));
 	}
 	unordered_map<idx_t, reference<const RESTColumnIdentifier>> projected_fields;
 	for (auto &column : projection.value) {

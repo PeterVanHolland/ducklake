@@ -1,0 +1,65 @@
+# name: test/sql/rest/rest_locked_configuration.test
+# description: A REST server whose configuration is locked serves the scans of a table with inlined rows
+# group: [rest]
+
+require icu
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(ts TIMESTAMP, i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES ('2025-01-15 12:30:45', 1)
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+# the connections of the server's requests start in this time zone
+statement ok rest_db:rest_server_con
+SET GLOBAL TimeZone = 'America/New_York'
+
+statement ok rest_db:rest_server_con
+SET lock_configuration = true
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+# the server reads the inlined timestamp in UTC, whatever its own time zone is
+query TI
+SELECT ts::VARCHAR, i FROM dl.t
+----
+2025-01-15 21:30:45+09	1
+
+statement ok
+INSERT INTO dl.t VALUES ('2025-01-15 12:30:45+00', 2)
+
+statement ok
+UPDATE dl.t SET i = i + 10 WHERE i = 1
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query TI
+SELECT ts::VARCHAR, i FROM dl.t
+----
+2025-01-15 21:30:45+09	11
+
+query I
+SELECT count(*) FROM dl.table_changes('t', 2, 6)
+----
+5
+
+# the time zone of the server's database is left alone
+query T rest_db:rest_server_con
+SELECT current_setting('TimeZone')
+----
+America/New_York
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

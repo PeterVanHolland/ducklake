@@ -110,6 +110,10 @@ DELETE FROM lake.rewritten WHERE id IN (99, 105)
 statement ok
 CALL ducklake_rewrite_data_files('lake', 'rewritten', delete_threshold => 0.4)
 
+# a rewritten file stays until its rewrite snapshot is expired, so a later snapshot comes first
+statement ok
+CREATE SCHEMA lake.later
+
 statement ok
 SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake')
 	WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))

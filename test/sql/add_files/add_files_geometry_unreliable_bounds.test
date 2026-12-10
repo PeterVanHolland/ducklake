@@ -1,0 +1,113 @@
+# name: test/sql/add_files/add_files_geometry_unreliable_bounds.test
+# description: Geometry bounding boxes of files written before DuckDB 2.0 can leave out values and are added as unknown
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_geometry_unreliable_bounds')
+
+# the rows 3, 99 and 103 hold a point, a point with a NaN coordinate and a point
+foreach writer 1_5_6 2_0_0_alpha1 2_0_0_dev86984 2_1_0_dev84994 2_0_0_dev87073 2_0_1
+
+statement ok
+CREATE TABLE ducklake.t_{writer} (id INTEGER, xy GEOMETRY, z GEOMETRY, s STRUCT(g GEOMETRY))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't_{writer}', 'data/parquet/geometry_nan_bbox_duckdb_{writer}.parquet')
+
+endloop
+
+# all six files in one call
+statement ok
+CREATE TABLE ducklake.mixed (id INTEGER, xy GEOMETRY, z GEOMETRY, s STRUCT(g GEOMETRY))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'mixed', 'data/parquet/geometry_nan_bbox_duckdb_*.parquet')
+
+loop i 0 2
+
+# the box of these files starts after the first row
+foreach writer 1_5_6 2_0_0_alpha1 2_0_0_dev86984 2_1_0_dev84994
+
+query IIII
+SELECT (stats(xy)).extent.x_min, (stats(xy)).extent.x_max, (stats(z)).extent.x_min, (stats(s.g)).extent.x_max
+FROM ducklake.t_{writer} LIMIT 1
+----
+-inf	inf	-inf	inf
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake.t_{writer} WHERE vertex_extract(z, 'z') >= 100
+----
+[103]
+
+query II
+EXPLAIN SELECT id FROM ducklake.t_{writer} WHERE vertex_extract(z, 'x') > 1000
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# the geometry types of the file are kept
+query II
+EXPLAIN SELECT id FROM ducklake.t_{writer} WHERE vertex_extract(xy, 'z') IS NOT NULL
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+endloop
+
+# the boxes of the first development version with the writer fix and of DuckDB 2.0.1 are kept
+foreach writer 2_0_0_dev87073 2_0_1
+
+query II
+SELECT (stats(z)).extent.x_min, (stats(z)).extent.x_max FROM ducklake.t_{writer} LIMIT 1
+----
+1.0	3.0
+
+query II
+EXPLAIN SELECT id FROM ducklake.t_{writer} WHERE vertex_extract(z, 'x') > 1000
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+endloop
+
+query III
+SELECT (stats(z)).extent.x_min, (stats(z)).extent.x_max,
+       (SELECT list(id ORDER BY id) FROM ducklake.mixed WHERE vertex_extract(z, 'z') >= 100)
+FROM ducklake.mixed LIMIT 1
+----
+-inf	inf	[103, 103, 103, 103, 103, 103]
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+
+endloop
+
+# once only the files with a box that is kept are left, the table has their box
+statement ok
+DELETE FROM ducklake.mixed WHERE filename NOT LIKE '%2_0_1.parquet' AND filename NOT LIKE '%dev87073.parquet'
+
+query III
+SELECT (SELECT count(*) FROM ducklake.mixed), (stats(z)).extent.x_min, (stats(z)).extent.x_max
+FROM ducklake.mixed LIMIT 1
+----
+6	1.0	3.0
+
+foreach writer 1_5_6 2_0_0_alpha1 2_0_0_dev86984 2_1_0_dev84994
+
+statement ok
+DELETE FROM ducklake.t_{writer} WHERE vertex_extract(z, 'z') >= 100
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake.t_{writer}
+----
+[3, 99]
+
+endloop

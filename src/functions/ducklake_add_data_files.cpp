@@ -16,6 +16,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "storage/ducklake_geo_stats.hpp"
+#include "duckdb/main/extension.hpp"
 #include <unordered_set>
 
 namespace duckdb {
@@ -106,6 +107,8 @@ struct ParquetFileMetadata {
 	optional_idx file_size_bytes;
 	optional_idx footer_size;
 	optional_idx row_group_count;
+	//! Whether the geometry bounding boxes of the file cover all its values
+	bool reliable_geometry_bounds = true;
 
 	// Store the column mapping entries once they are computed
 	vector<unique_ptr<DuckLakeNameMapEntry>> map_entries;
@@ -195,6 +198,33 @@ private:
 	unordered_map<idx_t, string> identity_hive_keys;
 };
 
+//! The first release and the first development version of DuckDB whose geometry bounding boxes cover all values
+static constexpr idx_t RELIABLE_GEOMETRY_BOUNDS_MAJOR_VERSION = 2;
+static constexpr idx_t RELIABLE_GEOMETRY_BOUNDS_DEV_ITERATION = 87073;
+
+static bool HasReliableGeometryBounds(const string &created_by) {
+	// DuckDB names itself as in "DuckDB version v1.5.6 (build 069cc9f9b5)"
+	auto words = StringUtil::Split(created_by, ' ');
+	if (words.size() < 2 || words[0] != "DuckDB" || words[1] != "version") {
+		return true;
+	}
+	auto version = words.size() > 2 ? words[2] : string();
+	idx_t major, minor, patch;
+	if (VersioningUtils::ParseSemver(version, major, minor, patch)) {
+		return major >= RELIABLE_GEOMETRY_BOUNDS_MAJOR_VERSION;
+	}
+	// a development version ends in the number of commits it was built from, other versions are not trusted
+	static constexpr const char *DEV_MARKER = "-dev";
+	auto dev_marker_position = version.find(DEV_MARKER);
+	if (dev_marker_position == string::npos) {
+		return false;
+	}
+	idx_t dev_iteration;
+	auto dev_iteration_text = version.substr(dev_marker_position + strlen(DEV_MARKER));
+	return TryCast::Operation<string_t, idx_t>(string_t(dev_iteration_text), dev_iteration) &&
+	       dev_iteration >= RELIABLE_GEOMETRY_BOUNDS_DEV_ITERATION;
+}
+
 static string GetStringOrEmpty(const VectorIterator<string_t>::ValueEntry &entry) {
 	return entry.IsValid() ? entry.GetValue().GetString() : string();
 }
@@ -222,7 +252,8 @@ SELECT
         num_rows := x.num_rows,
         file_size_bytes := x.file_size_bytes,
         footer_size := x.footer_size,
-        num_row_groups := x.num_row_groups
+        num_row_groups := x.num_row_groups,
+        created_by := x.created_by
     )) AS parquet_file_metadata,
     list_transform(parquet_metadata, lambda x: struct_pack(
         column_id := x.column_id,
@@ -250,7 +281,7 @@ FROM parquet_full_metadata(%s)
 	                                                        SQLString(glob)));
 	result->ThrowIfError("Failed to add data files to DuckLake: ");
 
-	using ParquetFileRow = VectorStructType<string_t, int64_t, uint64_t, uint64_t, int64_t>;
+	using ParquetFileRow = VectorStructType<string_t, int64_t, uint64_t, uint64_t, int64_t, string_t>;
 	using ParquetBBoxRow = VectorStructType<double, double, double, double, double, double, double, double>;
 	using ParquetStatsRow = VectorStructType<int64_t, string_t, string_t, int64_t, int64_t, int64_t, ParquetBBoxRow,
 	                                         VectorListType<string_t>, bool, bool>;
@@ -297,6 +328,7 @@ FROM parquet_full_metadata(%s)
 		file.file_size_bytes = file_entry.GetChildValue<2>().GetValue();
 		file.footer_size = file_entry.GetChildValue<3>().GetValue();
 		file.row_group_count = NumericCast<idx_t>(file_entry.GetChildValue<4>().GetValue());
+		file.reliable_geometry_bounds = HasReliableGeometryBounds(GetStringOrEmpty(file_entry.GetChildValue<5>()));
 
 		bool saw_root = false;
 		vector<idx_t> child_counts;
@@ -430,7 +462,7 @@ FROM parquet_full_metadata(%s)
 			if (stats.extra_stats && stats.extra_stats->GetStatsType() == DuckLakeExtraStatsType::GEOMETRY) {
 				auto &geo_stats = stats.extra_stats->Cast<DuckLakeColumnGeoStats>();
 				auto geo_bbox = stats_entry.GetChildValue<6>();
-				if (geo_bbox.IsValid()) {
+				if (geo_bbox.IsValid() && file.reliable_geometry_bounds) {
 					auto &extent = geo_stats.extent;
 					double *bounds[] = {&extent.x_min, &extent.x_max, &extent.y_min, &extent.y_max,
 					                    &extent.z_min, &extent.z_max, &extent.m_min, &extent.m_max};

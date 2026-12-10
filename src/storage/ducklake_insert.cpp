@@ -200,15 +200,13 @@ void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, Da
 			}
 			auto column_names = DuckLakeUtil::ParseQuotedList(col_name, '.');
 			if (column_names.size() == 1 && column_names[0] == snapshot_id_name) {
-				if (set_snapshot_id) {
+				auto snapshot_stats = ParseColumnStats(LogicalType::UBIGINT, col_stats);
+				if (set_snapshot_id && snapshot_stats.has_min) {
 					// set start snapshot id based on the minimum written to the file
-					auto snapshot_stats = ParseColumnStats(LogicalType::UBIGINT, col_stats);
-					if (snapshot_stats.has_min) {
-						data_file.begin_snapshot = StringUtil::ToUnsigned(snapshot_stats.min);
-					}
-					if (snapshot_stats.has_max) {
-						data_file.max_partial_file_snapshot = StringUtil::ToUnsigned(snapshot_stats.max);
-					}
+					data_file.begin_snapshot = StringUtil::ToUnsigned(snapshot_stats.min);
+				}
+				if (snapshot_stats.has_max) {
+					data_file.max_partial_file_snapshot = StringUtil::ToUnsigned(snapshot_stats.max);
 				}
 				continue;
 			}

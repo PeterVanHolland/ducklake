@@ -172,13 +172,19 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 DuckLakeRESTServer::DuckLakeRESTServer() {
 }
 
-void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name) {
+void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name,
+                                    bool owns_database) {
 	if (prefix.empty() || prefix.find('/') != string::npos) {
 		throw InvalidInputException("The prefix of a catalog has to be a name without slashes, not \"%s\"", prefix);
 	}
 	auto commit_queue = DuckLakeRESTServerRegistry::Get().GetCommitQueue(*db, catalog_name);
+	weak_ptr<DatabaseInstance> weak_db = db;
+	if (!owns_database) {
+		db.reset();
+	}
 	lock_guard<mutex> guard(catalog_lock);
-	catalogs[prefix] = ServedCatalog {prefix, std::move(db), std::move(catalog_name), std::move(commit_queue)};
+	catalogs[prefix] =
+	    ServedCatalog {prefix, std::move(db), std::move(weak_db), std::move(catalog_name), std::move(commit_queue)};
 }
 
 //! Plans expire after this many seconds
@@ -248,20 +254,29 @@ bool DuckLakeRESTServer::RemoveCatalog(const string &prefix) {
 }
 
 DuckLakeRESTServer::ServedCatalog DuckLakeRESTServer::GetCatalog(optional_ptr<const string> prefix) {
-	lock_guard<mutex> guard(catalog_lock);
-	if (prefix) {
-		auto entry = catalogs.find(*prefix);
-		if (entry == catalogs.end()) {
-			throw CatalogException("The server serves no catalog under the prefix \"%s\"", *prefix);
+	ServedCatalog served;
+	{
+		lock_guard<mutex> guard(catalog_lock);
+		auto entry = catalogs.begin();
+		if (prefix) {
+			entry = catalogs.find(*prefix);
+			if (entry == catalogs.end()) {
+				throw CatalogException("The server serves no catalog under the prefix \"%s\"", *prefix);
+			}
+		} else if (catalogs.size() != 1) {
+			throw CatalogException(
+			    "The server serves %llu catalogs: the URLs need the prefix of one of them (/v1/<prefix>/...)",
+			    catalogs.size());
 		}
-		return entry->second;
+		served = entry->second;
+		// the request keeps the database of the catalog open
+		served.db = served.weak_db.lock();
+		if (served.db) {
+			return served;
+		}
+		catalogs.erase(entry);
 	}
-	if (catalogs.size() != 1) {
-		throw CatalogException(
-		    "The server serves %llu catalogs: the URLs need the prefix of one of them (/v1/<prefix>/...)",
-		    catalogs.size());
-	}
-	return catalogs.begin()->second;
+	throw CatalogException("The database of the catalog served under the prefix \"%s\" was closed", served.prefix);
 }
 
 DuckLakeRESTServer::~DuckLakeRESTServer() {
@@ -776,7 +791,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
 		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
 	}
-	server->AddCatalog(prefix, std::move(db), catalog_name);
+	server->AddCatalog(prefix, std::move(db), catalog_name, isolated);
 	auto listen_uri = server->ListenURI() + "/" + prefix;
 	if (wait) {
 		server->Wait(); // LCOV_EXCL_LINE

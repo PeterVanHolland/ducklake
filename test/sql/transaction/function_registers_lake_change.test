@@ -1,0 +1,123 @@
+# name: test/sql/transaction/function_registers_lake_change.test
+# description: A function that changes a lake is a write of its transaction, as an INSERT is
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/lake_change', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE TABLE other.n (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/function_registers_lake_change.parquet'
+
+# a read-only transaction cannot change the lake through a function
+foreach function ducklake_flush_inlined_data ducklake_merge_adjacent_files ducklake_rewrite_data_files
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL {function}('lake')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL lake.set_option('target_file_size', '3MB')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/function_registers_lake_change.parquet')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# a transaction that changed another database cannot change the lake through a function
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.n VALUES (1)
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# and a transaction that changed the lake through a function cannot change another database
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/function_registers_lake_change.parquet')
+
+statement error
+INSERT INTO other.n VALUES (1)
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# nothing of the refused transactions stays
+query II
+SELECT (SELECT count(*) FROM other.n), (SELECT count(*) FROM ducklake_list_files('lake', 't'))
+----
+0	0
+
+# a function and an INSERT of the same lake share a transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/function_registers_lake_change.parquet')
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+7

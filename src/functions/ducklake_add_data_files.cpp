@@ -199,6 +199,11 @@ static string GetStringOrEmpty(const VectorIterator<string_t>::ValueEntry &entry
 	return entry.IsValid() ? entry.GetValue().GetString() : string();
 }
 
+// The catalog holds numeric and temporal bounds as exact, so one without the footer flag is taken as a value
+static bool BoundIsExact(const VectorIterator<bool>::ValueEntry &is_exact, const LogicalType &type) {
+	return is_exact.IsValid() ? is_exact.GetValue() : RequiresValueComparison(type);
+}
+
 static optional_idx GetOptionalIndex(const VectorIterator<int64_t>::ValueEntry &entry) {
 	return entry.IsValid() ? optional_idx(entry.GetValue()) : optional_idx();
 }
@@ -395,17 +400,14 @@ FROM parquet_full_metadata(%s)
 			if (read_bounds && stats_min.IsValid()) {
 				stats.has_min = true;
 				stats.min = stats_min.GetValue().GetString();
-				// files without the footer flag conservatively count as truncated
-				auto min_is_exact = stats_entry.GetChildValue<8>();
-				stats.min_is_exact = min_is_exact.IsValid() && min_is_exact.GetValue();
+				stats.min_is_exact = BoundIsExact(stats_entry.GetChildValue<8>(), stats.type);
 			}
 
 			auto stats_max = stats_entry.GetChildValue<2>();
 			if (read_bounds && stats_max.IsValid()) {
 				stats.has_max = true;
 				stats.max = stats_max.GetValue().GetString();
-				auto max_is_exact = stats_entry.GetChildValue<9>();
-				stats.max_is_exact = max_is_exact.IsValid() && max_is_exact.GetValue();
+				stats.max_is_exact = BoundIsExact(stats_entry.GetChildValue<9>(), stats.type);
 			}
 			if (check_bounds) {
 				auto dropped_value = stats.CastBoundsFrom(column.bounds_type);

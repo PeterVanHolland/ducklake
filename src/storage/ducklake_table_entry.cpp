@@ -910,11 +910,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	return std::move(result);
 }
 
-static void ExtractDefaultValue(const DuckLakeColumnData &col_data, DuckLakeColumnInfo &info) {
+static void ExtractDefaultValue(const DuckLakeColumnData &col_data, const LogicalType &type, DuckLakeColumnInfo &info) {
 	info.initial_default = col_data.initial_default;
 	if (col_data.default_value) {
 		Value literal_value;
-		if (DuckLakeUtil::TryGetLiteralValue(*col_data.default_value, literal_value)) {
+		if (DuckLakeUtil::TryGetColumnDefaultLiteral(*col_data.default_value, type, literal_value)) {
 			info.default_value = std::move(literal_value);
 			info.default_value_type = "literal";
 		} else {
@@ -934,7 +934,7 @@ static DuckLakeColumnInfo FieldColumnInfo(const DuckLakeFieldId &field_id, const
 	result.id = field_id.GetFieldIndex();
 	result.name = name;
 	result.type = DuckLakeTypes::ToString(type);
-	ExtractDefaultValue(field_id.GetColumnData(), result);
+	ExtractDefaultValue(field_id.GetColumnData(), type, result);
 	return result;
 }
 
@@ -1084,7 +1084,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 		// nested column - generate the info here
 		new_col.column_info.id = column_data.id;
 		new_col.column_info.name = source_id.Name();
-		ExtractDefaultValue(column_data, new_col.column_info);
+		ExtractDefaultValue(column_data, target, new_col.column_info);
 	}
 	// read the literal default back as the catalog would after the commit
 	const auto &literal_default = new_col.column_info.default_value;
@@ -1193,7 +1193,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto context = transaction.context.lock();
 	Value literal_default;
 	if (info.new_field.HasDefaultValue() && !DuckLakeTypes::IsNested(info.new_field.Type()) &&
-	    !DuckLakeUtil::TryGetLiteralValue(info.new_field.DefaultValue(), literal_default, context.get())) {
+	    !DuckLakeUtil::TryGetColumnDefaultLiteral(info.new_field.DefaultValue(), info.new_field.Type(), literal_default,
+	                                              context.get())) {
 		throw NotImplementedException("We cannot add a struct field with a non-literal default value. Use a literal "
 		                              "default, or add the field without a default and UPDATE the existing rows");
 	}
@@ -1750,7 +1751,7 @@ DuckLakeColumnInfo DuckLakeTableEntry::ConvertColumn(const Identifier &name, con
 		break;
 	}
 	default:
-		ExtractDefaultValue(field_id.GetColumnData(), column_entry);
+		ExtractDefaultValue(field_id.GetColumnData(), type, column_entry);
 		break;
 	}
 	return column_entry;

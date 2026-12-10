@@ -109,3 +109,32 @@ statement ok
 ROLLBACK
 
 endloop
+
+# a lake that takes the metadata catalog name of a detached lake is not that lake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files',
+    METADATA_CATALOG 'reused')
+
+statement ok
+CREATE TABLE a.t (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO a.t VALUES (1)
+
+statement ok
+DETACH a
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files',
+    METADATA_CATALOG 'reused')
+
+statement error con1
+CALL ducklake_flush_inlined_data('b')
+----
+a single transaction can only write to a single attached database
+
+statement ok con1
+ROLLBACK

@@ -47,8 +47,7 @@ bool DuckLakeTableFunctionUtil::TryGetNonNullOption(const TableFunctionBindInput
 }
 
 bool DuckLakeTableFunctionUtil::GetDryRunOption(const TableFunctionBindInput &input, DuckLakeCatalog &catalog) {
-	Value dry_run;
-	bool is_dry_run = TryGetNonNullOption(input, "dry_run", "boolean", dry_run) && BooleanValue::Get(dry_run);
+	bool is_dry_run = GetBooleanOption(input, "dry_run", false);
 	if (!is_dry_run) {
 		catalog.VerifyWritable();
 	}

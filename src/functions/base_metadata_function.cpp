@@ -46,6 +46,14 @@ bool DuckLakeTableFunctionUtil::TryGetNonNullOption(const TableFunctionBindInput
 	return true;
 }
 
+bool DuckLakeTableFunctionUtil::GetDryRunOption(const TableFunctionBindInput &input, DuckLakeCatalog &catalog) {
+	bool is_dry_run = GetBooleanOption(input, "dry_run", false);
+	if (!is_dry_run) {
+		catalog.VerifyWritable();
+	}
+	return is_dry_run;
+}
+
 bool DuckLakeTableFunctionUtil::TryGetTimestampOption(const TableFunctionBindInput &input, const string &name,
                                                       Value &result) {
 	if (!TryGetNonNullOption(input, name, "timestamp", result)) {

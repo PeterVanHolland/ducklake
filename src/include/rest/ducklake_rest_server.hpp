@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -179,19 +180,14 @@ public:
 
 	//! The properties that clients get from the server, besides the prefix of their catalog
 	void SetClientProperties(map<string, string> defaults, map<string, string> overrides);
-	const map<string, string> &ClientDefaults() const {
-		return client_defaults;
-	}
-	const map<string, string> &ClientOverrides() const {
-		return client_overrides;
-	}
+	//! Copies the defaults and the overrides of one call of SetClientProperties
+	void GetClientProperties(map<string, string> &defaults, map<string, string> &overrides);
 
 	//! Binds the socket and starts serving in the background, returns the bound port
 	idx_t Start(const string &host, idx_t port);
 	//! Requests have to carry the token as a bearer token, if it is set
-	void SetToken(string token_p) {
-		token = std::move(token_p);
-	}
+	void SetToken(string token_p);
+	string Token();
 	void Stop();
 	//! Blocks until the server is stopped
 	void Wait();
@@ -227,10 +223,11 @@ private:
 	static bool RunCommitGroup(const ServedCatalog &served, vector<reference<DuckLakeRESTPendingCommit>> &group);
 
 private:
+	//! Protects the catalogs, the client properties and the token
 	mutex catalog_lock;
 	map<string, ServedCatalog> catalogs;
-	idx_t files_per_page = 10000;
-	idx_t default_page_size = 1000;
+	atomic<idx_t> files_per_page {10000};
+	atomic<idx_t> default_page_size {1000};
 	DuckLakeRESTPlans plans;
 	map<string, string> client_defaults;
 	map<string, string> client_overrides;

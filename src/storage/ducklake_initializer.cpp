@@ -28,6 +28,15 @@ DuckLakeInitializer::DuckLakeInitializer(ClientContext &context, DuckLakeCatalog
 	InitializeDataPath();
 }
 
+void DuckLakeInitializer::ResolveDataPath() {
+	auto &data_path = options.data_path;
+	if (!data_path.empty() && data_path[0] == '~') {
+		data_path = FileSystem::GetFileSystem(context).ExpandPath(data_path);
+	}
+	// the transaction of the attach copied the data path before it was loaded and resolved
+	DuckLakeTransaction::Get(context, catalog).RefreshDataPath();
+}
+
 string DuckLakeInitializer::GetAttachOptions() {
 	vector<string> attach_options;
 	const string metadata_type = catalog.MetadataType();
@@ -74,6 +83,8 @@ void DuckLakeInitializer::Initialize() {
 			throw NotImplementedException("BRANCH attaches through a REST catalog are not supported yet");
 		}
 		catalog.ConnectREST();
+		// the client maps the paths of the server to its own data path, so that path is resolved first
+		ResolveDataPath();
 		// a remote metadata server has no metadata database to attach or migrate
 		LoadExistingDuckLake(transaction);
 		if (options.at_clause) {

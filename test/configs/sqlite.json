@@ -122,6 +122,7 @@
         "test/sql/retry/postgres_commit_connection_loss.test",
         "test/sql/concurrent/postgres_concurrent_attach_new.test",
         "test/sql/concurrent/postgres_concurrent_attach_other_catalogs.test",
+        "test/sql/compaction/postgres_rewrite_during_deletion_flush_read_committed.test",
         "test/sql/metadata/postgres_cache_clear_scope.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",
         "test/sql/migration/postgres_dev_migration_failure.test",

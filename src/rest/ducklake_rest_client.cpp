@@ -57,7 +57,6 @@ static void VerifyServerURL(const string &server_url) {
 	}
 	auto authority = server_url.substr(0, server_url.find_first_of("?#"));
 	if (authority.find('@') != string::npos) {
-		// httplib knows no user information
 		throw InvalidServerURL(server_url, "user information is not supported");
 	}
 	if (url.port.empty() && !StringUtil::EndsWith(authority, ":")) {

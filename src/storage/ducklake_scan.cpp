@@ -366,6 +366,10 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	function.function_info = DuckLakeFunctionInfo::Create(table_entry, transaction, snapshot);
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();
 	func_info.scan_type = scan_type;
+	if (scan_type == DuckLakeScanType::SCAN_DELETIONS) {
+		// deletion snapshots are populated after the reader applied the pushed filters
+		function.filter_pushdown = false;
+	}
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
 

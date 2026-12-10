@@ -1,0 +1,43 @@
+# name: test/sql/rest/rest_serve_path_closed_database_sqlite.test
+# description: Closing the database that serves a DuckLake by path leaves a SQLite catalog as it is
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve(
+'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.sqlite', prefix := 'srv',
+attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+set variable served <variable:listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{served}' AS lake
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# only a catalog in a DuckDB file has a checkpoint to make
+restart
+
+statement ok
+ATTACH 'ducklake:rest:{served}' AS lake
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH lake
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{served}', '^(.*://[^/]+)', 1))

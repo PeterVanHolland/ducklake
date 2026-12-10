@@ -581,6 +581,64 @@ static string IsolatedAttachQuery(ClientContext &context, const string &path, co
 	return statement.ToString();
 }
 
+//! Checkpoints the DuckDB files that hold the metadata of the DuckLakes of a database
+static void CheckpointMetadataFiles(DatabaseInstance &db) {
+	try {
+		Connection con(db);
+		for (auto &attached : DatabaseManager::Get(db).GetDatabases()) {
+			auto &catalog = attached->GetCatalog();
+			if (catalog.GetCatalogType() != "ducklake") {
+				continue;
+			}
+			auto &ducklake_catalog = catalog.Cast<DuckLakeCatalog>();
+			if (ducklake_catalog.MetadataCatalogType() != "duckdb") {
+				continue;
+			}
+			// refused while a commit runs, which is no reason to wait for it
+			con.Query(StringUtil::Format("CHECKPOINT %s",
+			                             SQLIdentifier(ducklake_catalog.MetadataDatabaseName().GetIdentifierName())));
+		}
+	} catch (...) { // LCOV_EXCL_LINE
+	}
+}
+
+//! The databases that ducklake_rest_serve opened for a database, checkpointed when that database is closed
+struct DuckLakeRESTOpenedDatabases : public ObjectCacheEntry {
+	mutex lock;
+	vector<weak_ptr<DatabaseInstance>> databases;
+
+	~DuckLakeRESTOpenedDatabases() override {
+		for (auto &entry : databases) {
+			auto db = entry.lock();
+			if (db) {
+				CheckpointMetadataFiles(*db);
+			}
+		}
+	}
+
+	void Add(const shared_ptr<DatabaseInstance> &db) {
+		lock_guard<mutex> guard(lock);
+		for (auto entry = databases.begin(); entry != databases.end();) {
+			if (entry->expired()) {
+				entry = databases.erase(entry);
+			} else {
+				entry++;
+			}
+		}
+		databases.push_back(db);
+	}
+
+	static string ObjectType() {
+		return "ducklake_rest_opened_databases";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+};
+
 //! Attaches the DuckLake in a database of its own, so the served catalog is isolated from the caller
 static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context, const string &query,
                                                          const string &catalog_name) {
@@ -590,6 +648,9 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
 	DuckDB db(nullptr, &config);
 	db.LoadStaticExtension<DucklakeExtension>();
+	ObjectCache::GetObjectCache(context)
+	    .GetOrCreate<DuckLakeRESTOpenedDatabases>(DuckLakeRESTOpenedDatabases::ObjectType())
+	    ->Add(db.instance);
 	Connection con(db);
 	auto result = con.Query(query);
 	result->ThrowIfError("Failed to attach the DuckLake served over REST: ");

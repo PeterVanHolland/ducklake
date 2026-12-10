@@ -37,8 +37,11 @@ RESTColumnDefinition DuckLakeRESTCatalogChanges::WriteColumn(const ColumnDefinit
 
 Value DuckLakeRESTCatalogChanges::GetInitialDefault(ClientContext &context, const ColumnDefinition &column) {
 	idx_t column_id = 0;
-	// the column or field is added to existing rows
-	return DuckLakeFieldId::FieldIdFromColumn(column, column_id, context, true)->GetColumnData().initial_default;
+	Value literal;
+	// the column or field is added to existing rows, the alter refuses a default that is no literal
+	bool add_column =
+	    !column.HasDefaultValue() || DuckLakeUtil::TryGetLiteralValue(column.DefaultValue(), literal, context);
+	return DuckLakeFieldId::FieldIdFromColumn(column, column_id, context, add_column)->GetColumnData().initial_default;
 }
 
 Value DuckLakeRESTCatalogChanges::ReadInitialDefault(ClientContext &context, const RESTColumnDefinition &column,

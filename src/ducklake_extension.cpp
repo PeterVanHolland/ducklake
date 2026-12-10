@@ -64,6 +64,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "server before they run, for tests that need their commits to wait together",
 	                          LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
 
+	config.AddExtensionOption("ducklake_debug_internal_commit_error",
+	                          "DEBUG SETTING: fail the commit of the metadata with an internal error after it was "
+	                          "sent, for tests of a commit whose publication is unknown",
+	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
+
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
 	loader.RegisterFunction(DuckLakeRESTRequestFunction());
@@ -92,6 +97,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	DuckLakeDropBranchFunction drop_branch;
 	loader.RegisterFunction(drop_branch);
+
+	DuckLakeResetBranchFunction reset_branch;
+	loader.RegisterFunction(reset_branch);
 
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);

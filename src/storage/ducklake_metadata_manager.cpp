@@ -8816,6 +8816,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+	if (transaction.MetadataMigrated()) {
+		// the transaction reads its own snapshot of the catalog, without the files that other connections commit
+		throw InvalidInputException("Cannot look for orphaned files of DuckLake %s in the transaction that migrated "
+		                            "its catalog. Commit the migration first",
+		                            transaction.GetCatalog().GetName());
+	}
 	string filter;
 	if (!older_than.empty()) {
 		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));

@@ -979,6 +979,7 @@ void DuckLakeTransaction::Rollback() {
 		connection.reset();
 	}
 	metadata_layout_changed = false;
+	metadata_migrated = false;
 	state->CleanupFiles();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
@@ -2552,6 +2553,15 @@ void DuckLakeTransaction::MarkMetadataLayoutChanged() {
 
 bool DuckLakeTransaction::MetadataLayoutChanged() const {
 	return metadata_layout_changed;
+}
+
+void DuckLakeTransaction::MarkMetadataMigrated() {
+	metadata_layout_changed = true;
+	metadata_migrated = true;
+}
+
+bool DuckLakeTransaction::MetadataMigrated() const {
+	return metadata_migrated;
 }
 
 void DuckLakeTransaction::MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id,

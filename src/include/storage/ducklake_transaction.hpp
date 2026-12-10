@@ -318,6 +318,9 @@ public:
 	//! The transaction created or migrated the metadata tables, which no other connection sees before it commits
 	void MarkMetadataLayoutChanged();
 	bool MetadataLayoutChanged() const;
+	//! The transaction migrated the metadata tables of a catalog that other connections commit to meanwhile
+	void MarkMetadataMigrated();
+	bool MetadataMigrated() const;
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
@@ -535,6 +538,7 @@ private:
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
 	bool metadata_layout_changed = false;
+	bool metadata_migrated = false;
 	bool snapshots_expired = false;
 	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
 	bool removed_files_after_expiry = false;

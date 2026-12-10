@@ -1,5 +1,5 @@
 # name: test/sql/remove_orphans/orphan_cleanup_migrating_transaction.test
-# description: The orphan cleanup reads the catalog that its own transaction migrated and has not committed
+# description: The orphan cleanup is refused in the transaction that migrated the catalog and runs after its commit
 # group: [remove_orphans]
 
 require ducklake
@@ -30,7 +30,24 @@ BEGIN
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (AUTOMATIC_MIGRATION TRUE)
 
-# the migration is not committed: only this transaction sees the file tables in their new layout
+# the cleanup is refused while the migration is not committed
+statement error
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+Commit the migration first
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/orphan.parquet')
+----
+1
+
+# the attach of the transaction is gone with it, a migration that is committed is followed by the cleanup
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (AUTOMATIC_MIGRATION TRUE)
+
 query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
 ----
@@ -40,9 +57,6 @@ query I
 SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
 ----
 1
-
-statement ok
-COMMIT
 
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/orphan.parquet')

@@ -34,6 +34,12 @@ CREATE MACRO lake.with_default(x, y := 5) AS x + y
 statement ok
 CREATE MACRO lake.kept(x) AS x * 2
 
+statement ok
+CREATE MACRO lake.table_second(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.scalar_first(x) AS x + 1
+
 # another writer or a later DuckDB stores texts that this DuckDB cannot parse
 statement ok
 UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET sql = 'x +' WHERE macro_id IN (
@@ -53,6 +59,30 @@ statement ok
 UPDATE __ducklake_metadata_lake.ducklake_macro_parameters SET default_value = '2 +', default_value_type = 'expression'
 WHERE parameter_name = 'y' AND macro_id IN (
 	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'with_default')
+
+# a table implementation behind a scalar one whose text does not parse
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl SET sql = 'x +' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'table_second')
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_impl
+SELECT * REPLACE (1 AS impl_id, 'SELECT 42 AS answer' AS sql, 'table' AS type)
+FROM __ducklake_metadata_lake.ducklake_macro_impl WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'table_second')
+
+# a table implementation behind a scalar one that parses, with a default that does not cast
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_impl
+SELECT * REPLACE (1 AS impl_id, 'SELECT n' AS sql, 'table' AS type)
+FROM __ducklake_metadata_lake.ducklake_macro_impl WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'scalar_first')
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_macro_parameters
+SELECT * REPLACE (1 AS impl_id, 'n' AS parameter_name, 'x' AS default_value, 'int32' AS default_value_type)
+FROM __ducklake_metadata_lake.ducklake_macro_parameters WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name = 'scalar_first')
 
 statement ok
 DETACH lake
@@ -100,6 +130,18 @@ statement error
 SELECT lake.with_default(1)
 ----
 <REGEX>:.*Binder Error.*with_default has no implementation.*one that DuckDB cannot parse \(syntax error.*
+
+# the first implementation that DuckDB can call decides the kind of a macro
+query I
+SELECT * FROM lake.table_second()
+----
+42
+
+# an implementation of the other kind is left out as it is
+query I
+SELECT lake.scalar_first(1)
+----
+2
 
 # the macros can be replaced and dropped
 statement ok

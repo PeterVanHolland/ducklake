@@ -7639,6 +7639,37 @@ string DuckLakeMetadataManager::GetExistingDataFilesSql(const set<DataFileIndex>
 	    GenerateIDList(files));
 }
 
+//! The latest version rows of a kind that were written after the snapshot of the transaction
+static string LatestRowsAfterSnapshot(bool row_visibility, const string &alias, const string &kind) {
+	auto latest = row_visibility
+	                  ? DuckLakeMetadataManager::RowVisibility(alias, DuckLakeMetadataManager::RowKind(kind), string())
+	                  : alias + ".end_snapshot IS NULL";
+	return StringUtil::Format("%s.begin_snapshot > {SNAPSHOT_ID} AND %s", alias, latest);
+}
+
+string DuckLakeMetadataManager::GetExpressionsAfterSnapshotSql(bool row_visibility) {
+	return StringUtil::Format(R"(
+SELECT c.table_id, c.default_value
+FROM {METADATA_CATALOG}.ducklake_column c
+WHERE %s AND c.default_value_type = 'expression' AND c.default_value <> ''
+UNION ALL
+SELECT s.table_id, e.expression
+FROM {METADATA_CATALOG}.ducklake_sort_info s
+JOIN {METADATA_CATALOG}.ducklake_sort_expression e ON e.sort_id = s.sort_id
+WHERE %s AND e.dialect = 'duckdb')",
+	                          LatestRowsAfterSnapshot(row_visibility, "c", "column"),
+	                          LatestRowsAfterSnapshot(row_visibility, "s", "sort"));
+}
+
+string DuckLakeMetadataManager::GetScalarMacrosAfterSnapshotSql(bool row_visibility) {
+	return StringUtil::Format(R"(
+SELECT m.schema_id, m.macro_name
+FROM {METADATA_CATALOG}.ducklake_macro m
+WHERE %s AND EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_macro_impl i WHERE i.macro_id = m.macro_id AND i.type = 'scalar'))",
+	                          LatestRowsAfterSnapshot(row_visibility, "m", "macro"));
+}
+
 string DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
                                                            const set<TableIndex> &ids, bool row_visibility) {
 	if (row_visibility) {

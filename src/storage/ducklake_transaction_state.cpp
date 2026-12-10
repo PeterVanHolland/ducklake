@@ -427,6 +427,104 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 		// only a backend that reads the latest metadata validates a drop against a tag of the window
 		NameConflictCheck(name, other_changes.created_snapshot_tags, "drop tag", "created a tag with this name");
 	}
+	CheckMacroConflicts(changes, other_changes, context);
+}
+
+optional_ptr<DuckLakeTableEntry> DuckLakeTransactionState::FindCallerOfMacro(const identifier_set_t &macros,
+                                                                             Identifier &called) const {
+	if (macros.empty()) {
+		return nullptr;
+	}
+	for (auto &schema_entry : new_tables) {
+		for (auto &entry : schema_entry.second->GetEntries()) {
+			if (entry.second->type != CatalogType::TABLE_ENTRY) {
+				continue;
+			}
+			auto &table = entry.second->Cast<DuckLakeTableEntry>();
+			called = DuckLakeSchemaEntry::CalledMacroIn(table, macros);
+			if (!called.empty()) {
+				return table;
+			}
+		}
+	}
+	return nullptr;
+}
+
+void DuckLakeTransactionState::CheckMacroConflicts(const TransactionChangeInformation &changes,
+                                                   const SnapshotChangeInformation &other_changes,
+                                                   const DuckLakeCommitContext &context) const {
+	vector<reference<CatalogEntry>> dropped_by_others;
+	identifier_set_t macros_of_others;
+	if (!new_tables.empty()) {
+		for (auto &macro_id : other_changes.dropped_scalar_macros) {
+			auto macro = context.get_scalar_macro(macro_id);
+			if (macro) {
+				dropped_by_others.push_back(*macro);
+				macros_of_others.insert(Identifier(macro->name));
+			}
+		}
+	}
+	Identifier called;
+	if (FindCallerOfMacro(macros_of_others, called)) {
+		// a macro that another transaction created again stays callable
+		auto created = context.conflict_query_executor(
+		    DuckLakeMetadataManager::GetScalarMacrosAfterSnapshotSql(context.supports_row_visibility));
+		created->ThrowIfError("Failed to commit DuckLake transaction - failed to get the created macros for "
+		                      "conflict resolution:");
+		map<SchemaIndex, identifier_set_t> created_again;
+		for (auto &row : *created) {
+			created_again[SchemaIndex(row.GetValue<idx_t>(0))].insert(row.GetValue<Identifier>(1));
+		}
+		macros_of_others.clear();
+		for (auto &macro : dropped_by_others) {
+			auto &schema = macro.get().ParentSchema().Cast<DuckLakeSchemaEntry>();
+			Identifier name(macro.get().name);
+			if (created_again[schema.GetSchemaId()].count(name) == 0) {
+				macros_of_others.insert(std::move(name));
+			}
+		}
+		auto table = FindCallerOfMacro(macros_of_others, called);
+		if (table) {
+			throw TransactionException("Transaction conflict - attempting to call macro %s in a default or a sort "
+			                           "key of table %s - but another transaction has dropped the macro",
+			                           called, table->name);
+		}
+	}
+	if (other_changes.created_tables.empty() && other_changes.altered_tables.empty()) {
+		return;
+	}
+	identifier_set_t dropped_macros;
+	for (auto &macro_id : changes.dropped_scalar_macros) {
+		auto macro = context.get_scalar_macro(macro_id);
+		if (!macro) {
+			continue;
+		}
+		// a macro that the transaction creates again stays callable
+		auto &schema = macro->ParentSchema().Cast<DuckLakeSchemaEntry>();
+		auto created = new_scalar_macros.find(schema.GetSchemaId());
+		if (created == new_scalar_macros.end() || !created->second->GetEntry(macro->name)) {
+			dropped_macros.insert(Identifier(macro->name));
+		}
+	}
+	if (dropped_macros.empty()) {
+		return;
+	}
+	auto result = context.conflict_query_executor(
+	    DuckLakeMetadataManager::GetExpressionsAfterSnapshotSql(context.supports_row_visibility));
+	result->ThrowIfError("Failed to commit DuckLake transaction - failed to get the defaults and sort keys for "
+	                     "conflict resolution:");
+	for (auto &row : *result) {
+		// the tables this transaction drops take their defaults and sort keys with them
+		if (changes.dropped_tables.find(TableIndex(row.GetValue<idx_t>(0))) != changes.dropped_tables.end()) {
+			continue;
+		}
+		auto called = DuckLakeSchemaEntry::CalledMacroIn(row.GetValue<string>(1), dropped_macros);
+		if (!called.empty()) {
+			throw TransactionException("Transaction conflict - attempting to drop macro %s - but another transaction "
+			                           "has set a default or a sort key that calls it",
+			                           called);
+		}
+	}
 }
 
 // the filter of a catalog before 2.0 alone lists the tagged snapshots, and tags need a 2.0 catalog

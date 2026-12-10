@@ -971,6 +971,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	RESTWriteOptional<RESTStringCodec>(writer, result, "extra_stats", value.extra_stats, value.has_extra_stats);
 	result.Add("min_is_exact", RESTWriteValue<RESTBoolCodec>(writer, value.min_is_exact));
 	result.Add("max_is_exact", RESTWriteValue<RESTBoolCodec>(writer, value.max_is_exact));
+	result.Add("min_is_inexact", RESTWriteValue<RESTBoolCodec>(writer, value.min_is_inexact));
+	result.Add("max_is_inexact", RESTWriteValue<RESTBoolCodec>(writer, value.max_is_inexact));
 	return result;
 }
 
@@ -986,6 +988,8 @@ DuckLakeGlobalColumnStatsInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	result.has_extra_stats = RESTReadOptional<RESTStringCodec>(in, "extra_stats", result.extra_stats);
 	RESTReadOptional<RESTBoolCodec>(in, "min_is_exact", result.min_is_exact, false);
 	RESTReadOptional<RESTBoolCodec>(in, "max_is_exact", result.max_is_exact, false);
+	RESTReadOptional<RESTBoolCodec>(in, "min_is_inexact", result.min_is_inexact, false);
+	RESTReadOptional<RESTBoolCodec>(in, "max_is_inexact", result.max_is_inexact, false);
 	return result;
 }
 

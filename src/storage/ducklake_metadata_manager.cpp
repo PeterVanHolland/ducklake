@@ -3424,6 +3424,8 @@ static void TransformGlobalStatsRow(const QueryResultRow &row, vector<DuckLakeGl
 	if (has_exactness) {
 		column_stats.min_is_exact = OptBoolFalse(row, COLUMN_STATS_START + 5);
 		column_stats.max_is_exact = OptBoolFalse(row, COLUMN_STATS_START + 6);
+		column_stats.min_is_inexact = !row.IsNull(COLUMN_STATS_START + 5) && !column_stats.min_is_exact;
+		column_stats.max_is_inexact = !row.IsNull(COLUMN_STATS_START + 6) && !column_stats.max_is_exact;
 	}
 
 	stats_entry.column_stats.push_back(std::move(column_stats));

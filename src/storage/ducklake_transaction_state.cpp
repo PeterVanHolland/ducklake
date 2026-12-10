@@ -1406,6 +1406,8 @@ bool DuckLakeTransactionState::TryRecomputeGlobalStats(TableIndex table_id, Duck
 		if (has_exactness) {
 			col_stats.min_is_exact = OptBoolFalse(row, 10);
 			col_stats.max_is_exact = OptBoolFalse(row, 11);
+			col_stats.DropInexactBounds(!row.IsNull(10) && !col_stats.min_is_exact,
+			                            !row.IsNull(11) && !col_stats.max_is_exact);
 		}
 		new_stats.MergeStats(field_idx, col_stats);
 	}

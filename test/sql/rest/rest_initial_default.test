@@ -159,3 +159,9 @@ query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": ' || getvariable('r_id') || ', "alter": {"add_column": {"column": {"column_name": "n", "column_type": {"id": "timestamptz"}, "default": "CAST(NULL AS TIMESTAMPTZ)"}}}}}]}')
 ----
 200
+
+# a default of a VARIANT column that cannot be bound is refused before the name of the new table is checked
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "r", "columns": [{"column_name": "v", "column_type": {"id": "variant"}, "default": "CAST(1 AS DECIMAL(0, 0))"}]}}]}')
+----
+400	DECIMAL type width must be between 1 and 38

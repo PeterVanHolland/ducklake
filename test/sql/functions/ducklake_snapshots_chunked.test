@@ -15,19 +15,21 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/snapshots_
 
 # Populate enough history to span several output chunks without thousands of commits.
 statement ok
-INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id)
-SELECT i, to_timestamp(i), schema_version, next_catalog_id, next_file_id
-FROM range(1, 4098) r(i), meta.ducklake_snapshot
-WHERE snapshot_id = 0
+INSERT INTO meta.ducklake_snapshot
+SELECT s.* REPLACE (i AS snapshot_id, to_timestamp(i) AS snapshot_time)
+FROM range(1, 4098) r(i), meta.ducklake_snapshot s
+WHERE s.snapshot_id = 0
 
 statement ok
-INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info)
-SELECT i,
-       CASE WHEN i % 2 = 1 THEN 'inserted_into_table:' || i || ',deleted_from_table:' || (i + 1) END,
-       CASE WHEN i % 2 = 1 THEN 'author ' || i END,
-       CASE WHEN i % 2 = 1 THEN 'message ' || i END,
-       CASE WHEN i % 2 = 1 THEN 'extra ' || i END
-FROM range(1, 4098) r(i)
+INSERT INTO meta.ducklake_snapshot_changes
+SELECT c.* REPLACE (
+       i AS snapshot_id,
+       CASE WHEN i % 2 = 1 THEN 'inserted_into_table:' || i || ',deleted_from_table:' || (i + 1) END AS changes_made,
+       CASE WHEN i % 2 = 1 THEN 'author ' || i END AS author,
+       CASE WHEN i % 2 = 1 THEN 'message ' || i END AS commit_message,
+       CASE WHEN i % 2 = 1 THEN 'extra ' || i END AS commit_extra_info)
+FROM range(1, 4098) r(i), meta.ducklake_snapshot_changes c
+WHERE c.snapshot_id = 0
 
 query IIII
 SELECT count(*), count(DISTINCT snapshot_id), min(snapshot_id), max(snapshot_id) FROM ducklake_snapshots('dl')

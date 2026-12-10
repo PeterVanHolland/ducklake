@@ -103,8 +103,9 @@ statement ok
 CALL disable_logging();
 
 statement ok
-INSERT INTO __ducklake_metadata_lake.ducklake_snapshot_changes (snapshot_id)
-SELECT max(snapshot_id) + 1 FROM __ducklake_metadata_lake.ducklake_snapshot;
+INSERT INTO __ducklake_metadata_lake.ducklake_snapshot_changes
+SELECT * REPLACE (snapshot_id + 1 AS snapshot_id, NULL AS changes_made)
+FROM __ducklake_metadata_lake.ducklake_snapshot_changes ORDER BY snapshot_id DESC LIMIT 1;
 
 statement ok
 CALL truncate_duckdb_logs();

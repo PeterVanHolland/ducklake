@@ -5,6 +5,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
+#include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -22,6 +23,15 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/planner_extension.hpp"
+#include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
 namespace duckdb {
@@ -127,10 +137,79 @@ unique_ptr<BaseStatistics> DuckLakeStatisticsExtended(ClientContext &context, Ta
 	return DuckLakeStatistics(context, input.bind_data.get(), input.column_index.GetPrimaryIndex());
 }
 
+//! DuckDB asks a scan without a table whether it reads the same rows each time a statement runs it
+static bool DuckLakeScanIsRepeatable(optional_ptr<const FunctionData> bind_data) {
+	return true;
+}
+
 optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const FunctionData> bind_data) {
 	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
 	auto &file_list = multi_file_data.file_list->Cast<DuckLakeMultiFileList>();
+	if (!file_list.ReportsTable()) {
+		return nullptr;
+	}
 	return &file_list.GetTable();
+}
+
+//! The table of a scan or the function of a change feed for EXPLAIN (SQL), DuckDB adds an AT clause
+static TableFunctionToSQLResult DuckLakeScanToSQL(ClientContext &context, const LogicalGet &get) {
+	auto &read_info = get.function.function_info->Cast<DuckLakeFunctionInfo>();
+	auto &table = read_info.table;
+	if (read_info.scan_type == DuckLakeScanType::SCAN_TABLE) {
+		auto table_ref = make_uniq<BaseTableRef>();
+		table_ref->SetQualifiedName(table.schema.GetQualifiedName(table.name));
+		return {std::move(table_ref), {}};
+	}
+	bool insertions = read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS;
+	if (!insertions && read_info.scan_type != DuckLakeScanType::SCAN_DELETIONS) {
+		return {};
+	}
+	auto start_version = read_info.start_snapshot->snapshot_id;
+	if (start_version > read_info.GetTransaction()->GetNewestVisibleSnapshotId()) {
+		// a start time after the newest snapshot stands for a version that does not exist yet
+		return {};
+	}
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(ConstantExpression::FromValue(Value(table.ParentCatalog().GetName().GetIdentifierName())));
+	arguments.push_back(
+	    ConstantExpression::FromValue(Value(table.schema.Cast<DuckLakeSchemaEntry>().GetFunctionArgument())));
+	arguments.push_back(ConstantExpression::FromValue(Value(table.name.GetIdentifierName())));
+	arguments.push_back(ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(start_version))));
+	arguments.push_back(
+	    ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(read_info.snapshot.snapshot_id))));
+	auto function_ref = make_uniq<TableFunctionRef>();
+	function_ref->function = SQLExportHelpers::SystemFunction(
+	    insertions ? "ducklake_table_insertions" : "ducklake_table_deletions", std::move(arguments));
+	return {std::move(function_ref), {}};
+}
+
+static void HideTablesOfOlderVersions(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		if (get.function.GetName() == "ducklake_scan") {
+			auto &read_info = get.function.function_info->Cast<DuckLakeFunctionInfo>();
+			if (!read_info.include_local_changes) {
+				read_info.reports_table = false;
+			}
+		}
+	}
+	for (auto &child : op.children) {
+		HideTablesOfOlderVersions(*child);
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(op, [](unique_ptr<Expression> *expr) {
+		ExpressionIterator::EnumerateExpression(*expr, [](Expression &child) {
+			// DuckDB plans the subquery of an outer join condition after the statement is bound
+			if (child.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+				HideTablesOfOlderVersions(*child.Cast<BoundSubqueryExpression>().SubqueryMutable().plan);
+			}
+		});
+	});
+}
+
+void DuckLakeScanPostBind(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (statement.plan) {
+		HideTablesOfOlderVersions(*statement.plan);
+	}
 }
 
 virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr<FunctionData> bind_data_p) {
@@ -252,6 +331,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	function.statistics = DuckLakeStatistics;
 	function.statistics_extended = DuckLakeStatisticsExtended;
 	function.get_table_entry = DuckLakeGetTableEntry;
+	function.is_repeatable = DuckLakeScanIsRepeatable;
 	function.get_virtual_columns = DuckLakeVirtualColumns;
 	function.get_row_id_columns = DuckLakeGetRowIdColumn;
 	function.get_partition_stats = DuckLakeGetPartitionStats;
@@ -260,6 +340,7 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	function.deserialize = DuckLakeScanDeserialize;
 
 	function.to_string = DuckLakeFunctionToString;
+	function.to_sql = DuckLakeScanToSQL;
 	function.get_metrics = DuckLakeGetMetrics;
 
 	function.SetName("ducklake_scan");
@@ -325,6 +406,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionDa
 	serializer.WriteProperty(107, "qualified_name",
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
+	serializer.WritePropertyWithDefault<bool>(109, "reports_table", func_info.reports_table, true);
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -349,6 +431,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		// LCOV_EXCL_STOP
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
+	auto reports_table = deserializer.ReadPropertyWithExplicitDefault<bool>(109, "reports_table", true);
 
 	// If ducklake_scan was registered before parquet was loaded, we set it now
 	if (!function.bind) {
@@ -376,6 +459,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.scan_type = scan_type;
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
+	func_info.reports_table = reports_table;
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }

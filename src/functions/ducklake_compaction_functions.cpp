@@ -832,6 +832,16 @@ struct RESTCompactionBindData : public TableFunctionData {
 	bool flush;
 };
 
+//! The scan is not in the catalog, a plan that holds it cannot be copied
+static void RESTCompactionSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+                                    const BoundTableFunction &function) {
+	throw NotImplementedException("The compaction of a REST catalog cannot be serialized");
+}
+
+static unique_ptr<FunctionData> RESTCompactionDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
+	throw NotImplementedException("The compaction of a REST catalog cannot be deserialized");
+}
+
 static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<RESTCompactionBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
@@ -905,6 +915,8 @@ unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, Ta
 		}
 	}
 	TableFunction function("ducklake_rest_compaction", {}, RESTCompactionExecute, nullptr, DuckLakeRunOnceState::Init);
+	function.serialize = RESTCompactionSerialize;
+	function.deserialize = RESTCompactionDeserialize;
 	auto bind_data = make_uniq<RESTCompactionBindData>(ducklake_catalog, std::move(request), flush);
 	auto get = make_uniq<LogicalGet>(bind_index, BoundTableFunction(std::move(function)), std::move(bind_data),
 	                                 std::move(types), names);

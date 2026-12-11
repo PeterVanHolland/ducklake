@@ -814,6 +814,25 @@ Value DuckLakeUtil::GetConfigOptionDescription(const string &option) {
 	return definition ? Value(definition->description) : Value();
 }
 
+bool DuckLakeUtil::TryFormatConfigOptionValue(const string &option, const string &stored_value, string &result) {
+	auto definition = FindConfigOption(option);
+	// stored options are read by their exact names
+	if (!definition || !definition->parser || option != definition->name) {
+		return false;
+	}
+	auto parser = definition->parser;
+	result = stored_value;
+	if (parser == ParseParquetVersion && StringUtil::StartsWith(stored_value, "V")) {
+		// stored as V1 or V2
+		result = stored_value.substr(1);
+	} else if (parser == ParseMemorySize || parser == ParseRowGroupSizeBytes) {
+		// stored as a number of bytes, and read with a unit
+		bool unlimited = stored_value == to_string(NumericLimits<idx_t>::Maximum());
+		result = unlimited ? "none" : stored_value + " bytes";
+	}
+	return true;
+}
+
 void DuckLakeUtil::ValidateConfigOptionName(const string &option) {
 	auto definition = FindConfigOption(option);
 	if (!definition || !definition->parser) {

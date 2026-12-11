@@ -1057,7 +1057,12 @@ map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &DuckLakeTransaction::GetNewMac
 }
 
 bool DuckLakeTransaction::ChangesMade() const {
-	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
+	if (ChangesMadeBesidesExpiry()) {
+		return true;
+	}
+	// an expiry function beside the caller adds its criteria under this lock
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return ExpiresSnapshotsOnCommit();
 }
 
 bool DuckLakeTransaction::SupportsBranchWrites() const {
@@ -1076,10 +1081,15 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 	return !new_name_maps.name_maps.empty();
 }
 
+bool DuckLakeTransaction::HasSnapshotTagChanges() const {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() ||
+	       !state->dropped_branches.empty();
+}
+
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
-	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
-	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
+	       HasNewNameMaps() || HasSnapshotTagChanges() || metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {

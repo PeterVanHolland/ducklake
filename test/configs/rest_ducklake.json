@@ -674,6 +674,7 @@
       "reason": "Creates or reads snapshot tags, which are managed on the REST server: the commits of a REST client do not carry them",
       "paths": [
         "test/sql/tags/tags_basic.test",
+        "test/sql/tags/tags_beside_scans.test",
         "test/sql/tags/tags_conflict.test",
         "test/sql/tags/tags_expire.test",
         "test/sql/tags/tags_expire_conflict.test",

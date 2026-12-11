@@ -1294,6 +1294,43 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	return AlterColumnType(transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 
+//! Throws if binding the expression resolves a macro of another database, which other sessions lack
+static void VerifyMacrosInLake(ClientContext &context, Catalog &lake, const string &usage, const ParsedExpression &expr,
+                               const std::function<void(Binder &binder, const ParsedExpression &expr)> &bind) {
+	auto binder = Binder::CreateBinder(context);
+	optional_ptr<CatalogEntry> outside_macro;
+	binder->SetCatalogLookupCallback([&](CatalogEntry &entry) {
+		if (outside_macro || (entry.type != CatalogType::MACRO_ENTRY && entry.type != CatalogType::TABLE_MACRO_ENTRY)) {
+			return;
+		}
+		auto &macro_catalog = entry.ParentCatalog();
+		if (&macro_catalog != &lake && !macro_catalog.IsSystemCatalog()) {
+			outside_macro = entry;
+		}
+	});
+	bool bound = true;
+	try {
+		bind(*binder, expr);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (Exception::InvalidatesTransaction(error.Type()) && !Exception::IsExecutionError(error.Type())) {
+			throw;
+		}
+		bound = false;
+	}
+	if (outside_macro) {
+		throw BinderException("The %s calls macro %s of database %s, which only a session with that database can "
+		                      "resolve. Create the macro in database %s instead",
+		                      usage, SQLIdentifier(outside_macro->name),
+		                      SQLIdentifier(outside_macro->ParentCatalog().GetName()), SQLIdentifier(lake.GetName()));
+	}
+	if (!bound) {
+		// the parts of an expression that does not bind are bound on their own
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](const ParsedExpression &child) { VerifyMacrosInLake(context, lake, usage, child, bind); });
+	}
+}
+
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info) {
 	if (info.column_path.size() > 1) {
 		throw NotImplementedException("Setting a default value on a nested field is not yet supported");
@@ -1303,10 +1340,22 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto field_index = GetFieldId(col.Physical()).GetFieldIndex();
 	col.SetDefaultValue(std::move(info.expression));
+	auto context = transaction.context.lock();
+	if (col.HasDefaultValue()) {
+		VerifyMacrosInLake(
+		    *context, ParentCatalog(),
+		    StringUtil::Format("default of column %s of table %s", SQLIdentifier(col.Name()), SQLIdentifier(name)),
+		    col.DefaultValue(), [&](Binder &binder, const ParsedExpression &expr) {
+			    auto column = col.Copy();
+			    column.SetDefaultValue(expr.Copy());
+			    vector<unique_ptr<Expression>> bound_default;
+			    binder.BindDefaultValue(column, bound_default, ParentCatalog().GetName().GetIdentifierName(),
+			                            ParentSchema().name.GetIdentifierName());
+		    });
+	}
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_index);
 
-	auto context = transaction.context.lock();
 	auto result =
 	    make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange(LocalChangeType::SET_DEFAULT, field_index));
 	auto &new_col = result->GetColumnByFieldId(field_index);
@@ -1360,6 +1409,16 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto sort_data = BuildSortData(transaction, GetColumns(), info.orders);
 	if (sort_data && FieldsMatch(GetSortData(), *sort_data)) {
 		return nullptr;
+	}
+	auto context = transaction.context.lock();
+	for (auto &order : info.orders) {
+		VerifyMacrosInLake(*context, ParentCatalog(), StringUtil::Format("sort key of table %s", SQLIdentifier(name)),
+		                   *order.expression, [&](Binder &binder, const ParsedExpression &expr) {
+			                   vector<OrderByNode> orders;
+			                   orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, expr.Copy());
+			                   DuckLakeCompactor::BindSortOrders(binder, ParentSchema(), GetColumns(), name,
+			                                                     TableIndex(0), orders);
+		                   });
 	}
 	auto result = make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChangeType::SET_SORT_KEY);
 	result->sort_data = std::move(sort_data);

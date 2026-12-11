@@ -394,8 +394,10 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 		if (tag.key == "version" && !metadata_manager.IsRemote()) {
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
+			// an attach at a branch neither creates, migrates nor completes a catalog
+			bool at_branch = !options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main");
 			// an older client may have left the tables incomplete, the migrations update them
-			if (!catalog.GetAttached().IsReadOnly()) {
+			if (!catalog.GetAttached().IsReadOnly() && !at_branch) {
 				metadata_manager.CompleteMetadataTables();
 			}
 			if (catalog_version == DuckLakeVersion::V0_1) {

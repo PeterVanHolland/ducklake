@@ -2729,6 +2729,10 @@ DuckLakeSnapshot DuckLakeTransaction::GetCommittedSnapshot() const {
 	return committed_snapshot;
 }
 
+void DuckLakeTransaction::SetCommittedSnapshot(const DuckLakeSnapshot &committed) {
+	committed_snapshot = committed;
+}
+
 const ducklake_entry_oids_t &DuckLakeTransaction::GetCommittedEntryOids() const {
 	return state->committed_entry_oids;
 }

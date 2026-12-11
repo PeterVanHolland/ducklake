@@ -19,9 +19,9 @@ CREATE TABLE ducklake.t(i INTEGER)
 statement ok
 INSERT INTO ducklake.t VALUES (1), (2)
 
-# stored stats below the rows of the file make dropping the file fail with an internal error
+# a table without its stats row makes dropping the file fail with an internal error
 statement ok
-UPDATE __ducklake_metadata_ducklake.ducklake_table_stats SET record_count = 0
+DELETE FROM __ducklake_metadata_ducklake.ducklake_table_stats
 
 # let the INTERNAL error of the commit through the runner
 set always_fail_error_messages
@@ -29,4 +29,4 @@ set always_fail_error_messages
 statement error
 DELETE FROM ducklake.t
 ----
-<REGEX>:.*Failed to commit DuckLake transaction\.\nDropped DuckLake file stats exceed current table stats.*
+<REGEX>:.*Failed to commit DuckLake transaction\.\nMissing DuckLake table stats for table with dropped data files.*

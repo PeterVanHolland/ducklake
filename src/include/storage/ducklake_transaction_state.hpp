@@ -314,6 +314,13 @@ public:
 	void ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
 	                           DuckLakeTableStats &stats, idx_t snapshot_id,
 	                           const DuckLakeCommitContext &context) const;
+	//! The record count that the live data files and the stored inlined rows of a table add up to
+	idx_t ReadLiveRecordCount(TableIndex table_id, const DuckLakeCommitContext &context) const;
+	//! Checks the record count of every table against the rows this commit drops from it: a stored count below
+	//! them is read back, and a commit that drops more records than a table holds fails
+	void CheckDroppedRecordCounts(const TransactionChangeInformation &transaction_changes,
+	                              optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
+	                              const map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
 	//! Decrement table-level stats for files dropped this commit; returns true if live rows remain.
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
@@ -416,6 +423,8 @@ public:
 	map<TableIndex, map<FieldIndex, DuckLakeColumnStats>> added_field_stats;
 	//! The tables whose stored size this commit reads back from their live data files
 	set<TableIndex> refreshed_table_sizes;
+	//! The record counts that this commit checked against the rows it drops from the tables, invalid when unknown
+	map<TableIndex, optional_idx> checked_record_counts;
 	//! The tables other transactions changed after the snapshot of a retried commit
 	set<TableIndex> tables_changed_by_others;
 	//! The next column id the statements of the transaction read for a table that existed before it

@@ -1755,6 +1755,65 @@ static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalSta
 	return result;
 }
 
+idx_t DuckLakeTransactionState::ReadLiveRecordCount(TableIndex table_id, const DuckLakeCommitContext &context) const {
+	vector<string> queries;
+	queries.push_back(
+	    DuckLakeMetadataManager::LiveDataFileRecordCountSql(table_id, context.SupportsFileVisibilityEvents()));
+	// the registrations name the tables that this transaction flushes too, their rows are stored until the commit
+	auto inlined_tables = context.conflict_query_executor(DuckLakeMetadataManager::GetInlinedTableNamesSql(
+	    table_id, context.SupportsRowVisibility(), DuckLakeBranchChain::Main()));
+	inlined_tables->ThrowIfError("Failed to commit DuckLake transaction - failed to read the inlined data tables:");
+	for (auto &row : *inlined_tables) {
+		auto inlined_table_name = row.GetValue<Identifier>(0);
+		if (context.SupportsRowVisibility()) {
+			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id);
+		}
+		queries.push_back(DuckLakeMetadataManager::StoredInlinedRowCountSql(inlined_table_name));
+	}
+	idx_t record_count = 0;
+	for (auto &query : queries) {
+		auto result = context.conflict_query_executor(query);
+		result->ThrowIfError("Failed to commit DuckLake transaction - failed to count the records of a table:");
+		for (auto &row : *result) {
+			record_count += AsIdx(row, 0);
+		}
+	}
+	return record_count;
+}
+
+void DuckLakeTransactionState::CheckDroppedRecordCounts(
+    const TransactionChangeInformation &transaction_changes, optional_ptr<DuckLakeStats> dl_stats,
+    const DuckLakeCommitContext &context, const map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
+	checked_record_counts.clear();
+	for (auto &entry : attempt_dropped_file_stats) {
+		auto table_id = entry.first;
+		auto dropped_row_count = entry.second.row_count;
+		shared_ptr<DuckLakeTableStats> current_stats_pin;
+		auto current_stats = GetCurrentTableStats(table_id, dl_stats, context, current_stats_pin);
+		if (!current_stats) {
+			continue;
+		}
+		if (current_stats->record_count_unknown) {
+			// an unknown count stays unknown
+			checked_record_counts[table_id] = optional_idx();
+			continue;
+		}
+		auto record_count = current_stats->record_count;
+		if (dropped_row_count > record_count) {
+			// a stored count below the dropped rows is stale, the live data files and inlined rows give it again
+			record_count = ReadLiveRecordCount(table_id, context);
+		}
+		if (dropped_row_count > record_count) {
+			// another commit can have dropped one of the files meanwhile, which is a conflict
+			CheckForConflicts(transaction_changes, context);
+			throw InvalidInputException("Cannot drop data files with %d records from table with index \"%d\" - "
+			                            "the data files and the inlined rows of the table hold %d records",
+			                            dropped_row_count, table_id.index, record_count);
+		}
+		checked_record_counts[table_id] = record_count;
+	}
+}
+
 bool DuckLakeTransactionState::ApplyDroppedFileStats(
     TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
     map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats) {
@@ -1764,6 +1823,14 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 	}
 	auto &stats = new_stats.stats;
 	auto dropped_stats = entry->second;
+	// the count that was checked against the dropped rows, the statistics can be read again since
+	auto checked = checked_record_counts.find(table_id);
+	if (checked != checked_record_counts.end()) {
+		stats.record_count_unknown = !checked->second.IsValid();
+		if (checked->second.IsValid()) {
+			stats.record_count = checked->second.GetIndex();
+		}
+	}
 	if (!stats.record_count_unknown) {
 		stats.record_count = SubtractDroppedFileStat(stats.record_count, dropped_stats.row_count);
 	}
@@ -3020,6 +3087,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 
 	// write new data / data files
 	bool has_table_data_changes = local_changes.HasChanges();
+	if (context.KeepsTableStats()) {
+		CheckDroppedRecordCounts(transaction_changes, get_stats_map(), context, attempt_dropped_file_stats);
+	}
 	if (has_table_data_changes) {
 		auto result =
 		    GetNewDataFiles(batch_queries, commit_state, get_stats_map(), context, attempt_dropped_file_stats);

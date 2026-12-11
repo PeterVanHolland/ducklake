@@ -8834,6 +8834,10 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 	return batch_query;
 }
 
+string DuckLakeMetadataManager::StoredInlinedRowCountSql(const Identifier &inlined_table_name) {
+	return StringUtil::Format("SELECT COUNT(*) FROM {METADATA_CATALOG}.%s", inlined_table_name);
+}
+
 string DuckLakeMetadataManager::AddInlinedRowCountsSql(TableIndex table_id,
                                                        const vector<Identifier> &inlined_table_names) {
 	string batch_query;
@@ -8841,35 +8845,43 @@ string DuckLakeMetadataManager::AddInlinedRowCountsSql(TableIndex table_id,
 	for (auto &inlined_table_name : inlined_table_names) {
 		batch_query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats
-SET record_count = record_count + (SELECT COUNT(*) FROM {METADATA_CATALOG}.%s)
+SET record_count = record_count + (%s)
 WHERE table_id = %d AND record_count IS NOT NULL;)",
-		                                  inlined_table_name, table_id.index);
+		                                  StoredInlinedRowCountSql(inlined_table_name), table_id.index);
 	}
 	return batch_query;
+}
+
+//! The sum of a column over the live data files of a table
+static string LiveDataFileSumSql(const char *column, TableIndex table_id, bool file_events) {
+	return StringUtil::Format(
+	    R"(
+	SELECT COALESCE(SUM(data.%s), 0)
+	FROM %s data
+	WHERE data.table_id = %d AND data.end_snapshot IS NULL
+)",
+	    column, DuckLakeMetadataManager::DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index),
+	    table_id.index);
+}
+
+string DuckLakeMetadataManager::LiveDataFileRecordCountSql(TableIndex table_id, bool file_events) {
+	return LiveDataFileSumSql("record_count", table_id, file_events);
 }
 
 string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &table_ids,
                                                      const set<TableIndex> &record_count_tables, bool file_events) {
 	string batch_query;
 	for (auto &table_id : table_ids) {
-		auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 		string record_count;
 		if (record_count_tables.find(table_id) != record_count_tables.end()) {
 			// an unknown count stays unknown
-			record_count = StringUtil::Format(R"(, record_count = CASE WHEN record_count IS NULL THEN NULL ELSE (
-	SELECT COALESCE(SUM(data.record_count), 0)
-	FROM %s data
-	WHERE data.table_id = %d AND data.end_snapshot IS NULL
-) END)",
-			                                  data_files, table_id.index);
+			record_count = StringUtil::Format(", record_count = CASE WHEN record_count IS NULL THEN NULL ELSE (%s) END",
+			                                  LiveDataFileRecordCountSql(table_id, file_events));
 		}
 		batch_query += StringUtil::Format(R"(
-UPDATE {METADATA_CATALOG}.ducklake_table_stats SET file_size_bytes = (
-	SELECT COALESCE(SUM(data.file_size_bytes), 0)
-	FROM %s data
-	WHERE data.table_id = %d AND data.end_snapshot IS NULL
-)%s WHERE table_id = %d;)",
-		                                  data_files, table_id.index, record_count, table_id.index);
+UPDATE {METADATA_CATALOG}.ducklake_table_stats SET file_size_bytes = (%s)%s WHERE table_id = %d;)",
+		                                  LiveDataFileSumSql("file_size_bytes", table_id, file_events), record_count,
+		                                  table_id.index);
 	}
 	return batch_query;
 }

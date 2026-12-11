@@ -80,6 +80,7 @@
         "test/sql/compaction/multi_compaction.test",
         "test/sql/compaction/small_insert_compaction.test",
         "test/sql/delete/delete_file_replaced_twice.test",
+        "test/sql/delete/deletion_vector_expired_history.test",
         "test/sql/delete/deletion_vector_replaced_twice.test",
         "test/sql/functions/ducklake_prepared_functions.test",
         "test/sql/issues/issue_1090_orphan_auto_compact.test",

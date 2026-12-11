@@ -878,8 +878,10 @@ public:
 	                              bool write_branch_id);
 
 	virtual vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {});
+	//! The oldest snapshot of the catalog over every branch
+	virtual idx_t GetOldestSnapshotId();
 	//! The snapshots in the column order of ducklake_snapshots, then next_file_id
-	unique_ptr<QueryResult> ReadSnapshots(const string &filter);
+	unique_ptr<QueryResult> ReadSnapshots(const string &filter, optional_idx limit = optional_idx());
 	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
 	string BranchLineageFilter(const string &prefix = "") const;
 	//! The same for the predicate of a given chain

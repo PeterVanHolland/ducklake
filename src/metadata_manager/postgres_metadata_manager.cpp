@@ -361,6 +361,12 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 }
 
 optional_idx PostgresMetadataManager::BatchServerErrorStart(const string &message) const {
+	// without the batch in the error, the prefix of the scanner stands in front of every quote
+	const string failed_query = "Failed to execute query: ";
+	auto query_start = message.find(failed_query);
+	if (query_start < message.find('"')) {
+		return query_start + failed_query.size();
+	}
 	// the batch and the server error can contain any text, so the batch is found by its size
 	const string failed_batch = "Failed to execute query \"";
 	auto batch_start = message.find(failed_batch);

@@ -1,0 +1,50 @@
+# name: test/sql/retry/postgres_commit_error_statement_text.test
+# description: the text of a failed statement is not read as the server error of a commit on Postgres
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "Failed to execute query: ducklake_snapshot_pkey" CASCADE')
+
+# every statement of this lake names a schema that reads like the error of a scanner for a primary key conflict
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/commit_error_statement_text', METADATA_SCHEMA 'Failed to execute query: ducklake_snapshot_pkey')
+
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+statement ok
+CREATE TABLE dl.t (i INT)
+
+# a read of the commit fails for good
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "Failed to execute query: ducklake_snapshot_pkey".ducklake_table_column_stats
+DROP COLUMN extra_stats')
+
+# the commit is not retried, a retried commit names the retry count in the second line of its error
+statement error
+INSERT INTO dl.t VALUES (1)
+----
+Failed to commit DuckLake transaction.
+Failed to get global stats information from DuckLake
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA "Failed to execute query: ducklake_snapshot_pkey" CASCADE')

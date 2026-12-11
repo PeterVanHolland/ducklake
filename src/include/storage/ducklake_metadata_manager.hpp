@@ -273,6 +273,13 @@ public:
 	}
 	virtual void OnDropEntry(CatalogEntry &entry) {
 	}
+	//! The number of changes that the backend replays on commit
+	virtual idx_t PendingChangeCount() const {
+		return 0;
+	}
+	//! Forgets the changes that were recorded after this number of them, for a statement that failed
+	virtual void DiscardPendingChanges(idx_t change_count) {
+	}
 	//! Invoked with the new version of an entry that the transaction created or altered
 	virtual void OnEntryChanged(CatalogEntry &entry) {
 	}

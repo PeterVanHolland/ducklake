@@ -1002,6 +1002,16 @@ void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
 	}
 }
 
+idx_t RESTMetadataManager::PendingChangeCount() const {
+	return catalog_requests.size();
+}
+
+void RESTMetadataManager::DiscardPendingChanges(idx_t change_count) {
+	if (change_count < catalog_requests.size()) {
+		catalog_requests.resize(change_count);
+	}
+}
+
 void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 	if (catalog_requests.empty() || entry.type != CatalogType::TABLE_ENTRY) {
 		return;

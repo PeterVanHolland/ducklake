@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/insert_many_partitions.benchmark
+# description: Commit one INSERT that writes a file for each of 2000 partitions
+# group: [write]
+
+name Insert Many Partitions
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument lake insert_many_partitions
+
+argument work insert_many_partitions_work
+
+include benchmark/micro/fixtures/metadata_commit.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+INSERT INTO lake.t SELECT i % 2000, i, i / 7.0, 'row-' || i, TIMESTAMP '2026-01-01' + to_seconds(i) FROM range(6000) r(i);
+
+# A missed reset leaves the files of the run before
+result_query II
+SELECT (SELECT coalesce(sum(file_count), 0)::BIGINT FROM ducklake_table_info('lake')), count(*) FROM lake.t
+----
+2000	6000

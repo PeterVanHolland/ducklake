@@ -5,6 +5,7 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "functions/ducklake_table_functions.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -9052,9 +9053,12 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 		auto path_end = query_start == string::npos ? normalized.size() : query_start;
 		return normalized.substr(path_start, path_end - path_start);
 	};
-	// files of open transactions, collected before the metadata read and again after the listing
+	// files of running statements and open transactions, collected before the metadata read and again after the
+	// listing, a file goes from its statement to its transaction
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
+	auto &db = transaction.GetCatalog().GetDatabase();
 	vector<string> written_files;
+	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	transaction_manager.GetWrittenFiles(written_files);
 	unordered_set<string> known_files;
 	for (auto &path : GetKnownFilePaths()) {
@@ -9069,6 +9073,7 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	transaction_manager.GetWrittenFiles(written_files);
 	for (auto &path : written_files) {
 		known_files.insert(canonical_path(path));

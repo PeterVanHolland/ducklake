@@ -126,8 +126,10 @@ public:
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
-	//! Returns false for a file whose rows keep their history
-	bool TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
+	//! Paths of the files that hold rows flushed from earlier snapshots
+	unordered_set<string> GetTransactionLocalFlushedFiles(TableIndex table_id) const;
+	//! Drops the files in one pass, the other files keep their order
+	void DropTransactionLocalFiles(ClientContext &context, TableIndex table_id, const vector<string> &paths);
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
@@ -267,7 +269,8 @@ public:
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(TableIndex table_id) const;
-	bool TryDropTransactionLocalFile(TableIndex table_id, const string &path);
+	unordered_set<string> GetTransactionLocalFlushedFiles(TableIndex table_id) const;
+	void DropTransactionLocalFiles(TableIndex table_id, const vector<string> &paths);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);

@@ -427,7 +427,7 @@ public:
 		last_committed_snapshot = value;
 	}
 	//! Keeps the oids of committed entries for when they are loaded
-	void SetEntryOids(const ducklake_entry_oids_t &oids);
+	void SetEntryOids(DuckLakeTransaction &transaction, const ducklake_entry_oids_t &oids);
 
 	//! Whether the metadata server can execute the commit retry loop server-side.
 	bool RetrialsServerSide() const {
@@ -465,9 +465,20 @@ public:
 	//! The ids of the name maps that are loaded
 	set<idx_t> GetLoadedNameMapIds();
 	//! Adds name maps that are not loaded yet, e.g. the ones that a REST server returns with a scan
-	void AddNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings);
+	void AddNameMaps(DuckLakeTransaction &transaction, vector<DuckLakeColumnMappingInfo> column_mappings);
 	//! The client of the REST server that serves the metadata, for REST catalogs
 	DuckLakeRESTClient &GetRESTClient();
+	//! The token of a committed snapshot, empty if it was not kept
+	string GetSnapshotToken(idx_t snapshot_id);
+	void KeepSnapshotToken(idx_t snapshot_id, const string &token);
+	//! Forgets what was loaded from the catalog, the metadata server serves another catalog now
+	void ForgetLoadedCatalog();
+	//! How often the loaded catalog was forgotten: a transaction of an earlier epoch reads another catalog
+	idx_t LoadedCatalogEpoch() const {
+		return loaded_catalog_epoch;
+	}
+	//! The catalog version of a schema version in an epoch, which no other epoch has
+	idx_t GetLoadedCatalogVersion(idx_t epoch, idx_t schema_version);
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
@@ -537,7 +548,7 @@ private:
 	                                                         DuckLakeSnapshot snapshot);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Requires name_maps_lock
-	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);
+	void AddNameMapsInternal(DuckLakeTransaction &transaction, vector<DuckLakeColumnMappingInfo> column_mappings);
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
@@ -550,8 +561,9 @@ private:
 		weak_ptr<ObjectCacheEntry> entry;
 	};
 	//! Puts entries in the object cache and remembers them, under one lock so the entry kept is the one remembered
-	void PutCacheEntry(string key, shared_ptr<ObjectCacheEntry> entry);
-	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
+	void PutCacheEntry(DuckLakeTransaction &transaction, string key, shared_ptr<ObjectCacheEntry> entry);
+	void PutStatsCacheEntries(DuckLakeTransaction &transaction, idx_t next_file_id,
+	                          vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
 	//! Requires cache_entries_lock
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
@@ -561,7 +573,7 @@ private:
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
-	void AssignStableOid(CatalogEntry &entry, idx_t id);
+	void AssignStableOid(DuckLakeTransaction &transaction, CatalogEntry &entry, idx_t id);
 
 private:
 	//! The oid of each loaded or committed entry
@@ -593,6 +605,14 @@ private:
 	DuckLakeBranchChain attached_chain = DuckLakeBranchChain::Main();
 	//! A per-instance identifier used to scope ObjectCache keys.
 	string instance_id;
+	atomic<idx_t> loaded_catalog_epoch {0};
+	mutex snapshot_tokens_lock;
+	//! The tokens of committed snapshots, which never change
+	unordered_map<idx_t, string> snapshot_tokens;
+	mutex epoch_versions_lock;
+	//! The catalog versions of the newest schema versions in the newest epoch they were asked for
+	idx_t epoch_versions_epoch = 0;
+	map<idx_t, idx_t> epoch_versions;
 	mutex cache_entries_lock;
 	//! The schema and record count entries this DuckLake put in the object cache, an expired one was evicted
 	unordered_map<string, weak_ptr<ObjectCacheEntry>> cache_entries;

@@ -137,7 +137,7 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 	RefuseServedBranch(entry);
 	catalog = &entry.Cast<DuckLakeCatalog>();
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
-	GetMetadataManager();
+	GetMetadataManager().VerifyServedCatalog();
 }
 
 DuckLakeMetadataManager &DuckLakeRESTRequest::GetMetadataManager() {
@@ -163,7 +163,10 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapsh
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &reference) {
-	return GetSnapshot(reference.snapshot, reference.snapshot_id);
+	auto snapshot = GetSnapshot(reference.snapshot, reference.snapshot_id);
+	// the ids and counters of a snapshot of another catalog name other entries and files here
+	GetMetadataManager().VerifySnapshotToken(snapshot, reference.snapshot_token);
+	return snapshot;
 }
 
 //===--------------------------------------------------------------------===//

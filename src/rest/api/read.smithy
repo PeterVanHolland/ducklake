@@ -33,6 +33,9 @@ operation Config {
 
         /// The requests that the server supports.
         endpoints: StringList = []
+
+        /// The `snapshot_token` of the latest snapshot of the catalog, as in the response of a snapshot.
+        snapshot_token: String
     }
 }
 
@@ -56,8 +59,8 @@ operation GetLatestSnapshot {
     output: SnapshotData
 }
 
-/// Returns the snapshot of an `AT` clause together with (optionally) the catalog and the table statistics of that
-/// snapshot. The request fails if there is no such snapshot, e.g. because it expired.
+/// Returns the snapshot of an `AT` clause together with (optionally) the catalog of that snapshot and the table
+/// statistics, which are not versioned. The request fails if there is no such snapshot, e.g. because it expired.
 @http(method: "GET", uri: "/v1/snapshots/at")
 @readonly
 operation GetSnapshotAt {
@@ -92,7 +95,7 @@ structure SnapshotIncludes {
     @httpQuery("include_catalog")
     include_catalog: Boolean = false
 
-    /// Return the table statistics of the snapshot.
+    /// Return the table statistics, which are not versioned.
     @httpQuery("include_stats")
     include_stats: Boolean = false
 
@@ -105,6 +108,13 @@ structure SnapshotIncludes {
     /// different next file id, its statistics are returned.
     @httpQuery("cached_data_version")
     cached_data_version: UInt64
+
+    /// The `snapshot_token` of the newest snapshot the client has read from the catalog.
+    /// If the server does not know that token, the response says so (`cached_snapshot_unknown`). Several tokens are
+    /// separated by commas, as a server sends them that passes the token of its client on with its own: the
+    /// response says so if the server does not know one of them.
+    @httpQuery("cached_snapshot_token")
+    cached_snapshot_token: String
 }
 
 /// A snapshot with its catalog and statistics.
@@ -116,9 +126,20 @@ structure SnapshotData {
     /// The catalog of the snapshot.
     catalog: CatalogInfo
 
-    /// The statistics of the tables of the snapshot.
+    /// The statistics of the tables. They are not versioned: they are the statistics at the time of the request.
     @cppType("RESTOptional<vector<DuckLakeGlobalStatsInfo>>")
     stats: GlobalTableStatsList
+
+    /// Identifies the snapshot together with its catalog.
+    /// Two catalogs have the same token only for a snapshot of a history they share, as a catalog and its copy.
+    /// A token starts with the id of its snapshot and a colon, and has no comma.
+    snapshot_token: String
+
+    /// Whether the server does not know a `cached_snapshot_token` of the request as a token of this catalog.
+    /// The server then serves another catalog than the one the client has read from, or the snapshot expired and
+    /// this server does not remember it: what the client has loaded (its catalog, statistics and column mappings)
+    /// is not valid for this catalog.
+    cached_snapshot_unknown: Boolean = false
 }
 
 /// Plans a scan of a table.

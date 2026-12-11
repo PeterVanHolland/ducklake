@@ -830,6 +830,21 @@ public:
 	[[noreturn]] static void ThrowSnapshotNotFound(const BoundAtClause &at_clause);
 	//! The newest snapshot a chain reads, unset when it reads none
 	unique_ptr<DuckLakeSnapshot> GetHeadSnapshot(const DuckLakeBranchChain &chain);
+	//! Identifies a snapshot together with its catalog: its id and commit time, empty if there is no such snapshot
+	virtual string GetSnapshotToken(idx_t snapshot_id);
+	//! Whether the catalog has the snapshots of all the tokens
+	virtual bool HasSnapshotTokens(const vector<string> &tokens);
+	//! Throws if the snapshot of a request, which its client read with the token, is not known as one of this catalog.
+	//! The token is empty for a client that has none
+	virtual void VerifySnapshotToken(const DuckLakeSnapshot &snapshot, const string &token);
+	static void ThrowSnapshotOfOtherCatalog(const DuckLakeSnapshot &snapshot);
+	//! Fails for a snapshot that the catalog has no token for: it expired, or it is one of another catalog
+	static void ThrowSnapshotUnknown(const DuckLakeSnapshot &snapshot);
+	//! Whether the token can be one of a snapshot with the id: a token starts with the id of its snapshot
+	static bool IsSnapshotToken(const string &token, idx_t snapshot_id);
+	//! Before a server answers a request from this catalog: a catalog on another server can be another one now
+	virtual void VerifyServedCatalog() {
+	}
 
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0

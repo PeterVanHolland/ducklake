@@ -208,5 +208,42 @@ SELECT count(*) FROM postgres_query('__ducklake_metadata_old', 'SELECT c.relname
 ----
 0
 
+# the catalog gets a branch and loses the identities, as an older DuckLake leaves them
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'DO $$ DECLARE r record; BEGIN FOR r IN SELECT c.oid::regclass AS tbl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' LOOP EXECUTE format(''ALTER TABLE %s REPLICA IDENTITY DEFAULT'', r.tbl); END LOOP; END $$')
+
+# an attach at the branch sets no identity, it neither creates nor migrates a catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/pub_identity', METADATA_SCHEMA 'pub_identity', BRANCH 'dev')
+
+query I
+SELECT count(*) FROM postgres_query('__ducklake_metadata_lake', 'SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' AND c.relreplident = ''f''')
+----
+0
+
+# an attach of main sets them, then the commits of the branch update the id counter and the row counter of p
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/pub_identity', METADATA_SCHEMA 'pub_identity', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.p VALUES (300)
+
+statement ok
+DELETE FROM dev.p WHERE i = 7
+
+statement ok
+UPDATE dev.p SET i = 301 WHERE i = 8
+
+query II
+SELECT count(*), max(i) FROM dev.p
+----
+200	301
+
 statement ok
 CALL postgres_execute('__ducklake_metadata_lake', 'DROP PUBLICATION ducklake_pub_identity')

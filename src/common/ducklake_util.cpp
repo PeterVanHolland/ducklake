@@ -815,12 +815,11 @@ Value DuckLakeUtil::GetConfigOptionDescription(const string &option) {
 }
 
 bool DuckLakeUtil::TryFormatConfigOptionValue(const string &option, const string &stored_value, string &result) {
-	auto &parsers = ConfigOptionParsers();
-	auto entry = parsers.find(option);
-	if (entry == parsers.end()) {
+	auto definition = FindConfigOption(option);
+	if (!definition || !definition->parser) {
 		return false;
 	}
-	auto parser = entry->second;
+	auto parser = definition->parser;
 	result = stored_value;
 	if (parser == ParseParquetVersion && StringUtil::StartsWith(stored_value, "V")) {
 		// stored as V1 or V2

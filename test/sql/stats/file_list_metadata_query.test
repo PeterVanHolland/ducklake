@@ -112,8 +112,11 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
            length('wherecolumn_id=1andtable_id=1')
        AND length(query) - length(replace(query, 'wherecolumn_id=2andtable_id=1', '')) =
            length('wherecolumn_id=2andtable_id=1')
-       AND length(query) - length(replace(query, 'col_1_statsasmaterialized(', '')) =
-           length('col_1_statsasmaterialized('))
+       AND query LIKE '%fulljoin(selectdata_file_id,%)col_1_statsoncol_1_stats.data_file_id=data.data_file_id%'
+       AND query LIKE '%fulljoin(selectdata_file_id,%)col_2_statsoncol_2_stats.data_file_id=data.data_file_id%'
+       AND query LIKE '%wherecoalesce((data.data_file_idisnotnulland(col_%'
+       AND query NOT LIKE '%materialized%'
+       AND query NOT LIKE '%leftjoin%')
     ELSE true END
 ----
 true
@@ -134,7 +137,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
 ----
 true
 
-# Only a PostgreSQL catalog joins the delete files by a full join.
+# Only a PostgreSQL catalog joins by full joins.
 query I
 SELECT (SELECT catalog_type FROM settings()) = 'postgres' OR
        (SELECT count(*) = 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query ILIKE '%FULL JOIN%')
@@ -189,7 +192,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      ) logs
      WHERE query LIKE 'select*frompostgres_query(%'
        AND query LIKE '%wherecolumn_id=1andtable_id=3%'
-       AND query LIKE '%col_1_statsasmaterialized(%'
+       AND query LIKE '%)col_1_statsoncol_1_stats.data_file_id=data.data_file_id%'
        AND query LIKE '%max_value::real>%'
        AND query LIKE '%,col_1_stats.max_value::realasfile_order_0%orderbydata.file_order_0descnullslast%')
     ELSE true END
@@ -239,7 +242,7 @@ ORDER BY p.score DESC LIMIT 1
 ----
 300
 
-# Both columns must be projected by the same remote statement, with one stats CTE per column.
+# Both columns must be projected by the same remote statement, with one statistics join per column.
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
     (SELECT count(*) = 1 FROM (

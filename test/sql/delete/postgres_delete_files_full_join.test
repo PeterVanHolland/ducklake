@@ -92,7 +92,7 @@ SELECT getvariable('file_list') LIKE '%FULL JOIN (%) del ON del.data_file_id = d
 ----
 true
 
-# Postgres cannot run a full join as a nested loop over the delete files
+# Postgres cannot run a full join as a nested loop over the delete files or the statistics
 statement ok
 CALL postgres_execute('__ducklake_metadata_lake', 'CREATE TABLE delete_files_full_join.file_list_plan (line TEXT)')
 
@@ -111,7 +111,7 @@ query I
 SELECT count(*) FROM postgres_query('__ducklake_metadata_lake',
     'SELECT line FROM delete_files_full_join.file_list_plan WHERE line LIKE ''%Full Join%''')
 ----
-1
+2
 
 query II
 SELECT count(*), sum(id) FROM lake.t

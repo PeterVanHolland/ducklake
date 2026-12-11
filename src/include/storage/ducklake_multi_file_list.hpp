@@ -69,17 +69,19 @@ protected:
 private:
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
-	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
+	//! Read the committed files, and the committed inlined rows first when the scan has to notice a concurrent flush
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
 	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
+	//! List the committed files that the scan type reads
+	vector<DuckLakeFileListEntry> ListCommittedFiles(DuckLakeTransaction &transaction) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
 	void GetTableChanges() const;
 	//! The columns that the scan reads, null if they are not known
 	optional_ptr<const vector<DuckLakeProjectedColumn>> GetProjection() const {
 		return has_projection ? &projection : nullptr;
 	}
-	void AddInlinedDataTables(DuckLakeTransaction &transaction) const;
+	void AddInlinedDataTables(const identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
 	void AddFilterToPushdownInfo(FilterPushdownInfo &pushdown_info, column_t column_id,
 	                             unique_ptr<TableFilter> filter) const;
 	//! Build the node for a table filter on one column - a leaf, or a conjunction of them when it

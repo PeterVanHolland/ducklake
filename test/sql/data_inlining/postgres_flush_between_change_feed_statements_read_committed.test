@@ -1,0 +1,86 @@
+# name: test/sql/data_inlining/postgres_flush_between_change_feed_statements_read_committed.test
+# description: The change feed on Postgres at READ COMMITTED reads again when a flush commits between its reads
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS feed_between_statements CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/feed_between_statements', METADATA_SCHEMA 'feed_between_statements',
+	DATA_INLINING_ROW_LIMIT 10, META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t VALUES (-1), (-2)
+
+concurrentloop threadid 0 3
+
+# thread 2 locks a table that the file list of the feed reads and a flush does not
+onlyif threadid=2
+statement ok
+BEGIN
+
+onlyif threadid=2
+statement ok
+CALL postgres_execute('pg', 'LOCK TABLE feed_between_statements.ducklake_delete_file IN ACCESS EXCLUSIVE MODE')
+
+onlyif threadid=2
+statement ok
+SELECT sleep_ms(3000)
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+# thread 0 has read the inlined rows when its file list waits for the lock, and lists the file of the flush after it
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=0
+statement ok
+SELECT CASE WHEN c = 102 AND d = 102 THEN true ELSE error('the feed read ' || c || ' rows, ' || d || ' distinct') END
+FROM (SELECT count(*) AS c, count(DISTINCT i) AS d FROM ducklake_table_insertions('dl', 'main', 't', 2, 3))
+
+# thread 1 flushes while the feed waits
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(1500)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT i) FROM ducklake_table_insertions('dl', 'main', 't', 2, 3)
+----
+102	102
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2

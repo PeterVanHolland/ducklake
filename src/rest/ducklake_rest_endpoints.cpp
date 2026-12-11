@@ -627,6 +627,13 @@ RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest
 	return result;
 }
 
+RESTListTableSizesResponse DuckLakeRESTEndpoints::ListTableSizes(DuckLakeRESTRequest &request,
+                                                                 const RESTListTableSizesRequest &parameters) {
+	RESTListTableSizesResponse result;
+	result.tables = request.GetMetadataManager().GetTableSizes(request.GetSnapshot(parameters));
+	return result;
+}
+
 RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTRequest &request,
                                                                const RESTListSnapshotsRequest &parameters) {
 	DuckLakeSnapshotFilter filter;

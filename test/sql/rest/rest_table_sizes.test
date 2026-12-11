@@ -1,0 +1,164 @@
+# name: test/sql/rest/rest_table_sizes.test
+# description: A REST client asks its server once for the sizes of all tables through POST /v1/tables/sizes
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.a AS SELECT range AS i FROM range(100)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.b AS SELECT range AS i FROM range(100)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.b WHERE i < 10
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.empty (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE SCHEMA rest_lake.s
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.s.c AS SELECT range AS i FROM range(10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.gone AS SELECT 1 AS i
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.gone
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+query IIIII rest_db:rest_server_con
+SELECT table_name, file_count, file_size_bytes > 0, delete_file_count, delete_file_size_bytes > 0
+FROM ducklake_table_info('rest_lake') ORDER BY table_name
+----
+a	1	true	0	false
+b	1	true	1	true
+c	1	true	0	false
+empty	0	false	0	false
+
+# a client lists the rows that the attach of the server lists
+statement ok rest_db:rest_server_con
+SET VARIABLE listing = (SELECT md5(string_agg(t::VARCHAR, ';' ORDER BY table_id))
+    FROM ducklake_table_info('rest_lake') t)
+
+set variable server_listing <variable:rest_server_con:listing>
+
+query II
+SELECT count(*), md5(string_agg(t::VARCHAR, ';' ORDER BY table_id)) = '{server_listing}'
+FROM ducklake_table_info('client') t
+----
+4	true
+
+statement ok rest_db:rest_server_con
+SET VARIABLE lake_size = (SELECT database_size FROM pragma_database_size() WHERE database_name = 'rest_lake')
+
+set variable server_size <variable:rest_server_con:lake_size>
+
+query I
+SELECT database_size = '{server_size}' FROM pragma_database_size() WHERE database_name = 'client'
+----
+true
+
+# the server runs one statement for a listing and lists the files of no table
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT count(*) FROM ducklake_table_info('client')
+----
+4
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (WHERE query LIKE '%data_file_info%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_data_file%' AND query NOT LIKE '%data_file_info%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+# the sizes are those of the snapshot that a transaction of the client holds
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM client.a
+----
+100
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.a SELECT range FROM range(5)
+
+query I
+SELECT file_count FROM ducklake_table_info('client') WHERE table_name = 'a'
+----
+1
+
+statement ok
+COMMIT
+
+query I
+SELECT file_count FROM ducklake_table_info('client') WHERE table_name = 'a'
+----
+2
+
+# the request reads the latest snapshot or the one it names
+query II
+SELECT status, list_sort(json_extract_string(response, '$.tables[*].table_name'))
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/sizes', '{}')
+----
+200	[a, b, c, empty]
+
+statement ok rest_db:rest_server_con
+SET VARIABLE snapshot_of_b = (SELECT snapshot_id FROM rest_lake.snapshots()
+    WHERE changes['tables_created'] = ['main.b'])
+
+set variable snapshot_of_b <variable:rest_server_con:snapshot_of_b>
+
+query II
+SELECT status, list_sort(json_extract_string(response, '$.tables[*].table_name'))
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/sizes', '{"snapshot_id": {snapshot_of_b}}')
+----
+200	[a, b]
+
+query II
+SELECT status, json_contains(response->'$.endpoints', '"POST /v1/tables/sizes"')
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+----
+200	true
+
+# a relay asks its server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, list_sort(json_extract_string(response, '$.tables[*].table_name'))
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/sizes', '{}')
+----
+200	[a, b, c, empty]
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

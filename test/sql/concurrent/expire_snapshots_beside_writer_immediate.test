@@ -1,0 +1,17 @@
+# name: test/sql/concurrent/expire_snapshots_beside_writer_immediate.test
+# description: An expiry commits beside a writer when every transaction begins in the catalog at once
+# group: [concurrent]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+# the transaction of a retried commit reads the catalog as of its begin
+statement ok
+SET GLOBAL immediate_transaction_mode = true
+
+include test/template/gate_wait.test_template
+
+include test/template/expire_snapshots_beside_writer.test_template

@@ -1716,6 +1716,10 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		};
 		context.only_expires_snapshots = !ChangesMadeBesidesExpiry();
 	}
+	context.take_commit_turn = [&](idx_t attempt) {
+		// an expiry reads more in an attempt than a writer needs for a commit, so its retry asks to run alone
+		return ducklake_catalog.GetCommitTurns().Take(attempt > 0 && ExpiresSnapshotsOnCommit());
+	};
 	context.set_delete_commit_snapshot = [&](idx_t commit_snapshot) {
 		// the client context has no active transaction during the commit
 		state->local_changes.SetDeleteCommitSnapshot(*GetConnection().context, *this, commit_snapshot);

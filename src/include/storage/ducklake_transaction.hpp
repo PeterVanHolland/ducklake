@@ -215,7 +215,8 @@ public:
 		return *metadata_manager;
 	}
 
-	DuckLakeSnapshotCommit &GetCommitInfo();
+	//! A copy, ducklake_set_commit_message can set the commit info next to the scans of its statement
+	DuckLakeSnapshotCommit GetCommitInfo() const;
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
@@ -301,7 +302,8 @@ public:
 	void DropView(DuckLakeViewEntry &view);
 	void DropScalarMacro(DuckLakeScalarMacroEntry &macro);
 	void DropTableMacro(DuckLakeTableMacroEntry &macro);
-	void DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count, idx_t file_size_bytes);
+	//! Returns false for a file that the transaction dropped already
+	bool DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count, idx_t file_size_bytes);
 	//! Record that a delete predicate was evaluated against a table, even if no rows matched
 	void MarkDeleteAttempted(TableIndex table_id);
 
@@ -522,6 +524,10 @@ private:
 	mutex snapshot_tag_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
+	//! The ducklake_remove_data_files calls of one statement drop files in parallel while scans check the dropped files
+	mutable mutex dropped_files_lock;
+	//! ducklake_set_commit_message sets the commit info while the scans of its statement read it for their queries
+	mutable mutex commit_info_lock;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw

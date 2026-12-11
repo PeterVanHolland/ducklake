@@ -1,0 +1,71 @@
+# name: test/sql/snapshot_info/set_commit_message_one_statement.test
+# description: the scans of a statement read the commit info for their queries while its ducklake_set_commit_message calls set it
+# group: [snapshot_info]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+loop k 1 5
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT range AS i FROM range(1000)
+
+endloop
+
+statement ok
+CREATE TABLE lake.changed (i INTEGER)
+
+statement ok
+SET threads = 16
+
+loop k 0 8
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.changed VALUES ({k})
+
+# every scan of the join runs metadata queries, which read the commit info that the sixteen calls set
+query I
+SELECT (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author1 ', 400), repeat('message1 ', 400), extra_info => repeat('info1 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author2 ', 400), repeat('message2 ', 400), extra_info => repeat('info2 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author3 ', 400), repeat('message3 ', 400), extra_info => repeat('info3 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author4 ', 400), repeat('message4 ', 400), extra_info => repeat('info4 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author5 ', 400), repeat('message5 ', 400), extra_info => repeat('info5 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author6 ', 400), repeat('message6 ', 400), extra_info => repeat('info6 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author7 ', 400), repeat('message7 ', 400), extra_info => repeat('info7 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author8 ', 400), repeat('message8 ', 400), extra_info => repeat('info8 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author9 ', 400), repeat('message9 ', 400), extra_info => repeat('info9 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author10 ', 400), repeat('message10 ', 400), extra_info => repeat('info10 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author11 ', 400), repeat('message11 ', 400), extra_info => repeat('info11 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author12 ', 400), repeat('message12 ', 400), extra_info => repeat('info12 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author13 ', 400), repeat('message13 ', 400), extra_info => repeat('info13 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author14 ', 400), repeat('message14 ', 400), extra_info => repeat('info14 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author15 ', 400), repeat('message15 ', 400), extra_info => repeat('info15 ', 400))) +
+       (SELECT count(*) FROM ducklake_set_commit_message('lake', repeat('author16 ', 400), repeat('message16 ', 400), extra_info => repeat('info16 ', 400))) +
+       (SELECT count(*) FROM lake.t1 a JOIN lake.t2 b USING (i) JOIN lake.t3 c USING (i) JOIN lake.t4 d USING (i))
+----
+1000
+
+statement ok
+COMMIT
+
+# the snapshot has the author, the message and the extra info of one call
+query III
+SELECT author = repeat('author' || regexp_extract(author, '[0-9]+') || ' ', 400),
+       commit_message = repeat('message' || regexp_extract(author, '[0-9]+') || ' ', 400),
+       commit_extra_info = repeat('info' || regexp_extract(author, '[0-9]+') || ' ', 400)
+FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+true	true	true
+
+endloop

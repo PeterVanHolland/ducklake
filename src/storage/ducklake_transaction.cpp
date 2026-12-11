@@ -1077,9 +1077,9 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
-	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
-	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
-	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
+	return state->SchemaChangesMade() || state->local_changes.HasChanges() || HasDroppedFiles() || HasNewNameMaps() ||
+	       !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() ||
+	       !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -2082,11 +2082,13 @@ void DuckLakeTransaction::RewriteConfigOptions() {
 	}
 }
 
-DuckLakeSnapshotCommit &DuckLakeTransaction::GetCommitInfo() {
+DuckLakeSnapshotCommit DuckLakeTransaction::GetCommitInfo() const {
+	lock_guard<mutex> guard(commit_info_lock);
 	return state->commit_info;
 }
 
 void DuckLakeTransaction::SetCommitMessage(const DuckLakeSnapshotCommit &option) {
+	lock_guard<mutex> guard(commit_info_lock);
 	state->commit_info = option;
 }
 
@@ -2563,7 +2565,10 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 		}
 		metadata_manager.DeleteSnapshots(expired);
 		if (!metadata_manager.CommitsEachStatement()) {
-			snapshots_expired = true;
+			{
+				lock_guard<mutex> guard(maintenance_lock);
+				snapshots_expired = true;
+			}
 			if (!ExpiresSnapshotsOnCommit()) {
 				// without snapshot tags a retried commit does not expire again
 				MarkMetadataWritten();
@@ -2619,12 +2624,12 @@ void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 	auto &metadata_manager = GetMetadataManager();
 	metadata_manager.RemoveFilesScheduledForCleanup(files);
 	MarkMetadataWritten();
+	lock_guard<mutex> guard(maintenance_lock);
 	if (snapshots_expired) {
 		removed_files_after_expiry = true;
 	}
 	if (!metadata_manager.CommitsEachStatement()) {
 		// a retried commit removes them from the schedule again
-		lock_guard<mutex> guard(maintenance_lock);
 		cleaned_up_files.insert(cleaned_up_files.end(), files.begin(), files.end());
 	}
 }
@@ -2636,6 +2641,7 @@ bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 
 void DuckLakeTransaction::MarkMetadataWritten() {
 	if (!GetMetadataManager().CommitsEachStatement()) {
+		lock_guard<mutex> guard(maintenance_lock);
 		metadata_written = true;
 	}
 }
@@ -2979,6 +2985,7 @@ bool DuckLakeTransaction::HasAnyLocalChanges(TableIndex table_id) const {
 	if (state->local_changes.HasAnyLocalChanges(table_id)) {
 		return true;
 	}
+	lock_guard<mutex> guard(dropped_files_lock);
 	return state->tables_deleted_from.find(table_id) != state->tables_deleted_from.end();
 }
 
@@ -3098,19 +3105,21 @@ void DuckLakeTransaction::DropTableMacro(DuckLakeTableMacroEntry &macro) {
 	state->dropped_table_macros.insert(macro.GetIndex());
 }
 
-void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count,
+bool DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count,
                                    idx_t file_size_bytes) {
+	lock_guard<mutex> guard(dropped_files_lock);
 	state->tables_deleted_from.insert(table_id);
 	auto inserted = state->dropped_files.emplace(path, data_file_id);
 	if (!inserted.second) {
 		// LCOV_EXCL_START
-		return;
+		return false;
 		// LCOV_EXCL_STOP
 	}
 	metadata_manager->OnDropFile(table_id, data_file_id, path, row_count, file_size_bytes);
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;
+	return true;
 }
 
 void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
@@ -3119,6 +3128,7 @@ void DuckLakeTransaction::MarkDeleteAttempted(TableIndex table_id) {
 }
 
 bool DuckLakeTransaction::HasDroppedFiles() const {
+	lock_guard<mutex> guard(dropped_files_lock);
 	return !state->dropped_files.empty();
 }
 
@@ -3143,6 +3153,7 @@ const map<TableIndex, idx_t> &DuckLakeTransaction::GetFlushedInlinedFileDeletion
 }
 
 bool DuckLakeTransaction::FileIsDropped(const string &path) const {
+	lock_guard<mutex> guard(dropped_files_lock);
 	return state->dropped_files.find(path) != state->dropped_files.end();
 }
 

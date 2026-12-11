@@ -816,7 +816,8 @@ Value DuckLakeUtil::GetConfigOptionDescription(const string &option) {
 
 bool DuckLakeUtil::TryFormatConfigOptionValue(const string &option, const string &stored_value, string &result) {
 	auto definition = FindConfigOption(option);
-	if (!definition || !definition->parser) {
+	// stored options are read by their exact names
+	if (!definition || !definition->parser || option != definition->name) {
 		return false;
 	}
 	auto parser = definition->parser;

@@ -67,6 +67,7 @@
       "reason": "Expires snapshots or deletes files, which is maintenance of the REST server and not part of the REST API",
       "paths": [
         "test/sql/cleanup/cleanup_shared_file.test",
+        "test/sql/cleanup/cleanup_shared_file_kept_snapshot.test",
         "test/sql/cleanup/cleanup_shared_file_null_paths.test",
         "test/sql/cleanup/cleanup_shared_file_question_mark.test",
         "test/sql/add_files/add_files_compaction.test",

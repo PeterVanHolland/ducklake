@@ -22,6 +22,7 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "storage/ducklake_catalog_set.hpp"
+#include "storage/ducklake_commit_turns.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_partition_data.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -455,6 +456,9 @@ public:
 	std::recursive_mutex &GetMetadataQueryLock() {
 		return metadata_query_lock;
 	}
+	DuckLakeCommitTurns &GetCommitTurns() {
+		return commit_turns;
+	}
 
 	//! Connects to the REST server that serves the metadata, for REST catalogs
 	void ConnectREST();
@@ -630,6 +634,7 @@ private:
 	optional_idx last_committed_snapshot;
 	//! Serializes metadata statements on the shared metadata connection
 	std::recursive_mutex metadata_query_lock;
+	DuckLakeCommitTurns commit_turns;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered

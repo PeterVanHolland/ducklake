@@ -1691,27 +1691,38 @@ WHERE %s AND (extra_stats LIKE '{"bbox": {%%' OR %s);
 	                          unknown_stats, GeometryRangeSql(), AddedFileSql(file_table));
 }
 
-//! The string bounds of the table statistics of a table that ever took a file through ducklake_add_data_files
-static string TableStringBoundsSql() {
+//! Whether the column of a row of statistics has a type that footer statistics of older writers order differently
+static string FooterOrderedTypeSql() {
+	// byte arrays (strings, decimals, uuids), INT96 timestamps and unsigned integers, as the catalog names them
+	return R"(EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS col
+	WHERE col.table_id = stats.table_id AND col.column_id = stats.column_id AND (col.column_type IN ('varchar', 'json',
+	'uuid', 'uint32', 'uint64', 'timestamp', 'timestamp_s', 'timestamp_ms', 'timestamp_ns')
+	OR col.column_type LIKE 'decimal(%')
+))";
+}
+
+//! The footer bounds of the table statistics of a table that ever took a file through ducklake_add_data_files
+static string TableFooterBoundsSql() {
 	return StringUtil::Format(R"((stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL) AND %s AND EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column_mapping AS mapping WHERE mapping.table_id = stats.table_id
 ))",
-	                          ColumnHasTypeSql("'varchar', 'json'"));
+	                          FooterOrderedTypeSql());
 }
 
-//! The string bounds of the file statistics of an added file, without the constants of its hive partition columns
-static string AddedFileStringBoundsSql(const string &file_table) {
+//! The footer bounds of the file statistics of an added file, without the constants of its hive partition columns
+static string AddedFileFooterBoundsSql(const string &file_table) {
 	return StringUtil::Format(R"((stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL) AND %s AND %s
 AND NOT EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.%s AS added
 	JOIN {METADATA_CATALOG}.ducklake_name_mapping AS name ON name.mapping_id = added.mapping_id
 	WHERE added.data_file_id = stats.data_file_id AND name.target_field_id = stats.column_id AND name.is_partition
 ))",
-	                          ColumnHasTypeSql("'varchar', 'json'"), AddedFileSql(file_table), file_table);
+	                          FooterOrderedTypeSql(), AddedFileSql(file_table), file_table);
 }
 
-//! Older versions took the string bounds of an added file from footer statistics that can leave values out
-static string UnknownAddedStringBoundsSql(const string &file_table) {
+//! Older versions took these bounds of an added file from footer statistics that can leave values out
+static string UnknownAddedFooterBoundsSql(const string &file_table) {
 	// the catalog cannot tell such a bound from a right one, so each of them and what tables merged from them goes
 	return StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats SET min_value = NULL, max_value = NULL
@@ -1719,15 +1730,15 @@ WHERE %s;
 UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats SET min_value = NULL, max_value = NULL
 WHERE %s;
 )",
-	                          TableStringBoundsSql(), AddedFileStringBoundsSql(file_table));
+	                          TableFooterBoundsSql(), AddedFileFooterBoundsSql(file_table));
 }
 
-bool DuckLakeMetadataManager::HasAddedStringBounds(const string &file_table) {
+bool DuckLakeMetadataManager::HasAddedFooterBounds(const string &file_table) {
 	auto result = Query(StringUtil::Format(R"(
 SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats AS stats WHERE %s)
 OR EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats AS stats WHERE %s))",
-	                                       TableStringBoundsSql(), AddedFileStringBoundsSql(file_table)));
-	result->ThrowIfError("Failed to look for the string bounds of added files while migrating to v2.0: ");
+	                                       TableFooterBoundsSql(), AddedFileFooterBoundsSql(file_table)));
+	result->ThrowIfError("Failed to look for the footer bounds of added files while migrating to v2.0: ");
 	for (auto &row : *result) {
 		return row.GetValue<bool>(0);
 	}
@@ -1751,9 +1762,9 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// first, so that a migration that is interrupted after the layout is complete has run them
 	auto file_table = V2_0DataFileTable(layout.ranges);
 	auto migrate_query = GeometryTableRangesSql() + GeometryFileRangesSql(file_table);
-	if (HasAddedStringBounds(file_table)) {
+	if (HasAddedFooterBounds(file_table)) {
 		// two statements with subqueries cost more to plan than the migration of a small catalog takes
-		migrate_query += UnknownAddedStringBoundsSql(file_table);
+		migrate_query += UnknownAddedFooterBoundsSql(file_table);
 	}
 	migrate_query += V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                 V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);

@@ -1,0 +1,59 @@
+# name: test/sql/types/json_structure_type_outside_lake.test
+# description: A default or a sort key that names a type of another database in a JSON structure is refused
+# group: [types]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/json_structure_type_outside_lake')
+
+statement ok
+CREATE TYPE session_int AS INTEGER
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s VARCHAR)
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT from_json('5', '"session_int"')
+----
+The default of column i of table t uses type session_int of database memory
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (from_json(s, '"session_int"'))
+----
+The sort key of table t uses type session_int of database memory
+
+# a type inside a nested structure
+statement error
+ALTER TABLE lake.t SET SORTED BY (json_transform(s, '{"a": ["session_int"]}'))
+----
+The sort key of table t uses type session_int of database memory
+
+statement error
+CREATE TABLE lake.u (i INTEGER DEFAULT from_json_strict('5', '"session_int"'))
+----
+The default of column i of table u uses type session_int of database memory
+
+# a type of the system is one that every session resolves
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT from_json('5', '"INTEGER"')
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (from_json(s, '"INTEGER"'))
+
+statement ok
+INSERT INTO lake.t (s) VALUES ('2'), ('1')
+
+query IT
+SELECT i, s FROM lake.t ORDER BY s
+----
+5	1
+5	2

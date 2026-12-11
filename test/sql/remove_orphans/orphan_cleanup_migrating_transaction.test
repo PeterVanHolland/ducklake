@@ -1,0 +1,55 @@
+# name: test/sql/remove_orphans/orphan_cleanup_migrating_transaction.test
+# description: The orphan cleanup reads the catalog that its own transaction migrated and has not committed
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+# the SQLite config skips errors about locks, which would hide a failure here
+set ignore_error_messages
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS k
+
+statement ok
+DETACH lake
+
+statement ok
+COPY (SELECT 1 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/orphan.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (AUTOMATIC_MIGRATION TRUE)
+
+# the migration is not committed: only this transaction sees the file tables in their new layout
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/orphan.parquet')
+----
+0
+
+query I
+SELECT k FROM lake.t
+----
+42

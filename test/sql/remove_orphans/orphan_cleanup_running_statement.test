@@ -1,0 +1,258 @@
+# name: test/sql/remove_orphans/orphan_cleanup_running_statement.test
+# description: The orphan cleanup keeps the files that a statement of another connection is still writing
+# group: [remove_orphans]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CREATE TABLE deleted (path VARCHAR)
+
+# waits for a message in the log: for about 30 seconds, and for about ten minutes once the second message shows that
+# the other connection is at work, after that the wait fails and the writer does not commit
+# the test wants each statement to overlap the cleanup calls of the other connection and cannot force it: a runner
+# that starts the two connections one after the other waits the 30 seconds and checks the results without the overlap
+statement ok
+CREATE MACRO wait_for(msg, at_work := NULL) AS TABLE
+WITH RECURSIVE gate(done, busy, i, z) AS (
+	SELECT false, false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = msg),
+	       EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = at_work), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND (i < 3000 OR (busy AND i < 60000))
+)
+SELECT CASE WHEN bool_or(busy) AND NOT bool_or(done) THEN error('the other connection did not finish')
+       ELSE count(*) FILTER (WHERE done) END AS seen
+FROM gate
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/orphan_cleanup_running_statement', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# the rows reach the files in the order of the source
+statement ok
+SET threads = 1
+
+# a row group per 2048 rows, which is more than the target size of a file
+statement ok
+CREATE TABLE lake.t (k BIGINT, v VARCHAR)
+
+statement ok
+CALL lake.set_option('parquet_row_group_size', 2048, table_name => 't')
+
+statement ok
+CALL lake.set_option('target_file_size', '16KB', table_name => 't')
+
+# the INSERT reports when five chunks of its rows are in files and goes on for two seconds, the window for the cleanup
+# the writer commits when the cleaner that it saw at work is done, a commit next to a cleanup call is another matter
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t
+SELECT range, hash(range)::VARCHAR FROM range(32768)
+WHERE CASE WHEN range = 10240 THEN NOT write_log('insert writes', return_value := false) ELSE true END
+AND (range <= 10240 OR range % 2048 <> 0 OR sleep_ms(200) IS NULL OR sleep_ms(0) IS NOT NULL)
+
+onlyif threadid=0
+statement ok
+SELECT seen FROM wait_for('insert cleaned', at_work := 'insert cleaning')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('insert writes')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('insert cleaning')
+
+onlyif threadid=1
+statement ok
+INSERT INTO deleted SELECT * FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+onlyif threadid=1
+statement ok
+SELECT write_log('insert cleaned')
+
+endloop
+
+query I
+SELECT count(*) FROM deleted
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+32768	536854528
+
+# a DELETE writes a delete file for each of 1000 data files, twenty cleanup calls make it likely that one meets them
+statement ok
+CREATE TABLE lake.d (k BIGINT, p INTEGER)
+
+statement ok
+ALTER TABLE lake.d SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.d SELECT range, range % 1000 FROM range(3000)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+SELECT write_log('delete starts')
+
+onlyif threadid=0
+statement ok
+DELETE FROM lake.d WHERE k < 1000
+
+onlyif threadid=0
+statement ok
+SELECT seen FROM wait_for('delete cleaned', at_work := 'delete cleaning')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('delete starts')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('delete cleaning')
+
+onlyif threadid=1
+loop i 0 20
+
+onlyif threadid=1
+statement ok
+INSERT INTO deleted SELECT * FROM ducklake_delete_orphaned_files('lake', older_than => now())
+
+onlyif threadid=1
+endloop
+
+onlyif threadid=1
+statement ok
+SELECT write_log('delete cleaned')
+
+endloop
+
+query I
+SELECT count(*) FROM deleted
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM lake.d
+----
+2000	3999000
+
+# a flush writes the inlined rows of 300 partitions, twenty cleanup calls make it likely that one meets the files
+statement ok
+CREATE TABLE lake.f (k BIGINT, p INTEGER)
+
+statement ok
+ALTER TABLE lake.f SET PARTITIONED BY (p)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'f')
+
+loop i 0 30
+
+statement ok
+INSERT INTO lake.f SELECT range + {i} * 10, range + {i} * 10 FROM range(10)
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'f')
+----
+0
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+SELECT write_log('flush starts')
+
+onlyif threadid=0
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'f')
+
+onlyif threadid=0
+statement ok
+SELECT seen FROM wait_for('flush cleaned', at_work := 'flush cleaning')
+
+onlyif threadid=0
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('flush starts')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('flush cleaning')
+
+onlyif threadid=1
+loop i 0 20
+
+onlyif threadid=1
+statement ok
+INSERT INTO deleted SELECT * FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+onlyif threadid=1
+endloop
+
+onlyif threadid=1
+statement ok
+SELECT write_log('flush cleaned')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM deleted
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'f')
+----
+300
+
+query II
+SELECT count(*), sum(k) FROM lake.f
+----
+300	44850

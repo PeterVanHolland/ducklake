@@ -1,0 +1,74 @@
+# name: test/sql/remove_orphans/orphan_cleanup_postgres_lock_wait.test
+# description: The orphan cleanup on a Postgres catalog gives up when its read of the catalog waits for a lock
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS k
+
+# a table of the catalog with so many pages that the scanner would read it on several connections
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS k
+
+statement ok
+DROP TABLE lake.u
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+CREATE TEMP TABLE more_files AS
+SELECT f.* REPLACE (data_file_id + range AS data_file_id, path || range AS path)
+FROM __ducklake_metadata_lake.public.ducklake_files_scheduled_for_deletion f, range(1, 20001)
+
+query I
+INSERT INTO __ducklake_metadata_lake.public.ducklake_files_scheduled_for_deletion FROM more_files
+----
+20000
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'ANALYZE public.ducklake_files_scheduled_for_deletion')
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+SET pg_pages_per_task = 1
+
+# connection 2 locks that table, Postgres ends its session after five minutes so that no wait is endless
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL postgres_execute('__ducklake_metadata_lake', 'SET LOCAL idle_in_transaction_session_timeout = 300000')
+
+statement ok con2
+CALL postgres_execute('__ducklake_metadata_lake',
+    'LOCK TABLE public.ducklake_files_scheduled_for_deletion IN ACCESS EXCLUSIVE MODE')
+
+# the read of the catalog waits for five seconds
+statement error
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+lock timeout
+
+statement ok con2
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0

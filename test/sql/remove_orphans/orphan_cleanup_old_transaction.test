@@ -1,0 +1,15 @@
+# name: test/sql/remove_orphans/orphan_cleanup_old_transaction.test
+# description: The orphan cleanup of a transaction keeps the files that other connections committed after it began
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+include test/template/orphan_cleanup_old_transaction.test_template

@@ -25,7 +25,10 @@ struct CleanupBindData : public MetadataBindData {
 	}
 
 	DuckLakeCatalog &catalog;
+	//! The old files to remove
 	vector<DuckLakeFileForCleanup> files;
+	//! Whether the call looks for orphaned files, which it does when it runs
+	bool find_orphans = false;
 	//! If we are going to delete the files for real or not
 	bool dry_run = false;
 
@@ -78,10 +81,13 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            "the expiry first",
 			                            result->GetFunctionName());
 		}
-		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
-		for (auto &file : result->files) {
-			result->rows.push_back({Value(file.path)});
+		if (type == CleanupType::ORPHANED_FILES) {
+			result->find_orphans = true;
+		} else {
+			result->files = transaction.GetMetadataManager().GetOldFilesForCleanup(result->timestamp_filter);
+			for (auto &file : result->files) {
+				result->rows.push_back({Value(file.path)});
+			}
 		}
 	}
 
@@ -102,21 +108,41 @@ static unique_ptr<FunctionData> DuckLakeCleanupOrphanedFilesBind(ClientContext &
 	return CleanupBind(context, input, return_types, names, CleanupType::ORPHANED_FILES);
 }
 
+static void RemoveFiles(ClientContext &context, const vector<DuckLakeFileForCleanup> &files) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	vector<string> paths;
+	paths.reserve(files.size());
+	for (const auto &file : files) {
+		paths.push_back(file.path);
+	}
+	fs.RemoveFiles(paths);
+}
+
 void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<CleanupBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
+	if (data.type == CleanupType::ORPHANED_FILES) {
+		if (!state.executed && data.find_orphans) {
+			// orphans are chosen and removed in one step, a file that a statement adds in between would be lost
+			unique_lock<mutex> removal_lock;
+			auto &metadata_manager = DuckLakeTransaction::Get(context, data.catalog).GetMetadataManager();
+			auto files = metadata_manager.GetOrphanFilesForCleanup(data.timestamp_filter, removal_lock);
+			if (!data.dry_run) {
+				RemoveFiles(context, files);
+			}
+			for (auto &file : files) {
+				state.rows.push_back({Value(file.path)});
+			}
+		}
+		state.executed = true;
+		DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
+		return;
+	}
 	if (state.offset >= data.files.size()) {
 		return;
 	}
 	if (!state.executed && !data.dry_run) {
-		// delete the files
-		auto &fs = FileSystem::GetFileSystem(context);
-		vector<string> paths;
-		paths.reserve(data.files.size());
-		for (const auto &file : data.files) {
-			paths.push_back(file.path);
-		}
-		fs.RemoveFiles(paths);
+		RemoveFiles(context, data.files);
 		if (data.type == CleanupType::OLD_FILES) {
 			// If we are removing old files, we need to remove them from the catalog
 			DuckLakeTransaction::Get(context, data.catalog).RemoveFilesScheduledForCleanup(data.files);

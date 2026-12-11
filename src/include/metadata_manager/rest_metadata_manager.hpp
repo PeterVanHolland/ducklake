@@ -84,6 +84,8 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
 	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than) override;
+	vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
+	                                                        unique_lock<mutex> &removal_lock) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;
 	vector<string> GetKnownFilePaths() override;
 	idx_t SetConfigOption(const DuckLakeConfigOption &option) override;

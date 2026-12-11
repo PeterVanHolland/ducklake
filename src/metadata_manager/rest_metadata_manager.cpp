@@ -726,46 +726,9 @@ bool RESTMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) 
 }
 
 vector<DuckLakeTableSizeInfo> RESTMetadataManager::GetTableSizes(DuckLakeSnapshot snapshot) {
-	// the sizes are the sizes of the files of the tables
-	auto data = GetSnapshotData(snapshot, true, false);
-	vector<DuckLakeTableSizeInfo> result;
-	if (!data.catalog) {
-		return result; // LCOV_EXCL_LINE: the server returns the catalog that the request includes
-	}
-	auto &client = GetClient();
-	for (auto &table : data.catalog->tables) {
-		DuckLakeTableSizeInfo size;
-		size.schema_id = table.schema_id;
-		size.table_id = table.id;
-		size.table_name = table.name.GetIdentifierName();
-		size.table_uuid = table.uuid;
-		auto add_files = [&](const vector<DuckLakeFileListExtendedEntry> &files) {
-			for (auto &file : files) {
-				size.file_count++;
-				size.file_size_bytes += file.file.file_size_bytes;
-				if (!file.delete_file.path.empty()) {
-					size.delete_file_count++;
-					size.delete_file_size_bytes += file.delete_file.file_size_bytes;
-				}
-			}
-		};
-		RESTSelectRequest request;
-		request.snapshot = snapshot;
-		request.table_id = table.id.index;
-		request.extended = true;
-		// no columns of the inlined rows are needed
-		request.columns = RESTOptional<vector<RESTColumnIdentifier>>(vector<RESTColumnIdentifier>());
-		auto response = client.Select(request);
-		add_files(response.extended_files);
-		for (auto &page_token : response.page_tokens) {
-			RESTSelectRequest page_request;
-			page_request.table_id = table.id.index;
-			page_request.page_token = page_token;
-			add_files(client.Select(page_request).extended_files);
-		}
-		result.push_back(std::move(size));
-	}
-	return result;
+	RESTListTableSizesRequest request;
+	request.snapshot = snapshot;
+	return GetClient().ListTableSizes(request).tables;
 }
 
 vector<DuckLakeColumnMappingInfo> RESTMetadataManager::GetColumnMappings(optional_idx start_from) {

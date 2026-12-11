@@ -250,6 +250,21 @@ operation ListBranches {
     }
 }
 
+/// Returns the sizes of the tables of a snapshot.
+///
+/// Every table of the snapshot has an entry with the number and the total size of its data files and of its delete
+/// files, as `ducklake_table_info` lists them.
+@http(method: "POST", uri: "/v1/tables/sizes")
+@readonly
+operation ListTableSizes {
+    input := with [SnapshotReference] {}
+
+    output := {
+        /// The tables of the snapshot.
+        tables: TableSizeList = []
+    }
+}
+
 /// Returns the files that hold the changes of a table between two snapshots, for change data feeds.
 ///
 /// `inlined_data` holds the inlined rows that were inserted (`insertions`) or deleted

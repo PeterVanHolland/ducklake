@@ -342,6 +342,28 @@ Response:
 | `snapshots` | list of [`SnapshotInfo`](#snapshotinfo) (default `[]`) | The snapshots, ordered by their ids. |
 | `next_page_token` | `string` (optional) | The token of the next page, absent on the last page. |
 
+### `list_table_sizes`
+
+Returns the sizes of the tables of a snapshot.
+
+Every table of the snapshot has an entry with the number and the total size of its data files and of its delete
+files, as `ducklake_table_info` lists them.
+
+`POST /v1/tables/sizes`
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
+| `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `tables` | list of [`TableSize`](#tablesize) (default `[]`) | The tables of the snapshot. |
+
 ### `select`
 
 Plans a scan of a table.
@@ -1598,6 +1620,21 @@ An option of the DuckLake that is set for a table.
 | `table_id` | `uint64` (optional) | The table. |
 | `key` | `string` | The option. |
 | `value` | `string` (default `""`) | The value of the option. |
+
+### `TableSize`
+
+The size of a table.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `schema_id` | `uint64` | The schema of the table. |
+| `table_id` | `uint64` | The table. |
+| `table_name` | `string` | The name of the table. |
+| `table_uuid` | `string` | The UUID of the table. |
+| `file_count` | `uint64` (default `0`) | The number of data files of the table. |
+| `file_size_bytes` | `uint64` (default `0`) | The total size of the data files of the table in bytes. |
+| `delete_file_count` | `uint64` (default `0`) | The number of delete files of the table. |
+| `delete_file_size_bytes` | `uint64` (default `0`) | The total size of the delete files of the table in bytes. |
 
 ### `Tag`
 

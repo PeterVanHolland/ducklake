@@ -927,6 +927,38 @@ structure BranchInfo {
     parent_branch_snapshot: UInt64
 }
 
+/// The size of a table.
+@cppClass("DuckLakeTableSizeInfo")
+structure TableSize {
+    /// The schema of the table.
+    @required
+    schema_id: UInt64
+
+    /// The table.
+    @required
+    table_id: UInt64
+
+    /// The name of the table.
+    @required
+    table_name: String
+
+    /// The UUID of the table.
+    @required
+    table_uuid: String
+
+    /// The number of data files of the table.
+    file_count: UInt64 = 0
+
+    /// The total size of the data files of the table in bytes.
+    file_size_bytes: UInt64 = 0
+
+    /// The number of delete files of the table.
+    delete_file_count: UInt64 = 0
+
+    /// The total size of the delete files of the table in bytes.
+    delete_file_size_bytes: UInt64 = 0
+}
+
 /// The commit information of a transaction.
 @cppClass("DuckLakeSnapshotCommit")
 structure CommitInfo {
@@ -1182,6 +1214,10 @@ list TableInfoList {
 
 list TableSettingList {
     member: TableSetting
+}
+
+list TableSizeList {
+    member: TableSize
 }
 
 list TagList {

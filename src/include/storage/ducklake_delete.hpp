@@ -210,8 +210,9 @@ private:
 	                              optional_ptr<DuckLakeDeleteData> existing_delete_data,
 	                              const DuckLakeScannedDeletes &scanned_deletes, const set<idx_t> &sorted_deletes,
 	                              DuckLakeDeleteFile &delete_file) const;
-	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
-	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
+	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped or queued for removal.
+	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, DuckLakeDeleteGlobalState &global_state,
+	                             const DuckLakeDeleteFile &delete_file,
 	                             const DuckLakeFileListExtendedEntry &data_file_info, idx_t delete_count) const;
 };
 

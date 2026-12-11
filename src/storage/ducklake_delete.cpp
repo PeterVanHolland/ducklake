@@ -288,6 +288,10 @@ public:
 	idx_t total_deleted_count = 0;
 	unordered_map<uint64_t, unique_ptr<ColumnDataCollection>> deleted_rows;
 	unordered_map<idx_t, string> filenames;
+	//! Files of the transaction without rows left, dropped together
+	vector<string> dropped_local_files;
+	//! Files of the transaction that keep the history of flushed rows
+	unique_ptr<unordered_set<string>> flushed_local_files;
 
 	void Flush(ClientContext &context, DuckLakeDeleteLocalState &local_state) {
 		auto &local_entry = local_state.file_row_numbers;
@@ -396,14 +400,25 @@ SinkCombineResultType DuckLakeDelete::Combine(ExecutionContext &context, Operato
 //===--------------------------------------------------------------------===//
 // Finalize
 //===--------------------------------------------------------------------===//
-bool DuckLakeDelete::TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
+bool DuckLakeDelete::TryDropFullyDeletedFile(DuckLakeTransaction &transaction, DuckLakeDeleteGlobalState &global_state,
+                                             const DuckLakeDeleteFile &delete_file,
                                              const DuckLakeFileListExtendedEntry &data_file_info,
                                              idx_t delete_count) const {
 	if (delete_count != data_file_info.row_count) {
 		return false;
 	}
 	if (!delete_file.data_file_id.IsValid()) {
-		return transaction.TryDropTransactionLocalFile(table.GetTableId(), data_file_info.file.path);
+		if (!global_state.flushed_local_files) {
+			global_state.flushed_local_files =
+			    make_uniq<unordered_set<string>>(transaction.GetTransactionLocalFlushedFiles(table.GetTableId()));
+		}
+		auto &path = data_file_info.file.path;
+		if (global_state.flushed_local_files->find(path) != global_state.flushed_local_files->end()) {
+			// rows flushed from earlier snapshots keep their history
+			return false;
+		}
+		global_state.dropped_local_files.push_back(path);
+		return true;
 	}
 	transaction.DropFile(table.GetTableId(), delete_file.data_file_id, data_file_info.file.path,
 	                     data_file_info.row_count, data_file_info.file.file_size_bytes);
@@ -475,7 +490,8 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(DuckLakeTransaction &transaction, 
 	// set the delete file as overwriting existing deletes
 	delete_file.overwrites_existing_delete = true;
 
-	if (TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes_with_snapshots.size())) {
+	if (TryDropFullyDeletedFile(transaction, global_state, delete_file, data_file_info,
+	                            sorted_deletes_with_snapshots.size())) {
 		return;
 	}
 
@@ -543,7 +559,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
 
 	if (!existing_delete_data && !copies_committed_deletes &&
-	    TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes.size())) {
+	    TryDropFullyDeletedFile(transaction, global_state, delete_file, data_file_info, sorted_deletes.size())) {
 		return;
 	}
 
@@ -587,7 +603,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		// set the delete file as overwriting existing deletes
 		delete_file.overwrites_existing_delete = true;
 	}
-	if (TryDropFullyDeletedFile(transaction, delete_file, data_file_info, sorted_deletes.size())) {
+	if (TryDropFullyDeletedFile(transaction, global_state, delete_file, data_file_info, sorted_deletes.size())) {
 		return;
 	}
 
@@ -611,6 +627,9 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 			throw InternalException("Filename not found for file index");
 		}
 		FlushDelete(transaction, context, global_state, filename_entry->second, *entry.second);
+	}
+	if (!global_state.dropped_local_files.empty()) {
+		transaction.DropTransactionLocalFiles(table.GetTableId(), global_state.dropped_local_files);
 	}
 	vector<DuckLakeDeleteFile> delete_files;
 	for (auto &entry : global_state.written_files) {

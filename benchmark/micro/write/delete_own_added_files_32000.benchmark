@@ -1,0 +1,7 @@
+# name: benchmark/micro/write/delete_own_added_files_32000.benchmark
+# description: Delete all rows of 32000 files that the same transaction registered
+# group: [write]
+
+template benchmark/micro/write/delete_own_added_files.benchmark.in
+title=Delete All Rows Of 32000 Own Files
+files=32000

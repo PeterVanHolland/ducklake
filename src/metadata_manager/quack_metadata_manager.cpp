@@ -59,10 +59,14 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 	// the server commits each statement on its own, so another connection can expire a snapshot between the
 	// statements of this transaction, and the server transaction of the read checks that its snapshots remain
 	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	// a branch keeps its snapshots and the one it continues from, an expiry takes those of main below that
+	auto fork = chain.SegmentCap(0);
 	vector<idx_t> snapshot_ids;
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
 		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
-		if (snapshot_id > 0 && snapshot_id <= newest_snapshot_id) {
+		bool visible = snapshot_id > 0 && snapshot_id <= newest_snapshot_id;
+		if (visible && chain.OwnerOf(snapshot_id) == 0 && fork != optional_idx(snapshot_id)) {
 			snapshot_ids.push_back(snapshot_id);
 		}
 	}

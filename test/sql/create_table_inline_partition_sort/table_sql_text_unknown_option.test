@@ -20,6 +20,13 @@ statement ok
 INSERT INTO __ducklake_metadata_lake.ducklake_metadata
 SELECT 'mykey', 'myvalue', 'table', table_id FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 't'
 
+# a name that only DuckLake sets, and the name of an option in another case
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata
+SELECT k, v, 'table', table_id
+FROM __ducklake_metadata_lake.ducklake_table, (VALUES ('created_by', 'x'), ('PARQUET_COMPRESSION', 'zstd')) stored(k, v)
+WHERE table_name = 't'
+
 statement ok
 DETACH lake
 
@@ -29,6 +36,8 @@ ATTACH 'ducklake:{TEST_DIR}/sql_text_unknown_option.db' AS lake
 query III
 SELECT option_name, value, scope_entry FROM ducklake_options('lake') WHERE scope = 'TABLE' ORDER BY option_name
 ----
+PARQUET_COMPRESSION	zstd	main.t
+created_by	x	main.t
 mykey	myvalue	main.t
 parquet_version	V2	main.t
 

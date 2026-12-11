@@ -697,8 +697,11 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
     DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
+	// a branch attach at READ COMMITTED is read only and scans as at the default level
+	bool reads_latest_commits = metadata_manager.CommitsEachStatement() ||
+	                            (metadata_manager.ShowsConcurrentCommits() && !transaction.GetCatalog().OnBranch());
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!metadata_manager.ShowsConcurrentCommits() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
+	if (!reads_latest_commits || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                         read_info.include_local_changes, GetProjection());
 	}
@@ -713,13 +716,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		}
 		if (!metadata_manager.CommitsEachStatement()) {
 			// one query can take several statements here, so the id is read before the rows instead of with them
-			if (transaction.GetCatalog().OnBranch()) {
-				// the head of a branch holds no file counter of main, a flush of main takes its id from this row
-				auto id_counter = metadata_manager.Query(DuckLakeMetadataManager::ReadIdCounterSql());
-				next_file_id = DuckLakeMetadataManager::ParseIdCounter(*id_counter).next_file_id;
-			} else {
-				next_file_id = metadata_manager.GetSnapshot()->next_file_id;
-			}
+			next_file_id = metadata_manager.GetSnapshot()->next_file_id;
 		}
 		for (auto &table : inlined_data_tables) {
 			vector<MultiFileColumnDefinition> columns;

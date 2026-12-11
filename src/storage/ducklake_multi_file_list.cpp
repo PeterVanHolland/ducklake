@@ -699,15 +699,14 @@ void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinitio
 
 vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLakeTransaction &transaction) const {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto scan_projection = has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr;
 	switch (read_info.scan_type) {
 	case DuckLakeScanType::SCAN_INSERTIONS:
 		return metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                           scan_projection);
+		                                           GetProjection());
 	case DuckLakeScanType::SCAN_DELETIONS: {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, scan_projection);
+		                                       read_info.include_local_changes, GetProjection());
 		vector<DuckLakeFileListEntry> result;
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
@@ -725,7 +724,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLake
 	}
 	case DuckLakeScanType::SCAN_TABLE:
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                         read_info.include_local_changes, scan_projection);
+		                                         read_info.include_local_changes, GetProjection());
 	default:
 		throw InternalException("Unknown DuckLake scan type");
 	}

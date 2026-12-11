@@ -1,0 +1,31 @@
+# name: test/sql/remove_files/remove_data_files_table_name.test
+# description: The error for a path that is no data file of the table names the table in one pair of quotes
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/remove_data_files_table_name')
+
+statement ok
+CREATE TABLE ducklake.t (i INTEGER)
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', 'nope.parquet')
+----
+File "nope.parquet" is not a data file of table "t" - ducklake_list_files lists the data files of a table
+
+# a quote in the name is doubled once
+statement ok
+CREATE TABLE ducklake."my ""table""" (i INTEGER)
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 'my "table"', 'nope.parquet')
+----
+File "nope.parquet" is not a data file of table "my ""table""" - ducklake_list_files lists the data files of a table

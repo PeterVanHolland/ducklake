@@ -15,6 +15,17 @@
 
 namespace duckdb {
 
+//! The commit message that the DuckLake transactions of a connection start with
+class DuckLakeConnectionCommitInfo : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_connection_commit_info";
+
+	explicit DuckLakeConnectionCommitInfo(const DuckLakeSnapshotCommit &commit_info_p) : commit_info(commit_info_p) {
+	}
+
+	DuckLakeSnapshotCommit commit_info;
+};
+
 class DuckLakeTransactionManager : public TransactionManager {
 public:
 	DuckLakeTransactionManager(AttachedDatabase &db_p, DuckLakeCatalog &ducklake_catalog);

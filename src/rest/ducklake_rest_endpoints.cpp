@@ -29,6 +29,7 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_manager.hpp"
 
 namespace duckdb {
 
@@ -740,6 +741,10 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	Connection con(db);
 	auto columns =
 	    flush ? "schema_name, table_name, rows_flushed" : "schema_name, table_name, files_processed, files_created";
+	if (parameters.commit_info.has_value) {
+		auto commit_info = make_shared_ptr<DuckLakeConnectionCommitInfo>(parameters.commit_info.value);
+		con.context->registered_state->Insert(DuckLakeConnectionCommitInfo::KEY, std::move(commit_info));
+	}
 	auto result =
 	    con.Query(StringUtil::Format("SELECT %s FROM %s(%s)", columns, function, StringUtil::Join(arguments, ", ")));
 	result->ThrowIfError();

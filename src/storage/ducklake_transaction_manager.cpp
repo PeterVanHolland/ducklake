@@ -11,6 +11,10 @@ DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, D
 
 Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context) {
 	auto transaction = make_shared_ptr<DuckLakeTransaction>(ducklake_catalog, *this, context);
+	auto commit_info = context.registered_state->Get<DuckLakeConnectionCommitInfo>(DuckLakeConnectionCommitInfo::KEY);
+	if (commit_info) {
+		transaction->SetCommitMessage(commit_info->commit_info);
+	}
 	transaction->Start();
 	if (Settings::Get<ImmediateTransactionModeSetting>(context) && get_snapshot && ducklake_catalog.IsInitialized() &&
 	    !context.registered_state->Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY)) {

@@ -470,6 +470,7 @@ Request:
 | `newer_than` | `timestamp` (optional) | For `merge_adjacent`: only merge files written after this timestamp. |
 | `older_than` | `timestamp` (optional) | For `merge_adjacent`: only merge files written before this timestamp. |
 | `delete_threshold` | `double` (optional) | For `rewrite_delete`: the fraction of deleted rows above which files are rewritten. |
+| `commit_info` | [`CommitInfo`](#commitinfo) (optional) | The commit information of the snapshots that the compaction commits. |
 
 Response:
 

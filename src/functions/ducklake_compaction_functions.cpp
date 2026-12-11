@@ -840,11 +840,17 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		return;
 	}
 	state.executed = true;
-	if (DuckLakeTransaction::Get(context, data.catalog.get()).ChangesMade()) {
+	auto &transaction = DuckLakeTransaction::Get(context, data.catalog.get());
+	if (transaction.ChangesMade()) {
 		throw InvalidInputException("A REST catalog is compacted by its server, which does not see the changes of the "
 		                            "open transaction: commit the changes first");
 	}
-	auto response = data.catalog.get().GetRESTClient().Compact(data.request);
+	auto request = data.request;
+	if (transaction.GetCommitInfo().is_commit_info_set) {
+		// the server commits the compaction, with the commit message of this transaction
+		request.commit_info = transaction.GetCommitInfo();
+	}
+	auto response = data.catalog.get().GetRESTClient().Compact(request);
 	for (auto &result : response.results) {
 		vector<Value> row {Value(result.schema_name), Value(result.table_name)};
 		if (data.flush) {

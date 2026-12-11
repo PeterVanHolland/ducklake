@@ -1,7 +1,7 @@
 duckdb_extension_load(sqlite_scanner
         LOAD_TESTS
         GIT_URL https://github.com/duckdb/duckdb-sqlite
-        GIT_TAG c22d3938a5dc4c22c44310b699143aa6960be67c
+        GIT_TAG c488619c365f6ed9f2ca03a063f776e6ddedc6de
         SUBMODULES database-connector
         )
 # Static linking on windows does not properly work due to symbol collision

@@ -1,0 +1,73 @@
+# name: test/template/orphan_cleanup_old_transaction.test_template
+# description: The orphan cleanup of a transaction keeps the files that other connections committed after it began
+# group: [template]
+
+statement ok
+CREATE TABLE lake.t (k BIGINT, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT range, 'a' FROM range(100)
+
+# connection 1 opens a transaction and reads: its snapshot is taken
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+100
+
+# connection 2 commits an insert, a delete and a new table
+statement ok con2
+INSERT INTO lake.t SELECT range + 1000, 'b' FROM range(100)
+
+statement ok con2
+DELETE FROM lake.t WHERE k = 5
+
+statement ok con2
+CREATE TABLE lake.u AS SELECT range AS k FROM range(50)
+
+# an orphan for the calls below
+statement ok
+COPY (SELECT 1 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/orphan.parquet'
+
+# the cleanup of connection 1 takes the orphan and none of the three committed files
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00',
+    dry_run => true)
+----
+1
+
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+# the transaction still reads its own snapshot
+query I con1
+SELECT count(*) FROM lake.t
+----
+100
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/orphan.parquet')
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+199	109895
+
+query II
+SELECT count(*), sum(k) FROM lake.u
+----
+50	1225

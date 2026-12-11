@@ -297,6 +297,7 @@ void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction
 	catalog.SetDuckLakeVersion(version);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	metadata_manager.InitializeDuckLake(has_explicit_schema, catalog.Encryption());
+	transaction.MarkMetadataLayoutChanged();
 	if (catalog.Encryption() == DuckLakeEncryption::AUTOMATIC) {
 		// default to unencrypted
 		catalog.SetEncryption(DuckLakeEncryption::UNENCRYPTED);
@@ -394,6 +395,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 		if (tag.key == "version" && !metadata_manager.IsRemote()) {
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
+			if (migrating) {
+				transaction.MarkMetadataLayoutChanged();
+			}
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();
 				catalog_version = DuckLakeVersion::V0_2;

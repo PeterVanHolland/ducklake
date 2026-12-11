@@ -33,6 +33,11 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	return result;
 }
 
+unique_ptr<QueryResult> QuackMetadataManager::QueryLatest(string query) {
+	// the server runs every query in a transaction of its own
+	return Query(query);
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attach_query) {
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);

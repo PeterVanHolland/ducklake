@@ -607,6 +607,8 @@ struct DuckLakeFileForCleanup {
 	DataFileIndex id;
 	string path;
 	timestamp_tz_t time;
+	//! The path of an orphan as the cleanup compares it
+	string canonical_path;
 };
 
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {

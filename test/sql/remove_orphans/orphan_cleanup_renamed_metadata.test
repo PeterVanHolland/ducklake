@@ -1,0 +1,50 @@
+# name: test/sql/remove_orphans/orphan_cleanup_renamed_metadata.test
+# description: The orphan cleanup of a transaction does not read a database that took the name of its metadata database
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+# the metadata database of another lake, without a table
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files')
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_metadata', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS k
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT k FROM lake.t
+----
+42
+
+# connection 2 renames the metadata database and attaches the other one under its name
+statement ok con2
+ALTER DATABASE lake_metadata SET ALIAS TO saved_metadata
+
+statement ok con2
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake_metadata
+
+# the cleanup of connection 1 does not take the files of its lake for orphans
+statement error con1
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+its metadata database "lake_metadata" was renamed while this transaction was open
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/*.parquet')
+----
+1

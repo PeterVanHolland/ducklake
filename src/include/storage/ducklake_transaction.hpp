@@ -228,6 +228,9 @@ public:
 	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry
 	//! must not be evicted from the ObjectCache in between.
 	void PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The schema cache entry of this transaction that holds the table. A table of the transaction has none, the
+	//! transaction then keeps what it drops, for the plan that asked
+	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCachePin(const DuckLakeTableEntry &table);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -582,6 +585,10 @@ private:
 	unordered_map<const DuckLakeViewEntry *, unique_ptr<DuckLakeViewEntry>> transaction_views;
 	//! Copies of an earlier catalog version, kept alive for the references to them
 	vector<unique_ptr<DuckLakeViewEntry>> outdated_transaction_views;
+	//! Tables and schemas of this transaction that it dropped again, kept alive for the plans that reference them
+	vector<unique_ptr<CatalogEntry>> dropped_local_entries;
+	//! Whether a plan has referenced a table of this transaction
+	atomic<bool> keeps_dropped_entries {false};
 };
 
 } // namespace duckdb

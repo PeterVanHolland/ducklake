@@ -18,6 +18,7 @@
 namespace duckdb {
 class DuckLakeMultiFileList;
 class DuckLakeTableEntry;
+struct DuckLakeSchemaCacheEntry;
 class DuckLakeTransaction;
 class Serializer;
 class Deserializer;
@@ -49,8 +50,16 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	                                               DuckLakeSnapshot snapshot);
 
 	DuckLakeTableEntry &table;
+	//! Keeps the table alive for a plan that outlives its transaction, empty for a table of the transaction
+	shared_ptr<DuckLakeSchemaCacheEntry> schema_pin;
+	//! The DuckLake of the table, which a plan can outlive as well
+	weak_ptr<AttachedDatabase> database;
 	weak_ptr<DuckLakeTransaction> transaction;
+	//! The names at the bind, for a plan whose table is gone
+	Identifier catalog_name;
+	Identifier schema_name;
 	Identifier table_name;
+	QualifiedName qualified_name;
 	vector<string> column_names;
 	vector<LogicalType> column_types;
 	DuckLakeSnapshot snapshot;
@@ -64,6 +73,11 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	bool include_local_changes = true;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
+	//! Keeps the catalog of the table alive while the result is held, nullptr once the table entry has no owner
+	shared_ptr<AttachedDatabase> TryPinTable() const;
+	Identifier GetCatalogName() const;
+	Identifier GetSchemaName() const;
+	QualifiedName GetQualifiedName() const;
 	bool CanUseGlobalStats();
 };
 

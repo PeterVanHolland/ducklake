@@ -437,6 +437,10 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
+	auto pin = TryPinTable();
+	if (!pin) {
+		return nullptr;
+	}
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
 		if (!stats || stats->record_count_unknown) {
@@ -461,6 +465,10 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
 	return read_info.table;
+}
+
+shared_ptr<AttachedDatabase> DuckLakeMultiFileList::TryPinTable() const {
+	return read_info.TryPinTable();
 }
 
 OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
@@ -821,7 +829,8 @@ bool DuckLakeMultiFileList::CanUseGlobalStats() const {
 
 bool DuckLakeMultiFileList::SupportsFilterPushdown() const {
 	// a column retyped in this transaction keeps the stats written under its old type until commit
-	return read_info.scan_type == DuckLakeScanType::SCAN_TABLE && !read_info.table.ChangedColumnType();
+	auto pin = TryPinTable();
+	return read_info.scan_type == DuckLakeScanType::SCAN_TABLE && pin && !read_info.table.ChangedColumnType();
 }
 
 bool DuckLakeMultiFileList::IsDeleteScan() const {

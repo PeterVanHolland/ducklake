@@ -150,6 +150,12 @@
       "paths": [
         "test/sql/branches/branch_keyed_tables.test"
       ]
+    },
+    {
+      "reason": "Secret Manager Instantiation",
+      "paths": [
+        "test/sql/rest/rest_serve_path_sandbox_secret_directory.test"
+      ]
     }
   ]
 }

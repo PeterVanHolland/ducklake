@@ -5,6 +5,7 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_transaction.hpp"
 
 namespace duckdb {
@@ -124,6 +125,13 @@ void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, 
 			auto &metadata_manager = DuckLakeTransaction::Get(context, data.catalog).GetMetadataManager();
 			auto files = metadata_manager.GetOrphanFilesForCleanup(data.timestamp_filter, removal_lock);
 			if (!data.dry_run) {
+				// a client that wrote one of the files cannot commit it from here on
+				vector<string> canonical_paths;
+				canonical_paths.reserve(files.size());
+				for (auto &file : files) {
+					canonical_paths.push_back(file.canonical_path);
+				}
+				DuckLakePendingFiles::MarkRemoved(context, canonical_paths);
 				RemoveFiles(context, files);
 			}
 			for (auto &file : files) {

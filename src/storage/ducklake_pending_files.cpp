@@ -1,7 +1,11 @@
 #include "storage/ducklake_pending_files.hpp"
 
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/path.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/object_cache.hpp"
@@ -49,6 +53,21 @@ public:
 		return result;
 	}
 
+	void AddRemovedFiles(const vector<hash_t> &files) {
+		lock_guard<mutex> guard(lock);
+		removed_files.insert(files.begin(), files.end());
+	}
+
+	bool HasRemovedFiles() {
+		lock_guard<mutex> guard(lock);
+		return !removed_files.empty();
+	}
+
+	bool IsRemovedFile(hash_t file) {
+		lock_guard<mutex> guard(lock);
+		return removed_files.count(file) > 0;
+	}
+
 	//! Held by an orphan cleanup from its last look at the pending files until its files are removed
 	mutex removal_lock;
 
@@ -57,6 +76,8 @@ private:
 
 	mutex lock;
 	vector<weak_ptr<DuckLakePendingFiles>> states;
+	//! The hashes of the paths that the orphan cleanups of the database removed
+	unordered_set<hash_t> removed_files;
 	//! The size of the list at which the expired states are taken out
 	idx_t prune_size = MINIMUM_PRUNE_SIZE;
 };
@@ -87,6 +108,56 @@ void DuckLakePendingFiles::KeepExisting(ClientContext &context, const vector<str
 	auto removal_lock = LockRemoval(DatabaseInstance::GetDatabase(context));
 	lock_guard<mutex> guard(state->lock);
 	state->kept_files.insert(file_paths.begin(), file_paths.end());
+}
+
+string DuckLakePendingFiles::CanonicalPath(FileSystem &fs, const string &file_path) {
+	auto normalized = StringUtil::Replace(file_path, "\\", "/");
+	auto parsed = Path::FromString(normalized);
+	if (parsed.IsLocal()) {
+		return fs.CanonicalizePath(normalized);
+	}
+	// key remote paths by authority and path so scheme aliases and query strings match
+	auto path_start = parsed.GetScheme().size();
+	auto query_start = normalized.find('?', path_start);
+	auto path_end = query_start == string::npos ? normalized.size() : query_start;
+	return normalized.substr(path_start, path_end - path_start);
+}
+
+static hash_t HashCanonicalPath(const string &canonical_path) {
+	return Hash(canonical_path.c_str(), canonical_path.size());
+}
+
+void DuckLakePendingFiles::KeepWritten(ClientContext &context, const vector<string> &file_paths) {
+	// a cleanup that is removing files is done with them, a later one keeps them
+	KeepExisting(context, file_paths);
+	auto &db = DatabaseInstance::GetDatabase(context);
+	auto states = db.GetObjectCache().GetOrCreate<DuckLakePendingFileStates>(DuckLakePendingFileStates::KEY);
+	if (!states->HasRemovedFiles()) {
+		return;
+	}
+	// the cleanup compares paths with the file system of the database
+	auto &database_fs = FileSystem::GetFileSystem(db);
+	auto &fs = FileSystem::GetFileSystem(context);
+	for (auto &file_path : file_paths) {
+		auto removed = states->IsRemovedFile(HashCanonicalPath(CanonicalPath(database_fs, file_path)));
+		// the hash of another path can match, and a removed file can have been written again
+		if (removed && !fs.FileExists(file_path)) {
+			throw TransactionException("File \"%s\" cannot be committed, an orphan cleanup removed it before the "
+			                           "commit",
+			                           file_path);
+		}
+	}
+}
+
+void DuckLakePendingFiles::MarkRemoved(ClientContext &context, const vector<string> &canonical_paths) {
+	auto &db = DatabaseInstance::GetDatabase(context);
+	vector<hash_t> removed_files;
+	removed_files.reserve(canonical_paths.size());
+	for (auto &canonical_path : canonical_paths) {
+		removed_files.push_back(HashCanonicalPath(canonical_path));
+	}
+	auto states = db.GetObjectCache().GetOrCreate<DuckLakePendingFileStates>(DuckLakePendingFileStates::KEY);
+	states->AddRemovedFiles(removed_files);
 }
 
 unique_lock<mutex> DuckLakePendingFiles::LockRemoval(DatabaseInstance &db) {

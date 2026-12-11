@@ -15,6 +15,7 @@
 
 namespace duckdb {
 class DatabaseInstance;
+class FileSystem;
 
 //! The files that the statements of a context created and that their transaction has not taken
 class DuckLakePendingFiles : public ClientContextState {
@@ -27,10 +28,16 @@ public:
 	static void Keep(ClientContext &context, const string &file_path);
 	//! Keeps files that exist already, after an orphan cleanup that is removing files is done with them
 	static void KeepExisting(ClientContext &context, const vector<string> &file_paths);
+	//! Keeps files that a client wrote until its transaction ends, a file that an orphan cleanup removed throws
+	static void KeepWritten(ClientContext &context, const vector<string> &file_paths);
+	//! Remembers the canonical paths of the files that an orphan cleanup is about to remove, under its removal lock
+	static void MarkRemoved(ClientContext &context, const vector<string> &canonical_paths);
 	//! Makes KeepExisting wait while the orphan cleanup chooses and removes its files
 	static unique_lock<mutex> LockRemoval(DatabaseInstance &db);
 	//! Stops tracking files that a transaction holds
 	static void Release(ClientContext &context, const vector<string> &file_names);
+	//! The path that the orphan cleanup compares, differently spelled paths to the same file match
+	static string CanonicalPath(FileSystem &fs, const string &file_path);
 	//! Adds the files that the statements of the database are writing
 	static void GetPendingFiles(DatabaseInstance &db, vector<string> &result);
 

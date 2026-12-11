@@ -1,0 +1,283 @@
+# name: test/sql/rest/rest_orphan_cleanup_client_files.test
+# description: A REST client cannot commit a file that the orphan cleanup of the server removed
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (k BIGINT)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (-1)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client_lake (DATA_INLINING_ROW_LIMIT 0)
+
+# the server learns of the file of an open client transaction at the commit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO client_lake.t SELECT range FROM range(100)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+statement error
+COMMIT
+----
+an orphan cleanup removed it before the commit
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+1	-1
+
+query II
+SELECT count(*), sum(k) FROM client_lake.t
+----
+1	-1
+
+# a file that is written after the cleanup is committed, and the next cleanup keeps it
+statement ok
+INSERT INTO client_lake.t SELECT range FROM range(100)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+0
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+101	4949
+
+# a delete file
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM client_lake.t WHERE k >= 50
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+statement error
+COMMIT
+----
+an orphan cleanup removed it before the commit
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+101	4949
+
+# a dry run removes nothing
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO client_lake.t VALUES (1000)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true, dry_run => true)
+----
+1
+
+statement ok
+COMMIT
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+102	5949
+
+# a file that the client adds
+statement ok
+COPY (SELECT 2000::BIGINT AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/added.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('client_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/added.parquet')
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+statement error
+COMMIT
+----
+an orphan cleanup removed it before the commit
+
+# the file is written again under the path that the cleanup removed
+statement ok
+COPY (SELECT 2000::BIGINT AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('client_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/added.parquet')
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+103	7949
+
+# the client removes the file of a refused transaction that the cleanup left
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO client_lake.t VALUES (5000)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+statement ok
+INSERT INTO client_lake.t VALUES (5001)
+
+statement error
+COMMIT
+----
+an orphan cleanup removed it before the commit
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true, dry_run => true)
+----
+0
+
+# requests by hand name two more files that the cleanup removed
+statement ok
+COPY (SELECT 1 AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/attached.parquet'
+
+statement ok
+COPY (SELECT 3000::BIGINT AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/relayed.parquet'
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+2
+
+statement ok
+SET VARIABLE t_id = (SELECT table_id FROM ducklake_table_info('client_lake') WHERE table_name = 't')
+
+# a delete file that comes with a data file of the commit
+query II
+SELECT status, response->>'$.error.message' LIKE '%attached.parquet" cannot be committed, an orphan cleanup removed it%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+json_object('requests', [json_object('insert_files', json_object('table_id', getvariable('t_id'), 'files', [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/never_written.parquet', 'record_count', 1, 'file_size_bytes', 10, 'delete_files', [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/attached.parquet', 'delete_count', 1, 'file_size_bytes', 10)])]))])::VARCHAR)
+----
+409	true
+
+# a commit through a server that relays its commits to the server of the lake, with another spelling of the path
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%relayed.parquet" cannot be committed, an orphan cleanup removed it%' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+json_object('requests', [json_object('insert_files', json_object('table_id', getvariable('t_id'), 'files', [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/./relayed.parquet', 'record_count', 1, 'file_size_bytes', 10)]))])::VARCHAR)
+----
+409	true
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+103	7949
+
+# a group of three commits: the server refuses the one with a removed file and commits the other two
+statement ok
+COPY (SELECT 6000::BIGINT AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/member_0.parquet' (FORMAT PARQUET, FIELD_IDS {k: 1})
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+loop i 1 3
+
+statement ok
+COPY (SELECT 600{i}::BIGINT AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_member_{i}.parquet' (FORMAT PARQUET, FIELD_IDS {k: 1})
+
+endloop
+
+statement ok
+CREATE TABLE outcomes(i INTEGER, status INTEGER, message VARCHAR)
+
+# the connections of the loop do not have the variables of this one
+statement ok
+CREATE TABLE ids AS SELECT getvariable('t_id') AS t_id
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=3
+
+statement ok
+SET VARIABLE group_started_us = epoch_us(now())
+
+concurrentloop i 0 3
+
+statement ok
+SET VARIABLE member_path = CASE WHEN {i}=0 THEN '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/member_0.parquet' ELSE '{TEST_DIR}/{BASE_TEST_NAME}_member_{i}.parquet' END
+
+statement ok
+SET VARIABLE member_size = (SELECT coalesce(max(size), 300) FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_member_*.parquet') WHERE ends_with(filename, '_member_{i}.parquet'))
+
+statement ok
+SET VARIABLE body = json_object('requests', [json_object('insert_files', json_object('table_id', (SELECT t_id FROM ids), 'files', [json_object('path', getvariable('member_path'), 'record_count', 1, 'file_size_bytes', getvariable('member_size'))]))])
+
+statement ok
+INSERT INTO outcomes SELECT {i}, status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# the hold was met: only after 60 seconds does a request leave a hold that is not met, so in less time the three
+# requests waited in the queue together and the server took them as one group
+query I
+SELECT epoch_us(now()) - getvariable('group_started_us') < 60000000
+----
+true
+
+query III
+SELECT i, status, coalesce(message LIKE '%member_0.parquet" cannot be committed, an orphan cleanup removed it%', false) FROM outcomes ORDER BY i
+----
+0	409	true
+1	200	false
+2	200	false
+
+query II rest_db:rest_server_con
+SELECT count(*), sum(k) FROM rest_lake.t
+----
+105	19952
+
+statement ok
+DETACH client_lake
+
+include test/template/rest_teardown.test_template

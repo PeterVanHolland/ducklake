@@ -8762,16 +8762,7 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	// compare canonical paths so differently spelled paths to the same file match
 	auto &fs = GetFileSystem();
 	auto canonical_path = [&](const string &path) {
-		auto normalized = StringUtil::Replace(path, "\\", "/");
-		auto parsed = Path::FromString(normalized);
-		if (parsed.IsLocal()) {
-			return fs.CanonicalizePath(normalized);
-		}
-		// key remote paths by authority and path so scheme aliases and query strings match
-		auto path_start = parsed.GetScheme().size();
-		auto query_start = normalized.find('?', path_start);
-		auto path_end = query_start == string::npos ? normalized.size() : query_start;
-		return normalized.substr(path_start, path_end - path_start);
+		return DuckLakePendingFiles::CanonicalPath(fs, path);
 	};
 	// files of running statements and open transactions, collected before and after the listing, a file goes from
 	// its statement to its transaction
@@ -8804,12 +8795,12 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
-		auto path = row.GetValue<string>(0);
-		if (known_files.count(canonical_path(path))) {
+		DuckLakeFileForCleanup info;
+		info.path = row.GetValue<string>(0);
+		info.canonical_path = canonical_path(info.path);
+		if (known_files.count(info.canonical_path)) {
 			continue;
 		}
-		DuckLakeFileForCleanup info;
-		info.path = std::move(path);
 		result.push_back(std::move(info));
 	}
 	return result;

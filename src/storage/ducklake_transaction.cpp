@@ -978,6 +978,7 @@ void DuckLakeTransaction::Rollback() {
 		}
 		connection.reset();
 	}
+	metadata_layout_changed = false;
 	state->CleanupFiles();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
@@ -991,36 +992,40 @@ void DuckLakeTransaction::Rollback() {
 	ClearSchemaCachePins();
 }
 
+unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
+	auto result = make_uniq<Connection>(db);
+	result->context->registered_state->GetOrCreate<DuckLakeInternalConnectionState>(
+	    DuckLakeInternalConnectionState::KEY);
+	auto caller_context = context.lock();
+	if (caller_context) {
+		DuckLakeUtil::CopyExtensionSettings(*caller_context, *result->context);
+	}
+	if (!metadata_manager->IsRemote()) {
+		DuckLakeUtil::ResetExtensionSettings(*result->context, ducklake_catalog.MetadataProfile().reset_settings);
+		// set the search path to the metadata catalog
+		auto &client_data = ClientData::Get(*result->context);
+		// ensure we are only looking in the ducklake catalog schema during querying
+		CatalogSearchEntry metadata_entry(ducklake_catalog.MetadataDatabaseName(),
+		                                  ducklake_catalog.MetadataSchemaName());
+		if (metadata_entry.GetSchema().empty()) {
+			metadata_entry.SetSchema("main");
+		}
+		client_data.catalog_search_path->Set(metadata_entry, CatalogSetPathType::SET_DIRECTLY);
+	}
+
+	// set max error reporting to 0 so that during error reporting we don't traverse other schemas / catalogs
+	Settings::Set<CatalogErrorMaxSchemasSetting>(*result->context, SetScope::SESSION, Value::UBIGINT(0));
+	// metadata queries rely on ascending ORDER BY, which a global SET default_order would change
+	Settings::Set<DefaultOrderSetting>(*result->context, SetScope::SESSION, Value("ASC"));
+	// commit retries read the errors of metadata queries, which a global SET errors_as_json would turn into JSON
+	Settings::Set<ErrorsAsJSONSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
+	return result;
+}
+
 Connection &DuckLakeTransaction::GetConnection() {
 	lock_guard<mutex> lock(connection_lock);
 	if (!connection) {
-		connection = make_uniq<Connection>(db);
-		connection->context->registered_state->GetOrCreate<DuckLakeInternalConnectionState>(
-		    DuckLakeInternalConnectionState::KEY);
-		auto caller_context = context.lock();
-		if (caller_context) {
-			DuckLakeUtil::CopyExtensionSettings(*caller_context, *connection->context);
-		}
-		if (!metadata_manager->IsRemote()) {
-			DuckLakeUtil::ResetExtensionSettings(*connection->context,
-			                                     ducklake_catalog.MetadataProfile().reset_settings);
-			// set the search path to the metadata catalog
-			auto &client_data = ClientData::Get(*connection->context);
-			// ensure we are only looking in the ducklake catalog schema during querying
-			CatalogSearchEntry metadata_entry(ducklake_catalog.MetadataDatabaseName(),
-			                                  ducklake_catalog.MetadataSchemaName());
-			if (metadata_entry.GetSchema().empty()) {
-				metadata_entry.SetSchema("main");
-			}
-			client_data.catalog_search_path->Set(metadata_entry, CatalogSetPathType::SET_DIRECTLY);
-		}
-
-		// set max error reporting to 0 so that during error reporting we don't traverse other schemas / catalogs
-		Settings::Set<CatalogErrorMaxSchemasSetting>(*connection->context, SetScope::SESSION, Value::UBIGINT(0));
-		// metadata queries rely on ascending ORDER BY, which a global SET default_order would change
-		Settings::Set<DefaultOrderSetting>(*connection->context, SetScope::SESSION, Value("ASC"));
-		// commit retries read the errors of metadata queries, which a global SET errors_as_json would turn into JSON
-		Settings::Set<ErrorsAsJSONSetting>(*connection->context, SetScope::SESSION, Value::BOOLEAN(false));
+		connection = NewMetadataConnection();
 		BeginMetadataTransaction();
 	} else if (metadata_transaction_released) {
 		BeginMetadataTransaction();
@@ -1033,6 +1038,13 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
 	metadata_transaction_released = false;
+}
+
+shared_ptr<AttachedDatabase> DuckLakeTransaction::UseMetadataDatabase() {
+	auto &metadata_context = *GetConnection().context;
+	auto &db_manager = DatabaseManager::Get(metadata_context);
+	auto metadata_database = db_manager.GetDatabase(metadata_context, ducklake_catalog.MetadataDatabaseName());
+	return metadata_database ? metadata_database->shared_from_this() : nullptr;
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
@@ -2640,6 +2652,14 @@ void DuckLakeTransaction::MarkMetadataWritten() {
 	}
 }
 
+void DuckLakeTransaction::MarkMetadataLayoutChanged() {
+	metadata_layout_changed = true;
+}
+
+bool DuckLakeTransaction::MetadataLayoutChanged() const {
+	return metadata_layout_changed;
+}
+
 void DuckLakeTransaction::MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id,
                                                      bool wrote_files, vector<DuckLakeRehomedEnd> rehomed_ends) {
 	lock_guard<mutex> guard(flushed_inlined_lock);
@@ -2666,6 +2686,43 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(query);
+	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
+	return std::move(result);
+}
+
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawLatest(string query) {
+	auto metadata_database = UseMetadataDatabase();
+	if (metadata_database) {
+		auto &metadata_catalog = metadata_database->GetCatalog();
+		if (metadata_catalog.InMemory() && !metadata_catalog.IsDuckCatalog()) {
+			// in-memory SQLite has one transaction at a time, so no commit can be missing from the read of this one
+			return ExecuteRaw(std::move(query));
+		}
+	}
+	auto latest = NewMetadataConnection();
+	// BEGIN starts no transaction in a database that has the name of the metadata database by now
+	Settings::Set<ImmediateTransactionModeSetting>(*latest->context, SetScope::SESSION, Value::BOOLEAN(false));
+	auto start = std::chrono::steady_clock::now();
+	latest->BeginTransaction();
+	if (metadata_database) {
+		// the read uses the metadata database of this transaction, whatever has its name by now
+		auto &name = ducklake_catalog.MetadataDatabaseName();
+		auto &latest_transaction = MetaTransaction::Get(*latest->context);
+		latest_transaction.UseDatabase(metadata_database);
+		if (latest_transaction.GetReferencedDatabase(name).get() != metadata_database.get()) {
+			throw TransactionException("Cannot read the latest metadata of DuckLake %s: its metadata database %s was "
+			                           "renamed while this transaction was open",
+			                           ducklake_catalog.GetName(), name);
+		}
+	}
+	for (auto &statement : metadata_manager->PrepareLatestRead(*latest->context)) {
+		auto setup_result = latest->Query(statement);
+		if (setup_result->HasError()) {
+			ReportMetadataQuery(statement, std::chrono::steady_clock::now() - start);
+			return std::move(setup_result);
+		}
+	}
+	auto result = latest->Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }

@@ -1198,16 +1198,18 @@ static string AddedFileSql(const string &file_table) {
 	                          file_table);
 }
 
-void DuckLakeMetadataManager::MigrateRetypedBounds() {
-	// older versions stored the bounds of added files in the type of the file and kept the bounds of a file across a
-	// type change, while the column history does not show the type of every file, so those bounds become unknown
-	auto column_has_type = [](const string &types) {
-		return StringUtil::Format(R"(EXISTS (
+//! Whether the column of a row of statistics has one of the types
+static string ColumnHasTypeSql(const string &types) {
+	return StringUtil::Format(R"(EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS col
 	WHERE col.table_id = stats.table_id AND col.column_id = stats.column_id AND col.column_type IN (%s)
 ))",
-		                          types);
-	};
+	                          types);
+}
+
+void DuckLakeMetadataManager::MigrateRetypedBounds() {
+	// older versions stored the bounds of added files in the type of the file and kept the bounds of a file across a
+	// type change, while the column history does not show the type of every file, so those bounds become unknown
 	auto retyped = string(R"(EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS col
 	WHERE col.table_id = stats.table_id AND col.column_id = stats.column_id AND col.column_type <> 'float64'
@@ -1217,9 +1219,9 @@ void DuckLakeMetadataManager::MigrateRetypedBounds() {
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_data_file AS added
 	WHERE added.table_id = stats.table_id AND added.mapping_id IS NOT NULL
 ))");
-	auto float_column = column_has_type("'float64'");
-	auto timestamp_column = column_has_type("'timestamp', 'timestamp_ms', 'timestamp_s'");
-	auto timestamptz_column = column_has_type("'timestamptz'");
+	auto float_column = ColumnHasTypeSql("'float64'");
+	auto timestamp_column = ColumnHasTypeSql("'timestamp', 'timestamp_ms', 'timestamp_s'");
+	auto timestamptz_column = ColumnHasTypeSql("'timestamptz'");
 	string query;
 	query +=
 	    StringUtil::Format(R"(
@@ -1689,6 +1691,98 @@ WHERE %s AND (extra_stats LIKE '{"bbox": {%%' OR %s);
 	                          unknown_stats, GeometryRangeSql(), AddedFileSql(file_table));
 }
 
+//! Whether the table of a row of table statistics ever took a file through ducklake_add_data_files
+static string TableHasColumnMappingSql() {
+	return R"(EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column_mapping AS mapping WHERE mapping.table_id = stats.table_id
+))";
+}
+
+//! A bound that is the text of a blob whose bytes are no valid UTF-8
+static string InvalidStringBoundSql(const string &bound) {
+	return StringUtil::Format("(TRY_CAST(%s AS BLOB) IS NOT NULL AND TRY(decode(TRY_CAST(%s AS BLOB))) IS NULL)", bound,
+	                          bound);
+}
+
+//! Older versions stored a string statistic of an added file that is no valid UTF-8 as that text, which bounds nothing
+static string InvalidStringBoundsSql(const string &file_table) {
+	auto string_column = ColumnHasTypeSql("'varchar', 'json'");
+	// whether a file of the column has that bound as such a text or, for a table bound, outside of it or not at all
+	auto file_has_bound = [](const string &bound, const string &outside) {
+		auto condition = InvalidStringBoundSql("file_stats." + bound);
+		if (!outside.empty()) {
+			auto file_bound = DuckLakeUtil::WithBinaryCollation("file_stats." + bound);
+			auto table_bound = DuckLakeUtil::WithBinaryCollation("stats." + bound);
+			condition += StringUtil::Format(" OR %s %s %s OR (file_stats.%s IS NULL AND (file_stats.value_count IS "
+			                                "NULL OR file_stats.null_count IS NULL OR file_stats.value_count > 0))",
+			                                file_bound, outside, table_bound, bound);
+		}
+		return StringUtil::Format(R"(EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats AS file_stats
+	WHERE file_stats.table_id = stats.table_id AND file_stats.column_id = stats.column_id AND (%s)
+))",
+		                          condition);
+	};
+	auto drops_bound = [&](const string &bound, const string &outside) {
+		auto condition = file_has_bound(bound, outside);
+		if (!outside.empty()) {
+			condition = InvalidStringBoundSql("stats." + bound) + " OR " + condition;
+		}
+		return StringUtil::Format("(stats.%s IS NOT NULL AND (%s))", bound, condition);
+	};
+	// the table bounds first, a rewrite can leave a file bound outside of one, or none, where a file had the text
+	auto table_min = drops_bound("min_value", "<");
+	auto table_max = drops_bound("max_value", ">");
+	auto query =
+	    StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats
+SET min_value = CASE WHEN %s THEN NULL ELSE stats.min_value END,
+	max_value = CASE WHEN %s THEN NULL ELSE stats.max_value END
+WHERE %s AND %s AND (%s OR %s);
+)",
+	                       table_min, table_max, string_column, TableHasColumnMappingSql(), table_min, table_max);
+	// a file kept the largest statistic of its row groups, which hides the text in other files of the column
+	auto file_min = drops_bound("min_value", "");
+	auto file_max = drops_bound("max_value", "");
+	query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats
+SET min_value = CASE WHEN %s THEN NULL ELSE stats.min_value END,
+	max_value = CASE WHEN %s THEN NULL ELSE stats.max_value END
+WHERE %s AND %s AND (%s OR %s);
+)",
+	                            file_min, file_max, string_column, AddedFileSql(file_table), file_min, file_max);
+	return query;
+}
+
+bool DuckLakeMetadataManager::HasSuspectStringBounds() {
+	// a cheap test that says yes too often, such a text has an escaped byte and the other rules compare with a file
+	auto escaped = [](const string &table) {
+		return StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE min_value LIKE '%%\\x%%' OR "
+		                          "max_value LIKE '%%\\x%%')",
+		                          table);
+	};
+	auto outside = [](const string &bound, const string &comparison) {
+		return StringUtil::Format("(stats.%s IS NOT NULL AND (file_stats.%s IS NULL OR %s %s %s))", bound, bound,
+		                          DuckLakeUtil::WithBinaryCollation("file_stats." + bound), comparison,
+		                          DuckLakeUtil::WithBinaryCollation("stats." + bound));
+	};
+	auto result = Query(StringUtil::Format(
+	    R"(
+SELECT %s OR %s OR EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_table_column_stats AS stats
+	JOIN {METADATA_CATALOG}.ducklake_file_column_stats AS file_stats
+	ON file_stats.table_id = stats.table_id AND file_stats.column_id = stats.column_id
+	WHERE %s AND (%s OR %s)
+))",
+	    escaped("ducklake_file_column_stats"), escaped("ducklake_table_column_stats"),
+	    ColumnHasTypeSql("'varchar', 'json'"), outside("min_value", "<"), outside("max_value", ">")));
+	result->ThrowIfError("Failed to look for string bounds of invalid UTF-8 statistics while migrating to v2.0: ");
+	for (auto &row : *result) {
+		return row.GetValue<bool>(0);
+	}
+	return true;
+}
+
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
@@ -1704,9 +1798,13 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
 	// first, so that a migration that is interrupted after the layout is complete has run them
-	auto migrate_query = GeometryTableRangesSql() + GeometryFileRangesSql(V2_0DataFileTable(layout.ranges)) +
-	                     V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
-	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
+	auto file_table = V2_0DataFileTable(layout.ranges);
+	auto migrate_query = GeometryTableRangesSql() + GeometryFileRangesSql(file_table);
+	if (HasSuspectStringBounds()) {
+		migrate_query += InvalidStringBoundsSql(file_table);
+	}
+	migrate_query += V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
+	                 V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);

@@ -1015,6 +1015,8 @@ public:
 	string CompactionBranchGuard(CompactionType type, TableIndex table_id);
 	//! Whether the catalog already has every metadata table and column of v1.1
 	bool HasV1_1Additions();
+	//! Whether a string bound can be one that the migration to 2.0 drops, the migration skips the repair otherwise
+	bool HasSuspectStringBounds();
 	//! Whether the catalog has the tables of 1.1 under their names in their shape, false once a migration to 2.0 began
 	bool HasV1_1Layout();
 	//! A snapshot table to rebuild, through a rebuild table and an old table so an interrupted rebuild resumes

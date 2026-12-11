@@ -1,0 +1,285 @@
+# name: test/sql/migration/invalid_utf8_string_bounds_added_file.test
+# description: the migration drops string bounds of added files that come from a statistic in invalid UTF-8
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/invalid_utf8_string_bounds_added_file.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/invalid_utf8_string_bounds_added_file',
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+# the added file and a file with a larger value, in compacted and unbounded they are merged below
+foreach tbl added compacted several unbounded
+
+statement ok
+CREATE TABLE lake.{tbl} AS
+SELECT tenant_code, location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('lake', '{tbl}', 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet',
+                             ignore_extra_columns => true)
+
+endloop
+
+statement ok
+INSERT INTO lake.added VALUES ('test-tenant-4', 'zebra')
+
+statement ok
+INSERT INTO lake.compacted VALUES ('test-tenant-4', 'zebra')
+
+# as many NULLs as values
+statement ok
+INSERT INTO lake.unbounded VALUES ('test-tenant-4', 'zebra'), ('test-tenant-5', NULL), ('test-tenant-6', NULL),
+	('test-tenant-7', NULL), ('test-tenant-8', NULL)
+
+# a value that sorts below z without its accent
+statement ok
+COPY (SELECT 'é' AS s) TO '{TEST_DIR}/invalid_utf8_string_bounds_accent.parquet'
+
+statement ok
+CREATE TABLE lake.accent (s VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'accent', '{TEST_DIR}/invalid_utf8_string_bounds_accent.parquet')
+
+statement ok
+INSERT INTO lake.accent VALUES ('z')
+
+# a second added file whose largest value is above zebra
+statement ok
+COPY (SELECT * FROM (VALUES ('test-tenant-5', '江苏省太仓市经济开发区'), ('test-tenant-6', 'zebra')) t(tenant_code, location))
+TO '{TEST_DIR}/invalid_utf8_string_bounds_hidden.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'several', '{TEST_DIR}/invalid_utf8_string_bounds_hidden.parquet')
+
+# an added file in a table where no file shows such a statistic
+statement ok
+COPY (SELECT * FROM (VALUES ('test-tenant-7', 'apple'), ('test-tenant-8', 'yak')) t(tenant_code, location))
+TO '{TEST_DIR}/invalid_utf8_string_bounds_clean.parquet'
+
+statement ok
+CREATE TABLE lake.clean (tenant_code VARCHAR, location VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'clean', '{TEST_DIR}/invalid_utf8_string_bounds_clean.parquet')
+
+statement ok
+INSERT INTO lake.clean VALUES ('test-tenant-9', 'zebra')
+
+# and an added file that has only NULLs and so no bounds
+statement ok
+COPY (SELECT 'test-tenant-8' AS tenant_code, NULL::VARCHAR AS location)
+TO '{TEST_DIR}/invalid_utf8_string_bounds_nulls.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'clean', '{TEST_DIR}/invalid_utf8_string_bounds_nulls.parquet')
+
+# a value that reads like such a statistic, in a file that this version wrote
+statement ok
+CREATE TABLE lake.written (s VARCHAR)
+
+statement ok
+INSERT INTO lake.written VALUES ('A'), ('TREL\xC3')
+
+# the bounds of a BLOB column of an added file are the text of a blob
+statement ok
+COPY (SELECT unnest(['\xE6'::BLOB, '\xE7'::BLOB]) AS b) TO '{TEST_DIR}/invalid_utf8_string_bounds_blob.parquet'
+
+statement ok
+CREATE TABLE lake.blobs (b BLOB)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'blobs', '{TEST_DIR}/invalid_utf8_string_bounds_blob.parquet')
+
+# a JSON column
+statement ok
+COPY (SELECT j::JSON AS doc FROM (VALUES ('"江苏"'), ('"苏州"')) t(j))
+TO '{TEST_DIR}/invalid_utf8_string_bounds_json.parquet'
+
+statement ok
+CREATE TABLE lake.docs (doc JSON)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'docs', '{TEST_DIR}/invalid_utf8_string_bounds_json.parquet')
+
+# the max as the releases stored it for the added file, the text of a statistic that ends inside a character
+statement ok
+UPDATE meta.ducklake_file_column_stats SET max_value =
+	'\xE6\xB1\x9F\xE8\x8B\x8F\xE7\x9C\x81\xE5\xA4\xAA\xE4\xBB\x93\xE5\xB8\x82\xE7\xBB\x8F\xE6\xB5\x8E\xE5\xBC\x80' ||
+	'\xE5\x8F\x91\xE5\x8D'
+WHERE column_id = 2 AND data_file_id IN (
+	SELECT data_file_id FROM meta.ducklake_data_file WHERE path LIKE '%invalid_utf8_stats.parquet')
+
+# the max of a file with two row groups where the second group has the max zebra and the first such a statistic
+statement ok
+UPDATE meta.ducklake_file_column_stats SET max_value = 'zebra'
+WHERE column_id = 2 AND data_file_id IN (
+	SELECT data_file_id FROM meta.ducklake_data_file WHERE path LIKE '%invalid_utf8_string_bounds_hidden.parquet')
+
+# and the max of the tables, where zebra took the place of the text
+statement ok
+UPDATE meta.ducklake_table_column_stats SET max_value = 'zebra'
+WHERE column_id = 2 AND table_id IN (
+	SELECT table_id FROM meta.ducklake_table WHERE table_name IN ('added', 'compacted', 'several', 'unbounded'))
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET max_value = 'z'
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'accent')
+
+# a min that ends inside a character
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = '"\xE6\xB1'
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'docs')
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET min_value = '"\xE6\xB1'
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'docs')
+
+# the merge writes a new file, the file that shows the text is gone and the max of the table stays
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'compacted')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'accent')
+
+# the new file can have no bounds
+statement ok
+CALL ducklake_set_option('lake', 'skip_stats_columns', ['location'], table_name => 'unbounded')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'unbounded')
+
+query II
+SELECT count(*), count(*) FILTER (max_value = 'zebra') FROM meta.ducklake_file_column_stats
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'compacted')
+----
+1	0
+
+statement ok
+DETACH lake
+
+# the migration compares the bounds as bytes whatever the collation
+statement ok
+SET GLOBAL default_collation = 'noaccent'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/invalid_utf8_string_bounds_added_file',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+SET GLOBAL default_collation = ''
+
+statement ok
+SET VARIABLE largest = (SELECT max(location) FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet')
+
+foreach tbl added compacted unbounded
+
+query III
+SELECT (SELECT list(tenant_code) FROM lake.{tbl} WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM lake.{tbl} WHERE location > 'zzz'),
+	(SELECT count(*) FROM lake.{tbl} WHERE location < 'zzz')
+----
+[test-tenant-1]	2	2
+
+endloop
+
+query III
+SELECT (SELECT list(tenant_code ORDER BY tenant_code) FROM lake.several WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM lake.several WHERE location > 'zzz'),
+	(SELECT count(*) FROM lake.several WHERE location < 'zzz')
+----
+[test-tenant-1, test-tenant-5]	3	2
+
+query I
+SELECT count(*) FROM lake.accent WHERE s = 'é'
+----
+1
+
+# a table bound goes when a file shows the text, has a bound outside of it or has none, the other bounds stay
+query IIII
+SELECT table_name, column_id, min_value, max_value FROM meta.ducklake_table_column_stats
+JOIN meta.ducklake_table USING (table_id) ORDER BY ALL
+----
+accent	1	z	NULL
+added	1	test-tenant-1	test-tenant-4
+added	2	Chicago, Illinois	NULL
+blobs	1	\xE6	\xE7
+clean	1	test-tenant-7	test-tenant-9
+clean	2	apple	zebra
+compacted	1	test-tenant-1	test-tenant-4
+compacted	2	Chicago, Illinois	NULL
+docs	1	NULL	"苏州"
+several	1	test-tenant-1	test-tenant-6
+several	2	Chicago, Illinois	NULL
+unbounded	1	test-tenant-1	test-tenant-8
+unbounded	2	NULL	NULL
+written	1	A	TREL\xC3
+
+# every added file of a column where a file shows the text loses that bound, the other files keep theirs
+query IIIII
+SELECT table_name, file.mapping_id IS NOT NULL, stats.column_id, stats.min_value, stats.max_value
+FROM meta.ducklake_file_column_stats AS stats
+JOIN meta.ducklake_data_file AS file ON file.data_file_id = stats.data_file_id
+JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+ORDER BY ALL
+----
+accent	false	1	z	é
+added	false	1	test-tenant-4	test-tenant-4
+added	false	2	zebra	zebra
+added	true	1	test-tenant-1	test-tenant-3
+added	true	2	Chicago, Illinois	NULL
+blobs	true	1	\xE6	\xE7
+clean	false	1	test-tenant-9	test-tenant-9
+clean	false	2	zebra	zebra
+clean	true	1	test-tenant-7	test-tenant-8
+clean	true	1	test-tenant-8	test-tenant-8
+clean	true	2	apple	yak
+clean	true	2	NULL	NULL
+compacted	false	1	test-tenant-1	test-tenant-4
+compacted	false	2	Chicago, Illinois	江苏省太仓市经济开发区
+docs	true	1	NULL	"苏州"
+several	true	1	test-tenant-1	test-tenant-3
+several	true	1	test-tenant-5	test-tenant-6
+several	true	2	Chicago, Illinois	NULL
+several	true	2	zebra	NULL
+unbounded	false	1	test-tenant-1	test-tenant-8
+unbounded	false	2	NULL	NULL
+written	false	1	A	TREL\xC3
+
+# a DELETE keeps the rows that do not match
+foreach tbl added compacted
+
+statement ok
+DELETE FROM lake.{tbl} WHERE location < 'zzz'
+
+query I
+SELECT list(tenant_code ORDER BY tenant_code) FROM lake.{tbl}
+----
+[test-tenant-1, test-tenant-3]
+
+endloop
+
+statement ok
+DELETE FROM lake.unbounded WHERE location < 'zzz'
+
+query I
+SELECT list(tenant_code ORDER BY tenant_code) FROM lake.unbounded WHERE location IS NOT NULL
+----
+[test-tenant-1, test-tenant-3]
+
+statement ok
+DELETE FROM lake.several WHERE location < 'zzz'
+
+query I
+SELECT list(tenant_code ORDER BY tenant_code) FROM lake.several
+----
+[test-tenant-1, test-tenant-3, test-tenant-5]

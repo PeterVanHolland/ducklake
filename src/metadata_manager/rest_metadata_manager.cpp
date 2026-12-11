@@ -271,7 +271,7 @@ void RESTMetadataManager::VerifySnapshotToken(const DuckLakeSnapshot &snapshot, 
 	}
 	// that server knows the tokens of its snapshots, and what the requests for the snapshot load is kept here
 	if (!AskSnapshotTokens({token}, &snapshot)) {
-		ThrowSnapshotOfOtherCatalog(snapshot);
+		ThrowSnapshotUnknown(snapshot);
 	}
 	// the requests of this transaction for the snapshot carry the token
 	if (!TryKeepSnapshotToken(snapshot.snapshot_id, token)) {

@@ -50,13 +50,15 @@ expired and the server does not remember it: at the start of a transaction the c
 statistics and the column mappings it has loaded and takes the answer, later in a transaction it forgets them and the
 transaction fails. The same catalog on another server, after a restart or served again has the snapshot as long as it
 did not expire. A request that reads or commits at a snapshot carries the token of that snapshot (`snapshot_token`). The
-server refuses the request when the token is none of that snapshot, when its catalog has the snapshot with another token
-and when it has no snapshot with an id that high, so a transaction that is open while the server changes its catalog
-fails unless the other catalog has its snapshot with the same token or does not remember a token for the id. A server
-whose catalog is on another server refuses every token that server does not know, and asks that server about the token
-together with its own in one request. It answers `409` when its own newest snapshot moved three times while it asked,
-and the request can be sent again. A client of this extension asks to be attached again when the other catalog has
-another data path or encryption.
+server refuses the request when the token is none of that snapshot and when its catalog has the snapshot with another
+token, so a transaction that is open while the server changes its catalog fails unless the other catalog has its
+snapshot with the same token. The server also refuses a snapshot that its catalog does not have when it does not
+remember the token (it keeps up to 1024 tokens that it has read since it attached the catalog): the snapshot expired,
+or it is one of another catalog, which the server cannot tell apart. A transaction whose snapshot expired fails then
+and has to run again. A server whose catalog is on another server refuses every token that server does not know, and
+asks that server about the token together with its own in one request. It answers `409` when its own newest snapshot
+moved three times while it asked, and the request can be sent again. A client of this extension asks to be attached
+again when the other catalog has another data path or encryption.
 
 `ducklake_rest_request(listen_uri, method, path, body)` sends an HTTP request to a server and returns the status code,
 the response and its content type, which is useful to explore the API. The request asks for JSON; the `accept` option sets
@@ -402,7 +404,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
-| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A server whose catalog is on another server also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot or if the catalog has the snapshot with another token (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A `snapshot` also fails with a `409` if the catalog has no snapshot with its id and the server does not remember the token, of which it keeps up to 1024 that it has read since it attached the catalog: the snapshot expired, or it is one of another catalog, and the transaction has to run again. A server whose catalog is on another server refuses a token that server does not know, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
 | `aggregates` | list of [`Aggregate`](#aggregate) (default `[]`) | Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`. |
 | `extended` | `bool` (default `false`) | Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`. |
@@ -446,7 +448,7 @@ Request:
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
-| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A server whose catalog is on another server also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot or if the catalog has the snapshot with another token (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A `snapshot` also fails with a `409` if the catalog has no snapshot with its id and the server does not remember the token, of which it keeps up to 1024 that it has read since it attached the catalog: the snapshot expired, or it is one of another catalog, and the transaction has to run again. A server whose catalog is on another server refuses a token that server does not know, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
 | `start_snapshot` | [`Snapshot`](#snapshot) (optional) | The first snapshot of the range. |
 | `start_snapshot_id` | `uint64` (optional) | The id of the first snapshot of the range. |
 | `page_token` | `string` (optional) | A page token of an earlier response: returns that page of files. The request has no other members then. |
@@ -1543,13 +1545,14 @@ A snapshot, with its commit information.
 ### `SnapshotReference`
 
 The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that
-have been expired since the client loaded them. Without `snapshot` and `snapshot_id`, the latest snapshot is read.
+have been expired since the client loaded them, with a `snapshot_token` as long as the server remembers the token.
+Without `snapshot` and `snapshot_id`, the latest snapshot is read.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
 | `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
-| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A server whose catalog is on another server also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
+| `snapshot_token` | `string` (optional) | The `snapshot_token` that the client got with the snapshot. The request fails if the token is none of that snapshot or if the catalog has the snapshot with another token (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client read the snapshot from. A `snapshot` also fails with a `409` if the catalog has no snapshot with its id and the server does not remember the token, of which it keeps up to 1024 that it has read since it attached the catalog: the snapshot expired, or it is one of another catalog, and the transaction has to run again. A server whose catalog is on another server refuses a token that server does not know, and answers `409` when its own newest snapshot moved three times while it asked that server: the request can be sent again. |
 
 ### `SortDirection`
 

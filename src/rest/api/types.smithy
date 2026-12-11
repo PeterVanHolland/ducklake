@@ -36,7 +36,8 @@ structure Snapshot {
 }
 
 /// The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that
-/// have been expired since the client loaded them. Without `snapshot` and `snapshot_id`, the latest snapshot is read.
+/// have been expired since the client loaded them, with a `snapshot_token` as long as the server remembers the token.
+/// Without `snapshot` and `snapshot_id`, the latest snapshot is read.
 @mixin
 structure SnapshotReference {
     /// The snapshot, as returned by `snapshots/latest` and `snapshots/at`.
@@ -46,12 +47,13 @@ structure SnapshotReference {
     snapshot_id: UInt64
 
     /// The `snapshot_token` that the client got with the snapshot.
-    /// The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token
-    /// or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with
-    /// another history than the one the client read the snapshot from. A server whose catalog is on another server
-    /// also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers
-    /// `409` when its own newest snapshot moved three times while it asked that server: the request can be sent
-    /// again.
+    /// The request fails if the token is none of that snapshot or if the catalog has the snapshot with another
+    /// token (a `409` for a `snapshot`): the server serves a catalog with another history than the one the client
+    /// read the snapshot from. A `snapshot` also fails with a `409` if the catalog has no snapshot with its id and
+    /// the server does not remember the token, of which it keeps up to 1024 that it has read since it attached the
+    /// catalog: the snapshot expired, or it is one of another catalog, and the transaction has to run again. A
+    /// server whose catalog is on another server refuses a token that server does not know, and answers `409` when
+    /// its own newest snapshot moved three times while it asked that server: the request can be sent again.
     snapshot_token: String
 }
 

@@ -717,7 +717,7 @@ SELECT listen_uri FROM ducklake_rest_serve('lake_e', port := getvariable('rest_p
 statement error con_open
 SELECT * FROM r.orders
 ----
-is not a snapshot of this catalog
+is not known to this catalog
 
 statement ok con_open
 ROLLBACK
@@ -927,6 +927,15 @@ SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transact
 ----
 200
 
+# and the transaction that is open reads on at its snapshot and commits
+query II con_open
+SELECT a, b FROM r.mapped ORDER BY ALL
+----
+10	20
+
+statement ok con_open
+COMMIT
+
 statement ok rest_db:rest_server_con
 DETACH lake_i
 
@@ -939,42 +948,36 @@ FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cach
 ----
 true
 
-# the server lets a snapshot pass that it has no token for, the second server refuses what its server does not know
-query I
-SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
+# the server refuses a snapshot that it has no token for, another catalog can have expired a snapshot with that id
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not known to this catalog: it expired, or the server serves another catalog%'
+FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
 ----
-200
+409	true
 
-# but not with a token that is none of the snapshot
-query I
-SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', '0:' || split_part(getvariable('token_i'), ':', 2), 'requests', [])::VARCHAR)
+# as it refuses a token that is none of the snapshot, and as the second server refuses what its server does not know
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not a snapshot of this catalog%'
+FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', '0:' || split_part(getvariable('token_i'), ':', 2), 'requests', [])::VARCHAR)
 ----
-409
+409	true
 
 query I
 SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i') || ',' || getvariable('token_i'), 'requests', [])::VARCHAR)
 ----
 409
 
-query I
-SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not known to this catalog%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
 ----
-409
+409	true
 
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
 statement ok relay_db:relay_con
 DETACH relay
-
-# the transaction that is open reads on at its snapshot and commits, as a snapshot that expired is no other catalog
-query II con_open
-SELECT a, b FROM r.mapped ORDER BY ALL
-----
-10	20
-
-statement ok con_open
-COMMIT
 
 query I rest_db:rest_server_con
 SELECT i FROM lake_i.written_at_expired

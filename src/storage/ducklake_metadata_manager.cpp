@@ -8290,10 +8290,9 @@ void DuckLakeMetadataManager::VerifySnapshotToken(const DuckLakeSnapshot &snapsh
 	if (catalog_token == token) {
 		return;
 	}
-	// a snapshot that expired has no token, a snapshot above the latest one never was one of this catalog
-	if (catalog_token.empty() && IsSnapshotToken(token, snapshot.snapshot_id) &&
-	    snapshot.snapshot_id <= transaction.GetSnapshot().snapshot_id) {
-		return;
+	if (catalog_token.empty() && IsSnapshotToken(token, snapshot.snapshot_id)) {
+		// a snapshot that expired has no token, and neither has a snapshot of another catalog
+		ThrowSnapshotUnknown(snapshot);
 	}
 	ThrowSnapshotOfOtherCatalog(snapshot);
 }
@@ -8306,6 +8305,12 @@ bool DuckLakeMetadataManager::IsSnapshotToken(const string &token, idx_t snapsho
 void DuckLakeMetadataManager::ThrowSnapshotOfOtherCatalog(const DuckLakeSnapshot &snapshot) {
 	throw TransactionException("Snapshot %llu of the request is not a snapshot of this catalog: the server serves "
 	                           "another catalog than the one the snapshot was read from",
+	                           snapshot.snapshot_id);
+}
+
+void DuckLakeMetadataManager::ThrowSnapshotUnknown(const DuckLakeSnapshot &snapshot) {
+	throw TransactionException("Snapshot %llu of the request is not known to this catalog: it expired, or the server "
+	                           "serves another catalog than the one the snapshot was read from",
 	                           snapshot.snapshot_id);
 }
 

@@ -180,6 +180,11 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 		flush_transaction.DropEmptySupersededInlinedTablesClientSide();
 		// LCOV_EXCL_STOP
 	}
+	if (result->ColumnCount() > 4) {
+		// the snapshot that a REST server on this catalog answers to its client
+		flush_transaction.SetCommittedSnapshot(
+		    DuckLakeSnapshot(AsIdx(*row, 0), AsIdx(*row, 1), AsIdx(*row, 3), AsIdx(*row, 4)));
+	}
 	// reloading the remote catalog costs a scan of every table on the server, so only after a table can be new
 	if (HasNewInlinedFileDeletes(flush_transaction)) {
 		ClearCache();

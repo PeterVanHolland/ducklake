@@ -42,6 +42,10 @@ static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctio
 	return_types.emplace_back(LogicalType::BIGINT);
 	names.emplace_back("had_flushes");
 	return_types.emplace_back(LogicalType::BOOLEAN);
+	names.emplace_back("committed_next_catalog_id");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("committed_next_file_id");
+	return_types.emplace_back(LogicalType::BIGINT);
 	return std::move(result);
 }
 
@@ -74,9 +78,12 @@ static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &da
 		throw Exception(error.ExtraInfo(), ExceptionType::TRANSACTION, message);
 	}
 
-	output.data[0].Append(Value::BIGINT(result.committed_snapshot_id));
-	output.data[1].Append(Value::BIGINT(result.committed_schema_version));
+	auto &committed = result.committed_snapshot;
+	output.data[0].Append(Value::BIGINT(static_cast<int64_t>(committed.snapshot_id)));
+	output.data[1].Append(Value::BIGINT(static_cast<int64_t>(committed.schema_version)));
 	output.data[2].Append(Value::BOOLEAN(result.had_flushes));
+	output.data[3].Append(Value::BIGINT(static_cast<int64_t>(committed.next_catalog_id)));
+	output.data[4].Append(Value::BIGINT(static_cast<int64_t>(committed.next_file_id)));
 	output.SetChildCardinality(1);
 }
 

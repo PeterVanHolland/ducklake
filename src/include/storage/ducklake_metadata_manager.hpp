@@ -790,6 +790,10 @@ public:
 	//! The guarded statement that moves the row counter of a table and writes none of its statistics
 	static string MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats);
 	static string InsertTableColumnStatsSql(const DuckLakeGlobalStatsInfo &stats, bool write_stats_exactness);
+	//! The records of the live data files of a table, deleted rows included
+	static string LiveDataFileRecordCountSql(TableIndex table_id, bool file_events);
+	//! The stored rows of an inlined data table, deleted rows included
+	static string StoredInlinedRowCountSql(const Identifier &inlined_table_name);
 	//! Set the stored table sizes to the size of the live data files, and the known record counts of the given tables
 	//! to the rows of the live data files
 	static string RefreshTableSizesSql(const set<TableIndex> &table_ids, const set<TableIndex> &record_count_tables,

@@ -340,7 +340,8 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/retry/id_counter_row_ids.test",
-        "test/sql/retry/id_counter_failed_reads.test"
+        "test/sql/retry/id_counter_failed_reads.test",
+        "test/sql/stats/stale_record_count_read_back_queries.test"
       ]
     },
     {

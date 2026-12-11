@@ -3,6 +3,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/parser/statement/attach_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
+#include "duckdb/planner/extension_callback.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "ducklake_extension.hpp"
 #include "functions/ducklake_table_functions.hpp"
@@ -537,6 +539,81 @@ void DuckLakeRESTServer::Wait() {
 //===--------------------------------------------------------------------===//
 // Registry
 //===--------------------------------------------------------------------===//
+//! Copies the disabled file systems of a session to the database of its server
+class InheritDisabledFileSystems : public ExtensionCallback {
+public:
+	explicit InheritDisabledFileSystems(weak_ptr<DatabaseInstance> session_p) : session(std::move(session_p)) {
+	}
+
+	//! An extension that the database loads later can register file systems
+	void OnExtensionLoaded(DatabaseInstance &db, const string &name) override {
+		Apply(db);
+	}
+
+	void Apply(DatabaseInstance &db) {
+		auto session_db = session.lock();
+		if (!session_db) {
+			// the database of the session is closed and cannot be asked any more
+			return;
+		}
+		auto &session_fs = session_db->GetFileSystem();
+		auto &server_fs = db.GetFileSystem();
+		auto file_systems = server_fs.ListSubSystems();
+		file_systems.push_back(LocalFileSystem().GetName());
+		vector<string> disabled_file_systems;
+		for (auto &name : file_systems) {
+			if (session_fs.SubSystemIsDisabled(name)) {
+				disabled_file_systems.push_back(name);
+			}
+		}
+		if (!disabled_file_systems.empty()) {
+			server_fs.SetDisabledFileSystems(disabled_file_systems);
+		}
+	}
+
+private:
+	weak_ptr<DatabaseInstance> session;
+};
+
+static void InheritFileAccess(ClientContext &context, DatabaseInstance &db) {
+	auto &config = DBConfig::GetConfig(db);
+	auto set_option = [&](const char *name, const Value &value) {
+		config.SetOption(&db, *DBConfig::GetOptionByName(name), value);
+	};
+	auto switched_off = [&](const char *name) -> bool {
+		Value value;
+		return context.TryGetCurrentSetting(name, value) && !value.GetValue<bool>();
+	};
+	Value secret_directory;
+	if (context.TryGetCurrentSetting("secret_directory", secret_directory)) {
+		set_option("secret_directory", secret_directory);
+	}
+	if (switched_off("allow_persistent_secrets")) {
+		set_option("allow_persistent_secrets", Value::BOOLEAN(false));
+	}
+	if (switched_off("enable_external_access")) {
+		// no temporary directory, switching external access off would allow it
+		set_option("temp_directory", Value(""));
+		// the lists as the session stores them, the setters would resolve their links again
+		auto &session_config = DBConfig::GetConfig(context);
+		for (auto &directory : session_config.GetAllowedDirectories()) {
+			config.options.allowed_directories.insert(directory);
+		}
+		for (auto &path : session_config.GetAllowedPaths()) {
+			config.options.allowed_paths.insert(path);
+		}
+		set_option("enable_external_access", Value::BOOLEAN(false));
+		// persistent secrets are only read from a directory the session may use
+		if (!config.CanAccessFile(secret_directory.ToString(), FileType::FILE_TYPE_DIR)) {
+			set_option("allow_persistent_secrets", Value::BOOLEAN(false));
+		}
+	}
+	// the settings above need the local file system, so it is disabled last
+	auto callback = make_shared_ptr<InheritDisabledFileSystems>(context.db);
+	callback->Apply(db);
+	ExtensionCallback::Register(config, std::move(callback));
+}
+
 //! The BRANCH option of an ATTACH, an expression is resolved by the caller and replaced by its value
 static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info) {
 	auto expression = info.parsed_options.find("branch");
@@ -589,6 +666,7 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	config.SetOptionByName("threads",
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
 	DuckDB db(nullptr, &config);
+	InheritFileAccess(context, *db.instance);
 	db.LoadStaticExtension<DucklakeExtension>();
 	Connection con(db);
 	auto result = con.Query(query);

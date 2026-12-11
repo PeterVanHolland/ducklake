@@ -423,6 +423,12 @@
         "test/sql/branches/branch_write_concurrent_main.test",
         "test/sql/branches/branch_write_concurrent_branches.test"
       ]
+    },
+    {
+      "reason": "Secret Manager Instantiation",
+      "paths": [
+        "test/sql/rest/rest_serve_path_sandbox_secret_directory.test"
+      ]
     }
   ]
 }

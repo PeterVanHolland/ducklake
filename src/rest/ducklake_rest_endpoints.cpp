@@ -1081,6 +1081,10 @@ void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
 	if (parameters.macro.implementations.empty()) {
 		throw InvalidInputException("create_macro requires an implementation");
 	}
+	// the parser refuses CREATE MACRO without a name, a request does not pass it
+	if (parameters.macro.macro_name.GetIdentifierName().empty()) {
+		throw InvalidInputException("create_macro requires a macro_name");
+	}
 	auto info = CreateMacroInfoFromDucklake(context, parameters.macro, schema.name);
 	auto entry = schema.CreateFunction(catalog.GetCatalogTransaction(context), *info);
 	AddCreatedEntry(entry, parameters.placeholder_id);

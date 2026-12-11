@@ -1,0 +1,126 @@
+# name: test/sql/remove_orphans/orphan_cleanup_branch_attachment.test
+# description: orphan cleanup through main or a branch attachment keeps the files of open transactions of the other
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# files that an earlier run left below a data path that is not a fresh directory
+statement ok
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
+
+statement ok
+CREATE MACRO lake_files() AS (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+                              WHERE suffix(file, '.parquet') OR suffix(file, '.puffin'))
+
+# an insert and a delete on the branch and the cleanup of main, in one transaction
+statement ok
+SET VARIABLE files_before = lake_files()
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+DELETE FROM dev.t WHERE i = 2
+
+query I
+SELECT lake_files() - getvariable('files_before')
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+0
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+3	14
+
+# the transaction of another connection on the branch, a file that no transaction wrote is still removed
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/orphan.parquet'
+
+statement ok con2
+SET VARIABLE files_before = lake_files()
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (20)
+
+query I con2
+SELECT lake_files() - getvariable('files_before')
+----
+1
+
+query I con2
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+orphan.parquet
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+4	34
+
+# the transaction of another connection on main, a branch attachment only runs the cleanup dry
+statement ok con2
+SET VARIABLE files_before = lake_files()
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.t VALUES (30)
+
+query I con2
+SELECT lake_files() - getvariable('files_before')
+----
+1
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('dev', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+4	36

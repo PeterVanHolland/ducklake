@@ -7,6 +7,21 @@ namespace duckdb {
 
 DuckLakeTransactionManager::DuckLakeTransactionManager(AttachedDatabase &db_p, DuckLakeCatalog &ducklake_catalog)
     : TransactionManager(db_p), ducklake_catalog(ducklake_catalog) {
+	managers = db_p.GetDatabase().GetObjectCache().GetOrCreate<DuckLakeTransactionManagers>(
+	    DuckLakeTransactionManagers::ObjectType());
+	lock_guard<mutex> guard(managers->lock);
+	managers->managers.push_back(*this);
+}
+
+DuckLakeTransactionManager::~DuckLakeTransactionManager() {
+	lock_guard<mutex> guard(managers->lock);
+	auto &list = managers->managers;
+	for (idx_t i = 0; i < list.size(); i++) {
+		if (&list[i].get() == this) {
+			list.erase_at(i);
+			break;
+		}
+	}
 }
 
 Transaction &DuckLakeTransactionManager::StartTransaction(ClientContext &context) {
@@ -52,10 +67,40 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	return error;
 }
 
-void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
+void DuckLakeTransactionManager::GetOpenTransactions(vector<shared_ptr<AttachedDatabase>> &databases,
+                                                     vector<shared_ptr<DuckLakeTransaction>> &result) {
 	lock_guard<mutex> l(transaction_lock);
+	if (transactions.empty()) {
+		return;
+	}
+	// a database with a transaction is constructed, and the transaction keeps it from being destroyed
+	try {
+		databases.push_back(db.shared_from_this());
+	} catch (std::bad_weak_ptr &) {
+		// a failure left a transaction behind and the database is being destroyed
+		return;
+	}
 	for (auto &entry : transactions) {
-		entry.second->GetWrittenFiles(result);
+		result.push_back(entry.second);
+	}
+}
+
+void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
+	// the databases outlive the transactions collected from them
+	vector<shared_ptr<AttachedDatabase>> databases;
+	vector<shared_ptr<DuckLakeTransaction>> open_transactions;
+	{
+		// another attachment of the same lake has its own transaction manager
+		lock_guard<mutex> guard(managers->lock);
+		// no allocation between taking the pointer of a database and storing it
+		databases.reserve(managers->managers.size());
+		for (auto &manager : managers->managers) {
+			manager.get().GetOpenTransactions(databases, open_transactions);
+		}
+	}
+	// a transaction can hold the lock of its files across a metadata query, they are read without the locks above
+	for (auto &transaction : open_transactions) {
+		transaction->GetWrittenFiles(result);
 	}
 }
 

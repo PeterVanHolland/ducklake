@@ -187,6 +187,8 @@ public:
 	virtual_column_map_t GetVirtualColumns() const override;
 	vector<column_t> GetRowIdColumns() const override;
 
+	//! Throws if a default or a sort key of a new table uses a type of another database, which other sessions lack
+	static void VerifyTypesInLake(ClientContext &context, SchemaCatalogEntry &schema, const CreateTableInfo &info);
 	//! Validate that every sort-expression column reference exists in the column list.
 	static void ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders);
 	//! Resolves skip_stats_columns names to the stored field ids

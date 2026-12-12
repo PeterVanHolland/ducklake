@@ -82,9 +82,9 @@ SELECT i FROM dev.t ORDER BY i
 statement ok
 CALL disable_logging()
 
-# every expiry keeps the snapshot dev continues from, the read at it looks no snapshot up
+# an expiry can take the snapshot dev continues from once dev is dropped, so the read at it checks it too
 query II
-SELECT count(*) >= 1, count(*) FILTER (WHERE contains(query, 'ducklake_snapshot_check'))
+SELECT count(*) >= 1, count(*) FILTER (WHERE NOT contains(query, 'ducklake_snapshot_check'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+"? inlined_data')
 ----
 true	0
@@ -110,7 +110,7 @@ SELECT i FROM dev.t ORDER BY i
 statement ok
 CALL disable_logging()
 
-# the read at the snapshot of dev looks no snapshot up either
+# the read at the snapshot of dev looks no snapshot up
 query II
 SELECT count(*) >= 1, count(*) FILTER (WHERE contains(query, 'ducklake_snapshot_check'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+"? inlined_data')

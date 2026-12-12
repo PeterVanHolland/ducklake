@@ -1,0 +1,230 @@
+# name: test/sql/branches/postgres_branch_inlined_rows_one_statement_read_committed.test
+# description: A branch attach on Postgres at READ COMMITTED reads inlined rows and their ends in one statement
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS branch_rows_rc CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/branch_rows_rc', METADATA_SCHEMA 'branch_rows_rc', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl."Mixed Case" (
+	"Key Col" INTEGER, d DECIMAL(18,3), ts TIMESTAMPTZ, l INTEGER[], st STRUCT(a INTEGER, b VARCHAR)
+)
+
+statement ok
+INSERT INTO dl."Mixed Case" VALUES (1, 1.5, '2026-01-01 00:00:00+00', [1, 2], {'a': 1, 'b': 'x'}),
+	(2, 2.25, NULL, NULL, NULL), (3, 3.125, '2026-01-02 00:00:00+00', [], {'a': NULL, 'b': 'y'})
+
+statement ok
+DELETE FROM dl."Mixed Case" WHERE "Key Col" = 2
+
+statement ok
+UPDATE dl."Mixed Case" SET d = 9.75 WHERE "Key Col" = 3
+
+statement ok
+CREATE VIEW all_types AS SELECT * EXCLUDE (BIGNUM, BIT, small_enum, medium_enum, large_enum, "union", empty_struct,
+	fixed_int_array, fixed_varchar_array, fixed_nested_int_array, fixed_nested_varchar_array, fixed_struct_array,
+	struct_of_fixed_array, fixed_array_of_int_list, double_array, date_array, timestamp_array, timestamptz_array,
+	timestamp, list_of_fixed_int_array, hugeint, uhugeint, interval, time_tz, date, blob, varchar, timestamp_s,
+	timestamp_ms, timestamp_ns, timestamp_tz, time_ns, tuple, timestamp_tz_ns, geometry) FROM test_all_types()
+
+statement ok
+CREATE TABLE dl.data_types AS FROM all_types
+
+statement ok
+CREATE TABLE extra_types (
+	d DATE, b BLOB, v VARCHAR, ts_s TIMESTAMP_S, ts_ms TIMESTAMP_MS, ts_ns TIMESTAMP_NS, ts_tz TIMESTAMPTZ,
+	dou_ar DOUBLE[], date_ar DATE[], ts TIMESTAMP
+)
+
+statement ok
+INSERT INTO extra_types VALUES ('2025-11-12', '\x48656c6c6f20576f726c64', 'Sample text', '2025-11-12 15:30:45',
+	'2025-11-12 15:30:45.123', '2025-11-12 15:30:45.123', '2025-11-12 15:30:45+00', '[0.0]', '[2025-11-12]',
+	'2025-11-12 15:30:45')
+
+statement ok
+CREATE TABLE dl.extra_types AS FROM extra_types
+
+# a table with two inlined data tables, the ends of both carry its table id
+statement ok
+CREATE TABLE dl.versions (i INTEGER)
+
+statement ok
+INSERT INTO dl.versions VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.versions WHERE i = 2
+
+statement ok
+ALTER TABLE dl.versions ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.versions VALUES (4, 40), (5, 50)
+
+statement ok
+DELETE FROM dl.versions WHERE i = 4
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# main goes on after the fork, the branch reads none of it
+statement ok
+INSERT INTO dl."Mixed Case" VALUES (4, 4.5, NULL, [4], NULL)
+
+statement ok
+DELETE FROM dl."Mixed Case" WHERE "Key Col" = 1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (
+	METADATA_SCHEMA 'branch_rows_rc', BRANCH 'dev', META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query ITTTT
+SELECT * FROM dev."Mixed Case" ORDER BY "Key Col"
+----
+1	1.500	2026-01-01 00:00:00+00	[1, 2]	{'a': 1, 'b': x}
+3	9.750	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+statement ok
+CALL disable_logging()
+
+# the server joins the rows with their ends, so both come from one snapshot
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%'
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query IITTTT
+SELECT rowid, "Key Col", d, ts, l, st FROM ducklake_table_deletions('dev', 'main', 'Mixed Case', 2, 4)
+ORDER BY rowid
+----
+1	2	2.250	NULL	NULL	NULL
+2	3	3.125	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+statement ok
+CALL disable_logging()
+
+# the deletions take the rows with an end from the same join
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%end_snapshot >= 2%OFFSET 0%'
+----
+true
+
+query IITITTTT
+SELECT snapshot_id, rowid, change_type, "Key Col", d, ts, l, st
+FROM ducklake_table_changes('dev', 'main', 'Mixed Case', 2, 4) ORDER BY snapshot_id, rowid, change_type
+----
+2	0	insert	1	1.500	2026-01-01 00:00:00+00	[1, 2]	{'a': 1, 'b': x}
+2	1	insert	2	2.250	NULL	NULL	NULL
+2	2	insert	3	3.125	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+3	1	delete	2	2.250	NULL	NULL	NULL
+4	2	update_postimage	3	9.750	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+4	2	update_preimage	3	3.125	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+query IT
+SELECT "Key Col", d FROM dev."Mixed Case" AT (VERSION => 3) ORDER BY "Key Col"
+----
+1	1.500
+3	3.125
+
+# an end whose row is in the other inlined data table of the table hides nothing and is no deletion
+query II
+SELECT * FROM dev.versions ORDER BY i
+----
+1	NULL
+3	NULL
+5	50
+
+query II
+SELECT i, j FROM ducklake_table_deletions('dev', 'main', 'versions', 7, 12) ORDER BY i
+----
+2	NULL
+4	40
+
+# every type comes back through the statement of the server as it was written
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'data_types') UNION ALL
+SELECT count(*) FROM ducklake_list_files('dl', 'extra_types')
+----
+0
+0
+
+query I nosort alltypes
+FROM all_types
+----
+
+query I nosort alltypes
+FROM dev.data_types
+----
+
+query I nosort extra_types
+FROM extra_types
+----
+
+query I nosort extra_types
+FROM dev.extra_types
+----
+
+# at the default isolation level the two scans and their filter pushdown stay
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_default (METADATA_SCHEMA 'branch_rows_rc', BRANCH 'dev')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query ITTTT
+SELECT * FROM dev_default."Mixed Case" ORDER BY "Key Col"
+----
+1	1.500	2026-01-01 00:00:00+00	[1, 2]	{'a': 1, 'b': x}
+3	9.750	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('dev_default', 'main', 'Mixed Case', 2, 4)
+----
+2
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%postgres_query(%ducklake_inlined_data_visibility%'
+----
+0

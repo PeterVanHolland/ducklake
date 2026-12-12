@@ -1,0 +1,21 @@
+# name: benchmark/micro/read/scan_branch_inlined.benchmark
+# description: Scan the inlined rows of a table through an attach at a branch, a tenth of them deleted before the branch
+# group: [read]
+
+name Scan Branch Inlined
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/branch_inlined.benchmark.in
+
+run
+SELECT count(*) AS n, sum(i) AS total, sum(length(s)) AS characters FROM lake.t;
+
+result_query III
+SELECT * FROM __answer
+----
+18000	180000000	188001

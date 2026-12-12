@@ -562,6 +562,19 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+string PostgresMetadataManager::InlinedBranchRows(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+                                                  optional_idx ended_from) const {
+	if (!ShowsConcurrentCommits()) {
+		return DuckLakeMetadataManager::InlinedBranchRows(snapshot, inlined_table_name, ended_from);
+	}
+	// the server joins the rows with their ends in one statement, so both come from one snapshot
+	auto remote_query = InlinedBranchRowsFullJoin(inlined_table_name, ended_from);
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	SubstituteSnapshotPlaceholders(snapshot, remote_query);
+	return "(" + PostgresQuery(remote_query) + ")";
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 	// the chain head query is standard SQL, so the server runs it
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery();

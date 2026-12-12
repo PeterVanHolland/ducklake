@@ -95,6 +95,7 @@
         "test/sql/cleanup/cleanup_conflicting_age_options.test",
         "test/sql/cleanup/expire_cleanup_concurrent_commit.test",
         "test/sql/cleanup/expire_cleanup_in_transaction.test",
+        "test/sql/checkpoint/checkpoint_in_maintenance_transaction.test",
         "test/sql/cleanup/expire_retry_keeps_tagged_files.test",
         "test/sql/compaction/expire_snapshot_global_option.test",
         "test/sql/compaction/expire_snapshot_table_scoped_option.test",

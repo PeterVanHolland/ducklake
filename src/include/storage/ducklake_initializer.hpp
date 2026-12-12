@@ -42,7 +42,7 @@ private:
 	ClientContext &context;
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
-	//! Whether the transaction of the attach lives on behind it
+	//! Whether the caller keeps the transaction of the attach open
 	bool in_transaction;
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.

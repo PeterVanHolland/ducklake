@@ -97,7 +97,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	1
 
-# the read asks too whether the role may run the block, the server refuses it to a role without its language
+# the same read asks whether the role may run the block
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%relreplident%' AND query LIKE '%has_language_privilege%' AND query NOT LIKE '%REPLICA IDENTITY%'

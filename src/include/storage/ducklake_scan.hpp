@@ -14,6 +14,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
 class DuckLakeMultiFileList;
@@ -60,6 +61,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	unique_ptr<DuckLakeSnapshot> start_snapshot;
 	//! Sort order of the flushed file, only set for flush scans
 	string flush_sort_order_sql;
+	//! The ends of the deleted rows, which a flush scan reads with its rows
+	shared_ptr<DuckLakeDeletedRowVersions> flush_deleted_rows;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
 

@@ -426,7 +426,9 @@ public:
 	//! The inlined rows to read, from 2.0 on those born on main with their end of main under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility);
-	string InlinedRowSource(const Identifier &inlined_table_name) const;
+	virtual string InlinedRowSource(const Identifier &inlined_table_name) const;
+	//! The same rows from 2.0 on as one query that joins the rows with their ends in a full join
+	string InlinedRowsFullJoin(const Identifier &inlined_table_name) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -844,16 +846,15 @@ public:
 	                                                         DuckLakeSnapshot end_snapshot,
 	                                                         const Identifier &inlined_table_name,
 	                                                         const vector<string> &columns_to_read);
+	//! The rows a flush writes, each followed by its row id, its begin and its end
 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
 	                                                           const Identifier &inlined_table_name,
 	                                                           const DuckLakeTableEntry &table,
 	                                                           const string &sort_order_sql,
 	                                                           const vector<string> &columns_to_read);
-	//! The deleted versions of the inlined rows that a flush writes, the ends of other branches on them rehomed
-	virtual DuckLakeDeletedRowVersions GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,
-	                                                                const Identifier &inlined_table_name,
-	                                                                DuckLakeSnapshot snapshot,
-	                                                                DuckLakeRehomedRowEnds &rehomed_rows);
+	//! The ends other branches wrote on the inlined rows that a flush writes, which it rehomes
+	virtual DuckLakeRehomedRowEnds GetRehomedInlinedRowEnds(const Identifier &inlined_table_name,
+	                                                        DuckLakeSnapshot snapshot);
 	//! The inlined deletions of rows of data files, which a flush writes to delete files
 	virtual vector<DuckLakeInlinedFileDeletionEntry> GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table,
 	                                                                                 DuckLakeSnapshot snapshot);
@@ -865,8 +866,11 @@ public:
 	static string ReadFileColumnStatsForTableSql(TableIndex table_id, bool include_exactness, bool file_events);
 	//! Throws on a failed inlined data read, hinting at the migration for legacy named catalogs
 	void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name);
-	shared_ptr<DuckLakeInlinedData> TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,
-	                                                     const Identifier &inlined_table_name);
+	//! The rows of an inlined data read, a flush read also gives the ends of its deleted rows
+	shared_ptr<DuckLakeInlinedData>
+	TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,
+	                     const Identifier &inlined_table_name,
+	                     optional_ptr<DuckLakeDeletedRowVersions> deleted_rows = nullptr);
 
 	//! Deletes the inlined rows and inlined file deletions the transaction flushed, not the versions it deleted
 	static string GenerateDeleteFlushedInlinedData(const vector<FlushedInlinedTableInfo> &flushed_tables,

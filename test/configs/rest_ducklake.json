@@ -54,7 +54,8 @@
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/deletion_inlining/inlined_file_deletes_concurrent_branch_column.test",
-        "test/sql/alter/column_id_statements.test"
+        "test/sql/alter/column_id_statements.test",
+        "test/sql/data_inlining/flush_reads_inlined_rows_once.test"
       ]
     },
     {
@@ -786,6 +787,9 @@
         "test/sql/retry/postgres_rollback_connection_loss.test",
         "test/sql/settings/set_option_concurrent_insert.test",
         "test/sql/settings/set_option_concurrent_insert_expiry.test",
+        "test/sql/data_inlining/postgres_flush_during_expire_read_committed.test",
+        "test/sql/data_inlining/postgres_inlined_rows_one_statement_read_committed.test",
+        "test/sql/data_inlining/postgres_scan_during_expire_read_committed.test",
         "test/sql/settings/set_option_concurrent_insert_read_committed.test",
         "test/sql/settings/set_option_read_committed_reset_race.test",
         "test/sql/tags/postgres_tags_read_committed.test",

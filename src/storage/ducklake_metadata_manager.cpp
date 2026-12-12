@@ -5882,6 +5882,24 @@ string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table
 	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility());
 }
 
+string DuckLakeMetadataManager::InlinedRowsFullJoin(const Identifier &inlined_table_name) const {
+	auto col_names = InlinedColNames();
+	// a full join is hashed or merged, never a nested loop that scans the ends once for every row
+	// OFFSET 0 keeps the filter outside from reducing it to a join that can be one
+	return StringUtil::Format(R"(SELECT * FROM (
+    SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
+    FROM (SELECT * FROM {METADATA_CATALOG}.%s inlined_data WHERE inlined_data.%s = 0) inlined_data
+    FULL JOIN (SELECT * FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+               WHERE inlined_data_end.table_id = %d AND inlined_data_end.branch_id = 0) inlined_data_end
+        ON inlined_data_end.row_id = inlined_data.%s AND inlined_data_end.row_branch_id = inlined_data.%s
+           AND inlined_data_end.row_snapshot = inlined_data.%s
+    OFFSET 0) inlined_data
+WHERE inlined_data.%s IS NOT NULL)",
+	                          col_names.end_snapshot, inlined_table_name, col_names.branch_id,
+	                          InlinedTableId(inlined_table_name), col_names.row_id, col_names.branch_id,
+	                          col_names.begin_snapshot, col_names.row_id);
+}
+
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
 	auto &catalog = transaction.GetCatalog();
 	return DuckLakeInlinedColNames(catalog.SupportsV1_1Metadata(), catalog.SupportsRowVisibility());
@@ -6888,30 +6906,62 @@ void DuckLakeMetadataManager::CheckInlinedDataReadError(QueryResult &result, con
 	result.GetErrorObject().Throw("Failed to read inlined data from DuckLake: ");
 }
 
-shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(QueryResult &result,
-                                                                              const vector<LogicalType> &expected_types,
-                                                                              const Identifier &inlined_table_name) {
+//! Add the ends of the deleted rows of a flush read, its last three columns are row id, begin and end
+static void AddDeletedRowVersions(DataChunk &chunk, DuckLakeDeletedRowVersions &deleted_rows) {
+	auto column_count = chunk.ColumnCount();
+	auto row_ids = chunk.data[column_count - 3].Values<int64_t>();
+	auto begin_snapshots = chunk.data[column_count - 2].Values<int64_t>();
+	auto end_snapshots = chunk.data[column_count - 1].Values<int64_t>();
+	for (idx_t i = 0; i < chunk.size(); i++) {
+		if (end_snapshots[i].IsValid()) {
+			deleted_rows.emplace(make_pair(row_ids[i].GetValue(), begin_snapshots[i].GetValue()),
+			                     end_snapshots[i].GetValue());
+		}
+	}
+}
+
+shared_ptr<DuckLakeInlinedData>
+DuckLakeMetadataManager::TransformInlinedData(QueryResult &result, const vector<LogicalType> &expected_types,
+                                              const Identifier &inlined_table_name,
+                                              optional_ptr<DuckLakeDeletedRowVersions> deleted_rows) {
 	CheckInlinedDataReadError(result, inlined_table_name);
 
 	auto context = transaction.context.lock();
 	auto &result_types = result.GetTypes();
-	if (result_types.size() != expected_types.size()) {
+	const LogicalType version_type = LogicalType::BIGINT;
+	idx_t column_count = expected_types.size() + (deleted_rows ? 3 : 0);
+	if (result_types.size() != column_count) {
 		// LCOV_EXCL_START
 		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: expected %llu columns "
 		                            "but read %llu",
-		                            inlined_table_name, expected_types.size(), result_types.size());
+		                            inlined_table_name, column_count, result_types.size());
 		// LCOV_EXCL_STOP
 	}
-	for (idx_t i = 0; i < expected_types.size(); i++) {
-		if (result_types[i] != expected_types[i]) {
+	for (idx_t i = 0; i < column_count; i++) {
+		auto &expected_type = i < expected_types.size() ? expected_types[i] : version_type;
+		if (result_types[i] != expected_type) {
 			throw InvalidInputException("Failed to read inlined data from DuckLake table %s: expected %s for "
 			                            "column %llu but read %s",
-			                            inlined_table_name, expected_types[i], i + 1, result_types[i]);
+			                            inlined_table_name, expected_type, i + 1, result_types[i]);
 		}
 	}
 	auto data = make_uniq<ColumnDataCollection>(*context, expected_types);
+	DataChunk rows;
+	vector<column_t> row_columns;
+	if (deleted_rows) {
+		rows.InitializeEmpty(expected_types);
+		for (idx_t i = 0; i < expected_types.size(); i++) {
+			row_columns.push_back(i);
+		}
+	}
 	while (auto chunk = result.Fetch()) {
-		data->Append(*chunk);
+		if (!deleted_rows) {
+			data->Append(*chunk);
+			continue;
+		}
+		AddDeletedRowVersions(*chunk, *deleted_rows);
+		rows.ReferenceColumns(*chunk, row_columns);
+		data->Append(rows);
 	}
 	auto inlined_data = make_shared_ptr<DuckLakeInlinedData>();
 	inlined_data->data = std::move(data);
@@ -7031,8 +7081,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
                                                                             const DuckLakeTableEntry &table,
                                                                             const string &sort_order_sql,
                                                                             const vector<string> &columns_to_read) {
-	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
+	auto columns = columns_to_read;
+	columns.push_back(SQLIdentifier::ToString(col_names.row_id));
+	columns.push_back(SQLIdentifier::ToString(col_names.begin_snapshot));
+	columns.push_back(SQLIdentifier::ToString(col_names.end_snapshot));
+	auto projection = GetProjection(columns);
 	auto order = InlinedFlushOrder(sort_order_sql);
 	auto source = InlinedFlushSource(inlined_table_name, table);
 	if (!sort_order_sql.empty()) {
@@ -7048,38 +7102,25 @@ ORDER BY %s;)",
 	return result;
 }
 
-DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,
-                                                                                 const Identifier &inlined_table_name,
-                                                                                 DuckLakeSnapshot snapshot,
-                                                                                 DuckLakeRehomedRowEnds &rehomed_rows) {
-	auto col_names = InlinedColNames();
-	string query;
-	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
-	if (row_visibility) {
-		// the ends of main name the dead versions, the ends of other branches on the moved versions are rehomed
-		query = StringUtil::Format("SELECT row_id, row_snapshot, branch_id, end_snapshot "
-		                           "FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility "
-		                           "WHERE table_id = %d AND row_branch_id = 0 AND row_snapshot <= {SNAPSHOT_ID} "
-		                           "AND (branch_id <> 0 OR end_snapshot <= {SNAPSHOT_ID});",
-		                           InlinedTableId(inlined_table_name));
-	} else {
-		query = StringUtil::Format(
-		    "SELECT %s, %s, %s FROM %s inlined_data WHERE {SNAPSHOT_ID} >= %s AND %s IS NOT NULL;", col_names.row_id,
-		    col_names.begin_snapshot, col_names.end_snapshot, InlinedFlushSource(inlined_table_name, table),
-		    col_names.begin_snapshot, col_names.end_snapshot);
+DuckLakeRehomedRowEnds DuckLakeMetadataManager::GetRehomedInlinedRowEnds(const Identifier &inlined_table_name,
+                                                                         DuckLakeSnapshot snapshot) {
+	DuckLakeRehomedRowEnds rehomed_rows;
+	if (!transaction.GetCatalog().SupportsRowVisibility()) {
+		return rehomed_rows;
 	}
+	// the ends of main came with the rows, those of other branches on the moved versions are rehomed
+	auto query = StringUtil::Format("SELECT row_id, row_snapshot, branch_id, end_snapshot "
+	                                "FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility "
+	                                "WHERE table_id = %d AND row_branch_id = 0 AND row_snapshot <= {SNAPSHOT_ID} "
+	                                "AND branch_id <> 0;",
+	                                InlinedTableId(inlined_table_name));
 	auto result = Query(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
-	DuckLakeDeletedRowVersions deleted_rows;
 	for (auto &row : *result) {
 		auto version = make_pair(row.GetValue<int64_t>(0), row.GetValue<int64_t>(1));
-		if (row_visibility && row.GetValue<idx_t>(2) != 0) {
-			rehomed_rows[version].push_back({row.GetValue<idx_t>(2), row.GetValue<idx_t>(3)});
-			continue;
-		}
-		deleted_rows.emplace(version, row.GetValue<int64_t>(row_visibility ? 3 : 2));
+		rehomed_rows[version].push_back({row.GetValue<idx_t>(2), row.GetValue<idx_t>(3)});
 	}
-	return deleted_rows;
+	return rehomed_rows;
 }
 
 vector<DuckLakeInlinedFileDeletionEntry>

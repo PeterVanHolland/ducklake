@@ -563,9 +563,9 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	auto entry = GetSchemaForSnapshot(transaction, snapshot, false).GetEntryById(table_id);
 	if (!entry) {
 		// a catalog that another transaction loaded can miss a table that this one still sees
-		auto local_entry = transaction.GetLocalSchemaCacheEntry(schema_version, false);
+		auto local_entry = transaction.GetLocalSchemaCacheEntry(snapshot.schema_version, false);
 		if (!local_entry) {
-			local_entry = transaction.KeepLocalSchemaCacheEntry(schema_version, false,
+			local_entry = transaction.KeepLocalSchemaCacheEntry(snapshot.schema_version, false,
 			                                                    LoadSchemaForSnapshot(transaction, snapshot));
 		}
 		entry = local_entry->catalog_set.GetEntryById(table_id);

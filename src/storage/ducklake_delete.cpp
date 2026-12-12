@@ -403,7 +403,11 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(DuckLakeTransaction &transaction, c
 		return false;
 	}
 	if (!delete_file.data_file_id.IsValid()) {
-		return transaction.TryDropTransactionLocalFile(table.GetTableId(), data_file_info.file.path);
+		auto drop_result = transaction.TryDropTransactionLocalFile(table.GetTableId(), data_file_info.file.path);
+		if (drop_result == LocalFileDropResult::NOT_FOUND) {
+			throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
+		}
+		return drop_result == LocalFileDropResult::DROPPED;
 	}
 	transaction.DropFile(table.GetTableId(), delete_file.data_file_id, data_file_info.file.path,
 	                     data_file_info.row_count, data_file_info.file.file_size_bytes);
@@ -595,6 +599,33 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	global_state.written_files.emplace(filename, std::move(written_file));
 }
 
+void DuckLakeDelete::VerifyTransactionLocalFiles(DuckLakeTransaction &transaction,
+                                                 const DuckLakeDeleteGlobalState &global_state) const {
+	// how often each path is still a file of the transaction, a path can be added more than once
+	unordered_map<string, idx_t> local_files;
+	bool listed_local_files = false;
+	for (auto &entry : global_state.filenames) {
+		auto &filename = entry.second;
+		auto data_file_info = delete_map->GetExtendedFileInfo(filename);
+		if (data_file_info.data_type != DuckLakeDataType::DATA_FILE || data_file_info.file_id.IsValid()) {
+			continue;
+		}
+		if (!listed_local_files) {
+			for (auto &file : transaction.GetTransactionLocalFiles(table.GetTableId())) {
+				local_files[file.file_name]++;
+			}
+			listed_local_files = true;
+		}
+		auto local_file = local_files.find(filename);
+		if (local_file == local_files.end() || local_file->second == 0) {
+			throw InvalidInputException("Cannot delete from file \"%s\" of table %s - "
+			                            "ducklake_remove_data_files removed the file while the statement ran",
+			                            filename, table.name);
+		}
+		local_file->second--;
+	}
+}
+
 SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeDeleteGlobalState>();
@@ -603,6 +634,8 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 	if (global_state.deleted_rows.empty()) {
 		return SinkFinalizeType::READY;
 	}
+	// checked before a delete file is written
+	VerifyTransactionLocalFiles(transaction, global_state);
 
 	// write out the delete rows
 	for (auto &entry : global_state.deleted_rows) {

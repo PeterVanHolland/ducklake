@@ -1,0 +1,23 @@
+# name: benchmark/micro/fixtures/expire_rolled_back.benchmark.in
+# description: Expire one snapshot of a restored fixture lake ten times, each time rolled back
+# group: [fixtures]
+
+# Each expiration is rolled back and checks its own count, since only the first result is verified
+run
+@for k in range(10)
+@if k > 0
+ROLLBACK;
+@end
+BEGIN;
+SELECT CASE WHEN count(*) = 1 THEN 1 ELSE error('snapshot ${version} was not expired') END AS expired
+FROM ducklake_expire_snapshots('lake', versions => [${version}]);
+@end
+
+# The rollback keeps every snapshot, so a missed reset leaves nothing to expire in the next run
+cleanup
+@rollback ${lake}_pristine TO ${work}
+
+result_query I
+SELECT expired FROM __answer
+----
+1

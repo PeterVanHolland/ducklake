@@ -1,0 +1,19 @@
+# name: benchmark/micro/maintenance/expire_one_snapshot_many_rewrites.benchmark
+# description: Expire one of 1006 snapshots ten times while 500 rewrite snapshots keep the files they ended
+# group: [maintenance]
+
+name Expire One Snapshot Many Rewrites
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work expire_many_rewrites_work
+
+argument version 4
+
+include benchmark/micro/fixtures/rewrite_snapshots.benchmark.in
+
+include benchmark/micro/fixtures/expire_rolled_back.benchmark.in

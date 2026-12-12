@@ -474,6 +474,13 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Reads the files or rows a snapshot sees, which an expired snapshot cannot supply (a change feed has two)
+	virtual unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                                  optional_idx start_snapshot = optional_idx());
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &&query,
+	                                          optional_idx start_snapshot = optional_idx());
+	//! Fails if a catalog whose reads show concurrent commits no longer has the snapshots of a data read
+	virtual void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx());
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1181,6 +1188,8 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	//! The snapshots of a data read that another connection can expire
+	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on

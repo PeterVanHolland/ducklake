@@ -244,6 +244,8 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
+	//! Whether the autocommit statement that runs now read the latest snapshot of the transaction
+	bool HeadReadByThisStatement();
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -331,6 +333,9 @@ public:
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
+	//! The reads of a commit use the snapshot the transaction started from, which another connection can expire
+	void SetAppliesCommit();
+	bool AppliesCommit() const;
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome GetCommitOutcome() const;
 	//! Whether the commit wrote its changes to the metadata, also if it failed after that
@@ -535,15 +540,20 @@ private:
 	//! The start of the transaction, which judges the expiry times of tags as now() does
 	timestamp_tz_t start_time;
 	DuckLakeSnapshot GetLatestSnapshot();
+	//! The query of the caller that runs now, if any
+	optional_idx ActiveCallerQuery() const;
 	//! The latest snapshot in DuckLake when the transaction first looked, the snapshot of the transaction unless the
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	//! The query of the caller that read the latest snapshot, if it ran inside one
+	optional_idx snapshot_query;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
+	atomic<bool> applies_commit {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;

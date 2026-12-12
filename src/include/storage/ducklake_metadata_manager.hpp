@@ -570,12 +570,16 @@ public:
 	virtual idx_t GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot);
 	//! The number of rows of a table, in data files and inlined, or invalid if it cannot be computed exactly
 	virtual optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot);
+	//! The committed rows of a table at a snapshot for an estimate, an upper bound if a file is partially visible
+	virtual optional_idx GetRowCountEstimate(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot);
 	//! SQL builders for stats-refresh metadata lookups; caller substitutes placeholders + executes.
 	//! With require_exact, the count is NULL if any visible file is only partially visible to the snapshot.
 	//! With exclude_new_files, the files of the commit, which can already be in the catalog, are not counted.
+	//! With upper_bound, a delete file that can hold deletions of later snapshots is not subtracted.
 	static string GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
 	                                        bool file_events, const DuckLakeBranchChain &chain,
-	                                        bool require_exact = false, bool exclude_new_files = false);
+	                                        bool require_exact = false, bool exclude_new_files = false,
+	                                        bool upper_bound = false);
 	//! The rows that are stored, deleted ones included, and the rows that are live
 	static string GetInlinedRowCountsSql(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                                     bool row_visibility);

@@ -192,6 +192,7 @@
         "test/sql/table_changes/ducklake_table_insertions.test",
         "test/sql/table_changes/table_changes_delete_rest_of_file_flush.test",
         "test/sql/table_changes/window_partition_row_loss.test",
+        "test/sql/time_travel/scan_estimate_older_snapshot_maintenance.test",
         "test/sql/time_travel/time_travel_flushed_snapshot_filter.test",
         "test/sql/time_travel/time_travel_local_changes.test",
         "test/sql/transaction/transaction_inlining.test",
@@ -697,6 +698,12 @@
       "reason": "Expects file pruning with filters on expressions of columns, which the client does not send to the REST server",
       "paths": [
         "test/sql/stats/expression_filter_file_pruning.test"
+      ]
+    },
+    {
+      "reason": "Expects the estimate of a scan of an older snapshot to hold the rows of that snapshot, which a REST client cannot count without a scan request",
+      "paths": [
+        "test/sql/time_travel/scan_estimate_older_snapshot.test"
       ]
     },
     {

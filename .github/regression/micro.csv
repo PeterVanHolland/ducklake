@@ -47,6 +47,7 @@ benchmark/micro/read/added_column_pruning.benchmark
 benchmark/micro/read/tz_pruning_many_files.benchmark
 benchmark/micro/read/join_fact_dim.benchmark
 benchmark/micro/read/join_fact_dim_local_insert.benchmark
+benchmark/micro/time_travel/join_emptied_fact_at_version.benchmark
 benchmark/micro/read/postgres_types_pruning_many_files.benchmark
 benchmark/micro/time_travel/at_version_cte_copy.benchmark
 benchmark/micro/read/scan_shared_deletes.benchmark

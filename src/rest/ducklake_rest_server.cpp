@@ -6,6 +6,8 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/extension_manager.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -34,11 +36,12 @@ static void RefuseServedBranch(Catalog &catalog) {
 	}
 }
 
-//! With these settings of the session a database finds and loads the extensions that the session can load
+//! The settings of the session that decide which extensions a database installs and loads and from where
 static const char *const EXTENSION_LOAD_SETTINGS[] = {
-    "allow_extensions_metadata_mismatch", "allow_unsigned_extensions", "autoinstall_extension_repository",
-    "custom_extension_repository",        "extension_directories",     "extension_directory",
-    "extension_repository_directory"};
+    "allow_community_extensions", "allow_extension_repositories",     "allow_extensions_metadata_mismatch",
+    "allow_unsigned_extensions",  "autoinstall_extension_repository", "autoinstall_known_extensions",
+    "autoload_known_extensions",  "custom_extension_repository",      "extension_directories",
+    "extension_directory",        "extension_repository_directory"};
 
 static void InheritExtensions(ClientContext &context, DBConfig &config) {
 	// a loaded DuckLake has its own copy of DuckDB, which links none of the extensions of the session's binary
@@ -52,6 +55,48 @@ static void InheritExtensions(ClientContext &context, DBConfig &config) {
 		Value value;
 		if (context.TryGetCurrentSetting(name, value)) {
 			config.SetOptionByName(name, value);
+		}
+	}
+}
+
+//! Loads the extension files that the session has loaded, a file that the database refuses is left out
+static void LoadSessionExtensions(ClientContext &context, DatabaseInstance &db) {
+	auto &session_extensions = ExtensionManager::Get(context);
+	auto &fs = FileSystem::GetFileSystem(db);
+	for (auto &name : session_extensions.GetExtensions()) {
+		auto info = session_extensions.GetExtensionInfo(name);
+		if (!info) {
+			continue;
+		}
+		ExtensionLoadOptions options;
+		{
+			lock_guard<mutex> guard(info->lock);
+			if (!info->is_loaded || !info->install_info) {
+				continue;
+			}
+			auto &install_info = *info->install_info;
+			// the database loads the DuckLake of this binary on its own
+			auto linked = install_info.mode == ExtensionInstallMode::STATICALLY_LINKED;
+			if (linked || StringUtil::CIEquals(info->orig_ext_name, "ducklake")) {
+				continue;
+			}
+			// a file outside of the extension directories is loaded by its path, the others by their name
+			auto direct = install_info.mode == ExtensionInstallMode::NOT_INSTALLED;
+			options.extension_name = direct ? install_info.full_path : info->orig_ext_name;
+			if (install_info.repository_type == ExtensionRepositoryType::USER_PROVIDED) {
+				options.repository = install_info.repository_name;
+			}
+			if (!info->alias.empty()) {
+				options.alias = Identifier(info->alias);
+			}
+		}
+		try {
+			ExtensionHelper::LoadExternalExtension(db, fs, options);
+		} catch (std::exception &ex) {
+			// a refused file is left out, the lake asks for the extensions it needs when it is attached
+			if (Exception::InvalidatesDatabase(ErrorData(ex).Type())) {
+				throw;
+			}
 		}
 	}
 }
@@ -612,6 +657,7 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	config.SetOptionByName("threads",
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
 	DuckDB db(nullptr, &config);
+	LoadSessionExtensions(context, *db.instance);
 	db.LoadStaticExtension<DucklakeExtension>();
 	Connection con(db);
 	auto result = con.Query(query);

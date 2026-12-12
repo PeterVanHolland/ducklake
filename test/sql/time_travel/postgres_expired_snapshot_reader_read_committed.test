@@ -388,10 +388,11 @@ CALL ducklake_flush_inlined_data('reader', table_name => 'dropped')
 ----
 has been expired by another connection
 
+# the ALTER finds no row of the column id counter, whose error names the dropped table
 statement error alter_con
 ALTER TABLE reader.dropped ADD COLUMN j INTEGER
 ----
-has been expired by another connection
+The column id counter holds no row for the table with index
 
 statement ok scan_con
 ROLLBACK

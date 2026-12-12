@@ -9164,8 +9164,6 @@ idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
 		auto counters = ParseColumnCounters(*result);
 		auto counter = counters.find(table_id);
 		if (counter == counters.end()) {
-			// an expiry removes a dropped table together with the snapshots that saw it
-			VerifySnapshotData(transaction.GetSnapshot());
 			throw TransactionException(MissingColumnCounterRowText(table_id));
 		}
 		return counter->second;

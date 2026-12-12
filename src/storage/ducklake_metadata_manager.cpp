@@ -2846,7 +2846,8 @@ optional_idx DuckLakeMetadataManager::InlinedTableLayoutSnapshot(const MetadataQ
 	identifier_set_t user_columns;
 	for (auto &name : layout->GetNames()) {
 		Identifier column(name);
-		if (column != col_names.row_id && column != col_names.begin_snapshot && column != col_names.end_snapshot) {
+		if (column != col_names.row_id && column != col_names.begin_snapshot && column != col_names.end_snapshot &&
+		    (!row_visibility || column != col_names.branch_id)) {
 			user_columns.insert(column);
 		}
 	}
@@ -2903,8 +2904,8 @@ SELECT (SELECT MAX(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versi
 		lower_bound = OptIdx(row, 0);
 		upper_bound = OptIdx(row, 1);
 	}
-	auto first_rows = query(
-	    StringUtil::Format("SELECT MIN(%s) FROM {METADATA_CATALOG}.%s", col_names.begin_snapshot, inlined_table_name));
+	auto first_rows = query(StringUtil::Format("SELECT MIN(%s) FROM %s inlined_data", col_names.begin_snapshot,
+	                                           InlinedRowSource(inlined_table_name, col_names, row_visibility)));
 	first_rows->ThrowIfError("Failed to read the first rows of an inlined data table from DuckLake: ");
 	for (auto &row : *first_rows) {
 		auto first_row = OptIdx(row, 0);

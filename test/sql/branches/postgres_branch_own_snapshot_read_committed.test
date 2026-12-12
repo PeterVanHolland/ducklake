@@ -1,5 +1,5 @@
 # name: test/sql/branches/postgres_branch_own_snapshot_read_committed.test
-# description: a read at a branch attach on Postgres under READ COMMITTED looks its snapshot up in its lineage
+# description: under READ COMMITTED a read at a branch looks up a snapshot of main below the fork and none of the branch
 # group: [branches]
 
 require ducklake
@@ -51,6 +51,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (
 	METADATA_SCHEMA 'branch_own_snapshot_rc', BRANCH 'dev', META_ISOLATION_LEVEL 'READ COMMITTED'
 )
 
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
 # the snapshots of dev are there, although main has none with the id 4
 query I
 SELECT count(*) FROM dev.t
@@ -61,6 +64,22 @@ query I
 SELECT count(*) FROM dev.t AT (VERSION => 3)
 ----
 22
+
+query I
+SELECT count(*) FROM dev.t AT (VERSION => 1)
+----
+20
+
+statement ok
+CALL disable_logging()
+
+# a read of dev looks a snapshot of main below the fork up and no snapshot of dev, which leaves with the row of dev
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%snapshot_id IN (1)%') > 0,
+    count(*) FILTER (WHERE query NOT LIKE '%snapshot_id IN (1)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
+----
+true	0
 
 query I
 SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 4)

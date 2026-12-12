@@ -418,6 +418,12 @@
       ]
     },
     {
+      "reason": "A quack catalog reads the inlined rows before the file list, so a read sends its schema version lookups twice, and its data-only commit runs on the server",
+      "paths": [
+        "test/sql/data_inlining/inlined_missing_schema_version_reads.test"
+      ]
+    },
+    {
       "reason": "FIXME: two DuckLake attaches on one quack metadata catalog share a server session, whose server aborts the statement in flight when the next request arrives",
       "paths": [
         "test/sql/branches/branch_write_concurrent_main.test",

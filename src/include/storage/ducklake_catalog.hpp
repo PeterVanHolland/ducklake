@@ -535,6 +535,8 @@ private:
 	//! Look up (or load) the ObjectCache entry for a given snapshot.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
+	                                                         DuckLakeSnapshot snapshot, const string &key);
 	void LoadNameMaps(DuckLakeTransaction &transaction);
 	//! Requires name_maps_lock
 	void AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> column_mappings);

@@ -541,8 +541,19 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
-	auto entry = GetEntryById(transaction, snapshot, table_id);
+	bool has_version;
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, has_version);
+	optional_ptr<CatalogEntry> entry;
+	if (has_version) {
+		entry = GetEntryById(transaction, snapshot, table_id);
+	} else {
+		// a stand-in snapshot can differ per table, so its catalog is cached apart from the one of the version
+		auto key = SchemaCacheKey(schema_version) + StringUtil::Format(":snapshot:%llu", snapshot.snapshot_id);
+		auto cache_entry = GetSchemaCacheEntry(transaction, snapshot, key);
+		auto &catalog_set = cache_entry->catalog_set;
+		transaction.PinSchemaCacheEntry(std::move(cache_entry));
+		entry = catalog_set.GetEntryById(table_id);
+	}
 	if (!entry) {
 		// LCOV_EXCL_START
 		return nullptr;
@@ -553,8 +564,12 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
+	return GetSchemaCacheEntry(transaction, snapshot, SchemaCacheKey(snapshot.schema_version));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, const string &key) {
 	auto &cache = GetObjectCacheInstance();
-	auto key = SchemaCacheKey(snapshot.schema_version);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (cached) {
 		return cached;

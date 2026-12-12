@@ -142,7 +142,8 @@ structure SnapshotData {
 /// of every other page. A request with a `page_token` and no other member (except for the table) returns the page of
 /// the token: the other members are those of the request that returned the token, and are not repeated. The pages of a
 /// response can be requested in parallel and in any order. They belong to the catalog and the table of the request, and
-/// expire after a while: the request fails with a `404`, and a client plans the scan again.
+/// are gone once each of them was requested, or after a while. The request for a page that is gone fails with a `404`,
+/// and a client plans the scan again.
 @http(method: "POST", uri: "/v1/tables/{table_id}/scan")
 @readonly
 operation Select {

@@ -121,8 +121,10 @@ Direct writers, Quack writers, maintenance calls, and separate attachments of th
 * The files of `scan` and `changes` are split into pages if there are many. The response has the first page of files and
   `page_tokens`, the token of every other page. A request with a `page_token` returns that page, and has no other
   members besides the table: the request is either the request for the files, or a page token. A client can request the
-  pages in parallel and in any order. The server keeps the pages of a scan for a few minutes: after that (or on another
-  server) the request fails with a `404`, and a client plans the scan again.
+  pages in parallel and in any order. The server keeps the pages of a scan until each of them was requested, and for a
+  few minutes after the last request for one of them. A server that keeps many pages drops those of the scans that no
+  client asked for a page of for some seconds. After that (or on another server) the request fails with a `404`, and a
+  client plans the scan again over one connection.
 
 ### Types
 
@@ -365,7 +367,8 @@ A scan of many files is returned in pages. The response has the first page of fi
 of every other page. A request with a `page_token` and no other member (except for the table) returns the page of
 the token: the other members are those of the request that returned the token, and are not repeated. The pages of a
 response can be requested in parallel and in any order. They belong to the catalog and the table of the request, and
-expire after a while: the request fails with a `404`, and a client plans the scan again.
+are gone once each of them was requested, or after a while. The request for a page that is gone fails with a `404`,
+and a client plans the scan again.
 
 `POST /v1/tables/{table_id}/scan`
 

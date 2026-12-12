@@ -1,0 +1,224 @@
+# name: test/sql/rest/rest_scan_plans.test
+# description: The server releases the pages of a scan with its last page, a client plans a scan again without them
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, files_per_page := 1)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+loop i 0 3
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# a scan of three files has two pages besides its first one
+statement ok
+SET VARIABLE scan = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
+
+query II
+SELECT json_array_length(getvariable('scan')->'$.files'), json_array_length(getvariable('scan')->'$.page_tokens')
+----
+1	2
+
+# a page can be asked for again while another page is left
+loop i 0 2
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || (getvariable('scan')->>'$.page_tokens[0]') || '"}')
+----
+200	1
+
+endloop
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || (getvariable('scan')->>'$.page_tokens[1]') || '"}')
+----
+200	1
+
+# the last page took the pages of the scan with it
+loop i 0 2
+
+query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || (getvariable('scan')->>'$.page_tokens[{i}]') || '"}')
+----
+404	Catalog
+
+endloop
+
+# a scan that is still read stays while 300 other scans leave their pages behind
+statement ok
+SET VARIABLE scan = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
+
+loop i 0 300
+
+statement ok
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}')
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || (getvariable('scan')->>'$.page_tokens[0]') || '"}')
+----
+200
+
+endloop
+
+query II
+SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || (getvariable('scan')->>'$.page_tokens[1]') || '"}')
+----
+200	1
+
+# the pages of a change feed go with their last page too
+statement ok
+SET VARIABLE changes = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"start_snapshot_id": 0, "changes": "insertions"}'))
+
+loop i 0 2
+
+query II
+SELECT status, json_array_length(response->'$.insertions') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"page_token": "' || (getvariable('changes')->>'$.page_tokens[{i}]') || '"}')
+----
+200	1
+
+endloop
+
+query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/changes', '{"page_token": "' || (getvariable('changes')->>'$.page_tokens[0]') || '"}')
+----
+404	Catalog
+
+# the server keeps 100 pages before the scans that nobody reads make way, the scans of the last seconds stay
+statement ok
+CREATE TABLE dl.p(i INTEGER)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dl.p SELECT range FROM range(50)
+
+statement ok
+SET VARIABLE read = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{}'))
+
+query II
+SELECT json_array_length(getvariable('read')->'$.page_tokens'), status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{"page_token": "' || (getvariable('read')->>'$.page_tokens[0]') || '"}')
+----
+49	200
+
+statement ok
+SET VARIABLE first = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{}'))
+
+statement ok
+SET VARIABLE second = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{}'))
+
+statement ok
+SET VARIABLE small = (SELECT response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
+
+sleep 10200 milliseconds
+
+# a request keeps the scan that it asks for, the other scan of 49 pages that nobody read makes way
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{"page_token": "' || (getvariable('first')->>'$.page_tokens[0]') || '"}')
+----
+200
+
+query II
+SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{"page_token": "' || (getvariable('second')->>'$.page_tokens[0]') || '"}')
+----
+404	Catalog
+
+# the scan that a client read before stays, and so does a scan that nobody read within the 100 pages
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan', '{"page_token": "' || (getvariable('read')->>'$.page_tokens[1]') || '"}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || (getvariable('small')->>'$.page_tokens[0]') || '"}')
+----
+200
+
+# a client plans a scan again when the server lost its pages, in a transaction that read the table a scan is one request
+statement ok
+BEGIN
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	3
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_lost_plans = 2
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata')
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	3
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server listed the files three times
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_path')
+----
+3
+
+# after three plans without pages the scan fails
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_lost_plans = 5
+
+statement error
+SELECT count(*), sum(i) FROM dl.t
+----
+does not exist: it expired or it belongs to another table
+
+statement ok
+ROLLBACK
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	3
+
+# the same for a change feed, the file list of a delete and the sizes of the tables
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_lost_plans = 7
+
+query I
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', 0, 4)
+----
+3
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_lost_plans = 9
+
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+2	2
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_lost_plans = 11
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('dl') ORDER BY table_name
+----
+p	50
+t	2
+
+include test/template/rest_teardown.test_template

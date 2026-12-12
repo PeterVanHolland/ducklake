@@ -22,6 +22,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include <algorithm>
 #include "storage/ducklake_catalog.hpp"
@@ -113,10 +114,12 @@ static void SplitIntoPages(DuckLakeRESTRequest &request, TableIndex table_id, ve
 	}
 	entries.erase(entries.begin() + NumericCast<int64_t>(page_size), entries.end());
 	auto page_count = (remainder.size() + page_size - 1) / page_size;
-	auto id = request.server->Plans().Add(std::move(plan));
+	plan->id = UUID::ToString(UUID::GenerateRandomUUID());
+	plan->returned_pages.resize(page_count, false);
 	for (idx_t i = 0; i < page_count; i++) {
-		page_tokens.push_back(id + "." + to_string(i));
+		page_tokens.push_back(plan->id + "." + to_string(i));
 	}
+	request.new_plans.push_back(std::move(plan));
 }
 
 template <class T>
@@ -439,7 +442,7 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 	return result;
 }
 
-//! The plan of a page token and the position of the page, throws if the plan expired or belongs to another catalog or
+//! The plan of a page token and the position of the page, throws if the plan is gone or belongs to another catalog or
 //! table
 static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, idx_t table_id,
                                                   const string &page_token, idx_t &page_index) {
@@ -447,9 +450,9 @@ static shared_ptr<DuckLakeRESTPlan> GetPlanOfPage(DuckLakeRESTRequest &request, 
 	shared_ptr<DuckLakeRESTPlan> plan;
 	if (separator != string::npos &&
 	    TryCast::Operation<string_t, idx_t>(string_t(page_token.substr(separator + 1)), page_index)) {
-		plan = request.server->Plans().Get(page_token.substr(0, separator));
+		plan = request.server->Plans().GetPage(page_token.substr(0, separator), request.prefix, table_id, page_index);
 	}
-	if (!plan || plan->prefix != request.prefix || plan->table_id != table_id) {
+	if (!plan) {
 		throw CatalogException("The page \"%s\" does not exist: it expired or it belongs to another table", page_token);
 	}
 	return plan;

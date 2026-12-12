@@ -64,6 +64,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "server before they run, for tests that need their commits to wait together",
 	                          LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
 
+	config.AddExtensionOption("ducklake_debug_rest_lost_plans",
+	                          "DEBUG SETTING: the number of scans whose pages a DuckLake REST server forgets at once, "
+	                          "for tests of a client that asks for a page the server no longer has",
+	                          LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
+
 	config.AddExtensionOption("ducklake_debug_internal_commit_error",
 	                          "DEBUG SETTING: fail the commit of the metadata with an internal error after it was "
 	                          "sent, for tests of a commit whose publication is unknown",

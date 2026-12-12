@@ -97,6 +97,8 @@ struct DuckLakeRESTCommitGroup {
 	static string Commit(DuckLakeRESTRequest &request, const vector<reference<DuckLakeRESTPendingCommit>> &commits);
 };
 
+struct DuckLakeRESTPlan;
+
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
@@ -116,10 +118,13 @@ public:
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+	//! The plans of the pages of the response, which the server keeps once the response is ready
+	vector<shared_ptr<DuckLakeRESTPlan>> new_plans;
 };
 
-//! The pages of the scans that were split into pages, which the server keeps for a while
+//! The pages of a scan that was split into pages, which the server keeps until they were all returned
 struct DuckLakeRESTPlan {
+	string id;
 	//! The catalog and the table of the scan
 	string prefix;
 	idx_t table_id = 0;
@@ -132,19 +137,30 @@ struct DuckLakeRESTPlan {
 	vector<DuckLakeFileListExtendedEntry> extended_files;
 	vector<DuckLakeFileListEntry> insertions;
 	vector<DuckLakeDeleteScanEntry> deletions;
-	std::chrono::steady_clock::time_point created;
+	//! The pages that were returned and the time of the last request for one
+	vector<bool> returned_pages;
+	idx_t returned_page_count = 0;
+	std::chrono::steady_clock::time_point last_used;
 };
 
 class DuckLakeRESTPlans {
 public:
-	//! Keeps a plan, returns its id
-	string Add(shared_ptr<DuckLakeRESTPlan> plan);
-	//! The plan with the id, nullptr if it expired
-	shared_ptr<DuckLakeRESTPlan> Get(const string &id);
+	//! Keeps a plan. The first lost_plans plans are not kept, for tests
+	void Add(shared_ptr<DuckLakeRESTPlan> plan, idx_t lost_plans);
+	//! The plan of a page of the table, nullptr if there is none or it expired. Its last page drops the plan
+	shared_ptr<DuckLakeRESTPlan> GetPage(const string &id, const string &prefix, idx_t table_id, idx_t page_index);
+	//! Drops the plans that expired at the time, unread ones sooner when there are many pages
+	void Expire(std::chrono::steady_clock::time_point now);
 
 private:
+	//! Removes the oldest plan, or the oldest unread one, if it was idle for the seconds at the time
+	bool RemoveOldest(std::chrono::steady_clock::time_point now, int64_t unused_seconds, bool unread,
+	                  vector<shared_ptr<DuckLakeRESTPlan>> &removed);
+
 	mutex lock;
 	map<string, shared_ptr<DuckLakeRESTPlan>> plans;
+	idx_t kept_page_count = 0;
+	idx_t lost_plan_count = 0;
 };
 
 //! An HTTP server that exposes DuckLake catalogs through the DuckLake REST API. The URLs of a catalog have its prefix

@@ -236,6 +236,8 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 }
 
 TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &instance) {
+	// a parquet that is linked into the binary or installed already is loaded without an install
+	ExtensionHelper::TryAutoLoadAvailableExtension(instance, "parquet");
 	// The ducklake_scan function is constructed by grabbing the parquet scan from the Catalog, then injecting the
 	// DuckLakeMultiFileReader into it to create a DuckLake-based multi file read
 	ExtensionHelper::TryAutoLoadExtension(instance, "parquet");

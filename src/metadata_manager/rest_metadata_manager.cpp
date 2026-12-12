@@ -580,6 +580,11 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSn
 	                             inlined_table_name.GetIdentifierName(), columns_to_read);
 }
 
+optional_idx RESTMetadataManager::GetRowCountEstimate(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	// a count that the server cannot answer exactly comes back as a whole scan, too much for an estimate
+	return optional_idx();
+}
+
 optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	// the server counts the rows from its statistics

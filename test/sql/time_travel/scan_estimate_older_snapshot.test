@@ -1,0 +1,179 @@
+# name: test/sql/time_travel/scan_estimate_older_snapshot.test
+# description: The estimate of a scan of an older snapshot holds the rows of that snapshot once the table lost files
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/scan_estimate_older_snapshot.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_older_snapshot',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT range, 'v' FROM range(20000)
+
+statement ok
+INSERT INTO lake.t SELECT range + 20000, 'w' FROM range(5000)
+
+# a table that still holds half of the rows it ever got is estimated with its record count
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 2)
+----
+physical_plan	<REGEX>:.*~25,000 rows.*
+
+statement ok
+DELETE FROM lake.t WHERE id >= 5000
+
+# also after it lost a file of 5,000 rows
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 3)
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+statement ok
+DELETE FROM lake.t
+
+query I
+SELECT max(snapshot_id) FROM lake.snapshots()
+----
+5
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~0 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 2)
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 3)
+----
+physical_plan	<REGEX>:.*~25,000 rows.*
+
+# without the rows of the delete file of the snapshot
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 4)
+----
+physical_plan	<REGEX>:.*~5,000 rows.*
+
+query III
+SELECT (SELECT count(*) FROM lake.t AT (VERSION => 2)), (SELECT count(*) FROM lake.t AT (VERSION => 3)),
+       (SELECT count(*) FROM lake.t AT (VERSION => 4))
+----
+20000	25000	5000
+
+# a change feed keeps its estimate and counts nothing
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+EXPLAIN SELECT * FROM ducklake_table_insertions('lake', 'main', 't', 2, 5)
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rows of the transaction are not part of an older snapshot
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (-1, 'x')
+
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 2)
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~1 row.*
+
+statement ok
+ROLLBACK
+
+# a table that lost more than half of the rows it ever got
+statement ok
+CREATE TABLE lake.h (id BIGINT)
+
+statement ok
+INSERT INTO lake.h SELECT range FROM range(10000)
+
+statement ok
+INSERT INTO lake.h SELECT range + 10000 FROM range(15000)
+
+statement ok
+DELETE FROM lake.h WHERE id >= 10000
+
+query II
+EXPLAIN SELECT * FROM lake.h AT (VERSION => 8)
+----
+physical_plan	<REGEX>:.*~25,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.h AT (VERSION => 7)
+----
+physical_plan	<REGEX>:.*~10,000 rows.*
+
+# a dropped table has no stats
+statement ok
+DROP TABLE lake.t
+
+query II
+EXPLAIN SELECT * FROM lake.t AT (VERSION => 4)
+----
+physical_plan	<REGEX>:.*~5,000 rows.*
+
+statement ok
+DETACH lake
+
+# a catalog that is pinned to a snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_older_snapshot',
+    SNAPSHOT_VERSION 2)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+query I
+SELECT count(*) FROM lake.t
+----
+20000
+
+query II
+EXPLAIN SELECT * FROM lake.t
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# the count of a snapshot is kept for its next scans
+query I
+SELECT count(*) < 2 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+true
+
+statement ok
+CALL disable_logging()

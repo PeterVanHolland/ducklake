@@ -438,6 +438,11 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
 	if (!read_info.CanUseGlobalStats()) {
+		// the stats of the table describe neither an older snapshot nor the one of a pinned catalog
+		auto row_count = read_info.GetSnapshotRowCount();
+		if (row_count.IsValid()) {
+			return make_uniq<NodeStatistics>(row_count.GetIndex());
+		}
 		auto stats = read_info.table.GetTableStats(context);
 		if (!stats || stats->record_count_unknown) {
 			return nullptr;

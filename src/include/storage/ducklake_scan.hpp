@@ -63,6 +63,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
 
+	//! An estimate of the committed rows at the snapshot of a table scan, invalid when not known
+	optional_idx GetSnapshotRowCount();
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();
 };

@@ -5701,8 +5701,8 @@ bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool 
 	}
 	// the rows of a schema version are removed after its last snapshot
 	auto result = Query(StringUtil::Format(
-	    "SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version = %llu LIMIT 1",
-	    snapshot.schema_version));
+	    "SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version = %llu%s LIMIT 1",
+	    snapshot.schema_version, BranchLineageFilter()));
 	result->ThrowIfError("Failed to look up the snapshots of a schema version in DuckLake: ");
 	if (result->RowCount() > 0) {
 		return true;

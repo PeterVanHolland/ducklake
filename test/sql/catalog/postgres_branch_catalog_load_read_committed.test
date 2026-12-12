@@ -1,5 +1,5 @@
 # name: test/sql/catalog/postgres_branch_catalog_load_read_committed.test
-# description: A catalog load at a branch attach at READ COMMITTED on Postgres looks up no snapshot the branch keeps
+# description: A catalog load at READ COMMITTED on Postgres looks up the snapshots of main alone, none at a snapshot a branch keeps
 # group: [catalog]
 
 require ducklake
@@ -99,3 +99,37 @@ true	0
 
 statement ok
 DETACH dev
+
+# main creates a table at 4, its schema version 3, and dev holds a snapshot 5 with a schema version 3 of its own lineage
+statement ok
+CREATE TABLE dl.dropped (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 1
+FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, 1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+2
+
+statement ok con2
+DROP TABLE dl.dropped
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', versions => [4])
+
+# the snapshot of dev does not stand in for the expired snapshot of main
+statement error con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+Snapshot 4 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK

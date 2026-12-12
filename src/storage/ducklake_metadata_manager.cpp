@@ -5656,17 +5656,19 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnaps
 	                            snapshot_id);
 }
 
-bool DuckLakeMetadataManager::SnapshotCanExpire(idx_t snapshot_id) {
-	// a commit builds on the latest snapshot whether or not the snapshot it started from is still there
-	// a snapshot beyond the newest visible one is being committed or starts an empty change feed
-	if (transaction.AppliesCommit() || snapshot_id > transaction.GetNewestVisibleSnapshotId()) {
-		return false;
-	}
+bool DuckLakeMetadataManager::BranchKeepsSnapshot(idx_t snapshot_id) {
 	auto &chain = transaction.GetCatalog().AttachedChain();
 	// a branch keeps the snapshot it continues from until it is dropped, checked where each statement commits
 	auto fork = CommitsEachStatement() ? optional_idx() : chain.SegmentCap(0);
 	// a branch keeps its own snapshots until its row goes, an expiry takes those of main
-	return chain.OwnerOf(snapshot_id) == 0 && fork != optional_idx(snapshot_id);
+	return chain.OwnerOf(snapshot_id) != 0 || fork == optional_idx(snapshot_id);
+}
+
+bool DuckLakeMetadataManager::SnapshotCanExpire(idx_t snapshot_id) {
+	// a commit builds on the latest snapshot whether or not the snapshot it started from is still there
+	// a snapshot beyond the newest visible one is being committed or starts an empty change feed
+	return !transaction.AppliesCommit() && snapshot_id <= transaction.GetNewestVisibleSnapshotId() &&
+	       !BranchKeepsSnapshot(snapshot_id);
 }
 
 vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
@@ -5685,6 +5687,10 @@ void DuckLakeMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, opti
 bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read) {
 	if (IsRemote()) {
 		// a REST client gets its catalog from the server
+		return true;
+	}
+	if (expirable_read && BranchKeepsSnapshot(snapshot.snapshot_id)) {
+		// no expiry removes a row that a snapshot kept by the attached branch reads
 		return true;
 	}
 	bool concurrent = ShowsConcurrentCommits();

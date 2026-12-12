@@ -1,0 +1,101 @@
+# name: test/sql/catalog/postgres_branch_catalog_load_read_committed.test
+# description: A catalog load at a branch attach at READ COMMITTED on Postgres looks up no snapshot the branch keeps
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# dev forks main at 3, whose schema version is 2
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+# the head of dev is the snapshot it continues from
+query II
+SELECT i, j FROM dev.t
+----
+1	NULL
+
+# a snapshot of main below it has schema version 1
+query I
+SELECT i FROM dev.t AT (VERSION => 2)
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# the catalog of schema version 1 is looked up, the catalog of the head is not
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 1%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 2%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1	0
+
+statement ok
+DETACH dev
+
+# dev commits a snapshot 4 of its own
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1
+FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+query II
+SELECT i, j FROM dev.t
+----
+1	NULL
+
+statement ok
+CALL disable_logging()
+
+# the catalog of a snapshot of the branch is not looked up either
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 2%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true	0
+
+statement ok
+DETACH dev

@@ -79,6 +79,8 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	//! Runs the statements on the Postgres server, as written
 	unique_ptr<QueryResult> ExecuteOnServer(const string &query);
+	//! Whether the role of the metadata catalog may run the block that sets a replica identity
+	bool RunsIdentityBlock() const;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 

@@ -97,6 +97,13 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	1
 
+# the read asks too whether the role may run the block, the server refuses it to a role without its language
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%relreplident%' AND query LIKE '%has_language_privilege%' AND query NOT LIKE '%REPLICA IDENTITY%'
+----
+1
+
 # an attach of a complete catalog reads the identities and alters nothing
 statement ok
 CALL truncate_duckdb_logs()
@@ -307,6 +314,34 @@ DETACH lake
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/pub_identity', METADATA_SCHEMA 'pub_identity', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT count(*) FROM postgres_query('__ducklake_metadata_lake', 'SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' AND c.relreplident = ''d'' AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)')
+----
+0
+
+# the attach that read no identity asks once whether it may run the block, each table it creates has its identity
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CREATE TABLE lake_tx.q (i INTEGER)
+
+statement ok
+CREATE TABLE lake_tx.r (i INTEGER)
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%has_language_privilege%'),
+	count(*) FILTER (WHERE query LIKE '%REPLICA IDENTITY FULL%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2
 
 query I
 SELECT count(*) FROM postgres_query('__ducklake_metadata_lake', 'SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' AND c.relreplident = ''d'' AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)')

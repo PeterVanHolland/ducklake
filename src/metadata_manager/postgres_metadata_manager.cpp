@@ -509,22 +509,55 @@ PERFORM set_config('lock_timeout', lock_wait, true); END)",
 	return "DO " + SQLString::ToString(body) + ";";
 }
 
+//! Whether the role may use the language of the block, a refused block fails before its own handler runs
+static constexpr const char *RUNS_BLOCK = "EXISTS (SELECT 1 FROM pg_language l WHERE l.lanname = 'plpgsql' AND "
+                                          "has_language_privilege(l.oid, 'USAGE')) AS runs_block";
+
+bool PostgresMetadataManager::RunsIdentityBlock() const {
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.BlockSupport() == MetadataBlockSupport::UNKNOWN) {
+		// an attach that left the tables alone has not asked the server
+		auto catalog_literal = SQLString::ToString(catalog.MetadataDatabaseName().GetIdentifierName());
+		auto result = transaction.ExecuteRaw(
+		    StringUtil::Format("SELECT * FROM postgres_query(%s, %s, use_transaction = true)", catalog_literal,
+		                       SQLString::ToString(string("SELECT ") + RUNS_BLOCK)));
+		result->ThrowIfError("Failed to read the privileges of the metadata role of DuckLake: ");
+		for (auto &row : *result) {
+			catalog.SetBlockSupport(row.GetValue<bool>(0));
+		}
+	}
+	return catalog.BlockSupport() == MetadataBlockSupport::ALLOWED;
+}
+
 string PostgresMetadataManager::AfterCreateTableSql(const Identifier &table_name) const {
+	if (!RunsIdentityBlock()) {
+		// the table waits for an attach of a role that may run the block
+		return string();
+	}
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
 	return ReplicaIdentityBlock(StringUtil::Format("n.nspname = %s AND c.relname = %s", schema,
 	                                               SQLString::ToString(table_name.GetIdentifierName())));
 }
 
 void PostgresMetadataManager::CompleteMetadataTables() {
-	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	auto &catalog = transaction.GetCatalog();
+	auto schema = SQLString::ToString(catalog.MetadataSchemaName().GetIdentifierName());
 	auto table_condition = StringUtil::Format("n.nspname = %s AND c.relname LIKE 'ducklake\\_%%'", schema);
 	// reading the identities needs no ownership, a complete catalog is left alone
-	auto probe = DuckLakeMetadataManager::Query(
-	    StringUtil::Format("SELECT 1 FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s, use_transaction = true)",
-	                       SQLString::ToString("SELECT 1 " + TablesWithoutIdentity(table_condition) + " LIMIT 1")));
+	auto probe = DuckLakeMetadataManager::Query(StringUtil::Format(
+	    "SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s, use_transaction = true)",
+	    SQLString::ToString(StringUtil::Format("SELECT %s, EXISTS (SELECT 1 %s) AS incomplete", RUNS_BLOCK,
+	                                           TablesWithoutIdentity(table_condition)))));
 	probe->ThrowIfError("Failed to read the replica identities of the metadata tables of DuckLake: ");
-	auto incomplete = probe->Fetch();
-	if (!incomplete || incomplete->size() == 0) {
+	bool runs_block = false;
+	bool incomplete = false;
+	for (auto &row : *probe) {
+		runs_block = row.GetValue<bool>(0);
+		incomplete = row.GetValue<bool>(1);
+	}
+	// a role that may not run the block leaves the tables as they are
+	catalog.SetBlockSupport(runs_block);
+	if (!runs_block || !incomplete) {
 		return;
 	}
 	ExecuteOnServer(ReplicaIdentityBlock(table_condition))

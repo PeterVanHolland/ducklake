@@ -390,7 +390,9 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		}
 	}
 	RegisterCatalog();
-	DuckLakeInitializer initializer(*context, *this, options);
+	// a transaction the caller opened lives on behind the attach
+	bool in_transaction = !con && !context->transaction.IsAutoCommit();
+	DuckLakeInitializer initializer(*context, *this, options, in_transaction);
 	initializer.Initialize();
 	db.tags["data_path"] = DataPath();
 	if (con) {

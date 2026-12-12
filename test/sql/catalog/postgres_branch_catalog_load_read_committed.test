@@ -14,9 +14,10 @@ require-env DUCKLAKE_CONNECTION
 
 test-env DATA_PATH {TEST_DIR}
 
+# without inlined rows a read loads no catalog but the one of its snapshot
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    META_ISOLATION_LEVEL 'READ COMMITTED')
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE TABLE dl.t (i INTEGER)
@@ -53,7 +54,7 @@ SELECT i FROM dev.t AT (VERSION => 2)
 statement ok
 CALL disable_logging()
 
-# the catalog of schema version 1 is looked up, the catalog of the head is not
+# the catalog of the snapshot below is looked up, the catalog of the head is not
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 1%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 2%')
@@ -100,7 +101,7 @@ true	0
 statement ok
 DETACH dev
 
-# main creates a table at 4, its schema version 3, and dev holds a snapshot 5 with a schema version 3 of its own lineage
+# main creates a table at 4, its schema version 3, and dev holds a snapshot 5 with that version number
 statement ok
 CREATE TABLE dl.dropped (i INTEGER)
 

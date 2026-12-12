@@ -13,6 +13,9 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
+	if (ducklake_catalog.OnBranch() && !ducklake_catalog.GetAttached().IsReadOnly()) {
+		ducklake_catalog.ThrowUnsupportedOnBranch("CHECKPOINT");
+	}
 	auto transaction = Transaction::TryGet(context, db);
 	if (transaction && transaction->Cast<DuckLakeTransaction>().HasMaintenanceChanges()) {
 		// the steps commit through a connection of their own, which waits for the rows this transaction changed

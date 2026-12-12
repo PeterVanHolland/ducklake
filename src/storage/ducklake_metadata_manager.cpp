@@ -2921,7 +2921,7 @@ idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckL
 	auto query =
 	    GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                              WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(), false, true);
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	for (auto &row : *result) {
 		return row.GetValue<idx_t>(0);
 	}
@@ -2934,7 +2934,7 @@ optional_idx DuckLakeMetadataManager::GetNetDataFileRowCountForStats(TableIndex 
 	auto query =
 	    GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                              WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(), true);
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	result->ThrowIfError("Failed to get exact data file row count from DuckLake: ");
 	for (auto &row : *result) {
 		return OptIdx(row, 0);
@@ -2983,7 +2983,7 @@ WHERE %s;
 		query =
 		    ReadInlinedDataAggregatesSql(inlined_table_name, "COUNT(*)", col_names, catalog.SupportsRowVisibility());
 	}
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
 	for (auto &row : *result) {
 		return row.GetValue<idx_t>(0);
@@ -4625,7 +4625,7 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	}
 
 	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns);
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	result->ThrowIfError("Failed to get data file list from DuckLake: ");
 
 	if (!catalog.OnBranch()) {
@@ -4730,7 +4730,7 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	                                select_list, DataFiles(table_id), delete_files, table_id.index,
 	                                start_snapshot.snapshot_id, start_snapshot.snapshot_id);
 
-	auto result = Query(end_snapshot, query);
+	auto result = QuerySnapshotData(end_snapshot, query, start_snapshot.snapshot_id);
 	result->ThrowIfError("Failed to get table insertion file list from DuckLake: ");
 	auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, start_snapshot, end_snapshot);
 	vector<DuckLakeFileListEntry> files;
@@ -4977,7 +4977,7 @@ FROM main_results
 )";
 	}
 
-	auto result = Query(end_snapshot, query);
+	auto result = QuerySnapshotData(end_snapshot, query, start_snapshot.snapshot_id);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
 	// Build entries from the unified query result
@@ -5067,13 +5067,15 @@ FROM main_results
 		lineage_filter = InlinedDeletionView("", "{SNAPSHOT_ID}") + " AND ";
 	}
 	auto earlier_deletions =
-	    Query(end_snapshot, StringUtil::Format(R"(
+	    QuerySnapshotData(end_snapshot,
+	                      StringUtil::Format(R"(
 SELECT file_id, row_id, begin_snapshot
 FROM {METADATA_CATALOG}.%s
 WHERE %sbegin_snapshot < %d AND file_id IN (%s)
 )",
-	                                           inlined_table_name, lineage_filter, start_snapshot.snapshot_id,
-	                                           GenerateIDList(deleted_file_ids)));
+	                                         inlined_table_name, lineage_filter, start_snapshot.snapshot_id,
+	                                         GenerateIDList(deleted_file_ids)),
+	                      start_snapshot.snapshot_id);
 	earlier_deletions->ThrowIfError("Failed to get inlined deletions of deleted data files from DuckLake: ");
 	for (auto &row : *earlier_deletions) {
 		auto &entry = deleted_files.at(row.GetValue<idx_t>(0)).get();
@@ -5100,7 +5102,8 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 	auto query = StringUtil::Format(
 	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, %s\nFROM (%s) earlier",
 	    GetDeleteFileSelectList("earlier"), ChosenDeleteFiles(chain, DeleteFiles(table_id), filter, true));
-	auto result = Query(end_snapshot, query);
+	// every entry carries the start of the range
+	auto result = QuerySnapshotData(end_snapshot, query, files[undated_entries.front()].start_snapshot);
 	result->ThrowIfError("Failed to get the earlier delete files from DuckLake: ");
 	for (auto &row : *result) {
 		idx_t col_idx = 0;
@@ -5161,7 +5164,7 @@ DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, Duc
 	vector<idx_t> runtime_filter_stats_columns;
 	auto query =
 	    GenerateFileListQuery(table, snapshot, filter_info, {}, runtime_filter_stats_columns, FileListType::EXTENDED);
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	result->ThrowIfError("Failed to get extended data file list from DuckLake: ");
 	vector<DuckLakeFileListExtendedEntry> files;
 	for (auto &row : *result) {
@@ -5367,7 +5370,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 	                                candidate_files_cte, table_id.index, SchemaVersionsLineageFilter(""), select_list,
 	                                data_file_source, DeleteFiles(table_id), table_id.index, delete_file_filter,
 	                                partition_value_filter, table_id.index, file_filter_clause);
-	auto result = Query(query);
+	auto result = QuerySnapshotData(snapshot, query);
 	result->ThrowIfError("Failed to get compaction file list from DuckLake: ");
 	vector<DuckLakeCompactionFileEntry> files;
 	for (auto &row : *result) {
@@ -5632,6 +5635,16 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::Execute(string &&query) {
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(DuckLakeSnapshot snapshot, string &&query) {
 	return Query(snapshot, query);
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+                                                                   optional_idx start_snapshot) {
+	return Query(snapshot, query);
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &&query,
+                                                                   optional_idx start_snapshot) {
+	return QuerySnapshotData(snapshot, query, start_snapshot);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(string &&query) {
@@ -6614,7 +6627,7 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
   AND ({SNAPSHOT_ID} < del.end_snapshot OR del.end_snapshot IS NULL))",
 	                                GetDeleteFileSelectList("del"), DeleteFiles(table.GetTableId()),
 	                                table.GetTableId().index, GenerateIDList(data_file_ids));
-	auto query_result = Query(snapshot, query);
+	auto query_result = QuerySnapshotData(snapshot, query);
 	query_result->ThrowIfError("Failed to get the delete files of the data files from DuckLake: ");
 	for (auto &row : *query_result) {
 		idx_t col_idx = 2;
@@ -6644,7 +6657,7 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
   AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
 ORDER BY data.data_file_id, value.partition_key_index)",
 	                                DataFiles(table_id), table_id.index);
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	result->ThrowIfError("Failed to read the partition values of the files from DuckLake: ");
 	for (auto &row : *result) {
 		auto position = file_positions.find(row.GetValue<idx_t>(0));
@@ -6674,7 +6687,7 @@ map<idx_t, set<idx_t>> DuckLakeMetadataManager::ReadInlinedFileDeletions(
 	auto query = StringUtil::Format("SELECT file_id, row_id%s FROM {METADATA_CATALOG}.%s WHERE %s",
 	                                inherited_deletions ? ", begin_snapshot, branch_id" : "", inlined_table_name,
 	                                InlinedDeletionView("", "{SNAPSHOT_ID}"));
-	auto query_result = Query(snapshot, query);
+	auto query_result = QuerySnapshotData(snapshot, query);
 	query_result->ThrowIfError("Failed to read inlined file deletions from DuckLake: ");
 	auto attached_branch_id = transaction.GetCatalog().AttachedBranchId();
 	for (auto &row : *query_result) {
@@ -6697,7 +6710,7 @@ unordered_set<idx_t> DuckLakeMetadataManager::GetFileIdsWithInlinedDeletions(Tab
 	}
 	auto query = StringUtil::Format("SELECT DISTINCT file_id FROM {METADATA_CATALOG}.%s WHERE %s", inlined_table_name,
 	                                InlinedDeletionView("", "{SNAPSHOT_ID}"));
-	auto query_result = Query(snapshot, query);
+	auto query_result = QuerySnapshotData(snapshot, query);
 	query_result->ThrowIfError("Failed to read inlined file deletion IDs from DuckLake: ");
 	for (auto &row : *query_result) {
 		result.insert(row.GetValue<idx_t>(0));
@@ -6941,25 +6954,25 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapsho
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
 		// the versions born in the view of the chain that no end of the view closes
-		return Query(snapshot,
-		             StringUtil::Format(R"(
+		return QuerySnapshotData(
+		    snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s
 ORDER BY %s ASC;)",
-		                                projection, inlined_table_name,
-		                                RowVisibility(catalog.AttachedChain(), "inlined_data",
-		                                              InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
-		                                col_names.row_id));
+		                                 projection, inlined_table_name,
+		                                 RowVisibility(catalog.AttachedChain(), "inlined_data",
+		                                               InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
+		                                 col_names.row_id));
 	}
-	auto result =
-	    Query(snapshot, StringUtil::Format(R"(
+	auto result = QuerySnapshotData(snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)
 ORDER BY %s ASC;)",
-	                                       projection, InlinedRowSource(inlined_table_name), col_names.begin_snapshot,
-	                                       col_names.end_snapshot, col_names.end_snapshot, col_names.row_id));
+	                                                             projection, InlinedRowSource(inlined_table_name),
+	                                                             col_names.begin_snapshot, col_names.end_snapshot,
+	                                                             col_names.end_snapshot, col_names.row_id));
 	return result;
 }
 
@@ -6969,12 +6982,14 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLake
                                                                         const vector<string> &columns_to_read,
                                                                         const Identifier &snapshot_column) {
 	auto projection = GetProjection(columns_to_read);
-	return Query(end_snapshot, StringUtil::Format(R"(
+	return QuerySnapshotData(end_snapshot,
+	                         StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
-	                                              projection, InlinedRowSource(inlined_table_name), snapshot_column,
-	                                              start_snapshot.snapshot_id, snapshot_column));
+	                                            projection, InlinedRowSource(inlined_table_name), snapshot_column,
+	                                            start_snapshot.snapshot_id, snapshot_column),
+	                         start_snapshot.snapshot_id);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
@@ -6985,13 +7000,15 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckL
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
 		// the versions born in the view from the start snapshot on, ended ones included
-		return Query(end_snapshot, StringUtil::Format(R"(
+		return QuerySnapshotData(end_snapshot,
+		                         StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.%s inlined_data
 WHERE %s AND inlined_data.%s >= %d;)",
-		                                              GetProjection(columns_to_read), inlined_table_name,
-		                                              InlinedBirthView(catalog.AttachedChain(), col_names),
-		                                              col_names.begin_snapshot, start_snapshot.snapshot_id));
+		                                            GetProjection(columns_to_read), inlined_table_name,
+		                                            InlinedBirthView(catalog.AttachedChain(), col_names),
+		                                            col_names.begin_snapshot, start_snapshot.snapshot_id),
+		                         start_snapshot.snapshot_id);
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.begin_snapshot);
@@ -7007,8 +7024,9 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLa
 		// the versions whose end in the view lies from the start snapshot on, with that end under the 1.x name
 		auto &chain = catalog.AttachedChain();
 		auto kind = InlinedRowKind(inlined_table_name, col_names);
-		return Query(end_snapshot,
-		             StringUtil::Format(R"(
+		return QuerySnapshotData(
+		    end_snapshot,
+		    StringUtil::Format(R"(
 SELECT %s
 FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
       FROM {METADATA_CATALOG}.%s inlined_data
@@ -7016,11 +7034,12 @@ FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
           ON %s AND inlined_data_end.row_branch_id = inlined_data.%s
              AND inlined_data_end.row_snapshot = inlined_data.%s
       WHERE %s AND %s AND inlined_data_end.end_snapshot >= %d) inlined_data;)",
-		                                GetProjection(columns_to_read), col_names.end_snapshot, inlined_table_name,
-		                                KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
-		                                col_names.begin_snapshot, InlinedBirthView(chain, col_names),
-		                                ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"),
-		                                start_snapshot.snapshot_id));
+		                       GetProjection(columns_to_read), col_names.end_snapshot, inlined_table_name,
+		                       KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
+		                       col_names.begin_snapshot, InlinedBirthView(chain, col_names),
+		                       ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}"),
+		                       start_snapshot.snapshot_id),
+		    start_snapshot.snapshot_id);
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
 	                              col_names.end_snapshot);
@@ -7039,12 +7058,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
 		// a window ORDER BY binds the source columns, never the projection aliases
 		order = "ROW_NUMBER() OVER (ORDER BY " + order + ") ASC";
 	}
-	auto result = Query(snapshot, StringUtil::Format(R"(
+	auto result = QuerySnapshotData(snapshot, StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
 WHERE {SNAPSHOT_ID} >= %s
 ORDER BY %s;)",
-	                                                 projection, source, col_names.begin_snapshot, order));
+	                                                             projection, source, col_names.begin_snapshot, order));
 	return result;
 }
 
@@ -7068,7 +7087,7 @@ DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions
 		    col_names.begin_snapshot, col_names.end_snapshot, InlinedFlushSource(inlined_table_name, table),
 		    col_names.begin_snapshot, col_names.end_snapshot);
 	}
-	auto result = Query(snapshot, query);
+	auto result = QuerySnapshotData(snapshot, query);
 	CheckInlinedDataReadError(*result, inlined_table_name);
 	DuckLakeDeletedRowVersions deleted_rows;
 	for (auto &row : *result) {
@@ -7091,7 +7110,8 @@ DuckLakeMetadataManager::GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &tab
 		return deletions;
 	}
 	// the inlined deletions with the delete file active when their data file was last visible
-	auto result = Query(snapshot, StringUtil::Format(R"(
+	auto result =
+	    QuerySnapshotData(snapshot, StringUtil::Format(R"(
 SELECT del.file_id, data.path, data.path_is_relative, del.row_id, del.begin_snapshot,
        existing_del.delete_file_id, existing_del.path as del_path, existing_del.path_is_relative as del_path_is_relative,
        existing_del.begin_snapshot as del_begin_snapshot, existing_del.encryption_key as del_encryption_key,
@@ -7105,8 +7125,8 @@ LEFT JOIN %s existing_del
             OR existing_del.end_snapshot >= COALESCE(data.end_snapshot, {SNAPSHOT_ID} + 1))
 WHERE %s
 	)",
-	                                                 inlined_table_name, DataFiles(table_id), DeleteFiles(table_id),
-	                                                 table_id.index, InlinedDeletionView("del", "{SNAPSHOT_ID}")));
+	                                                   inlined_table_name, DataFiles(table_id), DeleteFiles(table_id),
+	                                                   table_id.index, InlinedDeletionView("del", "{SNAPSHOT_ID}")));
 	result->ThrowIfError("Failed to query inlined file deletions for flush: ");
 	auto &separator = transaction.GetCatalog().Separator();
 	for (auto &row : *result) {
@@ -10130,7 +10150,7 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 		                                     live_data_file) +
 		               ")";
 	}
-	auto result = Query(snapshot, StringUtil::Format(R"(
+	auto result = QuerySnapshotData(snapshot, StringUtil::Format(R"(
 SELECT
 	schema_id, table_id, table_name, table_uuid,
 	data_file_info.file_count AS data_file_count,
@@ -10148,8 +10168,8 @@ FROM {METADATA_CATALOG}.ducklake_table tbl, LATERAL (
 ) delete_file_info
 WHERE %s
 )",
-	                                                 DataFiles(), delete_files,
-	                                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));
+	                                                             DataFiles(), delete_files,
+	                                                             LiveRowFilter(row_visibility, chain, "tbl", "table")));
 	for (auto &row : *result) {
 		DuckLakeTableSizeInfo table_size;
 		table_size.schema_id = SchemaIndex(row.GetValue<idx_t>(0));

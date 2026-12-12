@@ -245,6 +245,23 @@ FROM (SELECT catalog, list(query ORDER BY timestamp) FILTER (WHERE query NOT LIK
 ----
 1
 
+# the attaches of one level send one list of statements, the read of the inlined rows among them
+query II
+SELECT count(DISTINCT statements) FILTER (WHERE catalog IN ('dev', 'dev_shared')),
+       count(DISTINCT statements) FILTER (WHERE catalog NOT IN ('dev', 'dev_shared'))
+FROM (SELECT catalog, list(query ORDER BY timestamp) AS statements FROM dev_statements() GROUP BY ALL)
+----
+1	1
+
+# the read of the inlined rows stands at the same place among the statements of every attach
+query I
+SELECT count(DISTINCT statements)
+FROM (SELECT catalog, list(CASE WHEN query LIKE '%ducklake_inlined_data_visibility%' THEN 'inlined rows' ELSE query END
+                           ORDER BY timestamp) AS statements
+      FROM dev_statements() GROUP BY ALL)
+----
+1
+
 query TII
 SELECT catalog, count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_visibility%'),
        count(*) FILTER (WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%')

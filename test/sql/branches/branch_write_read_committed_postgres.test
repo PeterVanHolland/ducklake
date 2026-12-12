@@ -236,12 +236,25 @@ dev_late	true
 dev_repeatable	true
 dev_shared	true
 
-# the read only attaches issue the statements of the attaches at the default level, one by one
+# the read only attaches differ from those at the default level in one statement, the inlined rows with their ends
 query I
 SELECT count(DISTINCT statements)
-FROM (SELECT catalog, list(query ORDER BY timestamp) AS statements FROM dev_statements() GROUP BY ALL)
+FROM (SELECT catalog, list(query ORDER BY timestamp) FILTER (WHERE query NOT LIKE '%ducklake_inlined_data_visibility%')
+          AS statements
+      FROM dev_statements() GROUP BY ALL)
 ----
 1
+
+query TII
+SELECT catalog, count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_visibility%'),
+       count(*) FILTER (WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%')
+FROM dev_statements() GROUP BY ALL ORDER BY ALL
+----
+dev	1	1
+dev_first	1	0
+dev_late	1	0
+dev_repeatable	1	0
+dev_shared	1	1
 
 statement ok
 CALL truncate_duckdb_logs()

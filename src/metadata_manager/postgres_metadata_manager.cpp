@@ -499,7 +499,7 @@ static string ReplicaIdentityBlock(const string &table_condition) {
 	// one call takes the locks the server plans for a transaction at most, the tables of the catalog itself first
 	// a full lock table ends the block, which gives its locks back
 	auto body = StringUtil::Format(R"(DECLARE t regclass; lock_wait text;
-room int := coalesce(current_setting('max_locks_per_transaction', true), '64'); BEGIN
+room int := current_setting('max_locks_per_transaction'); BEGIN
 IF current_setting('transaction_read_only') = 'on' THEN RETURN; END IF;
 lock_wait := current_setting('lock_timeout');
 PERFORM set_config('lock_timeout', '1', true);

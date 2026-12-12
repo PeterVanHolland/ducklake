@@ -490,6 +490,8 @@ protected:
 	virtual string SnapshotTimeSql() const;
 	//! Whether an isolation level of a metadata catalog is READ COMMITTED
 	static bool IsReadCommitted(const Value &isolation_level);
+	//! Whether the metadata catalog was attached at READ COMMITTED
+	bool MetadataCatalogIsReadCommitted() const;
 
 public:
 	static void SubstituteSnapshotPlaceholders(const DuckLakeSnapshot &snapshot, string &query);

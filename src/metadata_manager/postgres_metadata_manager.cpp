@@ -232,12 +232,7 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
 
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	// a shared metadata database keeps the isolation level it was attached with
-	for (auto &option : transaction.GetMetadataCatalog().GetAttached().GetAttachOptions()) {
-		if (StringUtil::CIEquals(option.first, "isolation_level")) {
-			return StringUtil::CIEquals(option.second.ToString(), "READ COMMITTED");
-		}
-	}
-	return false;
+	return MetadataCatalogIsReadCommitted();
 }
 
 bool PostgresMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {

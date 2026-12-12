@@ -50,7 +50,7 @@ CALL disable_logging()
 # the read looks for the row of the version, then for one snapshot of the version, and loads no catalog
 query III
 SELECT count(*) FILTER (WHERE regexp_matches(query, 'schema_version = \d+')),
-       count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot WHERE schema_version = \d+ LIMIT 1')),
+       count(*) FILTER (WHERE regexp_matches(query, 'ducklake_snapshot WHERE schema_version = \d+( AND \(branch_id = 0\))? LIMIT 1')),
        count(*) FILTER (WHERE query LIKE '%ducklake_macro%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----

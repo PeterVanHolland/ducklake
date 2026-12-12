@@ -565,15 +565,16 @@ public:
 	//! The snapshot at which a schema version of a table is read, a stand-in when the version has no row
 	virtual DuckLakeSchemaVersionSnapshot GetSchemaVersionSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The stand-in of a schema version that no row of the table records
-	static DuckLakeSchemaVersionSnapshot StandInSchemaVersionSnapshot(const MetadataQuery &query,
-	                                                                  const DuckLakeInlinedColNames &col_names,
-	                                                                  TableIndex table_id, idx_t schema_version,
-	                                                                  bool row_visibility);
+	static DuckLakeSchemaVersionSnapshot
+	StandInSchemaVersionSnapshot(const MetadataQuery &query, const DuckLakeInlinedColNames &col_names,
+	                             TableIndex table_id, idx_t schema_version, bool row_visibility,
+	                             const DuckLakeBranchChain &chain, bool schema_versions_branch);
 	//! The snapshot whose top-level column names an inlined table holds, read off the table, between the begin
 	//! snapshots of the versions recorded before and after its schema version
 	static optional_idx InlinedTableLayoutSnapshot(const MetadataQuery &query, const DuckLakeInlinedColNames &col_names,
 	                                               TableIndex table_id, idx_t schema_version,
-	                                               const Identifier &inlined_table_name, bool row_visibility);
+	                                               const Identifier &inlined_table_name, bool row_visibility,
+	                                               const DuckLakeBranchChain &chain, bool schema_versions_branch);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	//! has_version is false for a stand-in snapshot, whose catalog is not the one of the version
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, bool &has_version);

@@ -2836,7 +2836,8 @@ optional_idx DuckLakeMetadataManager::InlinedTableLayoutSnapshot(const MetadataQ
                                                                  const DuckLakeInlinedColNames &col_names,
                                                                  TableIndex table_id, idx_t schema_version,
                                                                  const Identifier &inlined_table_name,
-                                                                 bool row_visibility) {
+                                                                 bool row_visibility, const DuckLakeBranchChain &chain,
+                                                                 bool schema_versions_branch) {
 	auto layout = query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", inlined_table_name));
 	if (layout->HasError()) {
 		// a table that is gone holds nothing
@@ -2852,14 +2853,16 @@ optional_idx DuckLakeMetadataManager::InlinedTableLayoutSnapshot(const MetadataQ
 	// every change of a column, nested ones included, starts a layout
 	string history_query;
 	if (row_visibility) {
-		// the end of a version row of main is its end row in the column companion
-		history_query = StringUtil::Format(R"(
+		// the end of a version row of the chain is its end row in the column companion
+		history_query =
+		    StringUtil::Format(R"(
 SELECT col.column_name, col.begin_snapshot, vis.end_snapshot, col.parent_column IS NULL
 FROM {METADATA_CATALOG}.ducklake_column col
 LEFT JOIN {METADATA_CATALOG}.ducklake_column_visibility vis
-	ON %s AND vis.row_branch_id = col.branch_id AND vis.row_snapshot = col.begin_snapshot AND vis.branch_id = 0
-WHERE col.table_id = %d AND col.branch_id = 0)",
-		                                   KeyMatches(RowKind("column"), "vis", "col"), table_id.index);
+	ON %s AND vis.row_branch_id = col.branch_id AND vis.row_snapshot = col.begin_snapshot AND %s
+WHERE col.table_id = %d AND %s)",
+		                       KeyMatches(RowKind("column"), "vis", "col"), ChainConjunct(chain, "vis", "end_snapshot"),
+		                       table_id.index, ChainConjunct(chain, "col", "begin_snapshot"));
 	} else {
 		history_query = StringUtil::Format(R"(
 SELECT column_name, begin_snapshot, end_snapshot, parent_column IS NULL
@@ -2888,10 +2891,11 @@ WHERE table_id = %d)",
 	}
 	// the commit of the version lies between the begin snapshots of the versions recorded before and after it, and
 	// the table existed at the commit of its first rows
+	auto version_lineage = BirthChainFilter(row_visibility && schema_versions_branch, chain, "");
 	auto bounds = query(StringUtil::Format(R"(
-SELECT (SELECT MAX(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE schema_version < %d),
-	(SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE schema_version > %d))",
-	                                       schema_version, schema_version));
+SELECT (SELECT MAX(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE schema_version < %d%s),
+	(SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE schema_version > %d%s))",
+	                                       schema_version, version_lineage, schema_version, version_lineage));
 	bounds->ThrowIfError("Failed to read the schema versions around a version from DuckLake: ");
 	optional_idx lower_bound;
 	optional_idx upper_bound;
@@ -2932,35 +2936,37 @@ SELECT (SELECT MAX(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versi
 	return optional_idx();
 }
 
-DuckLakeSchemaVersionSnapshot
-DuckLakeMetadataManager::StandInSchemaVersionSnapshot(const MetadataQuery &query,
-                                                      const DuckLakeInlinedColNames &col_names, TableIndex table_id,
-                                                      idx_t schema_version, bool row_visibility) {
+DuckLakeSchemaVersionSnapshot DuckLakeMetadataManager::StandInSchemaVersionSnapshot(
+    const MetadataQuery &query, const DuckLakeInlinedColNames &col_names, TableIndex table_id, idx_t schema_version,
+    bool row_visibility, const DuckLakeBranchChain &chain, bool schema_versions_branch) {
 	// any surviving snapshot of the version has its catalog
+	auto snapshot_lineage = row_visibility ? " AND (" + chain.Predicate("") + ")" : string();
 	auto snapshot = QueryOptIdx(
 	    query,
 	    StringUtil::Format(
-	        "SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version = %d LIMIT 1",
-	        schema_version),
+	        "SELECT snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version = %d%s LIMIT 1",
+	        schema_version, snapshot_lineage),
 	    "Failed to read the snapshots of a schema version from DuckLake: ");
 	if (snapshot.IsValid()) {
 		return {snapshot.GetIndex(), true};
 	}
 	// the row of another table has the commit of the version
+	auto version_lineage = BirthChainFilter(row_visibility && schema_versions_branch, chain, "");
 	auto recorded = QueryOptIdx(
 	    query,
 	    StringUtil::Format(
-	        "SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE schema_version = %d",
-	        schema_version),
+	        "SELECT MIN(begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions WHERE schema_version = %d%s",
+	        schema_version, version_lineage),
 	    "Failed to read the begin snapshot of a schema version from DuckLake: ");
 	if (recorded.IsValid()) {
 		return {recorded.GetIndex(), true};
 	}
 	// the inlined tables of the version show which columns they hold
 	auto tables = query(StringUtil::Format(R"(
-SELECT table_name
-FROM {METADATA_CATALOG}.ducklake_inlined_data_tables
-WHERE table_id = %d AND schema_version = %d)",
+SELECT idt.table_name
+FROM %s idt
+WHERE idt.table_id = %d AND idt.schema_version = %d)",
+	                                       InlinedTableRegistrations(row_visibility, chain, table_id.index),
 	                                       table_id.index, schema_version));
 	tables->ThrowIfError("Failed to read the inlined data tables of a schema version from DuckLake: ");
 	vector<Identifier> table_names;
@@ -2968,23 +2974,24 @@ WHERE table_id = %d AND schema_version = %d)",
 		table_names.push_back(row.GetValue<Identifier>(0));
 	}
 	for (auto &table_name : table_names) {
-		auto layout_snapshot =
-		    InlinedTableLayoutSnapshot(query, col_names, table_id, schema_version, table_name, row_visibility);
+		auto layout_snapshot = InlinedTableLayoutSnapshot(query, col_names, table_id, schema_version, table_name,
+		                                                  row_visibility, chain, schema_versions_branch);
 		if (layout_snapshot.IsValid()) {
 			return {layout_snapshot.GetIndex(), false};
 		}
 	}
 	// the version recorded before it, else the creation of the table
-	auto previous =
-	    QueryOptIdx(query,
-	                StringUtil::Format(R"(
+	auto previous = QueryOptIdx(
+	    query,
+	    StringUtil::Format(R"(
 SELECT COALESCE(
 	(SELECT MAX(older.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_schema_versions older
-		WHERE older.schema_version < %d),
+		WHERE older.schema_version < %d%s),
 	(SELECT MIN(tbl.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d%s)
 ))",
-	                                   schema_version, table_id.index, row_visibility ? " AND tbl.branch_id = 0" : ""),
-	                "Failed to read the begin snapshot of a table from DuckLake: ");
+	                       schema_version, BirthChainFilter(row_visibility && schema_versions_branch, chain, "older"),
+	                       table_id.index, BirthChainFilter(row_visibility, chain, "tbl")),
+	    "Failed to read the begin snapshot of a table from DuckLake: ");
 	if (previous.IsValid()) {
 		return {previous.GetIndex(), false};
 	}
@@ -3035,7 +3042,7 @@ WHERE table_id = {TABLE_ID} AND schema_version = {SCHEMA_VERSION})" +
 		return Query(std::move(sql));
 	};
 	return StandInSchemaVersionSnapshot(metadata_query, InlinedColNames(), table_id, schema_version,
-	                                    catalog.SupportsRowVisibility());
+	                                    catalog.SupportsRowVisibility(), catalog.AttachedChain(), true);
 }
 
 DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version,
@@ -3335,7 +3342,8 @@ LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
 		auto begin_snapshot = inlined_table.begin_snapshot;
 		if (!begin_snapshot.IsValid()) {
 			begin_snapshot = StandInSchemaVersionSnapshot(query, col_names, TableIndex(inlined_table.table_id),
-			                                              inlined_table.schema_version, row_visibility)
+			                                              inlined_table.schema_version, row_visibility, chain,
+			                                              schema_versions_branch)
 			                     .begin_snapshot;
 		}
 		if (!values.empty()) {

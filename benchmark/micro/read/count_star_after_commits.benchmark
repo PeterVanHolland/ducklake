@@ -23,7 +23,7 @@ SELECT count(*) FROM lake.bg;
 
 include benchmark/micro/fixtures/restore_cleanup.benchmark.in
 
-# the cleanup restored the lake between the runs, so the run committed its 50 snapshots on the 5 of the fixture
+# each run adds 50 snapshots to the 5 of the fixture
 result_query III
 SELECT (SELECT count(*) FROM lake.snapshots()), (SELECT count(*) FROM lake.t_0), (SELECT count(*) FROM lake.bg)
 ----

@@ -152,7 +152,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM x.del_t
 ----
 analyzed_plan	<!REGEX>:.*TABLE_SCAN.*
 
-# Deletes of rows that were still inlined are flushed into one delete file without a partial_max.
+# A flush writes the deletes of rows that were still inlined into one delete file.
 statement ok
 CALL x.set_option('data_inlining_row_limit', 10)
 

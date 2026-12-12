@@ -3,6 +3,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -40,8 +41,17 @@ static void RefuseServedBranch(Catalog &catalog) {
 static const char *const EXTENSION_LOAD_SETTINGS[] = {
     "allow_community_extensions", "allow_extension_repositories",     "allow_extensions_metadata_mismatch",
     "allow_unsigned_extensions",  "autoinstall_extension_repository", "autoinstall_known_extensions",
-    "autoload_known_extensions",  "custom_extension_repository",      "extension_directories",
-    "extension_directory",        "extension_repository_directory"};
+    "autoload_known_extensions",  "custom_extension_repository",      "extension_repository_directory"};
+
+//! The directories in which the session looks for extensions, with its home directory resolved
+static Value SessionExtensionDirectories(ClientContext &context) {
+	vector<Value> directories;
+	for (auto &directory : ExtensionHelper::GetExtensionDirectoryPath(context)) {
+		// without the version and the platform, which every database appends
+		directories.emplace_back(Path::FromString(directory).Parent(2).ToString());
+	}
+	return Value::LIST(LogicalType::VARCHAR, std::move(directories));
+}
 
 static void InheritExtensions(ClientContext &context, DBConfig &config) {
 	// a loaded DuckLake has its own copy of DuckDB, which links none of the extensions of the session's binary
@@ -57,6 +67,7 @@ static void InheritExtensions(ClientContext &context, DBConfig &config) {
 			config.SetOptionByName(name, value);
 		}
 	}
+	config.SetOptionByName("extension_directories", SessionExtensionDirectories(context));
 }
 
 //! Loads the extension files that the session has loaded, a file that the database refuses is left out

@@ -331,6 +331,9 @@ public:
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
+	//! The reads of a commit use the snapshot the transaction started from, which another connection can expire
+	void SetAppliesCommit();
+	bool AppliesCommit() const;
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome GetCommitOutcome() const;
 	//! Whether the commit wrote its changes to the metadata, also if it failed after that
@@ -544,6 +547,7 @@ private:
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
+	atomic<bool> applies_commit {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;

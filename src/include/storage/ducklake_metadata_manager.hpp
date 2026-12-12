@@ -1190,7 +1190,7 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
-	//! Whether the attached branch keeps the snapshot from every expiry
+	//! Whether the attached branch keeps the snapshot from an expiry while its row stands
 	bool BranchKeepsSnapshot(idx_t snapshot_id);
 	//! Whether another connection can expire the snapshot of a read
 	bool SnapshotCanExpire(idx_t snapshot_id);

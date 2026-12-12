@@ -5690,7 +5690,7 @@ bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool 
 		return true;
 	}
 	if (expirable_read && BranchKeepsSnapshot(snapshot.snapshot_id)) {
-		// no expiry removes a row that a snapshot kept by the attached branch reads
+		// while the attached branch stands no expiry removes a row that a snapshot it keeps reads
 		return true;
 	}
 	bool concurrent = ShowsConcurrentCommits();

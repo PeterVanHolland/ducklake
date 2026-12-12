@@ -2873,14 +2873,20 @@ string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, c
 	// Compute sum(record_count) - sum(delete_count) - inlined_deletions in a single query.
 	// Delete files are only counted if their corresponding data file is still visible.
 	// (When a data file's end_snapshot is set — e.g. TRUNCATE — associated deletes don't count.)
-	auto count_aggregate = [&](const string &count_column, const string &partial_max_column) {
+	auto count_aggregate = [&](const string &count_column, const string &partial_max_column,
+	                           const string &delete_file_id_column) {
 		auto count = StringUtil::Format("COALESCE(SUM(%s), 0)", count_column);
-		if (require_exact) {
-			// Partially visible files cannot supply an exact count for this snapshot.
-			return StringUtil::Format("CASE WHEN MAX(%s) > {SNAPSHOT_ID} THEN NULL ELSE %s END", partial_max_column,
-			                          count);
+		if (!require_exact) {
+			return count;
 		}
-		return count;
+		// Partially visible files cannot supply an exact count for this snapshot.
+		auto partially_visible = StringUtil::Format("MAX(%s) > {SNAPSHOT_ID}", partial_max_column);
+		if (!delete_file_id_column.empty()) {
+			// a delete file without partial_max that was written after the snapshot can hold later deletes
+			partially_visible += StringUtil::Format(" OR MAX(CASE WHEN %s IS NULL THEN %s END) >= {NEXT_FILE_ID}",
+			                                        partial_max_column, delete_file_id_column);
+		}
+		return StringUtil::Format("CASE WHEN %s THEN NULL ELSE %s END", partially_visible, count);
 	};
 	string inlined_deletion_subquery = "0";
 	if (!inlined_deletion_table.empty()) {
@@ -2910,10 +2916,10 @@ SELECT
               AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))
   -
   %s)",
-	                                  count_aggregate("record_count", "partial_max"), data_files,
+	                                  count_aggregate("record_count", "partial_max", ""), data_files,
 	                                  exclude_new_files ? "\n              AND data_file_id < {NEXT_FILE_ID}" : "",
-	                                  count_aggregate("del.delete_count", "del.partial_max"), delete_files, data_files,
-	                                  inlined_deletion_subquery);
+	                                  count_aggregate("del.delete_count", "del.partial_max", "del.delete_file_id"),
+	                                  delete_files, data_files, inlined_deletion_subquery);
 	return StringUtil::Replace(query, "{TABLE_ID}", to_string(table_id.index));
 }
 

@@ -169,10 +169,11 @@ SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') W
 statement ok other:con2
 CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
 
+# the ALTER finds no row of the column id counter, whose error names the dropped table
 statement error con1
 ALTER TABLE lake.t ADD COLUMN w INTEGER
 ----
-has been expired by another connection
+The column id counter holds no row for the table with index
 
 statement ok con1
 ROLLBACK

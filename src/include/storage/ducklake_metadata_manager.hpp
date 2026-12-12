@@ -1198,7 +1198,7 @@ protected:
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! Throws if another connection has expired one of those snapshots
 	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
-	//! Whether another connection can expire a snapshot inside the range of a change feed
+	//! Whether the snapshots of a change feed range are counted, the range has to end at a snapshot that can expire
 	bool ChangeFeedCanShrink(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	static string ExpiredChangeFeedSnapshotMessage(idx_t start_snapshot, idx_t end_snapshot);
 	string ChangeFeedSnapshotCountQuery(idx_t start_snapshot, idx_t end_snapshot) const;

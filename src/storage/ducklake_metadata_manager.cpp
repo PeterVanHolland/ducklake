@@ -5659,14 +5659,19 @@ vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot sn
 	}
 	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	auto &chain = transaction.GetCatalog().AttachedChain();
-	// a branch keeps the snapshot it continues from until it is dropped, checked where each statement commits
-	auto fork = CommitsEachStatement() ? optional_idx() : chain.SegmentCap(0);
+	// the autocommit statement that read the head found its branch standing, which keeps the snapshot it continues from
+	bool branch_stands = !CommitsEachStatement() && transaction.HeadReadByThisStatement();
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
 		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
-		bool visible = snapshot_id > 0 && snapshot_id <= newest_snapshot_id;
-		// a branch keeps its own snapshots until its row goes, an expiry takes those of main
-		if (visible && chain.OwnerOf(snapshot_id) == 0 && fork != optional_idx(snapshot_id)) {
-			snapshot_ids.push_back(snapshot_id);
+		if (snapshot_id == 0 || snapshot_id > newest_snapshot_id) {
+			continue;
+		}
+		// an expiry takes the snapshots of main, a snapshot of a branch reads main at the one its chain continues from
+		auto main_snapshot = chain.SnapshotBound(0, snapshot_id);
+		bool kept_by_branch = branch_stands && chain.SegmentCap(0) == optional_idx(main_snapshot);
+		if (!kept_by_branch &&
+		    std::find(snapshot_ids.begin(), snapshot_ids.end(), main_snapshot) == snapshot_ids.end()) {
+			snapshot_ids.push_back(main_snapshot);
 		}
 	}
 	return snapshot_ids;

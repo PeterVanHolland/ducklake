@@ -31,9 +31,18 @@ SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_remote.d
 ----
 session_repository
 
+# parquet is linked into the test binary, so no copy of it is installed from a repository that has one
+statement ok rest_db:rest_server_con
+SET autoinstall_extension_repository = '{BUILD_DIRECTORY}/repository'
+
 statement ok rest_db:rest_server_con
 SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db',
     attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM glob('{TEST_DIR}/session_extensions/**/parquet.duckdb_extension')
+----
+0
 
 set variable rest_server <variable:rest_server_con:rest_listen_uri>
 

@@ -42,7 +42,12 @@ static const char *const EXTENSION_LOAD_SETTINGS[] = {
 
 static void InheritExtensions(ClientContext &context, DBConfig &config) {
 	// a loaded DuckLake has its own copy of DuckDB, which links none of the extensions of the session's binary
-	config.linked_extensions = DBConfig::GetConfig(context).linked_extensions;
+	for (const auto &linked : DBConfig::GetConfig(context).linked_extensions) {
+		// DuckLake is loaded last, with parquet there it installs no copy of it
+		if (!StringUtil::CIEquals(linked.name, "ducklake")) {
+			config.linked_extensions.push_back(linked);
+		}
+	}
 	for (auto &name : EXTENSION_LOAD_SETTINGS) {
 		Value value;
 		if (context.TryGetCurrentSetting(name, value)) {

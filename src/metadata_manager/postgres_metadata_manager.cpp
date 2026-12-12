@@ -231,14 +231,8 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
 }
 
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
-	auto &catalog = transaction.GetCatalog();
-	if (catalog.OnBranch()) {
-		return DuckLakeMetadataManager::ShowsConcurrentCommits();
-	}
-	// READ COMMITTED metadata reads see the commits of other transactions
-	auto &parameters = catalog.MetadataParameters();
-	auto isolation_level = parameters.find("isolation_level");
-	return isolation_level != parameters.end() && IsReadCommitted(isolation_level->second);
+	// a shared metadata database keeps the isolation level it was attached with
+	return MetadataCatalogIsReadCommitted();
 }
 
 bool PostgresMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {

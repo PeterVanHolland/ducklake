@@ -107,7 +107,8 @@ struct CTERequirement {
 };
 
 struct FilterSQLResult {
-	string where_conditions;
+	//! The conditions a file has to meet, each over the statistics of its columns
+	vector<string> conditions;
 	//! Ordered by column field index so the generated SQL does not depend on hash iteration order
 	map<idx_t, CTERequirement> required_ctes;
 	//! The columns with a filter the conditions do not express completely
@@ -1291,10 +1292,11 @@ protected:
 	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
 	                                          const string &metadata_table_prefix);
-	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
-	virtual bool MaterializeStatsCTEs() const;
-	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.
-	static string GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements);
+	//! Whether the file list query joins the statistics and the delete files by full joins
+	virtual bool FullJoinsFileList() const;
+	//! Join each column's stats once. Leading newline per join, empty when there are none.
+	string GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
+	                             const string &metadata_table_prefix);
 	virtual bool ValueIsFinite(const Value &val);
 	//! Unknown bounds must keep the file
 	static string BoundOrInfinity(const string &bound, const string &type_name, StatsCastType cast_type);

@@ -73,7 +73,8 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
        AND query LIKE '%wheretable_id=1and%>=begin_snapshotand(%<end_snapshotorend_snapshotisnull)%'
        AND query LIKE '%wherecolumn_id=2andtable_id=1%'
        AND query LIKE '%wheretable_id=1andpartition_key_index=0andpartition_valuein(%'
-       AND query LIKE '%del.data_file_id=data.data_file_id%'
+       AND query LIKE '%fulljoin(%)delondel.data_file_id=data.data_file_id%'
+       AND query LIKE '%wherecoalesce(data.data_file_idisnotnull,false)%'
        AND query LIKE '%min_value~%'
        AND query LIKE '%collate"c"%')
     ELSE true END
@@ -159,7 +160,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      WHERE query LIKE '%wherecolumn_id=1andtable_id=3%'
        AND query LIKE '%coalesce((casewhencol_1_stats.min_value~%cast(''''-infinity''''astimestamp))%'
        AND query LIKE '%coalesce((casewhencol_1_stats.max_value~%cast(''''infinity''''astimestamp))%'
-       AND query LIKE '%orderby(casewhencol_1_stats.max_value~%descnullslast%')
+       AND query LIKE '%,(casewhencol_1_stats.max_value~%asfile_order_0%orderbydata.file_order_0descnullslast%')
     ELSE true END
 ----
 true

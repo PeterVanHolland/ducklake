@@ -4112,7 +4112,6 @@ string DuckLakeMetadataManager::GenerateFilterTreeCondition(const DuckLakeFilter
 
 FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info) {
 	FilterSQLResult result;
-	string conditions;
 
 	for (const auto &entry : filter_info.column_filters) {
 		bool complete;
@@ -4120,27 +4119,17 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 		if (condition.empty() || !complete) {
 			result.unexpressed_columns.insert(entry.first);
 		}
-		if (condition.empty()) {
-			continue;
+		if (!condition.empty()) {
+			result.conditions.push_back(std::move(condition));
 		}
-		if (!conditions.empty()) {
-			conditions += "\n  AND ";
-		}
-		conditions += condition;
 	}
 
 	for (const auto &tree : filter_info.filter_trees) {
 		auto condition = GenerateFilterTreeCondition(*tree.root, result);
-		if (condition.empty()) {
-			continue;
+		if (!condition.empty()) {
+			result.conditions.push_back(std::move(condition));
 		}
-		if (!conditions.empty()) {
-			conditions += " AND ";
-		}
-		conditions += condition;
 	}
-
-	result.where_conditions = conditions;
 	return result;
 }
 
@@ -4162,12 +4151,19 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index);
 }
 
-string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements) {
+string DuckLakeMetadataManager::GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements,
+                                                      TableIndex table_id, const string &metadata_table_prefix) {
+	const bool full_join = FullJoinsFileList();
 	string result;
 	for (const auto &entry : requirements) {
 		auto cte_name = StatsCteName(entry.first);
-		result += StringUtil::Format("\nLEFT JOIN %s ON %s.data_file_id = data.data_file_id", cte_name.c_str(),
-		                             cte_name.c_str());
+		auto stats = cte_name;
+		if (full_join) {
+			stats =
+			    "(\n" + GenerateFileColumnStatsCTEBody(entry.second, table_id, metadata_table_prefix) + ") " + cte_name;
+		}
+		result += StringUtil::Format("\n%s JOIN %s ON %s.data_file_id = data.data_file_id", full_join ? "FULL" : "LEFT",
+		                             stats, cte_name);
 	}
 	return result;
 }
@@ -4179,19 +4175,16 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 		return "";
 	}
 
-	// a single stats join is planned well either way
-	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
 	vector<string> ctes;
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
-		ctes.push_back(StatsCteName(req.column_field_index) + cte_keyword +
+		ctes.push_back(StatsCteName(req.column_field_index) + " AS (\n" +
 		               GenerateFileColumnStatsCTEBody(req, table_id, metadata_table_prefix) + ")");
 	}
 	return "WITH " + StringUtil::Join(ctes, ",\n") + "\n";
 }
 
-bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
-	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
+bool DuckLakeMetadataManager::FullJoinsFileList() const {
 	return false;
 }
 
@@ -4449,17 +4442,12 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	D_ASSERT(file_list_type == FileListType::SCAN || file_order.empty());
 	D_ASSERT(file_list_type == FileListType::SCAN || runtime_filter_stats_columns.empty());
 	FilterSQLResult filter_result;
+	string bucket_clause;
 	if (filter_info && !filter_info->Empty()) {
 		filter_result = ConvertFilterPushdownToSQL(*filter_info);
 		if (table.GetPartitionData()) {
 			auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
-			auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
-			if (!bucket_clause.empty()) {
-				if (!filter_result.where_conditions.empty()) {
-					filter_result.where_conditions += " AND ";
-				}
-				filter_result.where_conditions += bucket_clause;
-			}
+			bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
 		}
 	}
 	auto table_id = table.GetTableId();
@@ -4498,17 +4486,24 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		        .first;
 		entry->second.referenced_stats.insert(order.use_max ? "max_value" : "min_value");
 	}
-	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix);
+	const bool full_join = FullJoinsFileList();
+	string query;
+	if (!full_join) {
+		query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix);
+	}
 	// one join per column serves both the filter conditions and the runtime stats below
-	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
+	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes, table_id, metadata_table_prefix);
 
 	string stats_select_list;
+	string outer_stats_references;
 	string order_by_clause;
 	for (auto &column_field_index : runtime_filter_stats_columns) {
 		auto cte_name = StatsCteName(column_field_index);
-		stats_select_list += StringUtil::Format(
-		    ", %s AS %s_min_value, %s AS %s_max_value, %s AS %s_contains_nan", StatsColumn(cte_name, "min_value"),
-		    cte_name, StatsColumn(cte_name, "max_value"), cte_name, StatsColumn(cte_name, "contains_nan"), cte_name);
+		for (const auto &stat : {"min_value", "max_value", "contains_nan"}) {
+			auto alias = cte_name + "_" + stat;
+			stats_select_list += ", " + StatsColumn(cte_name, stat) + " AS " + alias;
+			outer_stats_references += ", data." + alias;
+		}
 	}
 
 	// the order of the files, e.g. the files with the highest values of a top-N come first, so that the bound of the
@@ -4517,6 +4512,11 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	for (const auto &order : file_order) {
 		auto cast_expr = OrderTermExpression(order);
 		if (!cast_expr.empty()) {
+			if (full_join) {
+				auto alias = "file_order_" + to_string(order_terms.size());
+				stats_select_list += ", " + cast_expr + " AS " + alias;
+				cast_expr = "data." + alias;
+			}
 			order_terms.push_back(cast_expr + (order.descending ? " DESC" : " ASC") + " NULLS LAST");
 		}
 	}
@@ -4532,7 +4532,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	} else {
 		select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
 		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
-		              GetDeleteFileSelectList("del") + stats_select_list;
+		              GetDeleteFileSelectList("del") + (full_join ? outer_stats_references : stats_select_list);
 		if (catalog.OnBranch()) {
 			// the segments of the add events give the caps of an inherited data file and of its delete file
 			select_list += ", data.begin_segment, del.begin_segment, del.delete_file_id, del.begin_snapshot";
@@ -4552,22 +4552,48 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		                                  DeleteFileSource(file_events, metadata_table_prefix, table_id.index),
 		                                  file_events ? " del_src" : "", delete_filter);
 	}
+	auto data_files = DataFileSource(file_events, chain, metadata_table_prefix, table_id.index);
+	auto conditions = StringUtil::Format("data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND "
+	                                     "({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)\n\t\t",
+	                                     table_id.index);
+	if (full_join) {
+		// the files of the snapshot are selected below the full joins
+		if (!bucket_clause.empty()) {
+			conditions += "\nAND " + bucket_clause;
+		}
+		data_files = StringUtil::Format("(SELECT *\nFROM %s data\nWHERE %s)", data_files, conditions);
+		// a condition that rejects NULL would turn a full join into a left join
+		conditions = "data.data_file_id IS NOT NULL";
+		if (!stats_join_list.empty() || !filter_result.conditions.empty()) {
+			// the shortest condition first, Postgres keeps the order of the terms of one expression
+			std::stable_sort(filter_result.conditions.begin(), filter_result.conditions.end(),
+			                 [](const string &left, const string &right) { return left.size() < right.size(); });
+			filter_result.conditions.insert(filter_result.conditions.begin(), conditions);
+			auto stats_conditions = StringUtil::Join(filter_result.conditions, "\nAND ");
+			data_files = StringUtil::Format("(SELECT data.*%s\nFROM %s data%s\nWHERE COALESCE((%s), FALSE))",
+			                                stats_select_list, data_files, stats_join_list, stats_conditions);
+			stats_join_list.clear();
+		}
+		conditions = "COALESCE(" + conditions + ", FALSE)";
+	} else {
+		if (!bucket_clause.empty()) {
+			filter_result.conditions.push_back(std::move(bucket_clause));
+		}
+		if (!filter_result.conditions.empty()) {
+			conditions += "\nAND " + StringUtil::Join(filter_result.conditions, "\n  AND ");
+		}
+	}
 	// Add base query
 	query += StringUtil::Format(R"(
 SELECT %s
 FROM %s data
 %s
-LEFT JOIN (
+%s JOIN (
     %s
     ) del ON del.data_file_id = data.data_file_id
-WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
-		)",
-	                            select_list, DataFileSource(file_events, chain, metadata_table_prefix, table_id.index),
-	                            stats_join_list, delete_files, table_id.index);
-
-	if (!filter_result.where_conditions.empty()) {
-		query += "\nAND " + filter_result.where_conditions;
-	}
+WHERE %s)",
+	                            select_list, data_files, stats_join_list, full_join ? "FULL" : "LEFT", delete_files,
+	                            conditions);
 	return query + order_by_clause;
 }
 

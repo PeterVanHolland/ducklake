@@ -26,6 +26,7 @@ class CatalogOperationTest(unittest.TestCase):
         )
         self.assertIn("TO '${BENCHMARK_DIR}/warm.db' (FORMAT blob);", expand(catalog, "create", "warm"))
         self.assertEqual(expand(catalog, "seal", "warm"), [])
+        self.assertEqual(expand(catalog, "unanalyzed", "warm"), [])
         self.assertEqual(expand(catalog, "rollback", "${lake}_pristine TO ${work}"), ["ROLLBACK;"])
 
     def test_sqlite_operations(self):
@@ -56,6 +57,7 @@ class CatalogOperationTest(unittest.TestCase):
             ],
         )
         self.assertEqual(expand(catalog, "seal", "warm"), [])
+        self.assertEqual(expand(catalog, "unanalyzed", "warm"), [])
         self.assertEqual(expand(catalog, "rollback", "seed TO work"), ["ROLLBACK;"])
 
     def test_postgres_operations(self):
@@ -82,6 +84,7 @@ class CatalogOperationTest(unittest.TestCase):
         self.assertNotIn("\n", copy[1])
         self.assertNotIn("--", copy[1])
         self.assertIn("pg_temp.ducklake_regression_seal(''warm'')", expand(catalog, "seal", "warm")[1])
+        self.assertIn("pg_temp.ducklake_regression_seal(''warm'', false)", expand(catalog, "unanalyzed", "warm")[1])
         self.assertEqual(expand(catalog, "rollback", "${lake}_pristine TO ${work}"), ["ROLLBACK;"] + copy)
         self.assertEqual(catalog.header(), ["require postgres_scanner", "", "argument pg_database bench", ""])
 

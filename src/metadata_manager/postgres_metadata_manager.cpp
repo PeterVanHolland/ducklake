@@ -583,8 +583,8 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
-bool PostgresMetadataManager::MaterializeStatsCTEs() const {
-	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
+bool PostgresMetadataManager::FullJoinsFileList() const {
+	// a full join cannot be the nested loop that Postgres picks with estimates of a few rows
 	return true;
 }
 

@@ -55,6 +55,9 @@ class DuckDBCatalog:
     def seal(self, store):
         return []
 
+    def unanalyzed(self, store):
+        return []
+
     def copy(self, source, target):
         # The empty WAL discards commits that a killed process left behind
         return [
@@ -133,6 +136,10 @@ class PostgresCatalog:
     def seal(self, store):
         return self.server(f"{self.functions} SELECT pg_temp.ducklake_regression_seal('{store}')")
 
+    def unanalyzed(self, store):
+        # Rows written from here on are not analyzed, as before the first autovacuum
+        return self.server(f"{self.functions} SELECT pg_temp.ducklake_regression_seal('{store}', false)")
+
     def copy(self, source, target):
         return self.server(f"{self.functions} SELECT pg_temp.ducklake_regression_copy('{source}', '{target}')")
 
@@ -149,7 +156,7 @@ def store(value):
 
 def expand(catalog, operation, arguments):
     """Returns the SQL lines that perform one catalog operation"""
-    if operation in ("create", "seal"):
+    if operation in ("create", "seal", "unanalyzed"):
         return getattr(catalog, operation)(store(arguments))
     if operation in ("copy", "rollback"):
         transfer = TRANSFER.fullmatch(arguments)

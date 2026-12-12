@@ -34,6 +34,23 @@ static void RefuseServedBranch(Catalog &catalog) {
 	}
 }
 
+//! With these settings of the session a database finds and loads the extensions that the session can load
+static const char *const EXTENSION_LOAD_SETTINGS[] = {
+    "allow_extensions_metadata_mismatch", "allow_unsigned_extensions", "autoinstall_extension_repository",
+    "custom_extension_repository",        "extension_directories",     "extension_directory",
+    "extension_repository_directory"};
+
+static void InheritExtensions(ClientContext &context, DBConfig &config) {
+	// a loaded DuckLake has its own copy of DuckDB, which links none of the extensions of the session's binary
+	config.linked_extensions = DBConfig::GetConfig(context).linked_extensions;
+	for (auto &name : EXTENSION_LOAD_SETTINGS) {
+		Value value;
+		if (context.TryGetCurrentSetting(name, value)) {
+			config.SetOptionByName(name, value);
+		}
+	}
+}
+
 //! The number of commits that share a snapshot at most
 static constexpr idx_t MAX_COMMIT_GROUP = 256;
 //! How long a test holds its commits back at most, so that a hold that is never met fails the test instead of
@@ -586,6 +603,7 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
                                                          const string &catalog_name) {
 	// the database of the server uses as many threads as the database that starts it
 	DBConfig config;
+	InheritExtensions(context, config);
 	config.SetOptionByName("threads",
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
 	DuckDB db(nullptr, &config);

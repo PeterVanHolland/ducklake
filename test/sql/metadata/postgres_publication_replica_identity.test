@@ -348,5 +348,40 @@ SELECT count(*) FROM postgres_query('__ducklake_metadata_lake', 'SELECT c.relnam
 ----
 0
 
+# the catalog gets as many tables of its own without a key as the server plans locks for a transaction
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'DO $$ BEGIN FOR k IN 1..current_setting(''max_locks_per_transaction'')::int - (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' AND c.relname !~ ''^ducklake_inlined_(data|delete)_[0-9]'' AND NOT EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary)) LOOP EXECUTE format(''CREATE TABLE pub_identity.ducklake_extra_%s (i INTEGER)'', k); END LOOP; END $$')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'DO $$ DECLARE r record; BEGIN FOR r IN SELECT c.oid::regclass AS tbl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' LOOP EXECUTE format(''ALTER TABLE %s REPLICA IDENTITY DEFAULT'', r.tbl); END LOOP; END $$')
+
+statement ok
+DETACH lake
+
+# one attach sets the identity of that many tables, those of the catalog itself before the tables of inlined rows
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/pub_identity', METADATA_SCHEMA 'pub_identity', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT count(*) FILTER (WHERE identity = 'd' AND NOT inlined), count(*) FILTER (WHERE identity = 'f' AND inlined)
+FROM postgres_query('__ducklake_metadata_lake', 'SELECT c.relreplident::text AS identity, c.relname ~ ''^ducklake_inlined_(data|delete)_[0-9]'' AS inlined FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)')
+----
+0	0
+
+# the next attach sets the rest
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/pub_identity', METADATA_SCHEMA 'pub_identity', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT count(*) FROM postgres_query('__ducklake_metadata_lake', 'SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relkind = ''r'' AND c.relreplident = ''d'' AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)')
+----
+0
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'DO $$ DECLARE r record; BEGIN FOR r IN SELECT c.oid::regclass AS tbl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity'' AND c.relname LIKE ''ducklake\_extra\_%'' LOOP EXECUTE format(''DROP TABLE %s'', r.tbl); END LOOP; END $$')
+
 statement ok
 CALL postgres_execute('__ducklake_metadata_lake', 'DROP PUBLICATION ducklake_pub_identity')

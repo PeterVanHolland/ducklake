@@ -496,14 +496,20 @@ AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indispri
 //! Gives the matching tables without a replica identity the full row as one, a locked table is skipped since a wait
 //! inside an attach deadlocks with other attaches
 static string ReplicaIdentityBlock(const string &table_condition) {
-	auto body = StringUtil::Format(R"(DECLARE t regclass; lock_wait text; BEGIN
+	// one call takes the locks the server plans for a transaction at most, the tables of the catalog itself first
+	// a full lock table ends the block, which gives its locks back
+	auto body = StringUtil::Format(R"(DECLARE t regclass; lock_wait text;
+room int := coalesce(current_setting('max_locks_per_transaction', true), '64'); BEGIN
 IF current_setting('transaction_read_only') = 'on' THEN RETURN; END IF;
 lock_wait := current_setting('lock_timeout');
 PERFORM set_config('lock_timeout', '1', true);
-FOR t IN SELECT c.oid %s ORDER BY c.oid LOOP
-BEGIN EXECUTE format('ALTER TABLE %%s REPLICA IDENTITY FULL', t);
+BEGIN
+FOR t IN SELECT c.oid %s ORDER BY c.relname ~ '^ducklake_inlined_(data|delete)_[0-9]', c.oid LOOP
+EXIT WHEN room = 0;
+BEGIN EXECUTE format('ALTER TABLE %%s REPLICA IDENTITY FULL', t); room := room - 1;
 EXCEPTION WHEN insufficient_privilege OR lock_not_available THEN NULL; END;
 END LOOP;
+EXCEPTION WHEN out_of_memory THEN NULL; END;
 PERFORM set_config('lock_timeout', lock_wait, true); END)",
 	                               TablesWithoutIdentity(table_condition));
 	return "DO " + SQLString::ToString(body) + ";";

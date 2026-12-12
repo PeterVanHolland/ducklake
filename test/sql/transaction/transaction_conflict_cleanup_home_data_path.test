@@ -1,0 +1,41 @@
+# name: test/sql/transaction/transaction_conflict_cleanup_home_data_path.test
+# description: The file of a refused insert is removed under a data path that only the client resolves
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the home directory of the test process, a catalog server in another process has another one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '~/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.test(i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO ducklake.test VALUES (1), (2)
+
+# the file of the open transaction
+query I
+SELECT count(*) FROM glob('~/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+1
+
+statement ok con2
+DROP TABLE ducklake.test
+
+statement error con1
+COMMIT
+----
+conflict
+
+query I
+SELECT count(*) FROM glob('~/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+0

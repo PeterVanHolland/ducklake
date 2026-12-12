@@ -59,3 +59,68 @@ snapshot 2 was expired
 
 statement ok con2
 ROLLBACK
+
+# opens a metadata attachment at the default level, which stays there when an attach names READ COMMITTED on it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (METADATA_CATALOG 'shared_default_meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS m
+(METADATA_CATALOG 'shared_default_meta', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+query TT
+SELECT (SELECT * FROM postgres_query('shared_rc_meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('shared_default_meta', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# snapshot 6 inlines two rows
+statement ok
+INSERT INTO d.t VALUES (4), (5)
+
+# a transaction whose newest snapshot is 6 resolves the timestamp through both metadata attachments
+statement ok con2
+BEGIN
+
+statement ok con2
+SET VARIABLE t6 = (SELECT snapshot_time FROM r.snapshots() WHERE snapshot_id = 6)
+
+query I con2
+SELECT list(a ORDER BY a) FROM r.t AT (TIMESTAMP => getvariable('t6'))
+----
+[1, 2, 3, 4, 5]
+
+query I con2
+SELECT list(a ORDER BY a) FROM m.t AT (TIMESTAMP => getvariable('t6'))
+----
+[1, 2, 3, 4, 5]
+
+# meanwhile an inlined row is deleted and snapshot 6 expired, which removes the row
+statement ok
+DELETE FROM d.t WHERE a = 4
+
+statement ok
+CALL ducklake_expire_snapshots('l', versions => [6])
+
+# the reads at the default level do not see the expiry, so the cached timestamp is not checked again
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I con2
+SELECT list(a ORDER BY a) FROM m.t AT (TIMESTAMP => getvariable('t6'))
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'm' AND query LIKE '%expired_snapshot:%'
+----
+0
+
+# the reads at READ COMMITTED see the expiry
+statement error con2
+SELECT list(a ORDER BY a) FROM r.t AT (TIMESTAMP => getvariable('t6'))
+----
+snapshot 6 was expired
+
+statement ok con2
+ROLLBACK

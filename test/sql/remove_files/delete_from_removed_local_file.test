@@ -1,0 +1,235 @@
+# name: test/sql/remove_files/delete_from_removed_local_file.test
+# description: a DELETE, UPDATE or MERGE whose statement removes a file of the transaction that it deletes from
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+# a file from outside of the lake: the removal call takes it from the transaction and leaves it on disk, so the
+# scan of the statement reads it whether the call runs before or after it
+statement ok
+COPY (SELECT range::INTEGER AS k FROM range(100)) TO '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet' (FORMAT PARQUET)
+
+# every row of the file and a part of them
+foreach condition k<100 k<50
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x LIMIT 1)
+
+statement error
+DELETE FROM lake.x WHERE ${condition} + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file')))
+----
+ducklake_remove_data_files removed the file while the statement ran
+
+statement ok
+ROLLBACK
+
+# the file added twice, the call removes one of the two
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x LIMIT 1)
+
+statement error
+DELETE FROM lake.x WHERE ${condition} + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file')))
+----
+ducklake_remove_data_files removed the file while the statement ran
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x LIMIT 1)
+
+statement error
+UPDATE lake.x SET k = k + 1000 WHERE ${condition} + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file')))
+----
+ducklake_remove_data_files removed the file while the statement ran
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x LIMIT 1)
+
+statement error
+MERGE INTO lake.x USING (SELECT range::INTEGER AS k FROM range(200) WHERE range < 200 + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file')))) s ON x.k = s.k AND x.${condition} WHEN MATCHED THEN DELETE
+----
+ducklake_remove_data_files removed the file while the statement ran
+
+statement ok
+ROLLBACK
+
+# rows of the file that an earlier statement of the transaction deleted: the call deletes their delete file from
+# disk, a scan that opens it afterwards fails with an error of its own
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+DELETE FROM lake.x WHERE k >= 90
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x LIMIT 1)
+
+statement error
+DELETE FROM lake.x WHERE ${condition} + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file')))
+----
+<REGEX>:.*(ducklake_remove_data_files removed the file while the statement ran|Cannot open file|No such file|404|Not Found).*
+
+statement ok
+ROLLBACK
+
+endloop
+
+# nothing of the statements is left in the data path
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+# the error aborts the transaction, a COMMIT rolls it back
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x LIMIT 1)
+
+statement error
+DELETE FROM lake.x WHERE k < 50 + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'x', getvariable('local_file')))
+----
+ducklake_remove_data_files removed the file while the statement ran
+
+statement ok
+COMMIT
+
+statement error
+SELECT count(*) FROM lake.x
+----
+does not exist
+
+# a committed file beside the removed one: the statement is refused before it writes a delete file for either
+statement ok
+CREATE TABLE lake.z (k INTEGER)
+
+statement ok
+INSERT INTO lake.z SELECT range + 1000 FROM range(100)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('lake', 'z', '{DATA_PATH}/{BASE_TEST_NAME}_input.parquet')
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.z WHERE k = 0)
+
+statement error
+DELETE FROM lake.z WHERE k < 1050 + (SELECT count(*) FROM ducklake_remove_data_files('lake', 'z', getvariable('local_file')))
+----
+ducklake_remove_data_files removed the file while the statement ran
+
+statement ok
+ROLLBACK
+
+query III
+SELECT count(*), min(k), max(k) FROM lake.z
+----
+100	1000	1099
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+# a file that the transaction wrote is deleted from disk by the removal call: the call waits behind a slow subquery
+# until the scan has read the file, in the other order the scan cannot open it, which is an error as well
+statement ok
+SET threads = 8
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.x (k INTEGER)
+
+statement ok
+INSERT INTO lake.x SELECT range FROM range(100)
+
+statement ok
+INSERT INTO lake.x SELECT range + 100 FROM range(100)
+
+statement ok
+SET VARIABLE local_file = (SELECT filename FROM lake.x WHERE k = 0)
+
+statement error
+DELETE FROM lake.x WHERE k < 100 AND k IN (SELECT range FROM range(1000000) WHERE range < 100 + (SELECT count(*) FROM (SELECT sum(range) AS s FROM range(30000000)) slow, ducklake_remove_data_files('lake', 'x', getvariable('local_file'))))
+----
+<REGEX>:.*(ducklake_remove_data_files removed the file while the statement ran|Cannot open file|No such file|404|Not Found).*
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET threads
+
+query I
+SELECT count(*) FROM lake.z
+----
+100

@@ -213,6 +213,9 @@ private:
 	//! Try to drop a file if all rows are deleted. Returns true if the file was dropped.
 	bool TryDropFullyDeletedFile(DuckLakeTransaction &transaction, const DuckLakeDeleteFile &delete_file,
 	                             const DuckLakeFileListExtendedEntry &data_file_info, idx_t delete_count) const;
+	//! Throws if a file of the transaction with deleted rows is gone: the statement can remove it after the scan
+	void VerifyTransactionLocalFiles(DuckLakeTransaction &transaction,
+	                                 const DuckLakeDeleteGlobalState &global_state) const;
 };
 
 } // namespace duckdb

@@ -1,0 +1,178 @@
+# name: test/sql/table_changes/postgres_branch_change_feed_expired_range_read_committed.test
+# description: under READ COMMITTED a change feed of a transaction at a branch fails when main expired in its range
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.keep (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+INSERT INTO dl.t VALUES (44)
+
+# dev continues from snapshot 5 of main and commits the snapshots 6 and 7 of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_repeatable', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_repeatable.keep VALUES (1)
+
+statement ok
+INSERT INTO dev_repeatable.keep VALUES (2)
+
+statement ok
+DETACH dev_repeatable
+
+# main holds the snapshots 6 and 7 above the fork, the creation of dev and one more commit
+statement ok
+INSERT INTO dl.keep VALUES (3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a statement of its own found dev standing, it counts no range that ends at a snapshot dev keeps
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)),
+    (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 5))
+----
+2	2
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot WHERE snapshot_id BETWEEN %'
+----
+0
+
+# a transaction counts the snapshots of main in a range that ends at a snapshot of dev, at the fork or below it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+2
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 5)
+----
+2
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 4)
+----
+1
+
+# a range that starts at a snapshot of dev holds no snapshot of main
+query I con3
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 'keep', 6, 7)
+----
+2
+
+statement ok
+CALL disable_logging()
+
+# the counts end at snapshot 5 of main, where dev continues from, or below it
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%BETWEEN 2 AND 5 %') > 0,
+    count(*) FILTER (WHERE query LIKE '%BETWEEN 2 AND 4 %') > 0,
+    count(*) FILTER (WHERE query NOT LIKE '%BETWEEN 2 AND 5 %' AND query NOT LIKE '%BETWEEN 2 AND 4 %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot WHERE snapshot_id BETWEEN %'
+----
+true	true	0
+
+# main expires the snapshot of the first insert, whose file the delete at 4 ended
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [3])
+
+statement error con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+A snapshot between 2 and 6 of the DuckLake catalog has been expired by another connection
+
+statement error con2
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 5)
+----
+A snapshot between 2 and 5 of the DuckLake catalog has been expired by another connection
+
+statement error con3
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 4)
+----
+A snapshot between 2 and 4 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+ROLLBACK
+
+statement ok con3
+ROLLBACK
+
+# a range of dev that ends at its snapshot 6 does not read snapshot 6 of main
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+1
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [6])
+
+query II
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id = 1)
+FROM meta.ducklake_snapshot WHERE snapshot_id = 6
+----
+0	1
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+1
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

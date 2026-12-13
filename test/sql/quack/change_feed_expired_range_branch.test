@@ -1,0 +1,98 @@
+# name: test/sql/quack/change_feed_expired_range_branch.test
+# description: A Quack change feed at a branch whose range lost a snapshot of main to another connection fails
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (42)
+
+statement ok
+DELETE FROM lake.t
+
+statement ok
+INSERT INTO lake.t VALUES (44)
+
+# dev continues from snapshot 5 of main and commits a snapshot 6 of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.keep VALUES (1)
+
+# main holds the snapshots 6 and 7 above the fork, the creation of dev and one more commit
+statement ok
+INSERT INTO lake.keep VALUES (3)
+
+# a snapshot of main inside a range that ends at a snapshot of dev
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+2
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [3])
+
+statement error con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+A snapshot between 2 and 6 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a range of dev that ends at its snapshot 6 does not read snapshot 6 of main
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [6])
+
+query II
+SELECT count(*) FILTER (WHERE branch_id = 0), count(*) FILTER (WHERE branch_id = 1)
+FROM meta.ducklake_snapshot WHERE snapshot_id = 6
+----
+0	1
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
+----
+1
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

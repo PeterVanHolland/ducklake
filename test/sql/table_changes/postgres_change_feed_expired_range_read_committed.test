@@ -1,0 +1,149 @@
+# name: test/sql/table_changes/postgres_change_feed_expired_range_read_committed.test
+# description: A change feed at READ COMMITTED on Postgres whose range lost a snapshot to another connection fails
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/change_feed_expired_range_read_committed', DATA_INLINING_ROW_LIMIT 0,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (42)
+
+statement ok
+DELETE FROM lake.t
+
+statement ok
+INSERT INTO lake.keep VALUES (1)
+
+# a snapshot inside the range that another connection expires after the transaction read the feed
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 2, 4)
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [3])
+
+statement error con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 2, 4)
+----
+A snapshot between 2 and 4 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a new transaction reads what the expiry left
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 2, 4)
+----
+0
+
+# the deletions of a range fail the same way
+statement ok
+INSERT INTO lake.t VALUES (43)
+
+statement ok
+DELETE FROM lake.t
+
+statement ok
+INSERT INTO lake.keep VALUES (2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_deletions('lake', 'main', 't', 6, 8)
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [7])
+
+statement error con1
+SELECT count(*) FROM ducklake_table_deletions('lake', 'main', 't', 6, 8)
+----
+A snapshot between 6 and 8 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a transaction that expires a snapshot of the range itself reads what its expiry left
+statement ok
+INSERT INTO lake.t VALUES (44)
+
+statement ok
+DELETE FROM lake.t
+
+statement ok
+INSERT INTO lake.keep VALUES (3)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 10, 12)
+----
+1
+
+statement ok con1
+CALL ducklake_expire_snapshots('lake', versions => [11])
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 10, 12)
+----
+0
+
+# a range that ends before it starts is empty
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 12, 10)
+----
+0
+
+statement ok con1
+ROLLBACK
+
+# its own expiry outside the range does not hide the expiry of another connection inside it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 10, 12)
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [11])
+
+statement ok con1
+CALL ducklake_expire_snapshots('lake', versions => [5])
+
+statement error con1
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', 10, 12)
+----
+A snapshot between 10 and 12 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK

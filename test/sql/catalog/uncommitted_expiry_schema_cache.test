@@ -1,0 +1,65 @@
+# name: test/sql/catalog/uncommitted_expiry_schema_cache.test
+# description: A catalog that a transaction loads after its own expiry is not shared with other transactions
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/uncommitted_expiry_schema_cache', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+statement ok
+CREATE TABLE lake.inlined (i INTEGER)
+
+statement ok
+INSERT INTO lake.inlined VALUES (1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM ducklake_current_snapshot('lake')
+
+statement ok con2
+DROP TABLE lake.dropped
+
+statement ok con2
+ALTER TABLE lake.inlined ADD COLUMN j INTEGER
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+# the read of the older inlined rows loads the catalog of their schema version without the dropped table
+query II con2
+SELECT i, j FROM lake.inlined
+----
+1	NULL
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+2
+
+statement ok con2
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+2
+
+statement ok con1
+ROLLBACK

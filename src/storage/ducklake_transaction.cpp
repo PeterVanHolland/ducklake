@@ -881,6 +881,17 @@ void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntr
 	schema_pins->Pin(std::move(entry));
 }
 
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeTransaction::KeepLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read,
+                                               unique_ptr<DuckLakeCatalogSet> catalog_set) {
+	return schema_pins->KeepLocal(schema_version, expirable_read, std::move(catalog_set));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetLocalSchemaCacheEntry(idx_t schema_version,
+                                                                                   bool expirable_read) {
+	return schema_pins->GetLocal(schema_version, expirable_read);
+}
+
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
 }
@@ -900,6 +911,7 @@ void DuckLakeTransaction::UndoConfigOptions() {
 }
 
 void DuckLakeTransaction::Commit() {
+	SetAppliesCommit();
 	if (connection) {
 		GetConnection();
 	}
@@ -1619,6 +1631,14 @@ void DuckLakeTransaction::SetFilesOwnedByClient() {
 
 bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
+}
+
+void DuckLakeTransaction::SetAppliesCommit() {
+	applies_commit = true;
+}
+
+bool DuckLakeTransaction::AppliesCommit() const {
+	return applies_commit;
 }
 
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {
@@ -2558,8 +2578,14 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	if (!expired.empty()) {
 		if (!metadata_manager.CommitsEachStatement()) {
 			// set first, a failure part way leaves some of the snapshots deleted
-			lock_guard<mutex> guard(maintenance_lock);
-			expired_in_metadata_transaction = true;
+			{
+				lock_guard<mutex> guard(maintenance_lock);
+				expired_in_metadata_transaction = true;
+			}
+			lock_guard<mutex> guard(snapshot_lock);
+			for (auto &snapshot : expired) {
+				expired_snapshot_ids.insert(snapshot.id);
+			}
 		}
 		metadata_manager.DeleteSnapshots(expired);
 		if (!metadata_manager.CommitsEachStatement()) {
@@ -2589,10 +2615,6 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 		metadata_manager.ClearRewriteSnapshotsMemo();
 		// the transaction resolved versions it has expired since, and the gap changes what a timestamp reaches
 		lock_guard<mutex> guard(snapshot_lock);
-		if (!metadata_manager.CommitsEachStatement()) {
-			// a catalog that commits each statement deletes them when the transaction commits
-			expired_snapshot_ids.insert(expired_ids.begin(), expired_ids.end());
-		}
 		for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
 			auto &unit = StructType::GetChildName(entry->first.type(), 0);
 			if (expired_ids.find(entry->second.snapshot_id) != expired_ids.end() || unit == "timestamp") {
@@ -2632,6 +2654,18 @@ void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return expired_in_metadata_transaction;
+}
+
+bool DuckLakeTransaction::ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_lock);
+	return expired_snapshot_ids.find(snapshot_id) != expired_snapshot_ids.end();
+}
+
+idx_t DuckLakeTransaction::ExpiredSnapshotCountInMetadataTransaction(idx_t first_snapshot, idx_t last_snapshot) {
+	D_ASSERT(first_snapshot <= last_snapshot);
+	lock_guard<mutex> guard(snapshot_lock);
+	return NumericCast<idx_t>(std::distance(expired_snapshot_ids.lower_bound(first_snapshot),
+	                                        expired_snapshot_ids.upper_bound(last_snapshot)));
 }
 
 void DuckLakeTransaction::MarkMetadataWritten() {
@@ -2711,11 +2745,22 @@ Identifier DuckLakeTransaction::GetDefaultSchemaName() {
 	return *default_schema;
 }
 
+optional_idx DuckLakeTransaction::ActiveCallerQuery() const {
+	auto caller_context = context.lock();
+	if (!caller_context || !caller_context->transaction.HasActiveTransaction()) {
+		return optional_idx();
+	}
+	// a function that runs outside a query has no number of its own
+	auto query = caller_context->transaction.GetActiveQuery();
+	return query == MAXIMUM_QUERY_ID ? optional_idx() : optional_idx(query);
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	lock_guard<mutex> guard(snapshot_lock);
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		snapshot_query = ActiveCallerQuery();
 	}
 	return *snapshot;
 }
@@ -2723,6 +2768,16 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 	lock_guard<mutex> guard(snapshot_lock);
 	snapshot = make_uniq<DuckLakeSnapshot>(new_snapshot);
+	snapshot_query = ActiveCallerQuery();
+}
+
+bool DuckLakeTransaction::HeadReadByThisStatement() {
+	auto caller_context = context.lock();
+	if (!caller_context || !caller_context->transaction.IsAutoCommit()) {
+		return false;
+	}
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot && snapshot_query.IsValid() && snapshot_query == ActiveCallerQuery();
 }
 
 DuckLakeSnapshot DuckLakeTransaction::GetCommittedSnapshot() const {

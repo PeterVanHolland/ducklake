@@ -1,0 +1,68 @@
+# name: test/sql/catalog/expired_older_schema_cache_open_transaction.test
+# description: An open transaction still finds a table that another connection dropped and expired
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/expired_older_schema_cache_open_transaction', DATA_INLINING_ROW_LIMIT 10
+)
+
+# one transaction creates both tables, so their inlined rows have one schema version
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+statement ok
+CREATE TABLE lake.inlined (i INTEGER)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.dropped VALUES (7)
+
+statement ok
+INSERT INTO lake.inlined VALUES (8)
+
+statement ok
+ALTER TABLE lake.dropped ADD COLUMN j INTEGER
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM ducklake_current_snapshot('lake')
+
+statement ok con2
+DROP TABLE lake.dropped
+
+statement ok con2
+ALTER TABLE lake.inlined ADD COLUMN j INTEGER
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+# the catalog that this read loads for the older schema version has no dropped table
+query II con2
+SELECT i, j FROM lake.inlined
+----
+8	NULL
+
+# the metadata transaction of con1 started before the expiry and still has the table and its rows
+query II con1
+SELECT i, j FROM lake.dropped
+----
+7	NULL
+
+statement ok con1
+ROLLBACK

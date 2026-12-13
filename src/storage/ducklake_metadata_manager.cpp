@@ -5658,10 +5658,9 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnaps
 
 bool DuckLakeMetadataManager::BranchKeepsSnapshot(idx_t snapshot_id) {
 	auto &chain = transaction.GetCatalog().AttachedChain();
-	// a branch keeps the snapshot it continues from until it is dropped, checked where each statement commits
-	auto fork = CommitsEachStatement() ? optional_idx() : chain.SegmentCap(0);
-	// a branch keeps its own snapshots until its row goes, an expiry takes those of main
-	return chain.OwnerOf(snapshot_id) != 0 || fork == optional_idx(snapshot_id);
+	// the autocommit statement that read the head found its branch standing, which keeps the snapshot it continues from
+	bool branch_stands = !CommitsEachStatement() && transaction.HeadReadByThisStatement();
+	return branch_stands && chain.SegmentCap(0) == optional_idx(chain.SnapshotBound(0, snapshot_id));
 }
 
 bool DuckLakeMetadataManager::SnapshotCanExpire(idx_t snapshot_id) {
@@ -5673,9 +5672,15 @@ bool DuckLakeMetadataManager::SnapshotCanExpire(idx_t snapshot_id) {
 
 vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
 	vector<idx_t> snapshot_ids;
+	auto &chain = transaction.GetCatalog().AttachedChain();
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
-		if (snapshot_id > 0 && SnapshotCanExpire(snapshot_id)) {
-			snapshot_ids.push_back(snapshot_id);
+		if (snapshot_id == 0 || !SnapshotCanExpire(snapshot_id)) {
+			continue;
+		}
+		// an expiry takes the snapshots of main, a snapshot of a branch reads main at the one its chain continues from
+		auto main_snapshot = chain.SnapshotBound(0, snapshot_id);
+		if (std::find(snapshot_ids.begin(), snapshot_ids.end(), main_snapshot) == snapshot_ids.end()) {
+			snapshot_ids.push_back(main_snapshot);
 		}
 	}
 	return snapshot_ids;

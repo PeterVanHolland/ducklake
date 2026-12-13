@@ -28,6 +28,7 @@ SELECT listen_uri FROM ducklake_rest_serve('ducklake:metadata.ducklake', port :=
 | `attach_options` | Options for the isolated `ATTACH`, e.g. `DATA_PATH '...'`.                               |
 | `wait`           | Block until the server is stopped, e.g. to run a server from the CLI.                    |
 | `token`          | Require requests to carry this token (`Authorization: Bearer <token>`).                  |
+| `max_connections` | The most connections that the server serves at once, more wait for one to close (default 1024). Only for the call that starts the server. |
 | `prefix`         | The prefix of the catalog in the URLs of the server (default: the name of the catalog).  |
 | `files_per_page` | The number of files in a response of a scan and in each of its pages (default 10000).   |
 | `page_size`      | The number of entries of a page of a list if the request has no `page_size` (default 1000). |

@@ -267,7 +267,7 @@ ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_10.db' AS dl (DATA_PATH '{
 ----
 metadata table "ducklake_inlined_data_visibility" has no column "end_snapshot"
 
-# a missing table
+# a missing table that no step of 2.0-dev1 adds
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_5.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation')
 
@@ -281,7 +281,7 @@ statement ok
 ATTACH '{TEST_DIR}/metadata_table_validation_5.db' AS meta
 
 statement ok
-DROP TABLE meta.ducklake_schema_versions
+DROP TABLE meta.ducklake_name_mapping
 
 statement ok
 DETACH meta
@@ -289,7 +289,7 @@ DETACH meta
 statement error
 ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_5.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation')
 ----
-the metadata catalog has no table "ducklake_schema_versions"
+the metadata catalog has no table "ducklake_name_mapping"
 
 # a missing version
 statement ok

@@ -1,4 +1,5 @@
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "rest/ducklake_rest_client.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -1304,6 +1305,38 @@ bool DuckLakeCatalog::InMemory() {
 
 string DuckLakeCatalog::GetDBPath() {
 	return options.metadata_path;
+}
+
+bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) {
+	if (Catalog::HasConflictingAttachOptions(path, attach_options)) {
+		return true;
+	}
+	if (options.attached_with_secret || path.empty() || DuckLakeSecret::PathIsSecret(path)) {
+		// the options of a secret are not in the statement
+		return true;
+	}
+	// an option that differs, is missing or is new makes the statement attach the DuckLake that it describes
+	if (attach_options.options.size() != options.attach_options.size()) {
+		return true;
+	}
+	for (auto &entry : attach_options.options) {
+		if (StringUtil::CIEquals(entry.first, "snapshot_time") || StringUtil::CIEquals(entry.first, "branch")) {
+			// a time is read in the time zone of the session and a branch can have been reset: both are resolved again
+			return true;
+		}
+		auto attached = options.attach_options.find(entry.first);
+		if (attached == options.attach_options.end()) {
+			return true;
+		}
+		// values that are equal can still be written differently, and the options are read from what is written
+		auto &attached_value = attached->second;
+		auto &value = entry.second;
+		if (attached_value.type() != value.type() || attached_value.ToString() != value.ToString() ||
+		    attached_value.ToSQLString() != value.ToSQLString()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {

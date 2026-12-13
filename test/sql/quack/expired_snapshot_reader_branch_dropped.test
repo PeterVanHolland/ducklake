@@ -55,5 +55,56 @@ ROLLBACK
 statement ok
 DETACH dev
 
+# a branch with a commit of its own reads main up to the snapshot it continues from
+statement ok
+INSERT INTO lake.t SELECT range FROM range(40)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) - 1 FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+# the head of the transaction is the snapshot of dev, one above the snapshot dev continues from
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT id FROM dev.current_snapshot()) = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot),
+    (SELECT count(*) FROM dev.t)
+----
+true	41
+
+statement ok con2
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok con2
+DELETE FROM lake.t
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('fork') AND branch_id = 0
+----
+0
+
+statement error con1
+SELECT count(*) FROM dev.t
+----
+Snapshot 6 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dev
+
 statement ok
 DETACH lake

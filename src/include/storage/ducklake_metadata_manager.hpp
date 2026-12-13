@@ -1190,11 +1190,13 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
-	//! Whether the attached branch keeps the snapshot from an expiry while its row stands
+	//! The snapshot of main that a read at the snapshot depends on
+	idx_t MainSnapshot(idx_t snapshot_id) const;
+	//! Whether the statement found the attached branch standing, which keeps that snapshot of main from an expiry
 	bool BranchKeepsSnapshot(idx_t snapshot_id);
-	//! Whether another connection can expire the snapshot of a read
+	//! Whether another connection can expire the snapshot of main that a read at the snapshot depends on
 	bool SnapshotCanExpire(idx_t snapshot_id);
-	//! The snapshots of a data read that another connection can expire
+	//! The snapshots of main that a data read depends on and another connection can expire
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! Throws if another connection has expired one of those snapshots
 	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);

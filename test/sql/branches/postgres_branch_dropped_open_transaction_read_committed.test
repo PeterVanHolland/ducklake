@@ -1,0 +1,207 @@
+# name: test/sql/branches/postgres_branch_dropped_open_transaction_read_committed.test
+# description: under READ COMMITTED a read of a dropped branch fails once the snapshot it continued from expired
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(40)
+
+statement ok
+CREATE TABLE dl.copy (i BIGINT)
+
+# dev continues from snapshot 2 of main and has no snapshot of its own
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# an attach of dev at the default level reads through a metadata catalog of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (METADATA_CATALOG 'meta_repeatable', BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT id FROM dev.current_snapshot()), (SELECT count(*) FROM dev.t)
+----
+2	40
+
+statement ok con2
+BEGIN
+
+query II con2
+SELECT (SELECT id FROM dev_repeatable.current_snapshot()), (SELECT count(*) FROM dev_repeatable.t)
+----
+2	40
+
+# no expiry takes snapshot 2 while dev stands, behind the drop of dev it goes
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+----
+0
+
+statement error con1
+SELECT count(*), sum(i) FROM dev.t
+----
+Snapshot 2 of the DuckLake catalog has been expired by another connection
+
+# nothing of the read reaches a table of main
+statement error con1
+INSERT INTO dl.copy SELECT i FROM dev.t
+----
+Snapshot 2 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM dl.copy
+----
+0
+
+# the transaction at the default level reads the rows of its snapshot on
+query II con2
+SELECT count(*), sum(i) FROM dev_repeatable.t
+----
+40	780
+
+statement ok con2
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dev_repeatable
+
+# a branch with a commit of its own reads main up to the snapshot it continues from
+statement ok
+INSERT INTO dl.t SELECT range FROM range(40)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+SET VARIABLE fork = (SELECT max(snapshot_id) - 1 FROM meta.ducklake_snapshot WHERE branch_id = 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_repeatable (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_repeatable', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev_repeatable.t VALUES (100)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+CREATE MACRO fork_lookups(attach) AS (
+    SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE catalog = attach AND query LIKE '%ducklake_snapshot WHERE snapshot_id IN (' || getvariable('fork') || ')%')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a statement of its own begins with its head read and the listing of the branches, it looks no snapshot up
+query I
+SELECT count(*) FROM dev.t
+----
+41
+
+query I
+SELECT count(*) FROM dev_repeatable.t
+----
+41
+
+query II
+SELECT fork_lookups('dev'), fork_lookups('dev_repeatable')
+----
+0	0
+
+# the head of both transactions is the snapshot of dev, one above the snapshot dev continues from
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT id FROM dev.current_snapshot()) = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot),
+    (SELECT count(*) FROM dev.t)
+----
+true	41
+
+statement ok con2
+BEGIN
+
+query II con2
+SELECT (SELECT id FROM dev_repeatable.current_snapshot()) = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot),
+    (SELECT count(*) FROM dev_repeatable.t)
+----
+true	41
+
+# a read of a transaction looks the snapshot dev continues from up where its catalog reads READ COMMITTED
+query II
+SELECT fork_lookups('dev') > 0, fork_lookups('dev_repeatable')
+----
+true	0
+
+statement ok
+CALL disable_logging()
+
+statement ok con2
+ROLLBACK
+
+statement ok
+DETACH dev_repeatable
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+DELETE FROM dl.t
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_snapshot WHERE snapshot_id = getvariable('fork') AND branch_id = 0
+----
+0
+
+statement error con1
+SELECT count(*), sum(i) FROM dev.t
+----
+Snapshot 7 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

@@ -89,7 +89,7 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklak
 ----
 true	0
 
-# a commit of dev is a snapshot of dev, which leaves with the row of dev and not by an expiry
+# a commit of dev is a snapshot of dev, which reads main up to the snapshot dev continues from
 statement ok
 INSERT INTO dev.t VALUES (5)
 
@@ -110,9 +110,9 @@ SELECT i FROM dev.t ORDER BY i
 statement ok
 CALL disable_logging()
 
-# the read at the snapshot of dev looks no snapshot up
+# the read at the snapshot of dev checks snapshot 4 of main and no snapshot of dev
 query II
-SELECT count(*) >= 1, count(*) FILTER (WHERE contains(query, 'ducklake_snapshot_check'))
+SELECT count(*) >= 1, count(*) FILTER (WHERE NOT contains(query, 'snapshot_id IN (4)'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_inlined_data_\d+_\d+"? inlined_data')
 ----
 true	0

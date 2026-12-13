@@ -140,7 +140,8 @@ vector<string> DuckLakeMetadataManager::SystemColumnNames() const {
 }
 
 bool DuckLakeMetadataManager::ReadsInlinedDataInPages() const {
-	return GetMetadataProfile().reads_inlined_data_in_pages;
+	// the reads of an attach at a branch are one query
+	return GetMetadataProfile().reads_inlined_data_in_pages && !transaction.GetCatalog().OnBranch();
 }
 
 bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) const {

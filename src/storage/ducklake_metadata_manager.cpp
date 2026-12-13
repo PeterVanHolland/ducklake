@@ -1108,6 +1108,46 @@ static string V1_1MigrationQuery(bool has_additions) {
 	return query;
 }
 
+struct DuckLakeRepairedColumnOrder {
+	const char *table;
+	vector<string> columns;
+};
+
+//! Column orders that a repair step of the migration leaves and that no statement depends on
+static const vector<DuckLakeRepairedColumnOrder> &RepairedColumnOrders() {
+	static const vector<DuckLakeRepairedColumnOrder> ORDERS = {
+	    {"ducklake_snapshot_tag",
+	     {"tag_name", "snapshot_id", "begin_snapshot", "expires_at", "snapshot_branch_id", "branch_id"}}};
+	return ORDERS;
+}
+
+//! The columns a metadata table is created with, in a repaired order when the catalog has exactly that order
+static vector<reference<const ColumnDefinition>> ExpectedMetadataColumns(const CreateTableInfo &info,
+                                                                         const vector<DuckLakeMetadataColumn> &actual) {
+	vector<reference<const ColumnDefinition>> created;
+	for (auto &column : info.columns.Logical()) {
+		created.push_back(column);
+	}
+	for (auto &order : RepairedColumnOrders()) {
+		if (info.GetTableName().GetIdentifierName() != order.table || order.columns.size() != actual.size()) {
+			continue;
+		}
+		vector<reference<const ColumnDefinition>> repaired;
+		for (idx_t i = 0; i < order.columns.size(); i++) {
+			Identifier name(order.columns[i]);
+			for (const auto &column : created) {
+				if (actual[i].name == name && column.get().Name() == name) {
+					repaired.push_back(column);
+				}
+			}
+		}
+		if (repaired.size() == created.size()) {
+			return repaired;
+		}
+	}
+	return created;
+}
+
 void DuckLakeMetadataManager::ValidateMetadataTables() {
 	auto parser = Parser::GetBuiltinParser();
 	parser.ParseQuery(StringUtil::Replace(GetCreateTableStatements(), "{METADATA_CATALOG}.", ""));
@@ -1129,7 +1169,8 @@ void DuckLakeMetadataManager::ValidateMetadataTables() {
 			throw InvalidInputException("Failed to load DuckLake: the metadata catalog has no table %s", table_name);
 		}
 		idx_t column_idx = 0;
-		for (auto &expected : info.columns.Logical()) {
+		for (auto &expected_column : ExpectedMetadataColumns(info, actual_columns)) {
+			auto &expected = expected_column.get();
 			auto &expected_name = expected.Name();
 			if (column_idx >= actual_columns.size()) {
 				throw InvalidInputException("Failed to load DuckLake: metadata table %s has no column %s", table_name,

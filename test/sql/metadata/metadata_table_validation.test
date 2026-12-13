@@ -78,6 +78,77 @@ ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_0.db' AS dl (DATA_PATH '{T
 ----
 column 2 of metadata table "ducklake_table" is "begin_snapshot", expected "table_uuid"
 
+# the snapshot tags keep the order that the repair of a missing birth branch leaves
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_11.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation',
+    DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CALL ducklake_create_tag('dl', 'first', version => 1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_table_validation_11.db' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN branch_id
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_11.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation',
+    DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_tag('dl', 'second', version => 1)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_11.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation',
+    DUCKLAKE_VERSION '2.0-dev1')
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl') ORDER BY tag_name
+----
+first	1
+second	1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_table_validation_11.db' AS meta
+
+query I
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns()
+WHERE database_name = 'meta' AND table_name = 'ducklake_snapshot_tag'
+----
+[tag_name, snapshot_id, begin_snapshot, expires_at, snapshot_branch_id, branch_id]
+
+# another order of the snapshot tags is refused
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN expires_at
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_tag ADD COLUMN expires_at TIMESTAMPTZ
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_11.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation',
+    DUCKLAKE_VERSION '2.0-dev1')
+----
+column 4 of metadata table "ducklake_snapshot_tag" is "snapshot_branch_id", expected "expires_at"
+
 # a column of another type
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_1.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation')

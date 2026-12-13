@@ -496,8 +496,8 @@ AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indispri
 //! Gives the matching tables without a replica identity the full row as one, a locked table is skipped since a wait
 //! inside an attach deadlocks with other attaches
 static string ReplicaIdentityBlock(const string &table_condition) {
-	// one call alters as many tables as the server plans locks for a transaction, those of the catalog itself first
-	// when the lock table is full the block ends and gives back the locks it took
+	// one call alters at most as many tables as the server plans locks for a transaction, the catalog's own first
+	// a full lock table undoes what the call altered and gives back its locks
 	auto body = StringUtil::Format(R"(DECLARE t regclass; lock_wait text;
 room int := current_setting('max_locks_per_transaction'); BEGIN
 IF current_setting('transaction_read_only') = 'on' THEN RETURN; END IF;

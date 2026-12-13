@@ -160,8 +160,15 @@ CALL postgres_execute('__ducklake_metadata_old', 'DO $$ DECLARE r record; BEGIN 
 statement ok
 DETACH old
 
+# a migrating attach sets the identities inside a transaction too, the first updates of the migration need them
+statement ok
+BEGIN
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/pub_identity_old', METADATA_SCHEMA 'pub_identity_old', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+COMMIT
 
 query II
 SELECT i, s FROM old.t
@@ -189,7 +196,7 @@ SELECT i, s FROM old.t
 statement ok
 CALL ducklake_flush_inlined_data('old')
 
-# the catalog loses the identities again, a migrating attach sets them inside a transaction too
+# the catalog loses the identities again, the migration to 2.0 sets them
 statement ok
 CALL postgres_execute('__ducklake_metadata_old', 'DO $$ DECLARE r record; BEGIN FOR r IN SELECT c.oid::regclass AS tbl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity_old'' AND c.relkind = ''r'' LOOP EXECUTE format(''ALTER TABLE %s REPLICA IDENTITY DEFAULT'', r.tbl); END LOOP; END $$')
 
@@ -197,13 +204,7 @@ statement ok
 DETACH old
 
 statement ok
-BEGIN
-
-statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/pub_identity_old', METADATA_SCHEMA 'pub_identity_old', AUTOMATIC_MIGRATION TRUE)
-
-statement ok
-COMMIT
 
 query I
 SELECT count(*) FROM postgres_query('__ducklake_metadata_old', 'SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ''pub_identity_old'' AND c.relkind = ''r'' AND c.relreplident = ''d'' AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)')

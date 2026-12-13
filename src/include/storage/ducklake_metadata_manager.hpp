@@ -474,6 +474,15 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Reads the files or rows a snapshot sees, which an expired snapshot cannot supply (a change feed has two)
+	virtual unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                                  optional_idx start_snapshot = optional_idx());
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &&query,
+	                                          optional_idx start_snapshot = optional_idx());
+	//! Fails if a catalog whose reads show concurrent commits no longer has the snapshots of a data read
+	virtual void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx());
+	//! Whether the catalog loaded for the snapshot is whole. Fails if another connection expired an expirable read
+	bool VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1181,6 +1190,16 @@ protected:
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;
+	//! The snapshot of main that a read at the snapshot depends on
+	idx_t MainSnapshot(idx_t snapshot_id) const;
+	//! Whether the statement found the attached branch standing, which keeps that snapshot of main from an expiry
+	bool BranchKeepsSnapshot(idx_t snapshot_id);
+	//! Whether another connection can expire the snapshot of main that a read at the snapshot depends on
+	bool SnapshotCanExpire(idx_t snapshot_id);
+	//! The snapshots of main that a data read depends on and another connection can expire
+	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Throws if another connection has expired one of those snapshots
+	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The WHERE conditions of a snapshot filter, the latest snapshot is the head of the attached branch from 2.0 on

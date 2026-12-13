@@ -1,0 +1,73 @@
+# name: test/sql/quack/expired_catalog_load_branch_dropped.test
+# description: A Quack catalog load at a snapshot of a dropped branch fails once the snapshot it continued from goes
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+# dev continues from snapshot 2 of main and commits a snapshot 3 of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.keep VALUES (1)
+
+# a new attach has no catalog loaded, its transaction reads the head and nothing else
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM ducklake_current_snapshot('dev')
+----
+3
+
+# behind the drop of dev an expiry takes snapshot 2 and the rows of the dropped table
+statement ok con2
+CALL ducklake_drop_branch('lake', 'dev')
+
+statement ok con2
+DROP TABLE lake.dropped
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+# the error names the snapshot of main that the snapshot of dev read
+statement error con1
+SELECT count(*) FROM dev.dropped
+----
+Snapshot 2 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

@@ -87,7 +87,7 @@ SELECT id FROM ducklake_current_snapshot('dev')
 ----
 2
 
-# no expiry takes snapshot 2 while dev stands, behind the drop of dev it goes with the rows of the dropped table
+# behind the drop of dev an expiry takes snapshot 2 and the rows of the dropped table
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
@@ -134,12 +134,13 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 
 statement ok
 CALL truncate_duckdb_logs()
 
-# the head of the transaction is the snapshot of dev, one above the snapshot dev continues from
+# the head of the transaction is the snapshot of dev, the only snapshot that is not one of main
 statement ok con1
 BEGIN
 
 query I con1
-SELECT (SELECT id FROM ducklake_current_snapshot('dev')) = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+SELECT (SELECT id FROM ducklake_current_snapshot('dev')) =
+    (SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0)
 ----
 true
 
@@ -172,7 +173,8 @@ statement ok con1
 BEGIN
 
 query I con1
-SELECT (SELECT id FROM ducklake_current_snapshot('dev')) = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+SELECT (SELECT id FROM ducklake_current_snapshot('dev')) =
+    (SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0)
 ----
 true
 
@@ -225,18 +227,34 @@ statement ok con1
 BEGIN
 
 query I con1
-SELECT (SELECT id FROM ducklake_current_snapshot('dev')) = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+SELECT (SELECT id FROM ducklake_current_snapshot('dev')) =
+    (SELECT snapshot_id FROM meta.ducklake_snapshot WHERE branch_id <> 0)
 ----
 true
 
 statement ok
 CALL ducklake_drop_branch('dl', 'dev')
 
-# the snapshot of main under it stands, so the load names no snapshot and reads main as dev continued from it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the load misses the schema version, finds the snapshot of main under it and names none
 query I con1
-SELECT count(*) FROM dev.keep
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dev'
 ----
-0
+1
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT version_lookups('dev'), count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot WHERE snapshot_id IN (' || getvariable('fork') || ')%'
+----
+1	1
 
 statement ok con1
 ROLLBACK

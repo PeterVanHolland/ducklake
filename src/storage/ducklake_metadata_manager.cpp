@@ -5721,7 +5721,7 @@ bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool 
 		if (main_snapshot == snapshot.snapshot_id) {
 			ThrowExpiredSnapshot(main_snapshot);
 		}
-		// the rows of a branch leave with it, so the snapshot of main that its snapshot read is looked up
+		// a drop removes the snapshots of a branch, so the snapshot of main is looked up before it is named
 		VerifySnapshotsRemain(snapshot, optional_idx());
 	}
 	return false;

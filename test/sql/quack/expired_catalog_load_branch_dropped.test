@@ -47,7 +47,7 @@ SELECT id FROM ducklake_current_snapshot('dev')
 ----
 3
 
-# no expiry takes snapshot 2 while dev stands, behind the drop of dev it goes with the rows of the dropped table
+# behind the drop of dev an expiry takes snapshot 2 and the rows of the dropped table
 statement ok con2
 CALL ducklake_drop_branch('lake', 'dev')
 

@@ -2912,8 +2912,9 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 		return;
 	}
 	// a 2.0 catalog whose version string was rewound reaches this step with the column rows already converted
-	auto columns =
-	    Query(GetInlinedTableColumnsSql(optional_idx(), HasMetadataColumn("ducklake_column", "branch_id"), true));
+	auto columns = Query(GetInlinedTableColumnsSql(optional_idx(), HasMetadataColumn("ducklake_column", "branch_id"),
+	                                               DuckLakeBranchChain::Main(),
+	                                               HasMetadataColumn("ducklake_schema_versions", "branch_id"), true));
 	columns->ThrowIfError("Failed to read the columns of inlined-data tables while migrating to v1.1: ");
 	map<Identifier, vector<DuckLakeColumnInfo>> table_columns;
 	map<Identifier, unordered_map<idx_t, vector<idx_t>>> column_paths;

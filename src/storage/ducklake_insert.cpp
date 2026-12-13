@@ -519,8 +519,7 @@ static unique_ptr<Expression> GetPartitionExpression(ClientContext &context, Duc
 }
 
 static idx_t VirtualColumnCount(DuckLakeCopyInput &copy_input) {
-	return static_cast<idx_t>(WriteRowId(copy_input.virtual_columns)) +
-	       static_cast<idx_t>(WriteSnapshotId(copy_input.virtual_columns));
+	return WrittenInternalColumns(*copy_input.field_data, copy_input.virtual_columns).size();
 }
 
 //! Projects the columns to write, with the TIMETZ columns in their storage struct when they are encoded
@@ -535,7 +534,8 @@ static void PushWrittenColumns(ClientContext &context, DuckLakeCopyInput &copy_i
 		copy_options.projection_list.push_back(std::move(expr));
 	}
 	// push any projected virtual columns
-	for (idx_t i = 0; i < VirtualColumnCount(copy_input); i++) {
+	idx_t virtual_column_count = VirtualColumnCount(copy_input);
+	for (idx_t i = 0; i < virtual_column_count; i++) {
 		copy_options.projection_list.push_back(CreateColumnReference(copy_input, LogicalType::BIGINT, col_idx++));
 	}
 }

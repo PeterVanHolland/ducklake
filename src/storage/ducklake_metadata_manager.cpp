@@ -184,15 +184,7 @@ bool DuckLakeMetadataManager::TypeIsNativelySupported(const LogicalType &type) {
 }
 
 bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::GEOMETRY) {
-		return false;
-	}
-	if (type.id() == LogicalTypeId::VARIANT && !TypeIsNativelySupported(type) &&
-	    !transaction.GetCatalog().SupportsV1_1Metadata()) {
-		// Parquet VARIANT storage requires DuckLake 1.1
-		return false;
-	}
-	return true;
+	return type.id() != LogicalTypeId::GEOMETRY;
 }
 
 bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
@@ -216,7 +208,10 @@ string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, cons
 			return StringUtil::Format("column %s has the name of a system column of the metadata database", name);
 		}
 	}
-	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); })) {
+	// a VARIANT that is stored as its bytes is in the Parquet encoding, which requires DuckLake 1.1
+	bool needs_v1_1 = DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
+	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); }) ||
+	    (needs_v1_1 && !transaction.GetCatalog().SupportsV1_1Metadata())) {
 		return StringUtil::Format("column %s has type %s, which cannot be inlined", name, type);
 	}
 	return string();

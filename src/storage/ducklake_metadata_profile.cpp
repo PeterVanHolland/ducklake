@@ -72,8 +72,7 @@ static idx_t IntegerDigits(LogicalTypeId type) {
 	}
 }
 
-//! Whether a column of the type gives back every value of the type of a profile entry after a cast there and back
-static bool ColumnTypeHoldsEveryValue(LogicalTypeId type, const LogicalType &column_type) {
+bool DuckLakeMetadataProfile::ColumnTypeHoldsEveryValue(LogicalTypeId type, const LogicalType &column_type) {
 	auto digits = IntegerDigits(type);
 	switch (column_type.id()) {
 	case LogicalTypeId::VARCHAR:

@@ -57,6 +57,8 @@ struct DuckLakeMetadataProfile {
 
 	//! The profile of a metadata database that has none registered
 	static const DuckLakeMetadataProfile &Default();
+	//! Whether a column of the type gives back every value of the type of a profile entry after a cast there and back
+	static bool ColumnTypeHoldsEveryValue(LogicalTypeId type, const LogicalType &column_type);
 	//! The profile as it holds in a metadata database, whose connection resolves the column types: a column type that
 	//! does not give back every value of its type is listed as unfit, strings in a binary column are stored as bytes,
 	//! and the names in the profile are replaced by the types that they stand for there

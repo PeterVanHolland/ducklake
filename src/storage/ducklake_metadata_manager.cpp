@@ -5759,7 +5759,8 @@ void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, o
 }
 
 bool DuckLakeMetadataManager::ChangeFeedCanShrink(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
-	return start_snapshot.IsValid() && start_snapshot.GetIndex() <= snapshot.snapshot_id &&
+	// the range holds no snapshot of main when it starts above the one its end depends on
+	return start_snapshot.IsValid() && start_snapshot.GetIndex() <= MainSnapshot(snapshot.snapshot_id) &&
 	       SnapshotCanExpire(snapshot.snapshot_id);
 }
 
@@ -5770,15 +5771,16 @@ string DuckLakeMetadataManager::ExpiredChangeFeedSnapshotMessage(idx_t start_sna
 }
 
 string DuckLakeMetadataManager::ChangeFeedSnapshotCountQuery(idx_t start_snapshot, idx_t end_snapshot) const {
+	// main numbers its snapshots above the fork like the branch, the range reads main up to the fork
 	return StringUtil::Format(
 	    "SELECT count(*) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id BETWEEN %llu AND %llu%s",
-	    start_snapshot, end_snapshot, MainSnapshotFilter());
+	    start_snapshot, MainSnapshot(end_snapshot), MainSnapshotFilter());
 }
 
 idx_t DuckLakeMetadataManager::CountChangeFeedSnapshots(idx_t start_snapshot, idx_t end_snapshot) {
 	auto result = Query(ChangeFeedSnapshotCountQuery(start_snapshot, end_snapshot));
 	result->ThrowIfError("Failed to count the snapshots of a change feed in DuckLake: ");
-	auto count = transaction.ExpiredSnapshotCountInMetadataTransaction(start_snapshot, end_snapshot);
+	auto count = transaction.ExpiredSnapshotCountInMetadataTransaction(start_snapshot, MainSnapshot(end_snapshot));
 	for (auto &row : *result) {
 		count += row.GetValue<idx_t>(0);
 	}

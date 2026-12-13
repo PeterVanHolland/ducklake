@@ -1,0 +1,82 @@
+# name: test/sql/rest/rest_attach_metadata_options.test
+# description: A REST client attachment refuses the options that name a metadata database
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+# the server serves the DuckLake of its URL
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS c (METADATA_SCHEMA 'tenant_b')
+----
+DuckLake REST catalogs do not support METADATA_SCHEMA: the server serves the DuckLake that its URL or META_CATALOG names
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'c'
+----
+0
+
+# metadata parameters are options of the ATTACH of a metadata database
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS c (META_FOO 1)
+----
+DuckLake REST catalogs do not support the metadata parameter "foo", only META_TOKEN and META_CATALOG
+
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS c (META_JOURNAL_MODE 'WAL')
+----
+DuckLake REST catalogs do not support the metadata parameter "journal_mode", only META_TOKEN and META_CATALOG
+
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS c (META_SCHEMA 'tenant_b')
+----
+DuckLake REST catalogs do not support the metadata parameter "schema", only META_TOKEN and META_CATALOG
+
+statement error
+ATTACH 'ducklake:rest:{rest_server}' AS c (METADATA_PARAMETERS MAP {'Host': 'elsewhere'})
+----
+DuckLake REST catalogs do not support the metadata parameter "Host", only META_TOKEN and META_CATALOG
+
+# options of a secret
+statement ok
+CREATE SECRET rest_tenant (TYPE ducklake, METADATA_PATH 'rest:{rest_server}', METADATA_SCHEMA 'tenant_b')
+
+statement error
+ATTACH 'ducklake:rest_tenant' AS c
+----
+DuckLake REST catalogs do not support METADATA_SCHEMA
+
+statement ok
+DROP SECRET rest_tenant
+
+# the parameters of the REST client, in any case of their names
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS c (META_CATALOG 'rest_lake', META_TYPE 'rest')
+
+statement ok
+INSERT INTO c.t VALUES (43)
+
+statement ok
+DETACH c
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS c (METADATA_PARAMETERS MAP {'Catalog': 'rest_lake', 'TOKEN': 'unused'})
+
+query I
+SELECT i FROM c.t ORDER BY i
+----
+42
+43
+
+statement ok
+DETACH c
+
+# no refused attachment wrote
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.t
+----
+2
+
+include test/template/rest_teardown.test_template

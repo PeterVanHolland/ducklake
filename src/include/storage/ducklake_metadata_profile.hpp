@@ -39,6 +39,8 @@ struct DuckLakeMetadataProfile {
 	set<LogicalTypeId> natively_unsupported_types;
 	//! The type a column of the metadata tables is created with
 	map<LogicalTypeId, string> column_type_overrides;
+	//! The types whose column type does not give back every value, with what is wrong with it: not inlined
+	map<LogicalTypeId, string> unfit_column_types;
 	idx_t max_column_count = NumericLimits<idx_t>::Maximum();
 	vector<string> system_column_names;
 	bool dropped_tables_stay_readable = true;
@@ -55,9 +57,9 @@ struct DuckLakeMetadataProfile {
 
 	//! The profile of a metadata database that has none registered
 	static const DuckLakeMetadataProfile &Default();
-	//! The profile as it holds in a metadata database, whose connection resolves the column type of strings: in a
-	//! binary column they are stored as bytes, a column type that is neither text nor binary there is refused, and
-	//! the name in the profile is replaced by the type that it stands for there
+	//! The profile as it holds in a metadata database, whose connection resolves the column types: a column type that
+	//! does not give back every value of its type is listed as unfit, strings in a binary column are stored as bytes,
+	//! and the names in the profile are replaced by the types that they stand for there
 	static shared_ptr<const DuckLakeMetadataProfile> Resolve(shared_ptr<const DuckLakeMetadataProfile> profile,
 	                                                         ClientContext &metadata_context);
 };

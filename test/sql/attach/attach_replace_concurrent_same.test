@@ -1,0 +1,42 @@
+# name: test/sql/attach/attach_replace_concurrent_same.test
+# description: six connections replace a DuckLake with the same other DuckLake at the same time
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_same_b.db' AS other (DATA_PATH '{TEST_DIR}/replace_same_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_same_a.db' AS lake (DATA_PATH '{TEST_DIR}/replace_same_a/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+loop j 0 10
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_same_a.db' AS lake
+
+# the first one attaches the metadata database, the others find it attached under its name
+concurrentloop k 0 6
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_same_b.db' AS lake
+
+endloop
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+endloop

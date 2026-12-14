@@ -323,7 +323,7 @@ static set<TableIndex> GetRetypedAfterSnapshot(const set<TableIndex> &ids, const
 		return result;
 	}
 	auto query_result = context.conflict_query_executor(
-	    DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(ids, context.supports_row_visibility));
+	    DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(ids, context.SupportsRowVisibility()));
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get changed column types for "
 	                           "conflict resolution:");
 	for (auto &row : *query_result) {

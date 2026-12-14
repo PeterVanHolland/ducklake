@@ -10,6 +10,7 @@
 
 #include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_version.hpp"
+#include "storage/ducklake_commit_turns.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 
@@ -49,6 +50,10 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
+	//! Takes the turn of a commit attempt among the commits of the attachment, held until the attempt ends
+	std::function<unique_ptr<DuckLakeCommitTurn>(idx_t)> take_commit_turn = [](idx_t) {
+		return unique_ptr<DuckLakeCommitTurn>();
+	};
 	//! Rewrites the delete files whose new deletes are not dated to the commit snapshot.
 	std::function<void(idx_t)> set_delete_commit_snapshot = [](idx_t) {
 	};

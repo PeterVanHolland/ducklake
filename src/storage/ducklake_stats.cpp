@@ -95,6 +95,7 @@ DuckLakeColumnStats DuckLakeColumnStats::FromGlobalStats(const LogicalType &type
 	}
 	stats.min_is_exact = col.min_is_exact;
 	stats.max_is_exact = col.max_is_exact;
+	stats.DropInexactBounds(col.min_is_inexact, col.max_is_inexact);
 	stats.any_valid = stats.has_min || stats.has_max || col.has_extra_stats;
 	// absent bounds on nonempty tables are unknown
 	stats.bounds_unknown = !stats.any_valid && table_has_rows;
@@ -174,6 +175,14 @@ void DuckLakeColumnStats::ClearBounds() {
 	max_is_exact = false;
 	contains_nan = false;
 	has_contains_nan = false;
+}
+
+void DuckLakeColumnStats::DropInexactBounds(bool min_is_inexact, bool max_is_inexact) {
+	if (!RequiresValueComparison(type)) {
+		return;
+	}
+	has_min = has_min && !min_is_inexact;
+	has_max = has_max && !max_is_inexact;
 }
 
 void DuckLakeColumnStats::WidenFloatBounds() {

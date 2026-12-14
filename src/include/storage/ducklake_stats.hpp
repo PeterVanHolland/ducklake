@@ -98,6 +98,8 @@ public:
 	void ClearBounds();
 	//! Rewrite FLOAT bounds as the DOUBLE values they widen to
 	void WidenFloatBounds();
+	//! Drops the bounds marked as inexact that the type would read as exact
+	void DropInexactBounds(bool min_is_inexact, bool max_is_inexact);
 	//! Rewrite bounds of the source type as the values they cast to, dropping the bounds that do not cast
 	//! Returns the first exact bound that does not cast
 	optional<string> CastBoundsFrom(const LogicalType &source);

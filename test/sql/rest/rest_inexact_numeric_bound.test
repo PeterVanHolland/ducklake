@@ -1,0 +1,61 @@
+# name: test/sql/rest/rest_inexact_numeric_bound.test
+# description: a REST client does not answer MIN and MAX from a bound of a number that the catalog marks as inexact
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (v INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (5, 'bbb'), (7, 'ccc')
+
+statement ok
+DETACH dl
+
+# an inexact bound need not occur in the data
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET min_value = '0', min_is_exact = false
+WHERE column_id = 1
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET max_value = 'd', max_is_exact = false
+WHERE column_id = 2
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT min(v), max(v) FROM dl.t
+----
+5	7
+
+# the inexact bound of a string is still sent
+query II
+SELECT (stats(s)).min, (stats(s)).max FROM dl.t LIMIT 1
+----
+bbb	d
+
+query I
+SELECT max(s) FROM dl.t
+----
+ccc
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

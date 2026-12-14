@@ -1,0 +1,147 @@
+# An expiry in a transaction of its own commits while another connection keeps committing, needs gate_wait
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (a BIGINT)
+
+# a backlog of snapshots
+loop i 0 20
+
+statement ok
+INSERT INTO lake.t VALUES ({i})
+
+endloop
+
+concurrentloop threadid 0 2
+
+# the writer tells with a file when it has started, and when it has gone on behind the expiry
+loop n 0 10
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t VALUES (1000 + {n})
+
+endloop
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS started) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_started.csv'
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_expired.csv', 1, {wait})
+
+endloop
+
+loop n 10 20
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t VALUES (1000 + {n})
+
+endloop
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 1 AS went_on) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_went_on.csv'
+
+# it keeps committing until the expiry has committed, the rounds behind that insert nothing
+loop n 20 1000
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t SELECT 1000 + {n}
+WHERE (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_gate_committed.csv')) = 0
+
+endloop
+
+loop wait 0 60
+
+onlyif threadid=0
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_committed.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t VALUES (-1)
+
+# one retry without a pause in front of it
+onlyif threadid=1
+statement ok
+SET ducklake_max_retry_count = 1
+
+onlyif threadid=1
+statement ok
+SET ducklake_retry_wait_ms = 0
+
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_started.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL lake.set_commit_message('expiry', 'expiry beside the writer')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS expired) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_expired.csv'
+
+# the writer commits behind the expiry, so the first attempt of the commit is too late
+loop wait 0 60
+
+onlyif threadid=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate_went_on.csv', 1, {wait})
+
+endloop
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS committed) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate_committed.csv'
+
+endloop
+
+# every row of the writer is there, it stopped in front of the rounds that the gate left
+query II
+SELECT count(*) FILTER (a >= 1000) = max(a) - 999 AND max(a) < 1999, count(*) FILTER (a < 1000) FROM lake.t
+----
+true	21
+
+# the expiry removed snapshots
+query I
+SELECT (SELECT count(*) FROM lake.snapshots()) < (SELECT count(*) FROM lake.t)
+----
+true
+
+# the writer committed behind the snapshot of the expiry, a catalog below 2.0 writes none for it
+query I
+SELECT coalesce(max(snapshot_id) > max(snapshot_id) FILTER (commit_message = 'expiry beside the writer'), true)
+FROM lake.snapshots()
+----
+true

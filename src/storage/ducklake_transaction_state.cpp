@@ -3594,6 +3594,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
 	}
+	auto commit_turn = context.take_commit_turn(0);
 	for (idx_t i = 0;; i++) {
 		bool can_retry;
 		bool retryable_metadata_error = false;
@@ -3708,6 +3709,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			RollbackKeepingError(context);
+			commit_turn.reset();
 			retryable_metadata_error =
 			    retryable_metadata_error || context.is_retryable_metadata_error(error.RawMessage());
 			auto error_without_query = context.commit_error_without_query(error.RawMessage());
@@ -3780,10 +3782,13 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 #endif
 
 			// retry the transaction (with a new snapshot id)
+			// the turn comes first, the transaction of the retry must see what was committed in front of it
+			commit_turn = context.take_commit_turn(i + 1);
 			// clear the inlined table caches - the rollback undid any table creation from the previous attempt
 			context.prepare_retry();
 		}
 	}
+	commit_turn.reset();
 	// the error of a commit that is durable is reported once the committer knows what it published
 	auto report_error_after_commit = [&]() {
 		if (error_after_commit.HasError()) {

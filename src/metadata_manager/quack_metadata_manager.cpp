@@ -155,7 +155,12 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 		}
 		throw;
 	}
-	auto result = Query(batch);
+	unique_ptr<QueryResult> result;
+	{
+		// the commit on the server takes its turn among the commit attempts of the attachment
+		auto commit_turn = flush_transaction.GetCatalog().GetCommitTurns().Take(false);
+		result = Query(batch);
+	}
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}

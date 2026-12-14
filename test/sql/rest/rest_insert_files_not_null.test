@@ -1,0 +1,146 @@
+# name: test/sql/rest/rest_insert_files_not_null.test
+# description: insert_files refuses a file whose statistics declare a NULL row in a NOT NULL column
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER NOT NULL, j INTEGER)
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+# two files of one row, with a NULL in i and with a NULL in j
+statement ok
+COPY (SELECT NULL::INTEGER AS i, 1 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_null_i.parquet' (FIELD_IDS {i: 1, j: 2})
+
+statement ok
+COPY (SELECT 2 AS i, NULL::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_null_j.parquet' (FIELD_IDS {i: 1, j: 2})
+
+statement ok
+SET VARIABLE null_i = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_null_i.parquet'))
+
+statement ok
+SET VARIABLE null_j = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_null_j.parquet'))
+
+statement ok
+CREATE MACRO data_file(name, nulls_i, nulls_j, delete_counts := []) AS json_merge_patch(getvariable(name),
+    json_object('column_stats', [
+        json_object('column_id', 1, 'type', json_object('id', 'int32'), 'null_count', nulls_i, 'value_count', 1),
+        json_object('column_id', 2, 'type', json_object('id', 'int32'), 'null_count', nulls_j, 'value_count', 1)],
+    'delete_files', list_transform(delete_counts, lambda c: json_object('path', '{TEST_DIR}/no_delete_file',
+        'delete_count', c, 'file_size_bytes', 0))))
+
+statement ok
+CREATE MACRO insert_files(files) AS json_object('insert_files', json_object('table_id', 1, 'files', files))
+
+statement ok
+CREATE MACRO alter_column(alteration, column_name) AS json_object('alter', json_object('entry_id', 1, 'alter',
+    json_object(alteration, json_object('column_path', [column_name]))))
+
+statement ok
+CREATE MACRO commit(server, requests) AS (
+    SELECT concat_ws(' ', status, response->'error'->>'type', response->'error'->>'message')
+    FROM ducklake_rest_request(server, 'POST', '/v1/transactions/commit', json_object('requests', requests)::VARCHAR))
+
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('null_i', 1, 0)])])
+----
+400 Constraint NOT NULL constraint failed: t.i
+
+# the second file of a request
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('null_j', 0, 1), data_file('null_i', 1, 0)])])
+----
+400 Constraint NOT NULL constraint failed: t.i
+
+# a scan reads the last delete file of a file, which removes no row
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('null_i', 1, 0, delete_counts := [1, 0])])])
+----
+400 Constraint NOT NULL constraint failed: t.i
+
+# the relay refuses the file itself
+query I
+SELECT commit('{relay_server}', [insert_files([data_file('null_i', 1, 0)])])
+----
+400 Constraint NOT NULL constraint failed: t.i
+
+# the constraint is set in the transaction
+query I
+SELECT commit('{rest_server}', [alter_column('set_not_null', 'j'), insert_files([data_file('null_j', 0, 1)])])
+----
+400 Constraint NOT NULL constraint failed: t.j
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+query I
+SELECT commit('{relay_server}', [insert_files([data_file('null_j', 0, 1)])])
+----
+200
+
+# the constraint is dropped in the transaction
+query I
+SELECT commit('{rest_server}', [alter_column('drop_not_null', 'i'), insert_files([data_file('null_i', 1, 0)])])
+----
+200
+
+query II
+SELECT i, j FROM dl.t ORDER BY ALL
+----
+2	NULL
+NULL	1
+
+# the delete file of a file that the client wrote removes its NULL row before the constraint is set
+statement ok
+CREATE TABLE dl.u (i INTEGER, j INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES (NULL, 1), (2, 2)
+
+statement ok
+DELETE FROM dl.u WHERE i IS NULL
+
+statement ok
+ALTER TABLE dl.u ALTER i SET NOT NULL
+
+statement ok
+COMMIT
+
+query II
+SELECT i, j FROM dl.u
+----
+2	2
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

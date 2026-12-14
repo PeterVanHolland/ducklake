@@ -1,0 +1,39 @@
+# name: benchmark/micro/write/rest_insert_files_commits.benchmark
+# description: Commit 100 files of ten rows in separate transactions through a REST server that checks their statistics
+# group: [write]
+
+name REST Insert Files Commits
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument lake rest_insert_files_commits
+
+argument work rest_insert_files_commits_work
+
+include benchmark/micro/fixtures/metadata_commit.benchmark.in
+
+# Every INSERT is a commit with one insert_files request for a table whose columns are all NOT NULL
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+CREATE TABLE rest.n (p BIGINT NOT NULL, a BIGINT NOT NULL, b DOUBLE NOT NULL, c VARCHAR NOT NULL,
+d TIMESTAMP NOT NULL);
+@for k in range(100)
+INSERT INTO rest.n SELECT @{k}, i, i / 7.0, 'row-' || i, TIMESTAMP '2026-01-01' + to_seconds(i)
+FROM range(@{k * 10}, @{k * 10 + 10}) r(i);
+@end
+SELECT count(*) AS row_count, sum(a) AS a_sum, (SELECT count(*) FROM ducklake_list_files('rest', 'n')) AS file_count
+FROM rest.n;
+DETACH rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+result_query III
+SELECT row_count, a_sum, file_count FROM __answer
+----
+1000	499500	100

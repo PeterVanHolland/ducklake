@@ -127,12 +127,7 @@ public:
 	      ignore_extra_columns(bind_data.ignore_extra_columns), hive_partitioning(bind_data.hive_partitioning),
 	      skipped_fields(bind_data.table.GetSkippedStatsFields()) {
 		// the constraint is only enforced for the root columns, like it is for an insert
-		auto not_null_fields = table.GetNotNullFields();
-		for (auto &field_id : table.GetFieldData().GetFieldIds()) {
-			if (not_null_fields.count(field_id->Name())) {
-				not_null_columns.emplace(field_id->GetFieldIndex().index, field_id->Name());
-			}
-		}
+		not_null_columns = table.GetNotNullFieldsByIndex();
 		auto partition_data = table.GetPartitionData();
 		if (partition_data) {
 			partition_key_names = DuckLakePartitionUtils::GetPartitionKeyNames(*partition_data, table.GetFieldData());
@@ -854,14 +849,7 @@ void DuckLakeFileProcessor::MapColumnStats(ParquetFileMetadata &file_metadata, D
 }
 
 void DuckLakeFileProcessor::CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const {
-	if (!stats.has_null_count || stats.null_count == 0) {
-		return;
-	}
-	auto column_name = not_null_columns.find(field_index.index);
-	if (column_name == not_null_columns.end()) {
-		return;
-	}
-	table.ThrowNotNullViolation(column_name->second);
+	table.CheckNotNullStats(not_null_columns, field_index, stats);
 }
 
 void DuckLakeFileProcessor::CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,

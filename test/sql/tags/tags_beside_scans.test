@@ -1,0 +1,94 @@
+# name: test/sql/tags/tags_beside_scans.test
+# description: scans ask whether the transaction changed while the tag, branch and expiry functions beside them run
+# group: [tags]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tags_beside_scans_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 8
+
+# four tables with two inlined rows under the schema version before their second column
+loop k 0 4
+
+statement ok
+CREATE TABLE dl.u{k} (i INTEGER)
+
+statement ok
+INSERT INTO dl.u{k} VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.u{k} ADD COLUMN j INTEGER
+
+endloop
+
+loop n 0 3
+
+# a new attachment has no cached schema versions, so every scan asks whether the transaction made changes
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tags_beside_scans_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT (SELECT sum(i) FROM dl.u0) + (SELECT sum(i) FROM dl.u1) +
+       (SELECT sum(i) FROM dl.u2) + (SELECT sum(i) FROM dl.u3) +
+       (SELECT count(*) FROM ducklake_create_tag('dl', 'tag{n}_0', version => 1)) +
+       (SELECT count(*) FROM ducklake_create_tag('dl', 'tag{n}_1', version => 1)) +
+       (SELECT count(*) FROM ducklake_create_tag('dl', 'tag{n}_2', version => 1)) +
+       (SELECT count(*) FROM ducklake_create_tag('dl', 'tag{n}_3', version => 1))
+----
+12
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tags_beside_scans_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT (SELECT sum(i) FROM dl.u0) + (SELECT sum(i) FROM dl.u1) +
+       (SELECT sum(i) FROM dl.u2) + (SELECT sum(i) FROM dl.u3) +
+       (SELECT count(*) FROM ducklake_create_branch('dl', 'branch{n}_0')) +
+       (SELECT count(*) FROM ducklake_create_branch('dl', 'branch{n}_1')) +
+       (SELECT count(*) FROM ducklake_create_branch('dl', 'branch{n}_2')) +
+       (SELECT count(*) FROM ducklake_create_branch('dl', 'branch{n}_3'))
+----
+12
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tags_beside_scans_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT (SELECT sum(i) FROM dl.u0) + (SELECT sum(i) FROM dl.u1) +
+       (SELECT sum(i) FROM dl.u2) + (SELECT sum(i) FROM dl.u3) +
+       (SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2000-01-01')) +
+       (SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2000-01-02')) +
+       (SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2000-01-03')) +
+       (SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2000-01-04'))
+----
+12
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM ducklake_tags('dl')),
+       (SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name LIKE 'branch%')
+----
+12	12

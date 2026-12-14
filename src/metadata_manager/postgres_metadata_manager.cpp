@@ -231,11 +231,14 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
 }
 
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.OnBranch()) {
+		return DuckLakeMetadataManager::ShowsConcurrentCommits();
+	}
 	// READ COMMITTED metadata reads see the commits of other transactions
-	auto &parameters = transaction.GetCatalog().MetadataParameters();
+	auto &parameters = catalog.MetadataParameters();
 	auto isolation_level = parameters.find("isolation_level");
-	return isolation_level != parameters.end() &&
-	       StringUtil::CIEquals(isolation_level->second.ToString(), "READ COMMITTED");
+	return isolation_level != parameters.end() && IsReadCommitted(isolation_level->second);
 }
 
 bool PostgresMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {
@@ -409,7 +412,10 @@ unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
 }
 
 void PostgresMetadataManager::MigrateInlinedDataTypes() {
-	auto columns = DuckLakeMetadataManager::Query(GetInlinedTableColumnsSql());
+	// a 2.0 catalog whose version string was rewound reaches this step with the column rows already converted
+	auto columns = DuckLakeMetadataManager::Query(GetInlinedTableColumnsSql(
+	    optional_idx(), HasMetadataColumn("ducklake_column", "branch_id"), DuckLakeBranchChain::Main(),
+	    HasMetadataColumn("ducklake_schema_versions", "branch_id")));
 	columns->ThrowIfError("Failed to read the columns of inlined-data tables while migrating: ");
 	map<Identifier, identifier_map_t<string>> inlined_tables;
 	for (auto &row : *columns) {
@@ -465,7 +471,7 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 			continue;
 		}
 		auto migrated_name = Identifier(table_name + "_migrated");
-		auto migrate_query = InlinedTableDdlSql(migrated_name, column_defs, col_names);
+		auto migrate_query = InlinedTableDdlSql(migrated_name, column_defs, col_names, false);
 		migrate_query += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s SELECT %s FROM {METADATA_CATALOG}.%s;",
 		                                    migrated_name, StringUtil::Join(select_list, ", "), table_name);
 		migrate_query += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;", table_name);
@@ -475,6 +481,16 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 		result->ThrowIfError(
 		    StringUtil::Format("Failed to migrate the column types of inlined-data table %s: ", table_name));
 	}
+}
+
+string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const {
+	// a renamed table keeps the name of its primary key index, a fresh catalog names it after the final table
+	auto table = RowVisibilityTableName(kind);
+	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
+	auto rename_index =
+	    StringUtil::Format("ALTER INDEX IF EXISTS %s.%s_pending_pkey RENAME TO %s_pkey", schema, table, table);
+	return DuckLakeMetadataManager::RowCompanionRenameSql(kind) +
+	       StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s);\n", SQLString(rename_index));
 }
 
 string PostgresMetadataManager::ConfigOptionLockSql() const {
@@ -547,9 +563,8 @@ ORDER BY c.relname, a.attnum)",
 }
 
 string PostgresMetadataManager::GetLatestSnapshotQuery() const {
-	// the server plans both conjuncts from the composite key
-	bool branch_keyed = transaction.GetCatalog().SupportsBranching();
-	auto remote_query = LatestSnapshotQuery(branch_keyed, branch_keyed);
+	// the chain head query is standard SQL, so the server runs it
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery();
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
@@ -558,8 +573,10 @@ string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,
                                                                    bool include_exactness) const {
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
-	bool branch_keyed = transaction.GetCatalog().SupportsBranching();
-	auto remote_query = SnapshotAndStatsAndChangesQuery(include_exactness, branch_keyed, branch_keyed);
+	auto &catalog = transaction.GetCatalog();
+	auto remote_query =
+	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
+	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);

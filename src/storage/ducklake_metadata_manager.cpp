@@ -9096,14 +9096,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
 	return transaction.ExecuteRawAtHead(std::move(query));
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
-	auto query = GetKnownFilesForCleanupQuery();
-	vector<string> result;
+void DuckLakeMetadataManager::ReadForCleanup(const string &query, const std::function<void(QueryResult &)> &read) {
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
-		for (auto &row : *known_files_res) {
-			result.push_back(row.GetValue<string>(0));
-		}
+		read(*known_files_res);
 	};
 	// the view of the transaction names what it wrote itself
 	bool read_view = transaction.WroteMetadata();
@@ -9121,10 +9117,131 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 		}
 	}
 	if (read_view) {
-		read_paths(Query(query));
+		auto view_query = query;
+		read_paths(Query(view_query));
 	}
+}
+
+vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
+	vector<string> result;
+	ReadForCleanup(GetKnownFilesForCleanupQuery(), [&](QueryResult &known_files_res) {
+		for (auto &row : known_files_res) {
+			result.push_back(row.GetValue<string>(0));
+		}
+	});
 	return result;
 }
+
+string DuckLakeMetadataManager::GetKnownDirectoriesForCleanupQuery() const {
+	return R"(SELECT REPLACE(CASE WHEN schema_relative THEN {DATA_PATH} || schema_path ELSE schema_path END, '\', '/'),
+       TRUE AS is_schema
+FROM
+  (SELECT COALESCE(s.path, '') AS schema_path, (s.path IS NULL OR s.path_is_relative) AS schema_relative
+   FROM {METADATA_CATALOG}.ducklake_schema s) AS r
+UNION ALL
+SELECT REPLACE(
+           CASE
+               WHEN NOT table_relative THEN table_path
+               ELSE CASE
+                        WHEN NOT schema_relative THEN schema_path || table_path
+                        ELSE {DATA_PATH} || schema_path || table_path
+                    END
+           END,
+           '\',
+           '/'
+       ),
+       FALSE AS is_schema
+FROM
+  (SELECT COALESCE(s.path, '') AS schema_path, COALESCE(t.path, '') AS table_path,
+          (s.path IS NULL OR s.path_is_relative) AS schema_relative,
+          (t.path IS NULL OR t.path_is_relative) AS table_relative
+   FROM {METADATA_CATALOG}.ducklake_table t
+   JOIN {METADATA_CATALOG}.ducklake_schema s ON t.schema_id = s.schema_id) AS r
+)";
+}
+
+//! Whether a name is the hash that DuckLake gives a partition directory whose name would be too long
+static bool IsHashedPartitionName(const string &name) {
+	if (name.size() != 32) {
+		return false;
+	}
+	for (auto c : name) {
+		if (!StringUtil::CharacterIsDigit(c) && (c < 'a' || c > 'f')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! A directory of the catalog as the path join of DuckDB writes it: without empty and dot components. Empty for
+//! a directory that the join changes in another way
+static string NormalizeDirectory(const string &directory) {
+	if (directory.find('?') != string::npos) {
+		return string();
+	}
+	vector<string> components;
+	for (auto &component : StringUtil::Split(directory, '/')) {
+		if (component.empty() || component == ".") {
+			continue;
+		}
+		if (component == "..") {
+			return string();
+		}
+		components.push_back(component);
+	}
+	auto result = StringUtil::Join(components, "/");
+	return StringUtil::StartsWith(directory, "/") ? "/" + result : result;
+}
+
+//! The directories that the catalog names, each as it is spelled and as the path join of DuckDB writes it
+struct DuckLakeOwnDirectories {
+	void Add(unordered_set<string> &directories, string directory) {
+		auto normalized = NormalizeDirectory(directory);
+		if (!directory.empty() && directory.back() == '/') {
+			directory.pop_back();
+		}
+		if (!normalized.empty()) {
+			directories.insert(std::move(normalized));
+		}
+		directories.insert(std::move(directory));
+	}
+
+	//! Whether the lake writes files into a directory, which is spelled as the files in it are
+	bool Contains(string directory) const {
+		if (tables.count(directory) || schemas.count(directory) || data_path.count(directory)) {
+			return true;
+		}
+		// below the directory of a table only partition directories are followed
+		bool hashed = false;
+		while (true) {
+			auto separator = directory.rfind('/');
+			if (separator == string::npos) {
+				return false;
+			}
+			auto parent = directory.substr(0, separator);
+			if (!hashed && schemas.count(parent)) {
+				// a table that the catalog does not have, below which a hash could be any name
+				return true;
+			}
+			auto name = directory.substr(separator + 1);
+			if (name.find('=') == string::npos) {
+				if (!IsHashedPartitionName(name)) {
+					return false;
+				}
+				hashed = true;
+			}
+			directory = std::move(parent);
+			if (tables.count(directory)) {
+				return true;
+			}
+		}
+	}
+
+	unordered_set<string> data_path;
+	unordered_set<string> schemas;
+	//! The directories of the tables and the directories with a file of the catalog
+	unordered_set<string> tables;
+};
 
 vector<string> DuckLakeMetadataManager::GetMetadataTableNames() {
 	auto &catalog = transaction.GetCatalog();
@@ -9157,17 +9274,29 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 
 	// compare canonical paths so differently spelled paths to the same file match
 	auto &fs = GetFileSystem();
-	auto canonical_path = [&](const string &path) {
+	auto canonical_location = [&](const string &path, string &location) {
 		auto normalized = StringUtil::Replace(path, "\\", "/");
 		auto parsed = Path::FromString(normalized);
 		if (parsed.IsLocal()) {
-			return fs.CanonicalizePath(normalized);
+			auto canonical = fs.CanonicalizePath(normalized);
+			// the canonical path has the separators of the platform
+			location = StringUtil::Replace(canonical, "\\", "/");
+			return canonical;
 		}
 		// key remote paths by authority and path so scheme aliases and query strings match
 		auto path_start = parsed.GetScheme().size();
 		auto query_start = normalized.find('?', path_start);
 		auto path_end = query_start == string::npos ? normalized.size() : query_start;
+		// a question mark can be part of the name of a directory, the location keeps what is behind it
+		location = normalized.substr(path_start);
 		return normalized.substr(path_start, path_end - path_start);
+	};
+	auto canonical_path = [&](const string &path, string &directory) {
+		string location;
+		auto canonical = canonical_location(path, location);
+		auto separator = location.rfind('/');
+		directory = separator == string::npos ? string() : location.substr(0, separator);
+		return canonical;
 	};
 	// files of the open transactions of every DuckLake, collected before the listing and again behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
@@ -9185,17 +9314,39 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	transaction_manager.GetWrittenFiles(written_files);
 	// a head read here includes writers that committed before the second collection
 	unordered_set<string> known_files;
+	// the directories that the lake writes its files to, a file elsewhere below the data path is not its orphan
+	DuckLakeOwnDirectories own_directories;
+	string directory;
 	for (auto &path : GetKnownFilePaths()) {
-		known_files.insert(canonical_path(path));
+		known_files.insert(canonical_path(path, directory));
+		own_directories.tables.insert(directory);
 	}
+	// the open transactions can be those of another lake, their directories are not taken
 	for (auto &path : written_files) {
-		known_files.insert(canonical_path(path));
+		known_files.insert(canonical_path(path, directory));
 	}
+	string location;
+	canonical_location(transaction.GetCatalog().DataPath(), location);
+	own_directories.Add(own_directories.data_path, location);
+	ReadForCleanup(GetKnownDirectoriesForCleanupQuery(), [&](QueryResult &directories) {
+		for (auto &row : directories) {
+			canonical_location(row.GetValue<string>(0), location);
+			own_directories.Add(row.GetValue<bool>(1) ? own_directories.schemas : own_directories.tables, location);
+		}
+	});
+	unordered_map<string, bool> is_own_directory;
 
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
-		if (known_files.count(canonical_path(path))) {
+		if (known_files.count(canonical_path(path, directory))) {
+			continue;
+		}
+		auto entry = is_own_directory.find(directory);
+		if (entry == is_own_directory.end()) {
+			entry = is_own_directory.emplace(directory, own_directories.Contains(directory)).first;
+		}
+		if (!entry->second) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;

@@ -1,0 +1,72 @@
+# name: test/sql/remove_orphans/orphan_cleanup_stored_paths.test
+# description: orphan cleanup finds the directories of a lake whose paths are spelled in an unusual way
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+# a question mark cannot be part of a file name on Windows
+require notwindows
+
+# a data path with a question mark in the name of a directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_literal.db' AS literal_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_literal?directory', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE literal_lake.t (i INTEGER)
+
+statement ok
+INSERT INTO literal_lake.t VALUES (1)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_literal?directory/in_data_path.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_literal?directory/main/t/in_table.parquet'
+
+query I
+SELECT regexp_replace(path, '^.*directory/', '') FROM ducklake_delete_orphaned_files('literal_lake', cleanup_all => true, dry_run => true) ORDER BY 1
+----
+in_data_path.parquet
+main/t/in_table.parquet
+
+# a schema and a table with an empty path, as a catalog that was created by version 0.1 has them: the table writes
+# into the data path, which is its directory and the directory of its schema
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flat.db' AS flat_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_flat', METADATA_CATALOG 'meta_flat', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE flat_lake.t (i INTEGER)
+
+statement ok
+UPDATE meta_flat.ducklake_schema SET path = ''
+
+statement ok
+UPDATE meta_flat.ducklake_table SET path = ''
+
+statement ok
+DETACH flat_lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flat.db' AS flat_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_flat', METADATA_CATALOG 'meta_flat', DATA_INLINING_ROW_LIMIT 0)
+
+# a partition directory, and a hash directory below it
+statement ok
+COPY (SELECT 1 AS i, 1 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_flat' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_flat/k=1/00000000000000000000000000000000' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+# a directory that is no partition is not a directory of the table
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_flat/k=1/elsewhere' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+query I
+SELECT regexp_replace(path, '^.*_flat/', '') FROM ducklake_delete_orphaned_files('flat_lake', cleanup_all => true, dry_run => true) ORDER BY 1
+----
+k=1/00000000000000000000000000000000/data_0.parquet
+k=1/data_0.parquet

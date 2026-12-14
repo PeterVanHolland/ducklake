@@ -1257,6 +1257,9 @@ protected:
 	string GetColumnType(const DuckLakeColumnInfo &col);
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery() const;
+	string GetKnownDirectoriesForCleanupQuery() const;
+	//! Reads a query of the cleanup at the head of the catalog and in the view of the transaction
+	void ReadForCleanup(const string &query, const std::function<void(QueryResult &)> &read);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,

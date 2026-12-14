@@ -1638,7 +1638,7 @@ bool DuckLakeMetadataManager::HasBranches() {
 	// LCOV_EXCL_STOP
 }
 
-vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
+vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains(bool named_only) {
 	// the clamp of a chain decides how far the branch reads each of its parents
 	auto branches = LoadBranches();
 	if (!transaction.HasLatestSnapshot()) {
@@ -1647,7 +1647,7 @@ vector<DuckLakeBranchChain> DuckLakeMetadataManager::LoadBranchChains() {
 	}
 	vector<DuckLakeBranchChain> chains;
 	for (auto &branch : branches) {
-		if (branch.branch_id != 0) {
+		if (branch.branch_id != 0 && (!named_only || !branch.name.empty())) {
 			chains.push_back(DuckLakeBranchChain::Resolve(branches, branch.branch_id));
 		}
 	}
@@ -1713,7 +1713,7 @@ set<idx_t> DuckLakeMetadataManager::GetBranchProtectedSnapshots(idx_t branch_id,
 		}
 	}
 	// a tag live in the view of another branch protects the snapshot of the branch it names until its time has passed
-	auto chains = LoadBranchChains();
+	auto chains = LoadBranchChains(true);
 	vector<pair<reference<const DuckLakeBranchChain>, optional_idx>> views;
 	for (auto &chain : chains) {
 		if (chain.BranchId() != branch_id) {

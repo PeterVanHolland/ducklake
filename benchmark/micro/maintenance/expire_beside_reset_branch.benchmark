@@ -1,0 +1,27 @@
+# name: benchmark/micro/maintenance/expire_beside_reset_branch.benchmark
+# description: Five dry runs of an expiry of main beside a branch that was reset 80 times to a commit of its own row
+# group: [maintenance]
+
+name Expire Beside Reset Branch
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/reset_branch.benchmark.in
+
+# Each dry run checks its own count, since only the first result is verified
+run
+SELECT count(*) AS expired
+FROM ducklake_expire_snapshots('lake', dry_run => true, older_than => TIMESTAMPTZ '2999-01-01');
+@for k in range(4)
+SELECT CASE WHEN count(*) = 82 THEN 1 ELSE error('the dry run must list 82 snapshots') END
+FROM ducklake_expire_snapshots('lake', dry_run => true, older_than => TIMESTAMPTZ '2999-01-01');
+@end
+
+result_query I
+SELECT expired FROM __answer
+----
+82

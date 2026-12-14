@@ -1,0 +1,29 @@
+# name: benchmark/micro/fixtures/reset_branch.benchmark.in
+# description: Lake with a branch dev that was reset 80 times to a commit of its own row, so its chain has 81 rows
+# group: [fixtures]
+
+cache_file reset_branch_ready.marker
+
+# Each round commits twice on dev and resets it to the first of the two commits
+load
+@create reset_branch
+@attach reset_branch AS lake (DATA_PATH '${BENCHMARK_DIR}/reset_branch_files')
+CREATE TABLE lake.t (id INTEGER, k INTEGER, v VARCHAR);
+INSERT INTO lake.t SELECT range, range % 5, 'v' || range FROM range(1000);
+CALL ducklake_create_branch('lake', 'dev');
+@for k in range(80)
+@attach reset_branch AS dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev')
+INSERT INTO dev.t VALUES (10000 + @{k}, 1, 'keep');
+INSERT INTO dev.t VALUES (20000 + @{k}, 2, 'undo');
+CALL ducklake_reset_branch('lake', 'dev', version => @{k + 3});
+DETACH dev;
+@end
+SELECT CASE WHEN (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_branch) <> 82
+THEN error('the chain of dev must have 81 rows') END;
+DETACH lake;
+@seal reset_branch
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/reset_branch_ready.marker' (FORMAT CSV);
+@attach reset_branch AS lake
+
+reload
+@attach reset_branch AS lake

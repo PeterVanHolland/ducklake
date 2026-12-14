@@ -175,7 +175,7 @@ SELECT count(*) FROM lake.u
 ----
 2
 
-# a stats row without a size is filled at the next commit when no live file lacks its size
+# the missing size of a table without live files counts as 0, so an insert stores the size of its file
 statement ok
 CREATE TABLE lake.e(i INTEGER)
 

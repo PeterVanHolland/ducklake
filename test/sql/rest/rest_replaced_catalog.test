@@ -1,0 +1,1188 @@
+# name: test/sql/rest/rest_replaced_catalog.test
+# description: A client that stays attached while the server serves another catalog under its prefix forgets what it loaded
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+# two lakes built by the same statements with other rows: the same snapshot id, schema version and next file id
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS lake_a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_a.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_a.t VALUES (1), (2), (3)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_a.t VALUES (4)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake_b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_b.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_b.t VALUES (10), (20), (30), (40), (50)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_b.t VALUES (60), (70)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE srv_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_a', port := getvariable('rest_port'), prefix := 'srv'))
+
+set variable srv_server <variable:rest_server_con:srv_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS r
+
+query III
+SELECT count(*), min(i), max(i) FROM r.t
+----
+4	1	4
+
+# a snapshot has a token, and the server tells whether its catalog has the snapshot of a token
+statement ok
+SET VARIABLE token_a = (SELECT response->>'$.snapshot_token' FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+query II
+SELECT len(getvariable('token_a')) > 0, response->>'$.snapshot_token' = getvariable('token_a')
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/config?catalog=srv', '')
+----
+true	true
+
+query II
+SELECT response->>'$.snapshot_token' = getvariable('token_a'), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a')), '')
+----
+true	false
+
+# an older snapshot of the catalog is known too, a snapshot it does not have is not
+statement ok
+SET VARIABLE token_a_1 = (SELECT response->>'$.snapshot_token' FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/at?unit=version&value=1', ''))
+
+query II
+SELECT getvariable('token_a_1') = getvariable('token_a'), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a_1')), '')
+----
+false	false
+
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode('99:1'), '')
+----
+true
+
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=other', '')
+----
+true
+
+# of several tokens the catalog has to know every one
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a') || ',' || getvariable('token_a_1')), '')
+----
+false
+
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a_1') || ',99:1'), '')
+----
+true
+
+# the same catalog served again, and attached again as after a restart, has its snapshots
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_a', port := getvariable('rest_port'), prefix := 'srv', defaults := MAP {'read_ahead': '4'})
+
+query II
+SELECT response->>'$.snapshot_token' = getvariable('token_a'), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a')), '')
+----
+true	false
+
+statement ok rest_db:rest_server_con
+DETACH lake_a
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS lake_a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+query II
+SELECT response->>'$.snapshot_token' = getvariable('token_a'), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a')), '')
+----
+true	false
+
+query III
+SELECT count(*), min(i), max(i) FROM r.t
+----
+4	1	4
+
+# a client with its own view of the data path
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS own_path (DATA_PATH '{TEST_DIR}/./{BASE_TEST_NAME}_files')
+
+query I
+SELECT count(*) FROM own_path.t
+----
+4
+
+# a second server passes the requests of its clients on to the first one, with the tokens of the first one
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{srv_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT response->>'$.snapshot_token' = getvariable('token_a'), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a_1')), '')
+----
+true	false
+
+# what a client sends does not make the second server forget: a snapshot with the token of another snapshot of the
+# catalog or with two tokens in one is refused, and a transaction that is open on the second server reads on
+statement ok
+SET VARIABLE latest_a = (SELECT response FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+statement ok
+SET VARIABLE first_a = (SELECT response FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/at?unit=version&value=1', ''))
+
+statement ok relay_db:relay_open
+BEGIN
+
+query I relay_db:relay_open
+SELECT count(*) FROM relay.t
+----
+4
+
+query I
+SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_a')->'$.snapshot', 'snapshot_token', getvariable('token_a_1'), 'requests', [])::VARCHAR)
+----
+409
+
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not a snapshot of this catalog%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_a')->'$.snapshot', 'snapshot_token', getvariable('token_a_1'), 'requests', [])::VARCHAR)
+----
+409	true
+
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not a snapshot of this catalog%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('first_a')->'$.snapshot', 'snapshot_token', getvariable('token_a'), 'requests', [])::VARCHAR)
+----
+409	true
+
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not a snapshot of this catalog%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('first_a')->'$.snapshot', 'snapshot_token', getvariable('token_a_1') || ',' || getvariable('token_a'), 'requests', [])::VARCHAR)
+----
+409	true
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('first_a')->'$.snapshot', 'snapshot_token', getvariable('token_a_1'), 'requests', [])::VARCHAR)
+----
+200
+
+query I relay_db:relay_open
+SELECT count(*) FROM relay.t
+----
+4
+
+statement ok relay_db:relay_open
+COMMIT
+
+# a third server passes its requests on to the second one
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{relay_server}' AS outer_relay
+
+statement ok relay_db:relay_con
+SET VARIABLE outer_relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('outer_relay', port := regexp_extract(getvariable('relay_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable outer_relay_server <variable:relay_con:outer_relay_uri>
+
+query II
+SELECT status, response->>'$.snapshot_token' = getvariable('token_a')
+FROM ducklake_rest_request('{outer_relay_server}', 'GET', '/v1/outer_relay/snapshots/latest', '')
+----
+200	true
+
+query I
+SELECT status FROM ducklake_rest_request('{outer_relay_server}', 'GET', '/v1/outer_relay/branches', '')
+----
+200
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(getvariable('outer_relay_uri'))
+
+statement ok relay_db:relay_con
+DETACH outer_relay
+
+# the rebuilt lake takes the prefix: its snapshot has the same id and another token
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_b', port := getvariable('rest_port'), prefix := 'srv')
+
+statement ok
+SET VARIABLE token_b = (SELECT response->>'$.snapshot_token' FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+query III
+SELECT getvariable('token_b') = getvariable('token_a'), split_part(getvariable('token_b'), ':', 1) = split_part(getvariable('token_a'), ':', 1), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a')), '')
+----
+false	true	true
+
+# the clients of the second server learn it as well
+query II
+SELECT response->>'$.snapshot_token' = getvariable('token_b'), response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_a')), '')
+----
+true	true
+
+query I relay_db:relay_con
+SELECT count(*) FROM relay.t
+----
+7
+
+query I
+SELECT count(*) FROM r.t
+----
+7
+
+query II
+SELECT min(i), max(i) FROM r.t
+----
+10	70
+
+query I
+SELECT list(i ORDER BY i) FROM r.t
+----
+[10, 20, 30, 40, 50, 60, 70]
+
+query I
+SELECT list(i ORDER BY i) FROM own_path.t
+----
+[10, 20, 30, 40, 50, 60, 70]
+
+statement ok
+DETACH own_path
+
+query II
+SELECT count(*) FILTER (WHERE i > 5), count(*) FILTER (WHERE i = 50) FROM r.t
+----
+7	1
+
+query I
+SELECT count(*) FROM r.t WHERE i > 5
+----
+7
+
+query I
+DELETE FROM r.t WHERE i > 55
+----
+2
+
+query I
+SELECT list(i ORDER BY i) FROM r.t
+----
+[10, 20, 30, 40, 50]
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM lake_b.t
+----
+[10, 20, 30, 40, 50]
+
+query I rest_db:rest_server_con
+SELECT list(i ORDER BY i) FROM lake_a.t
+----
+[1, 2, 3, 4]
+
+# a restored backup has the snapshots up to the backup, then the catalog and the backup went their own ways: the same
+# counters and another column
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_c.db' AS lake_c (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_c.t (id INTEGER, amount INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_c.t VALUES (1, 10), (2, 20)
+
+# the backup is a copy of the catalog
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_d.db' AS backup_copy
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE __ducklake_metadata_lake_c TO backup_copy
+
+statement ok rest_db:rest_server_con
+DETACH backup_copy
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_d.db' AS lake_d (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_c', port := getvariable('rest_port'), prefix := 'srv')
+
+query II
+SELECT * FROM r.t ORDER BY ALL
+----
+1	10
+2	20
+
+# a second client attaches at the snapshot of the backup
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS second_client
+
+query II
+SELECT * FROM second_client.t ORDER BY ALL
+----
+1	10
+2	20
+
+# a third client reads nothing after the backup
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS at_backup
+
+query I
+SELECT count(*) FROM at_backup.t
+----
+2
+
+statement ok
+SET VARIABLE token_backup = (SELECT response->>'$.snapshot_token' FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+statement ok rest_db:rest_server_con
+ALTER TABLE lake_c.t ADD COLUMN discount INTEGER
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_c.t VALUES (3, 30, 5)
+
+# both clients read past the backup
+query III
+SELECT * FROM r.t ORDER BY ALL
+----
+1	10	NULL
+2	20	NULL
+3	30	5
+
+query II
+SELECT max(discount), count(*) FROM second_client.t
+----
+5	3
+
+query I relay_db:relay_con
+SELECT max(discount) FROM relay.t
+----
+5
+
+statement ok
+SET VARIABLE latest_c = (SELECT response FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+statement ok
+SET VARIABLE token_c = getvariable('latest_c')->>'$.snapshot_token'
+
+statement ok rest_db:rest_server_con
+ALTER TABLE lake_d.t ADD COLUMN vat INTEGER
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_d.t VALUES (3, 30, 19)
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_d', port := getvariable('rest_port'), prefix := 'srv')
+
+# the backup has the snapshot it was taken at, and not the later one of the catalog
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_backup')), '')
+----
+false
+
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_c')), '')
+----
+true
+
+query I
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'r' AND table_name = 't'
+----
+[id, amount, vat]
+
+query III
+SELECT * FROM r.t ORDER BY ALL
+----
+1	10	NULL
+2	20	NULL
+3	30	19
+
+query II
+SELECT max(vat), count(*) FILTER (WHERE vat > 10) FROM r.t
+----
+19	1
+
+# the newest snapshot that the second client has read is not the one it attached at
+query II
+SELECT max(vat), count(*) FROM second_client.t
+----
+19	3
+
+statement ok
+DETACH second_client
+
+# what the third client loaded is of the history that the backup has
+query II
+SELECT max(vat), count(*) FROM at_backup.t
+----
+19	3
+
+statement ok
+DETACH at_backup
+
+# a request with the last snapshot of the catalog is refused by the backup, also through the second server
+query I
+SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_c')->'$.snapshot', 'snapshot_token', getvariable('token_c'), 'requests', [])::VARCHAR)
+----
+409
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_c')->'$.snapshot', 'snapshot_token', getvariable('token_c'), 'requests', [])::VARCHAR)
+----
+409
+
+statement error
+INSERT INTO r.t (id, amount, discount) VALUES (4, 40, 7)
+----
+does not have a column with name "discount"
+
+statement ok
+INSERT INTO r.t (id, amount, vat) VALUES (4, 40, 7)
+
+query III rest_db:rest_server_con
+SELECT * FROM lake_d.t ORDER BY ALL
+----
+1	10	NULL
+2	20	NULL
+3	30	19
+4	40	7
+
+# the second server has loaded the catalog with discount: a commit with a snapshot of the backup renames vat
+statement ok
+SET VARIABLE latest_d = (SELECT response FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_d')->'$.snapshot', 'snapshot_token', getvariable('latest_d')->>'$.snapshot_token', 'requests', [json_object('alter', json_object('entry_id', 1, 'alter', json_object('rename_column', json_object('old_name', 'vat', 'new_name', 'tax'))))])::VARCHAR)
+----
+200
+
+query I rest_db:rest_server_con
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'lake_d' AND table_name = 't'
+----
+[id, amount, tax]
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# the same tables created in another order have each other's ids
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_e.db' AS lake_e (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_e.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_e.customers (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_e.orders VALUES (1, 'order 1 of E')
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_e.customers VALUES (1, 'customer 1 of E')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_f.db' AS lake_f (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_f.customers (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_f.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_f.customers VALUES (1, 'customer 1 of F'), (2, 'customer 2 of F')
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_f.orders VALUES (1, 'order 1 of F')
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_e', port := getvariable('rest_port'), prefix := 'srv')
+
+query II
+SELECT * FROM r.orders ORDER BY ALL
+----
+1	order 1 of E
+
+# DuckDB keeps the plan of a prepared INSERT while the version of the catalog is the same
+statement ok
+PREPARE insert_order AS INSERT INTO r.orders VALUES (?, ?)
+
+statement ok
+EXECUTE insert_order(2, 'order 2 of E')
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_f', port := getvariable('rest_port'), prefix := 'srv')
+
+statement ok
+EXECUTE insert_order(2, 'order 2 of F')
+
+query II
+SELECT * FROM r.orders ORDER BY ALL
+----
+1	order 1 of F
+2	order 2 of F
+
+query II
+SELECT * FROM r.customers ORDER BY ALL
+----
+1	customer 1 of F
+2	customer 2 of F
+
+statement ok
+INSERT INTO r.orders VALUES (3, 'order 3 of F')
+
+statement ok
+DROP TABLE r.customers
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_f.orders ORDER BY ALL
+----
+1	order 1 of F
+2	order 2 of F
+3	order 3 of F
+
+query I rest_db:rest_server_con
+SELECT list(table_name ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake_f'
+----
+[orders]
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_e.orders ORDER BY ALL
+----
+1	order 1 of E
+2	order 2 of E
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_e.customers ORDER BY ALL
+----
+1	customer 1 of E
+
+# transactions that are open when the server serves another catalog fail once another transaction saw that catalog,
+# at their next request and before they run a plan that DuckDB kept
+statement ok con_open
+PREPARE open_insert AS INSERT INTO r.orders VALUES (?, ?)
+
+statement ok con_open
+BEGIN
+
+query I con_open
+SELECT count(*) FROM r.orders
+----
+3
+
+statement ok con_open_2
+BEGIN
+
+query I con_open_2
+SELECT count(*) FROM r.orders
+----
+3
+
+statement ok con_open_3
+BEGIN
+
+query I con_open_3
+SELECT count(*) FROM r.orders
+----
+3
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_e', port := getvariable('rest_port'), prefix := 'srv')
+
+query I
+SELECT count(*) FROM r.orders
+----
+2
+
+statement error con_open
+EXECUTE open_insert(9, 'order 9')
+----
+another catalog than the one this transaction started on
+
+statement error con_open_2
+SELECT * FROM r.orders
+----
+another catalog than the one this transaction started on
+
+statement error con_open_3
+CALL ducklake_flush_inlined_data('r')
+----
+another catalog than the one this transaction started on
+
+statement ok con_open
+ROLLBACK
+
+statement ok con_open_2
+ROLLBACK
+
+statement ok con_open_3
+ROLLBACK
+
+statement ok con_open
+EXECUTE open_insert(3, 'order 3 of E')
+
+query I con_open_2
+SELECT count(*) FROM r.orders
+----
+3
+
+# and a transaction that asks again for a snapshot it has read fails on its own when the other catalog answers
+statement ok con_open
+BEGIN
+
+query I con_open
+SELECT count(*) FROM r.orders
+----
+3
+
+statement ok con_open
+SET VARIABLE open_snapshot = (SELECT id FROM r.current_snapshot())
+
+statement ok con_open_2
+BEGIN
+
+query I con_open_2
+SELECT count(*) FROM r.orders
+----
+3
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_f', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error con_open
+SELECT count(*) FROM r.orders AT (VERSION => getvariable('open_snapshot'))
+----
+another catalog than the one this transaction started on
+
+# the other transaction that is open fails with it
+statement error con_open_2
+SELECT count(*) FROM r.orders
+----
+another catalog than the one this transaction started on
+
+statement ok con_open
+ROLLBACK
+
+statement ok con_open_2
+ROLLBACK
+
+query I con_open
+SELECT count(*) FROM r.orders
+----
+3
+
+# the requests of a transaction carry the token of its snapshot: a transaction that is open alone is refused by the
+# other catalog, which has no snapshot with an id that high here
+statement ok con_open
+BEGIN
+
+query I con_open
+SELECT count(*) FROM r.orders
+----
+3
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_e', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error con_open
+SELECT * FROM r.orders
+----
+is not known to this catalog
+
+statement ok con_open
+ROLLBACK
+
+# and its commit is refused by a catalog that has the snapshot with another token
+statement ok con_open
+BEGIN
+
+statement ok con_open
+INSERT INTO r.orders VALUES (7, 'order 7')
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_f', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error con_open
+COMMIT
+----
+is not a snapshot of this catalog
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM lake_e.orders), (SELECT count(*) FROM lake_f.orders)
+----
+3	3
+
+query I con_open
+SELECT count(*) FROM r.orders
+----
+3
+
+# a transaction that asks for the latest snapshot again and gets the id of its snapshot with another token fails, and
+# the other transactions that are open fail with it. A client of a 2.0 catalog asks the server for the next column id
+# of an ALTER
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_m.db' AS lake_m (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_m.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_m.orders VALUES (1, 'order 1 of M')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_n.db' AS lake_n (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_n.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_n.orders VALUES (1, 'order 1 of N')
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_m', port := getvariable('rest_port'), prefix := 'srv')
+
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS alter_client
+
+statement ok con_open
+BEGIN
+
+query I con_open
+SELECT count(*) FROM alter_client.orders
+----
+1
+
+statement ok con_open_2
+BEGIN
+
+query I con_open_2
+SELECT count(*) FROM alter_client.orders
+----
+1
+
+statement ok con_open_3
+BEGIN
+
+query I con_open_3
+SELECT count(*) FROM alter_client.orders
+----
+1
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_n', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error con_open
+ALTER TABLE alter_client.orders ADD COLUMN extra INTEGER
+----
+another catalog than the one this transaction started on
+
+statement error con_open_2
+SELECT count(*) FROM alter_client.orders
+----
+another catalog than the one this transaction started on
+
+statement error con_open_3
+SELECT count(*) FROM ducklake_snapshots('alter_client')
+----
+another catalog than the one this transaction started on
+
+statement ok con_open
+ROLLBACK
+
+statement ok con_open_2
+ROLLBACK
+
+statement ok con_open_3
+ROLLBACK
+
+statement ok
+DETACH alter_client
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_f', port := getvariable('rest_port'), prefix := 'srv')
+
+query I con_open
+SELECT count(*) FROM r.orders
+----
+3
+
+# the column mappings of added files have the same ids in two lakes
+statement ok rest_db:rest_server_con
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_added_h.parquet'
+
+statement ok rest_db:rest_server_con
+COPY (SELECT 10 AS a, 20 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_added_i.parquet'
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_h.db' AS lake_h (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_h.mapped (a INTEGER, b INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('lake_h', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}_added_h.parquet')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_i.db' AS lake_i (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_i.mapped (b INTEGER, a INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('lake_i', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}_added_i.parquet')
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_h', port := getvariable('rest_port'), prefix := 'srv')
+
+query II
+SELECT a, b FROM r.mapped
+----
+1	2
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_i', port := getvariable('rest_port'), prefix := 'srv')
+
+query II
+SELECT a, b FROM r.mapped
+----
+10	20
+
+# the newest snapshot that a client has read can expire: a server that attached the catalog after that does not have
+# it, the client forgets what it loaded and reads on
+statement ok
+SET VARIABLE latest_i = (SELECT response FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+statement ok
+SET VARIABLE token_i = getvariable('latest_i')->>'$.snapshot_token'
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{srv_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok con_open
+BEGIN
+
+query II con_open
+SELECT a, b FROM r.mapped
+----
+10	20
+
+statement ok con_open
+CREATE TABLE r.written_at_expired AS SELECT 1 AS i
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_i.mapped VALUES (21, 11)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('lake_i', older_than => now())
+
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_i')), '')
+----
+false
+
+# a request at the snapshot that expired passes while the server remembers its token, also through a second server
+query I
+SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
+----
+200
+
+# and the transaction that is open reads on at its snapshot and commits
+query II con_open
+SELECT a, b FROM r.mapped ORDER BY ALL
+----
+10	20
+
+statement ok con_open
+COMMIT
+
+statement ok rest_db:rest_server_con
+DETACH lake_i
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_i.db' AS lake_i (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+query I
+SELECT response->>'$.cached_snapshot_unknown'
+FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest?cached_snapshot_token=' || url_encode(getvariable('token_i')), '')
+----
+true
+
+# the server refuses a snapshot that it has no token for, another catalog can have expired a snapshot with that id
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not known to this catalog: it expired, or the server serves another catalog%'
+FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
+----
+409	true
+
+# as it refuses a token that is none of the snapshot, and as the second server refuses what its server does not know
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not a snapshot of this catalog%'
+FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', '0:' || split_part(getvariable('token_i'), ':', 2), 'requests', [])::VARCHAR)
+----
+409	true
+
+query I
+SELECT status FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i') || ',' || getvariable('token_i'), 'requests', [])::VARCHAR)
+----
+409
+
+query II
+SELECT status, response->>'$.error.message' LIKE 'Snapshot % of the request is not known to this catalog%'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', json_object('snapshot', getvariable('latest_i')->'$.snapshot', 'snapshot_token', getvariable('token_i'), 'requests', [])::VARCHAR)
+----
+409	true
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+query I rest_db:rest_server_con
+SELECT i FROM lake_i.written_at_expired
+----
+1
+
+query II
+SELECT a, b FROM r.mapped ORDER BY ALL
+----
+10	20
+11	21
+
+# a DuckLake with another data path cannot take the place of the attached one
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_g.db' AS lake_g (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_g.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_g.orders VALUES (1, 'order 1 of G')
+
+statement ok con_open
+BEGIN
+
+query I con_open
+SELECT count(*) FROM r.mapped
+----
+2
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_g', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error
+SELECT * FROM r.orders
+----
+serves another DuckLake than the one "r" was attached to (data_path
+
+# the transaction that is open fails as well
+statement error con_open
+SELECT count(*) FROM r.mapped
+----
+another catalog than the one this transaction started on
+
+statement ok con_open
+ROLLBACK
+
+statement error
+INSERT INTO r.orders VALUES (4, 'order 4')
+----
+detach "r" and attach it again
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM lake_g.orders
+----
+1
+
+statement ok
+DETACH r
+
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS r
+
+query II
+SELECT * FROM r.orders ORDER BY ALL
+----
+1	order 1 of G
+
+# also when the server serves it before the first statement of a new attachment
+statement ok
+DETACH r
+
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS r
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_f', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error
+SELECT * FROM r.orders
+----
+serves another DuckLake than the one "r" was attached to (data_path
+
+statement ok
+DETACH r
+
+# nor can an encrypted DuckLake take the place of one that is not
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_j.db' AS lake_j (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files', ENCRYPTED, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_j.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_g', port := getvariable('rest_port'), prefix := 'srv')
+
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS r
+
+query II
+SELECT * FROM r.orders ORDER BY ALL
+----
+1	order 1 of G
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_j', port := getvariable('rest_port'), prefix := 'srv')
+
+statement error
+SELECT * FROM r.orders
+----
+(encrypted "true", not "false")
+
+statement ok
+DETACH r
+
+# a second server of a catalog that is served at an older snapshot: what it loads for a newer snapshot of one of
+# its clients is of that snapshot, which the copy that takes the prefix does not have
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_k.db' AS lake_k (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_k.mapped (a INTEGER, b INTEGER)
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_l.db' AS backup_copy
+
+statement ok rest_db:rest_server_con
+COPY FROM DATABASE __ducklake_metadata_lake_k TO backup_copy
+
+statement ok rest_db:rest_server_con
+DETACH backup_copy
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_l.db' AS lake_l (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/{BASE_TEST_NAME}_only_a.parquet'
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('lake_k', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}_only_a.parquet', allow_missing => true)
+
+statement ok rest_db:rest_server_con
+COPY (SELECT 10 AS a, 20 AS b UNION ALL SELECT 30, 40) TO '{TEST_DIR}/{BASE_TEST_NAME}_ab.parquet'
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('lake_l', 'mapped', '{TEST_DIR}/{BASE_TEST_NAME}_ab.parquet')
+
+statement ok rest_db:rest_server_con
+DETACH lake_k
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_k.db' AS lake_k (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', SNAPSHOT_VERSION 1)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE pin_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_k', port := getvariable('rest_port'), prefix := 'pin'))
+
+set variable pin_server <variable:rest_server_con:pin_listen_uri>
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{pin_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query I relay_db:relay_con
+SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() WHERE database_name = 'relay' AND table_name = 'mapped'
+----
+[a, b]
+
+statement ok
+SET VARIABLE k2 = (SELECT response FROM ducklake_rest_request('{pin_server}', 'GET', '/v1/pin/snapshots/at?unit=version&value=2', ''))
+
+query I
+SELECT getvariable('k2')->>'$.snapshot.snapshot_id'
+----
+2
+
+statement ok
+SET VARIABLE mapping_id = (SELECT response->>'$.column_mappings[0].mapping_id' FROM ducklake_rest_request('{pin_server}', 'POST', '/v1/pin/tables/1/scan', json_object('snapshot', getvariable('k2')->'$.snapshot')::VARCHAR))
+
+query I
+SELECT getvariable('mapping_id') IS NOT NULL
+----
+true
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/scan', json_object('snapshot', getvariable('k2')->'$.snapshot', 'snapshot_token', getvariable('k2')->>'$.snapshot_token', 'extended', true, 'known_column_mappings', [getvariable('mapping_id')::BIGINT])::VARCHAR)
+----
+200
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_l', port := getvariable('rest_port'), prefix := 'pin')
+
+query II relay_db:relay_con
+SELECT a, b FROM relay.mapped ORDER BY ALL
+----
+10	20
+30	40
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

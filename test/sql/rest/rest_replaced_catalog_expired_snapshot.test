@@ -1,0 +1,207 @@
+# name: test/sql/rest/rest_replaced_catalog_expired_snapshot.test
+# description: A request at a snapshot whose token the server does not know is refused, another catalog can have expired a snapshot with that id
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+# two lakes with the same tables created in another order: orders of the first has the table id of customers of the second
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS lake_a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_a.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_a.customers (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_a.orders VALUES (1, 'order 1 of A')
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_a.customers VALUES (1, 'customer 1 of A')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake_b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_b.customers (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE lake_b.orders (id INTEGER, note VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_b.customers VALUES (1, 'customer 1 of B')
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_b.orders VALUES (1, 'order 1 of B')
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_b.orders VALUES (2, 'order 2 of B')
+
+# the second lake expires the snapshot with the id of the newest one of the first, and is attached without its token
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('lake_b', older_than => now())
+
+statement ok rest_db:rest_server_con
+DETACH lake_b
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake_b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+query III rest_db:rest_server_con
+SELECT (SELECT max(snapshot_id) FROM ducklake_snapshots('lake_a')), count(*) FILTER (snapshot_id = 4), max(snapshot_id) > 4
+FROM ducklake_snapshots('lake_b')
+----
+4	0	true
+
+statement ok rest_db:rest_server_con
+SET VARIABLE newest_b = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake_b'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE srv_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake_a', port := getvariable('rest_port'), prefix := 'srv'))
+
+set variable srv_server <variable:rest_server_con:srv_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{srv_server}' AS r
+
+statement ok
+SET VARIABLE latest_a = (SELECT response FROM ducklake_rest_request('{srv_server}', 'GET', '/v1/srv/snapshots/latest', ''))
+
+# two transactions are open while the server serves the other lake under the prefix
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO r.orders VALUES (3, 'order 3 written by the client')
+
+statement ok con_scan
+BEGIN
+
+query II con_scan
+SELECT * FROM r.orders
+----
+1	order 1 of A
+
+statement ok rest_db:rest_server_con
+SELECT listen_uri FROM ducklake_rest_serve('lake_b', port := getvariable('rest_port'), prefix := 'srv')
+
+# the other lake has no snapshot and no token for the id: the snapshot can have expired or be one of another catalog
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot', getvariable('latest_a')->'$.snapshot', 'snapshot_token', getvariable('latest_a')->>'$.snapshot_token', 'requests', [])::VARCHAR)
+----
+409	Snapshot 4 of the request is not known to this catalog: it expired, or the server serves another catalog than the one the snapshot was read from
+
+# a request that names the snapshot by its id fails when the id is looked up
+query I
+SELECT status
+FROM ducklake_rest_request('{srv_server}', 'POST', '/v1/srv/transactions/commit', json_object('snapshot_id', 4, 'snapshot_token', getvariable('latest_a')->>'$.snapshot_token', 'requests', [])::VARCHAR)
+----
+400
+
+statement error
+COMMIT
+----
+Snapshot 4 of the request is not known to this catalog
+
+statement error con_scan
+SELECT * FROM r.orders
+----
+Snapshot 4 of the request is not known to this catalog
+
+statement ok con_scan
+ROLLBACK
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_b.customers ORDER BY ALL
+----
+1	customer 1 of B
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_b.orders ORDER BY ALL
+----
+1	order 1 of B
+2	order 2 of B
+
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (snapshot_id = 4), count(*) FILTER (snapshot_id > getvariable('newest_b')) FROM ducklake_snapshots('lake_b')
+----
+0	0
+
+# the next transaction of the client reads the other lake
+query II
+SELECT * FROM r.orders ORDER BY ALL
+----
+1	order 1 of B
+2	order 2 of B
+
+# a snapshot that expires in the served lake keeps its token while the server remembers it
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO r.orders VALUES (4, 'order 4 written by the client')
+
+statement ok con_scan
+BEGIN
+
+statement ok con_scan
+INSERT INTO r.customers VALUES (2, 'customer 2 written by the client')
+
+statement ok rest_db:rest_server_con
+INSERT INTO lake_b.orders VALUES (5, 'order 5 of B')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('lake_b', older_than => now())
+
+# the snapshot of the two transactions is gone
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_snapshots('lake_b') WHERE snapshot_id <= getvariable('newest_b')
+----
+0
+
+statement ok
+COMMIT
+
+# a server that attached the lake after the expiry cannot tell the snapshot from one of another catalog
+statement ok rest_db:rest_server_con
+DETACH lake_b
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake_b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement error con_scan
+COMMIT
+----
+of the request is not known to this catalog
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_b.orders ORDER BY ALL
+----
+1	order 1 of B
+2	order 2 of B
+4	order 4 written by the client
+5	order 5 of B
+
+query II rest_db:rest_server_con
+SELECT * FROM lake_b.customers ORDER BY ALL
+----
+1	customer 1 of B
+
+# the transaction runs again
+statement ok con_scan
+INSERT INTO r.customers VALUES (2, 'customer 2 written by the client')
+
+query II
+SELECT * FROM r.customers ORDER BY ALL
+----
+1	customer 1 of B
+2	customer 2 written by the client
+
+include test/template/rest_teardown.test_template

@@ -32,7 +32,7 @@ DETACH lake
 statement ok con2
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files')
 
-# the scanner finds the other catalog under the name, so the catalog of the first lake cannot be read
+# the catalog of the first lake cannot be read under its name any more, the call fails and removes nothing
 statement error con1
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
 ----

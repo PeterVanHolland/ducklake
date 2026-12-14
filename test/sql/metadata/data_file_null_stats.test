@@ -206,3 +206,44 @@ SELECT stats.record_count, stats.file_size_bytes = getvariable('live_size')
 FROM meta.ducklake_table_stats stats JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name = 'e'
 ----
 1	true
+
+# an unknown size stays unknown when the last rows go and a file without rows and without a size stays
+statement ok
+CREATE TABLE lake.z(i INTEGER)
+
+statement ok
+INSERT INTO lake.z VALUES (1), (2)
+
+statement ok
+INSERT INTO lake.z VALUES (3), (4)
+
+statement ok
+INSERT INTO lake.z VALUES (5)
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = 0, file_size_bytes = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'z') AND record_count = 1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/data_file_null_stats', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM lake.z WHERE i <= 2
+
+query II
+SELECT stats.record_count, stats.file_size_bytes
+FROM meta.ducklake_table_stats stats JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name = 'z'
+----
+2	NULL
+
+statement ok
+DELETE FROM lake.z WHERE i <= 4
+
+query II
+SELECT stats.record_count, stats.file_size_bytes
+FROM meta.ducklake_table_stats stats JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name = 'z'
+----
+0	NULL

@@ -1792,8 +1792,12 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 			stats.table_size_bytes -= dropped_stats.file_size_bytes;
 		}
 	} else {
-		stats.table_size_bytes = 0;
-		stats.table_size_unknown = false;
+		if (stats.table_size_unknown) {
+			// a file without rows can still lack its size, so the live data files decide
+			refreshed_table_sizes.insert(table_id);
+		} else {
+			stats.table_size_bytes = 0;
+		}
 		for (auto &column_stats : stats.column_stats) {
 			auto reset = DuckLakeColumnStats(column_stats.second.type);
 			// Let same-commit inserts seed min/max after the table was emptied.

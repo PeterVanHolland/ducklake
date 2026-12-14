@@ -3622,17 +3622,19 @@ WHERE end_snapshot IS NULL AND table_id IN (%s)
 GROUP BY table_id;)",
 	                                          data_files, GenerateIDList(table_ids)));
 	result->ThrowIfError("Failed to get the table sizes from DuckLake: ");
-	map<TableIndex, idx_t> table_sizes;
+	map<TableIndex, optional_idx> table_sizes;
 	for (auto &row : *result) {
-		auto table_size = OptIdx(row, 1);
-		if (table_size.IsValid()) {
-			table_sizes.emplace(TableIndex(row.GetValue<idx_t>(0)), table_size.GetIndex());
-		}
+		table_sizes.emplace(TableIndex(row.GetValue<idx_t>(0)), OptIdx(row, 1));
 	}
 	for (auto &entry : stats) {
+		if (!entry.missing_table_size) {
+			continue;
+		}
+		// a table without live files has the size 0
 		auto table_size = table_sizes.find(entry.table_id);
-		if (entry.missing_table_size && table_size != table_sizes.end()) {
-			entry.table_size_bytes = table_size->second;
+		auto live_size = table_size == table_sizes.end() ? optional_idx(0) : table_size->second;
+		if (live_size.IsValid()) {
+			entry.table_size_bytes = live_size.GetIndex();
 			entry.missing_table_size = false;
 		}
 	}

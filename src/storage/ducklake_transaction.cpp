@@ -110,6 +110,10 @@ bool LocalTableChanges::HasChanges() const {
 
 void LocalTableChanges::CleanupFiles(DatabaseInstance &db) {
 	auto &fs = FileSystem::GetFileSystem(db);
+	CleanupFiles(fs);
+}
+
+void LocalTableChanges::CleanupFiles(FileSystem &fs) {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		auto &table_changes = entry.second;
@@ -866,6 +870,14 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
 	                                            ducklake_catalog.DataPath(), ducklake_catalog.Separator());
+	state->file_settings_source = [this]() {
+		auto session = this->context.lock();
+		if (!session && connection) {
+			// the session has ended, the connection has a copy of its settings
+			session = connection->context;
+		}
+		return session;
+	};
 	start_time = timestamp_tz_t(MetaTransaction::Get(context).start_timestamp);
 }
 
@@ -976,9 +988,9 @@ void DuckLakeTransaction::Rollback() {
 			}
 			throw;
 		}
-		connection.reset();
 	}
 	state->CleanupFiles();
+	connection.reset();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
 	state->dropped_snapshot_tags.clear();

@@ -424,6 +424,12 @@ RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapsho
 	return std::move(SelectFiles(table, snapshot, filter_info, projection, false).files);
 }
 
+optional_idx RESTMetadataManager::GetPrunedRecordCount(DuckLakeTableEntry &, DuckLakeSnapshot,
+                                                       const FilterPushdownInfo &) {
+	// the server lists the files of a scan, it has no request that counts them
+	return optional_idx();
+}
+
 vector<DuckLakeFileListExtendedEntry>
 RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                               const FilterPushdownInfo *filter_info,

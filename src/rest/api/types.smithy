@@ -44,6 +44,15 @@ structure SnapshotReference {
 
     /// The id of the snapshot.
     snapshot_id: UInt64
+
+    /// The `snapshot_token` that the client got with the snapshot.
+    /// The request fails if the token is none of that snapshot, if the catalog has the snapshot with another token
+    /// or if it has no snapshot with an id that high (a `409` for a `snapshot`): the server serves a catalog with
+    /// another history than the one the client read the snapshot from. A server whose catalog is on another server
+    /// also refuses a token that server does not know, as the token of a snapshot that expired can be, and answers
+    /// `409` when its own newest snapshot moved three times while it asked that server: the request can be sent
+    /// again.
+    snapshot_token: String
 }
 
 /// A key / value pair, e.g. a tag of a catalog entry or an option.

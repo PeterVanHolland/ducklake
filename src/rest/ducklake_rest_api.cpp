@@ -467,6 +467,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCom
 	                                                     !RESTIsNull(value.snapshot));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_id", value.snapshot_id,
 	                                   !RESTIsNull(value.snapshot_id));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "snapshot_token", value.snapshot_token,
+	                                   !RESTIsNull(value.snapshot_token));
 	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshotCommit>>(writer, result, "commit_info", value.commit_info,
 	                                                           !RESTIsNull(value.commit_info));
 	RESTWriteOptional<RESTObjectCodec<RESTRetryConfig>>(writer, result, "retry", value.retry, !RESTIsNull(value.retry));
@@ -480,6 +482,7 @@ RESTCommitTransactionRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTCommitTransactionRequest result;
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
+	RESTReadOptional<RESTStringCodec>(in, "snapshot_token", result.snapshot_token);
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshotCommit>>(in, "commit_info", result.commit_info);
 	RESTReadOptional<RESTObjectCodec<RESTRetryConfig>>(in, "retry", result.retry);
 	RESTReadOptional<RESTListCodec<RESTCommitRequestCodec>>(in, "requests", result.requests);
@@ -1526,6 +1529,9 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSna
 	                                                        !RESTIsNull(value.catalog));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeGlobalStatsInfo>>>(writer, result, "stats", value.stats,
 	                                                                           !RESTIsNull(value.stats));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "snapshot_token", value.snapshot_token,
+	                                   !RESTIsNull(value.snapshot_token));
+	result.Add("cached_snapshot_unknown", RESTWriteValue<RESTBoolCodec>(writer, value.cached_snapshot_unknown));
 	return result;
 }
 
@@ -1536,6 +1542,8 @@ RESTSnapshotData DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTObjectCodec<DuckLakeSnapshot>>(in.Get("snapshot"), result.snapshot);
 	RESTReadOptional<RESTObjectCodec<DuckLakeCatalogInfo>>(in, "catalog", result.catalog);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeGlobalStatsInfo>>>(in, "stats", result.stats);
+	RESTReadOptional<RESTStringCodec>(in, "snapshot_token", result.snapshot_token);
+	RESTReadOptional<RESTBoolCodec>(in, "cached_snapshot_unknown", result.cached_snapshot_unknown, false);
 	return result;
 }
 
@@ -1741,6 +1749,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	result.Add("defaults", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.defaults));
 	result.Add("overrides", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.overrides));
 	result.Add("endpoints", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.endpoints));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "snapshot_token", value.snapshot_token,
+	                                   !RESTIsNull(value.snapshot_token));
 	return result;
 }
 
@@ -1751,6 +1761,7 @@ RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "defaults", result.defaults);
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "overrides", result.overrides);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "endpoints", result.endpoints);
+	RESTReadOptional<RESTStringCodec>(in, "snapshot_token", result.snapshot_token);
 	return result;
 }
 
@@ -1762,6 +1773,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTGet
 	                                   !RESTIsNull(value.cached_metadata_version));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "cached_data_version", value.cached_data_version,
 	                                   !RESTIsNull(value.cached_data_version));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "cached_snapshot_token", value.cached_snapshot_token,
+	                                   !RESTIsNull(value.cached_snapshot_token));
 	return result;
 }
 
@@ -1773,6 +1786,7 @@ RESTGetLatestSnapshotRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTBoolCodec>(in, "include_stats", result.include_stats, false);
 	RESTReadOptional<RESTUInt64Codec>(in, "cached_metadata_version", result.cached_metadata_version);
 	RESTReadOptional<RESTUInt64Codec>(in, "cached_data_version", result.cached_data_version);
+	RESTReadOptional<RESTStringCodec>(in, "cached_snapshot_token", result.cached_snapshot_token);
 	return result;
 }
 
@@ -1796,6 +1810,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTGet
 	                                   !RESTIsNull(value.cached_metadata_version));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "cached_data_version", value.cached_data_version,
 	                                   !RESTIsNull(value.cached_data_version));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "cached_snapshot_token", value.cached_snapshot_token,
+	                                   !RESTIsNull(value.cached_snapshot_token));
 	result.Add("unit", RESTWriteValue<RESTAtUnitCodec>(writer, value.unit));
 	result.Add("value", RESTWriteValue<RESTStringCodec>(writer, value.value));
 	result.Add("bound", RESTWriteValue<RESTSnapshotBoundCodec>(writer, value.bound));
@@ -1812,6 +1828,7 @@ RESTGetSnapshotAtRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTBoolCodec>(in, "include_stats", result.include_stats, false);
 	RESTReadOptional<RESTUInt64Codec>(in, "cached_metadata_version", result.cached_metadata_version);
 	RESTReadOptional<RESTUInt64Codec>(in, "cached_data_version", result.cached_data_version);
+	RESTReadOptional<RESTStringCodec>(in, "cached_snapshot_token", result.cached_snapshot_token);
 	RESTReadValue<RESTAtUnitCodec>(in.Get("unit"), result.unit);
 	RESTReadValue<RESTStringCodec>(in.Get("value"), result.value);
 	RESTReadOptional<RESTSnapshotBoundCodec>(in, "bound", result.bound, string("upper"));
@@ -1893,6 +1910,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	                                                     !RESTIsNull(value.snapshot));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_id", value.snapshot_id,
 	                                   !RESTIsNull(value.snapshot_id));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "snapshot_token", value.snapshot_token,
+	                                   !RESTIsNull(value.snapshot_token));
 	result.Add("table_id", RESTWriteValue<RESTUInt64Codec>(writer, value.table_id));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "page_token", value.page_token, !RESTIsNull(value.page_token));
 	result.Add("aggregates", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTAggregate>>>(writer, value.aggregates));
@@ -1912,6 +1931,7 @@ RESTSelectRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTSelectRequest result;
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
+	RESTReadOptional<RESTStringCodec>(in, "snapshot_token", result.snapshot_token);
 	RESTReadValue<RESTUInt64Codec>(in.Get("table_id"), result.table_id);
 	RESTReadOptional<RESTStringCodec>(in, "page_token", result.page_token);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTAggregate>>>(in, "aggregates", result.aggregates);
@@ -1956,6 +1976,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTTab
 	                                                     !RESTIsNull(value.snapshot));
 	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_id", value.snapshot_id,
 	                                   !RESTIsNull(value.snapshot_id));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "snapshot_token", value.snapshot_token,
+	                                   !RESTIsNull(value.snapshot_token));
 	result.Add("table_id", RESTWriteValue<RESTUInt64Codec>(writer, value.table_id));
 	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshot>>(writer, result, "start_snapshot", value.start_snapshot,
 	                                                     !RESTIsNull(value.start_snapshot));
@@ -1976,6 +1998,7 @@ RESTTableChangesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTTableChangesRequest result;
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
+	RESTReadOptional<RESTStringCodec>(in, "snapshot_token", result.snapshot_token);
 	RESTReadValue<RESTUInt64Codec>(in.Get("table_id"), result.table_id);
 	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "start_snapshot", result.start_snapshot);
 	RESTReadOptional<RESTUInt64Codec>(in, "start_snapshot_id", result.start_snapshot_id);
@@ -2698,7 +2721,8 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	     {{"include_catalog", RESTParameterType::BOOL, "include_catalog"},
 	      {"include_stats", RESTParameterType::BOOL, "include_stats"},
 	      {"cached_metadata_version", RESTParameterType::UINT, "cached_metadata_version"},
-	      {"cached_data_version", RESTParameterType::UINT, "cached_data_version"}}},
+	      {"cached_data_version", RESTParameterType::UINT, "cached_data_version"},
+	      {"cached_snapshot_token", RESTParameterType::STRING, "cached_snapshot_token"}}},
 	    {"get_metadata", "GET", "/v1/metadata", {}},
 	    {"get_snapshot_at",
 	     "GET",
@@ -2707,6 +2731,7 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"include_stats", RESTParameterType::BOOL, "include_stats"},
 	      {"cached_metadata_version", RESTParameterType::UINT, "cached_metadata_version"},
 	      {"cached_data_version", RESTParameterType::UINT, "cached_data_version"},
+	      {"cached_snapshot_token", RESTParameterType::STRING, "cached_snapshot_token"},
 	      {"unit", RESTParameterType::STRING, "unit"},
 	      {"value", RESTParameterType::STRING, "value"},
 	      {"bound", RESTParameterType::STRING, "bound"},

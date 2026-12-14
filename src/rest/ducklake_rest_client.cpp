@@ -132,6 +132,7 @@ void DuckLakeRESTClient::Discover(const string &catalog_name) {
 	for (auto &route : response.endpoints) {
 		endpoints.insert(route);
 	}
+	known_snapshot_token = std::move(response.snapshot_token);
 	prefix = GetProperty("prefix", prefix);
 }
 

@@ -154,6 +154,8 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		result.endpoints.push_back(route.method + " " + route.path);
 	}
+	auto &metadata_manager = request.GetMetadataManager();
+	result.snapshot_token = metadata_manager.GetSnapshotToken(request.transaction->GetSnapshot().snapshot_id);
 	return result;
 }
 
@@ -174,6 +176,16 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
                             RESTSnapshotData &result) {
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &snapshot = result.snapshot;
+	// the versions of a client are versions of this catalog if it has a snapshot that the client has read
+	result.snapshot_token = metadata_manager.GetSnapshotToken(snapshot.snapshot_id);
+	vector<string> cached_tokens;
+	for (auto &cached_token : StringUtil::Split(includes.cached_snapshot_token, ',')) {
+		if (!cached_token.empty() && cached_token != result.snapshot_token) {
+			cached_tokens.push_back(cached_token);
+		}
+	}
+	// one answer for all the tokens: a server on another server asks that one about them together
+	result.cached_snapshot_unknown = !cached_tokens.empty() && !metadata_manager.HasSnapshotTokens(cached_tokens);
 	// clients that pass the versions they have loaded get the catalog and statistics if they changed
 	bool include_catalog =
 	    includes.include_catalog || (includes.cached_metadata_version.IsValid() &&

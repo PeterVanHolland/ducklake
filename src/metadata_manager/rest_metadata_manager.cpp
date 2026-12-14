@@ -57,7 +57,286 @@ static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
 }
 
 DuckLakeRESTClient &RESTMetadataManager::GetClient() {
-	return transaction.GetCatalog().GetRESTClient();
+	auto &catalog = transaction.GetCatalog();
+	auto &client = catalog.GetRESTClient();
+	if (!transaction.HasLoadedCatalogEpoch()) {
+		// a transaction that did not ask for the latest snapshot reads the catalog that is loaded now
+		lock_guard<mutex> guard(client.known_snapshot_lock);
+		if (!transaction.HasLoadedCatalogEpoch()) {
+			transaction.SetLoadedCatalogEpoch(catalog.LoadedCatalogEpoch());
+		}
+	}
+	// the server answers for the catalog it serves now
+	transaction.VerifyLoadedCatalog();
+	return client;
+}
+
+//! A transaction reads one catalog
+static void ThrowOtherCatalogError() {
+	throw TransactionException("The DuckLake REST server serves another catalog than the one this transaction "
+	                           "started on: run the transaction again");
+}
+
+void RESTMetadataManager::ForgetLoadedCatalog() {
+	auto &catalog = transaction.GetCatalog();
+	auto &client = catalog.GetRESTClient();
+	catalog.ForgetLoadedCatalog();
+	client.loaded_metadata_version = DConstants::INVALID_INDEX;
+	client.loaded_data_version = DConstants::INVALID_INDEX;
+}
+
+void RESTMetadataManager::ThrowOtherCatalog() {
+	{
+		lock_guard<mutex> guard(transaction.GetCatalog().GetRESTClient().known_snapshot_lock);
+		if (transaction.ReadsLoadedCatalog()) {
+			// the other transactions of the DuckLake read the catalog that is gone as well
+			ForgetLoadedCatalog();
+		}
+	}
+	ThrowOtherCatalogError();
+}
+
+//! The tags that an attached DuckLake cannot take from another catalog
+static map<string, string> GetAttachedTags(const DuckLakeMetadata &metadata) {
+	map<string, string> result;
+	for (auto &tag : metadata.tags) {
+		if (tag.key == "data_path" || tag.key == "encrypted") {
+			result[tag.key] = tag.value;
+		}
+	}
+	return result;
+}
+
+void RESTMetadataManager::TakeSnapshot(const RESTSnapshotData &response) {
+	auto &catalog = transaction.GetCatalog();
+	auto &client = catalog.GetRESTClient();
+	if (response.cached_snapshot_unknown) {
+		// what the DuckLake has loaded is of a catalog without the snapshot. It forgets before it can refuse the
+		// catalog, so that the transactions that are open fail in every case
+		ForgetLoadedCatalog();
+		if (has_first_snapshot) {
+			ThrowOtherCatalogError();
+		}
+		if (client.has_attached_tags) {
+			auto tags = GetAttachedTags(client.GetMetadata(RESTGetMetadataRequest()));
+			for (auto &tag : client.attached_tags) {
+				auto entry = tags.find(tag.first);
+				if (entry == tags.end() || entry->second != tag.second) {
+					throw CatalogException(
+					    "The DuckLake REST server serves another DuckLake than the one \"%s\" was attached to "
+					    "(%s \"%s\", not \"%s\"): detach \"%s\" and attach it again",
+					    catalog.GetName().GetIdentifierName(), tag.first,
+					    entry == tags.end() ? string() : entry->second, tag.second,
+					    catalog.GetName().GetIdentifierName());
+				}
+			}
+		}
+		client.known_snapshot_id = optional_idx();
+	}
+	auto snapshot_id = response.snapshot.snapshot_id;
+	if (!response.snapshot_token.empty() &&
+	    (!client.known_snapshot_id.IsValid() || snapshot_id >= client.known_snapshot_id.GetIndex())) {
+		client.known_snapshot_id = snapshot_id;
+		client.known_snapshot_token = response.snapshot_token;
+	}
+	if (!has_first_snapshot) {
+		transaction.SetLoadedCatalogEpoch(catalog.LoadedCatalogEpoch());
+		has_first_snapshot = true;
+	}
+}
+
+template <class REQUEST, class SEND>
+RESTSnapshotData RESTMetadataManager::ReadSnapshot(const REQUEST &request, bool prefetch, const SEND &send) {
+	auto &catalog = transaction.GetCatalog();
+	auto &client = catalog.GetRESTClient();
+	// the second request is sent alone, so that its answer is one for the newest snapshot the DuckLake has then
+	for (bool alone = false;; alone = true) {
+		// another transaction can have made the DuckLake forget what this one reads
+		transaction.VerifyLoadedCatalog();
+		auto sent = request;
+		unique_lock<mutex> guard(client.known_snapshot_lock);
+		auto epoch = catalog.LoadedCatalogEpoch();
+		if (prefetch && !has_first_snapshot) {
+			// the catalog and statistics of a new snapshot come along, which saves a round-trip to load them
+			idx_t loaded_metadata_version = client.loaded_metadata_version;
+			idx_t loaded_data_version = client.loaded_data_version;
+			if (loaded_metadata_version == DConstants::INVALID_INDEX) {
+				sent.include_catalog = true;
+			} else if (!sent.include_catalog) {
+				sent.cached_metadata_version = loaded_metadata_version;
+			}
+			if (loaded_data_version == DConstants::INVALID_INDEX) {
+				sent.include_stats = true;
+			} else if (!sent.include_stats) {
+				sent.cached_data_version = loaded_data_version;
+			}
+		}
+		// the server tells whether its catalog is the one the DuckLake has loaded from
+		sent.cached_snapshot_token = client.known_snapshot_token;
+		if (!alone) {
+			guard.unlock();
+		}
+		auto response = send(client, sent);
+		if (!alone) {
+			guard.lock();
+			auto &known_token = client.known_snapshot_token;
+			if (catalog.LoadedCatalogEpoch() != epoch ||
+			    (known_token != sent.cached_snapshot_token && known_token != response.snapshot_token)) {
+				// the answer was given for another newest snapshot than the DuckLake has now
+				continue;
+			}
+		}
+		TakeSnapshot(response);
+		guard.unlock();
+		KeepSnapshotToken(response.snapshot.snapshot_id, response.snapshot_token);
+		return response;
+	}
+}
+
+RESTSnapshotData RESTMetadataManager::ReadLatestSnapshot(bool include_catalog, bool include_stats, bool prefetch) {
+	RESTGetLatestSnapshotRequest request;
+	request.include_catalog = include_catalog;
+	request.include_stats = include_stats;
+	return ReadSnapshot(request, prefetch, [](DuckLakeRESTClient &client, const RESTGetLatestSnapshotRequest &sent) {
+		return client.GetLatestSnapshot(sent);
+	});
+}
+
+//! A snapshot found by an id or an AT clause
+static RESTSnapshotData SendSnapshotAt(DuckLakeRESTClient &client, const RESTGetSnapshotAtRequest &request) {
+	return client.GetSnapshotAt(request);
+}
+
+void RESTMetadataManager::KeepSnapshotToken(idx_t snapshot_id, const string &token) {
+	if (token.empty()) {
+		// a server that does not tell its catalogs apart
+		return;
+	}
+	if (!TryKeepSnapshotToken(snapshot_id, token)) {
+		ThrowOtherCatalog();
+	}
+}
+
+bool RESTMetadataManager::TryKeepSnapshotToken(idx_t snapshot_id, const string &token) {
+	lock_guard<mutex> guard(cache_lock);
+	auto entry = snapshot_tokens.emplace(snapshot_id, token);
+	return entry.second || entry.first->second == token;
+}
+
+template <class REQUEST>
+void RESTMetadataManager::SetSnapshot(REQUEST &request, const DuckLakeSnapshot &snapshot) {
+	request.snapshot = snapshot;
+	lock_guard<mutex> guard(cache_lock);
+	auto entry = snapshot_tokens.find(snapshot.snapshot_id);
+	if (entry != snapshot_tokens.end()) {
+		// the server refuses a snapshot of another catalog
+		request.snapshot_token = entry->second;
+	}
+}
+
+string RESTMetadataManager::GetSnapshotToken(idx_t snapshot_id) {
+	{
+		lock_guard<mutex> guard(cache_lock);
+		auto entry = snapshot_tokens.find(snapshot_id);
+		if (entry != snapshot_tokens.end()) {
+			return entry->second;
+		}
+	}
+	RESTGetSnapshotAtRequest request;
+	request.unit = "version";
+	request.value = to_string(snapshot_id);
+	auto response = GetClient().GetSnapshotAt(request);
+	KeepSnapshotToken(response.snapshot.snapshot_id, response.snapshot_token);
+	return response.snapshot_token;
+}
+
+void RESTMetadataManager::VerifySnapshotToken(const DuckLakeSnapshot &snapshot, const string &token) {
+	if (token.empty()) {
+		return;
+	}
+	string read_token;
+	{
+		lock_guard<mutex> guard(cache_lock);
+		auto entry = snapshot_tokens.find(snapshot.snapshot_id);
+		if (entry != snapshot_tokens.end()) {
+			read_token = entry->second;
+		}
+	}
+	if (read_token == token) {
+		return;
+	}
+	// what a client sends is refused, only an answer of the server of this catalog makes the DuckLake forget
+	if (!read_token.empty() || !IsSnapshotToken(token, snapshot.snapshot_id)) {
+		ThrowSnapshotOfOtherCatalog(snapshot);
+	}
+	// that server knows the tokens of its snapshots, and what the requests for the snapshot load is kept here
+	if (!AskSnapshotTokens({token}, &snapshot)) {
+		ThrowSnapshotOfOtherCatalog(snapshot);
+	}
+	// the requests of this transaction for the snapshot carry the token
+	if (!TryKeepSnapshotToken(snapshot.snapshot_id, token)) {
+		ThrowSnapshotOfOtherCatalog(snapshot);
+	}
+}
+
+void RESTMetadataManager::VerifyServedCatalog() {
+	if (has_first_snapshot) {
+		return;
+	}
+	// what this DuckLake has loaded can be of another catalog than its server serves now
+	auto snapshot = ReadLatestSnapshot(false, false, false).snapshot;
+	lock_guard<mutex> guard(cache_lock);
+	served_snapshot = make_uniq<DuckLakeSnapshot>(snapshot);
+}
+
+//! How often the server of a catalog is asked about a token while the newest snapshot of this DuckLake moves
+static constexpr idx_t MAX_SNAPSHOT_TOKEN_REQUESTS = 3;
+
+bool RESTMetadataManager::HasSnapshotTokens(const vector<string> &tokens) {
+	return AskSnapshotTokens(tokens, nullptr);
+}
+
+bool RESTMetadataManager::AskSnapshotTokens(const vector<string> &tokens,
+                                            optional_ptr<const DuckLakeSnapshot> snapshot) {
+	auto &client = transaction.GetCatalog().GetRESTClient();
+	for (idx_t i = 0; i < MAX_SNAPSHOT_TOKEN_REQUESTS; i++) {
+		string known_token;
+		{
+			lock_guard<mutex> guard(client.known_snapshot_lock);
+			known_token = client.known_snapshot_token;
+		}
+		// one answer about the tokens and about the newest snapshot that this DuckLake has read: the server that
+		// knows the tokens has to be the one whose catalog is loaded here
+		RESTGetLatestSnapshotRequest request;
+		request.cached_snapshot_token = StringUtil::Join(tokens, ",");
+		if (!known_token.empty()) {
+			request.cached_snapshot_token = known_token + "," + request.cached_snapshot_token;
+		}
+		auto response = GetClient().GetLatestSnapshot(request);
+		// a snapshot that this transaction read with another token: the server answered for another catalog
+		KeepSnapshotToken(response.snapshot.snapshot_id, response.snapshot_token);
+		{
+			lock_guard<mutex> guard(client.known_snapshot_lock);
+			if (client.known_snapshot_token != known_token) {
+				// the answer is not about the newest snapshot that this DuckLake has now
+				continue;
+			}
+			if (!response.cached_snapshot_unknown) {
+				auto &known_id = client.known_snapshot_id;
+				if (snapshot && (!known_id.IsValid() || snapshot->snapshot_id > known_id.GetIndex())) {
+					known_id = snapshot->snapshot_id;
+					client.known_snapshot_token = tokens[0];
+				}
+				return true;
+			}
+		}
+		// the server does not know one of the tokens: reading the latest snapshot tells whether it is the one of
+		// this DuckLake, which then forgets what it loaded
+		ReadLatestSnapshot(false, false, false);
+		return false;
+	}
+	throw TransactionException("The newest snapshot of the DuckLake REST catalog moved while a snapshot was "
+	                           "verified: send the request again");
 }
 
 bool RESTMetadataManager::HasPendingChanges() const {
@@ -115,7 +394,16 @@ static void ApplyOptionChange(DuckLakeMetadata &metadata, const RESTOptionSettin
 }
 
 DuckLakeMetadata RESTMetadataManager::LoadDuckLake() {
-	auto result = GetClient().GetMetadata(RESTGetMetadataRequest());
+	auto &client = GetClient();
+	auto result = client.GetMetadata(RESTGetMetadataRequest());
+	{
+		// the first load is the one of the attach
+		lock_guard<mutex> guard(client.known_snapshot_lock);
+		if (!client.has_attached_tags) {
+			client.attached_tags = GetAttachedTags(result);
+			client.has_attached_tags = true;
+		}
+	}
 	// the options of the transaction are only sent to the server when it commits
 	for (auto &request : catalog_requests) {
 		if (request->type == RESTCommitRequestType::SET_OPTION) {
@@ -167,26 +455,24 @@ RESTSnapshotData RESTMetadataManager::GetSnapshotData(DuckLakeSnapshot snapshot,
 	request.value = to_string(snapshot.snapshot_id);
 	request.include_catalog = include_catalog;
 	request.include_stats = include_stats;
-	return GetClient().GetSnapshotAt(request);
+	// what the answer brings is kept: its server has to know the newest snapshot that the DuckLake has read
+	auto response = ReadSnapshot(request, false, SendSnapshotAt);
+	if (response.snapshot.schema_version != snapshot.schema_version) {
+		// the catalog of the answer would be kept under the schema version of a snapshot of another catalog
+		ThrowSnapshotOfOtherCatalog(snapshot);
+	}
+	return response;
 }
 
 unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
-	// the catalog and statistics of a new snapshot come along, which saves a round-trip to load them
-	auto &client = GetClient();
-	RESTGetLatestSnapshotRequest request;
-	idx_t loaded_metadata_version = client.loaded_metadata_version;
-	idx_t loaded_data_version = client.loaded_data_version;
-	if (loaded_metadata_version == DConstants::INVALID_INDEX) {
-		request.include_catalog = true;
-	} else {
-		request.cached_metadata_version = loaded_metadata_version;
+	{
+		lock_guard<mutex> guard(cache_lock);
+		if (served_snapshot) {
+			return std::move(served_snapshot);
+		}
 	}
-	if (loaded_data_version == DConstants::INVALID_INDEX) {
-		request.include_stats = true;
-	} else {
-		request.cached_data_version = loaded_data_version;
-	}
-	auto response = client.GetLatestSnapshot(request);
+	auto response = ReadLatestSnapshot(false, false, true);
+	auto &client = transaction.GetCatalog().GetRESTClient();
 	auto &snapshot = response.snapshot;
 	lock_guard<mutex> guard(cache_lock);
 	if (response.catalog) {
@@ -225,7 +511,7 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot(BoundAtClause &at_
 		break;
 	}
 	request.newest_snapshot_id = newest_snapshot_id;
-	auto response = GetClient().GetSnapshotAt(request);
+	auto response = ReadSnapshot(request, false, SendSnapshotAt);
 	return make_uniq<DuckLakeSnapshot>(response.snapshot);
 }
 
@@ -262,7 +548,8 @@ vector<DuckLakeGlobalStatsInfo> RESTMetadataManager::GetGlobalTableStats(DuckLak
 			return entry->second;
 		}
 	}
-	auto response = GetSnapshotData(snapshot, false, true);
+	// the statistics are not versioned: they come with the latest snapshot, the newest one the DuckLake has read then
+	auto response = ReadLatestSnapshot(false, true, false);
 	auto &result = response.stats.value;
 	lock_guard<mutex> guard(cache_lock);
 	table_stats.emplace(snapshot.snapshot_id, result);
@@ -283,7 +570,7 @@ map<TableIndex, idx_t> RESTMetadataManager::GetTableRecordCounts(DuckLakeSnapsho
 //! Fetches the pages of a response in parallel. The column mappings of the pages are added to the catalog, and the
 //! files of the pages are added to the response in the order of the pages.
 template <class RESPONSE, class FETCH, class APPEND>
-static void AddPages(DuckLakeCatalog &catalog, const vector<string> &page_tokens, const FETCH &fetch_page,
+static void AddPages(DuckLakeTransaction &transaction, const vector<string> &page_tokens, const FETCH &fetch_page,
                      const APPEND &append_page) {
 	if (page_tokens.empty()) {
 		return;
@@ -324,7 +611,7 @@ static void AddPages(DuckLakeCatalog &catalog, const vector<string> &page_tokens
 		std::rethrow_exception(error); // LCOV_EXCL_LINE
 	}
 	for (auto &result : results) {
-		catalog.AddNameMaps(std::move(result.column_mappings));
+		transaction.GetCatalog().AddNameMaps(transaction, std::move(result.column_mappings));
 		append_page(result);
 	}
 }
@@ -383,7 +670,7 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
                                                     optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
                                                     bool extended) {
 	RESTSelectRequest request;
-	request.snapshot = snapshot;
+	SetSnapshot(request, snapshot);
 	request.table_id = table.GetTableId().index;
 	request.extended = extended;
 	// the inlined rows of an earlier scan at this snapshot can have the columns already
@@ -395,9 +682,9 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
 	}
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
 	auto response = GetClient().Select(request);
-	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
+	transaction.GetCatalog().AddNameMaps(transaction, std::move(response.column_mappings));
 	AddPages<RESTSelectResponse>(
-	    transaction.GetCatalog(), response.page_tokens,
+	    transaction, response.page_tokens,
 	    [&](const string &page_token) {
 		    RESTSelectRequest page_request;
 		    page_request.table_id = table.GetTableId().index;
@@ -448,7 +735,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 	unique_ptr<RESTInlinedRows> inlined_data;
 	if (key.kind == RESTInlinedRowsKind::SCAN) {
 		RESTSelectRequest request;
-		request.snapshot = snapshot;
+		SetSnapshot(request, snapshot);
 		request.table_id = key.table_id;
 		inlined_data = std::move(GetClient().Select(request).inlined_data);
 	} else {
@@ -457,7 +744,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		RESTTableChangesRequest request;
 		request.table_id = key.table_id;
 		request.start_snapshot = start_snapshot;
-		request.snapshot = snapshot;
+		SetSnapshot(request, snapshot);
 		request.changes = key.kind == RESTInlinedRowsKind::INSERTIONS ? "insertions" : "deletions";
 		inlined_data = std::move(GetClient().TableChanges(request).inlined_data);
 		// LCOV_EXCL_STOP
@@ -585,7 +872,7 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	// the server counts the rows from its statistics
 	RESTSelectRequest request;
 	request.table_id = table.GetTableId().index;
-	request.snapshot = snapshot;
+	SetSnapshot(request, snapshot);
 	RESTAggregate aggregate;
 	aggregate.function = "count_star";
 	request.aggregates.push_back(std::move(aggregate));
@@ -605,6 +892,7 @@ idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
 	RESTGetLatestSnapshotRequest request;
 	request.include_catalog = true;
 	auto response = GetClient().GetLatestSnapshot(request);
+	KeepSnapshotToken(response.snapshot.snapshot_id, response.snapshot_token);
 	if (response.catalog) {
 		for (auto &table : response.catalog->tables) {
 			if (table.id == table_id && table.next_column_id.IsValid()) {
@@ -732,7 +1020,6 @@ vector<DuckLakeTableSizeInfo> RESTMetadataManager::GetTableSizes(DuckLakeSnapsho
 	if (!data.catalog) {
 		return result; // LCOV_EXCL_LINE: the server returns the catalog that the request includes
 	}
-	auto &client = GetClient();
 	for (auto &table : data.catalog->tables) {
 		DuckLakeTableSizeInfo size;
 		size.schema_id = table.schema_id;
@@ -750,18 +1037,18 @@ vector<DuckLakeTableSizeInfo> RESTMetadataManager::GetTableSizes(DuckLakeSnapsho
 			}
 		};
 		RESTSelectRequest request;
-		request.snapshot = snapshot;
+		SetSnapshot(request, snapshot);
 		request.table_id = table.id.index;
 		request.extended = true;
 		// no columns of the inlined rows are needed
 		request.columns = RESTOptional<vector<RESTColumnIdentifier>>(vector<RESTColumnIdentifier>());
-		auto response = client.Select(request);
+		auto response = GetClient().Select(request);
 		add_files(response.extended_files);
 		for (auto &page_token : response.page_tokens) {
 			RESTSelectRequest page_request;
 			page_request.table_id = table.id.index;
 			page_request.page_token = page_token;
-			add_files(client.Select(page_request).extended_files);
+			add_files(GetClient().Select(page_request).extended_files);
 		}
 		result.push_back(std::move(size));
 	}
@@ -780,7 +1067,7 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 	RESTTableChangesRequest request;
 	request.table_id = table.GetTableId().index;
 	request.start_snapshot = start_snapshot;
-	request.snapshot = snapshot;
+	SetSnapshot(request, snapshot);
 	request.changes = changes;
 	auto kind = changes == "insertions" ? RESTInlinedRowsKind::INSERTIONS : RESTInlinedRowsKind::DELETIONS;
 	RESTInlinedRowsKey inlined_key {kind, start_snapshot.snapshot_id, snapshot.snapshot_id, table.GetTableId().index};
@@ -788,9 +1075,9 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 	SetProjection(request, plan);
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
 	auto response = GetClient().TableChanges(request);
-	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
+	transaction.GetCatalog().AddNameMaps(transaction, std::move(response.column_mappings));
 	AddPages<RESTTableChangesResponse>(
-	    transaction.GetCatalog(), response.page_tokens,
+	    transaction, response.page_tokens,
 	    [&](const string &page_token) {
 		    RESTTableChangesRequest page_request;
 		    page_request.table_id = table.GetTableId().index;
@@ -1149,7 +1436,7 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
-		request.snapshot = transaction_snapshot;
+		SetSnapshot(request, transaction_snapshot);
 	}
 	request.commit_info = make_uniq<DuckLakeSnapshotCommit>(flush_transaction.GetCommitInfo());
 	request.retry = make_uniq<RESTRetryConfig>();
@@ -1192,7 +1479,7 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 			entry_oids.emplace(make_pair(type, entry.id), oid->second);
 		}
 	}
-	catalog.SetEntryOids(entry_oids);
+	catalog.SetEntryOids(flush_transaction, entry_oids);
 	for (auto &setting : response.table_options) {
 		DuckLakeConfigOption option;
 		option.option.key = setting.key;

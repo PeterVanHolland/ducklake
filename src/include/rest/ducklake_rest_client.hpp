@@ -55,6 +55,13 @@ public:
 	//! The schema version and data version (next file id) of the latest catalog and statistics the client loaded
 	atomic<idx_t> loaded_metadata_version {DConstants::INVALID_INDEX};
 	atomic<idx_t> loaded_data_version {DConstants::INVALID_INDEX};
+	//! The newest snapshot that the DuckLake has read, with its token: what it has loaded is of a catalog with that
+	//! snapshot. And the data path and encryption it was attached with, which it cannot take from another catalog
+	mutex known_snapshot_lock;
+	optional_idx known_snapshot_id;
+	string known_snapshot_token;
+	bool has_attached_tags = false;
+	map<string, string> attached_tags;
 
 private:
 	//! A connection that was used before and is kept for later requests

@@ -162,7 +162,8 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_1_1'' AND column_name IN (''v'', ''d'', ''ts'', ''f'', ''j'', ''tz'')')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_1_1''
+	AND column_name IN (''v'', ''d'', ''ts'', ''f'', ''j'', ''tz'')')
 ----
 bytea, character varying, character varying, double precision, bytea, character varying
 

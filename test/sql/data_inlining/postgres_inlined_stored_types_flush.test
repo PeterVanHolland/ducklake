@@ -131,7 +131,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
 query I
 SELECT string_agg(data_type, ', ' ORDER BY table_name, ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT table_name, data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name IN (''ducklake_inlined_data_2_3'', ''ducklake_inlined_data_3_5'')
+	WHERE table_schema = ''public'' AND table_name IN (''ducklake_inlined_data_2_3'', ''ducklake_inlined_data_3_5'')
 	AND column_name IN (''a'', ''b'')')
 ----
 character varying, integer, character varying, character varying

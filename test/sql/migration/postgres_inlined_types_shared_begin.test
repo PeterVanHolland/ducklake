@@ -244,7 +244,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_1_2'' AND column_name IN (''a'', ''b'')')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_1_2'' AND column_name IN (''a'', ''b'')')
 ----
 bytea, bytea
 
@@ -257,7 +257,7 @@ x	y
 query I
 SELECT data_type FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_2_4'' AND column_name = ''c''')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_2_4'' AND column_name = ''c''')
 ----
 character varying
 
@@ -270,8 +270,8 @@ SELECT c FROM dl.r
 query II
 SELECT table_name, data_type FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT table_name, data_type FROM information_schema.columns
-	WHERE table_name IN (''ducklake_inlined_data_3_6'', ''ducklake_inlined_data_3_8'') AND column_name = ''s''
-	ORDER BY table_name')
+	WHERE table_schema = ''public'' AND table_name IN (''ducklake_inlined_data_3_6'', ''ducklake_inlined_data_3_8'')
+	AND column_name = ''s'' ORDER BY table_name')
 ----
 ducklake_inlined_data_3_6	character varying
 ducklake_inlined_data_3_8	character varying
@@ -291,7 +291,7 @@ SELECT k, s.x, b FROM dl.g
 query I
 SELECT data_type FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_5_16'' AND column_name = ''s''')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_5_16'' AND column_name = ''s''')
 ----
 character varying
 
@@ -299,7 +299,7 @@ character varying
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_6_19'' AND column_name IN (''s'', ''f'')')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_6_19'' AND column_name IN (''s'', ''f'')')
 ----
 bytea, double precision
 
@@ -312,7 +312,7 @@ x	1.5
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_7_21'' AND column_name IN (''a'', ''b'')')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_7_21'' AND column_name IN (''a'', ''b'')')
 ----
 bytea, bytea
 
@@ -334,7 +334,7 @@ x	y	NULL
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_8_24'' AND column_name IN (''a'', ''b'')')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_8_24'' AND column_name IN (''a'', ''b'')')
 ----
 character varying, character varying
 
@@ -348,7 +348,7 @@ it stores other columns than its table has
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
-	WHERE table_name = ''ducklake_inlined_data_9_27'' AND column_name IN (''a'', ''b'')')
+	WHERE table_schema = ''public'' AND table_name = ''ducklake_inlined_data_9_27'' AND column_name IN (''a'', ''b'')')
 ----
 character varying, character varying
 

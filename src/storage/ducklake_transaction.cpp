@@ -2729,6 +2729,12 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);
+	if (head_context.transaction.HasActiveTransaction()) {
+		// LCOV_EXCL_START
+		// a statement that fails before it begins does not end the transaction
+		head_context.transaction.Rollback(nullptr);
+		// LCOV_EXCL_STOP
+	}
 	lock.unlock();
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);

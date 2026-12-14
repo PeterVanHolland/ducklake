@@ -122,6 +122,7 @@ void DuckLakeInitializer::Initialize() {
 		VerifyCanChangeLayout();
 		try {
 			InitializeNewDuckLake(transaction, has_explicit_schema);
+			transaction.MarkCatalogCreated();
 		} catch (std::exception &ex) {
 			// another attach may have created the same DuckLake at the same time
 			ErrorData error(ex);
@@ -395,6 +396,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 		if (tag.key == "version" && !metadata_manager.IsRemote()) {
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
+			if (migrating) {
+				transaction.MarkCatalogMigrated();
+			}
 			// an attach at a branch neither creates, migrates nor completes a catalog
 			bool at_branch = !options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main");
 			// the locks of the completion would live on with the transaction, as those of a migration do

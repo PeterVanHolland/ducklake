@@ -377,6 +377,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 		WriteDeleteFileWithSnapshotsInput file_input {
 		    context, transaction, fs, table.DataPath(), encryption_key, file_info.file_path, std::move(deletions),
 		    source};
+		file_input.merge_unread_snapshots = true;
 		auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
 		delete_file.data_file_id = DataFileIndex(entry.first);
 		delete_file.max_snapshot = file_info.max_snapshot;

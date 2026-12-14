@@ -200,6 +200,17 @@ DuckLakeDeleteFile DuckLakeDeleteFileWriter::Write(WriteDeleteFileWithSnapshotsI
 		// DuckLake 1.0 reads one deletion vector per file, so the snapshots go into a parquet delete file
 		return WriteParquetDeleteFile(input);
 	}
+	if (input.merge_unread_snapshots && deltas.size() > 1 &&
+	    std::next(deltas.begin())->first < input.transaction.GetSnapshot().snapshot_id) {
+		// a reader takes the newest vector at or below its snapshot, so one vector below the oldest snapshot is enough
+		auto first_read = deltas.lower_bound(input.transaction.GetOldestSnapshotId());
+		if (first_read != deltas.begin()) {
+			auto newest_unread = std::prev(first_read);
+			for (auto entry = deltas.begin(); entry != newest_unread; entry = deltas.erase(entry)) {
+				newest_unread->second.insert(entry->second.begin(), entry->second.end());
+			}
+		}
+	}
 	// one cumulative deletion vector per snapshot
 	vector<set<idx_t>> cumulative;
 	cumulative.reserve(deltas.size());
@@ -418,6 +429,7 @@ static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientC
 	WriteDeleteFileInputBase<POSITION> input {
 	    context,  transaction, FileSystem::GetFileSystem(context), op.table.DataPath(), op.encryption_key,
 	    filename, positions,   DeleteFileSource::REGULAR};
+	input.merge_unread_snapshots = true;
 	auto &catalog = op.table.catalog.Cast<DuckLakeCatalog>();
 	auto written_file = DuckLakeDeleteFileWriter::Write(input, catalog.WriteDeletionVectors(op.table));
 	written_file.data_file_id = delete_file.data_file_id;

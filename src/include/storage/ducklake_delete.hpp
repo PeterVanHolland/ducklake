@@ -62,6 +62,8 @@ struct WriteDeleteFileInputBase {
 	string data_file_path;
 	set<PositionType> positions;
 	DeleteFileSource source;
+	//! Whether the deletion vectors below the oldest snapshot are merged into the newest of them
+	bool merge_unread_snapshots = false;
 };
 
 //! Input for writing a delete file without per-position snapshot IDs, used for deletion

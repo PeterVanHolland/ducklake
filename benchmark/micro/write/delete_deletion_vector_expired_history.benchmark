@@ -1,0 +1,32 @@
+# name: benchmark/micro/write/delete_deletion_vector_expired_history.benchmark
+# description: Two committed DELETEs from a file whose 80 deletion vectors are older than the oldest snapshot
+# group: [write]
+
+name Delete Deletion Vector Expired History
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work deletion_vector_history_work
+
+include benchmark/micro/fixtures/deletion_vector_history.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The first DELETE takes 100 rows and the second 10000, each rewrites the delete file of the data file
+run
+DELETE FROM lake.t WHERE id % 100 = 99 AND id // 100 % 100 = 60;
+DELETE FROM lake.t WHERE id % 100 = 20;
+
+# A missed reset leaves nothing to delete, and a lost vector changes the rows of the older snapshots
+result_query IIII
+SET VARIABLE last = (SELECT max(snapshot_id) FROM lake.snapshots());
+SET VARIABLE oldest = (SELECT min(snapshot_id) FROM lake.snapshots());
+SELECT Count, (SELECT count(*) FROM lake.t), (SELECT count(*) FROM lake.t AT (VERSION => getvariable('last') - 1)),
+(SELECT count(*) FROM lake.t AT (VERSION => getvariable('oldest')))
+FROM __answer
+----
+10000	783900	793900	794000

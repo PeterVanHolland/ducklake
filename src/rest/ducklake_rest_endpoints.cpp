@@ -636,6 +636,10 @@ RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTReque
 	filter.snapshot_ids = parameters.snapshot_ids.value;
 	// the listing and its pages hold the lineage of the served catalog, as ducklake_snapshots does
 	filter.chain_only = true;
+	if (parameters.page_token.empty()) {
+		// one more than the page tells whether a page follows
+		filter.limit = GetPageSize(request, parameters.page_size) + 1;
+	}
 	RESTListSnapshotsResponse result;
 	result.snapshots = request.GetMetadataManager().GetAllSnapshots(filter);
 	GetKeyPage(

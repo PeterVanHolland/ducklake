@@ -61,13 +61,19 @@ class DuckLakeMetadataProfiles {
 public:
 	static DuckLakeMetadataProfiles &Get(DatabaseInstance &db);
 
-	//! Registers a profile from its JSON over its "base" profile. Without replace, a registered profile is kept
-	void Register(const string &name, const string &json, bool replace = true);
+	//! Registers a profile from its JSON over its "base" profile. Without replace, a registered profile is kept.
+	//! The first profile that the extension of a catalog type registers stays the extension profile of the name
+	void Register(const string &name, const string &json, bool replace = true, bool is_extension_profile = false);
+	//! The registered profile, which keeps what the extension profile does not store or read as it is, except for
+	//! a type that it overrides with the name of the type
 	shared_ptr<const DuckLakeMetadataProfile> Find(const string &name);
 
 private:
+	shared_ptr<const DuckLakeMetadataProfile> FindRegistered(const string &name);
+
 	mutex lock;
 	case_insensitive_map_t<shared_ptr<const DuckLakeMetadataProfile>> profiles;
+	case_insensitive_map_t<shared_ptr<const DuckLakeMetadataProfile>> extension_profiles;
 };
 
 } // namespace duckdb

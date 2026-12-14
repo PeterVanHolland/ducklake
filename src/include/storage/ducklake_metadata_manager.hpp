@@ -427,6 +427,11 @@ public:
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility);
 	string InlinedRowSource(const Identifier &inlined_table_name) const;
+	//! The inlined rows the attached branch sees, or those it sees ended from a start snapshot on, as a source
+	virtual string InlinedBranchRows(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
+	                                 optional_idx ended_from = optional_idx()) const;
+	//! The same rows as one query that joins the rows with their ends
+	string InlinedBranchRowsFullJoin(const Identifier &inlined_table_name, optional_idx ended_from) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);

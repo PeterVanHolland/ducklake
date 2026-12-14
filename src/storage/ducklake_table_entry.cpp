@@ -306,6 +306,27 @@ void DuckLakeTableEntry::CheckNotNullStats(const unordered_map<idx_t, Identifier
 	ThrowNotNullViolation(column_name->second);
 }
 
+void DuckLakeTableEntry::RequireNullCounts(const unordered_map<idx_t, Identifier> &not_null_fields,
+                                           const map<FieldIndex, DuckLakeColumnStats> &column_stats,
+                                           const std::function<bool(FieldIndex)> &file_lacks_field) const {
+	for (auto &field_id : GetFieldData().GetFieldIds()) {
+		auto field_index = field_id->GetFieldIndex();
+		if (!not_null_fields.count(field_index.index) || !FileStatsShowNulls(field_id->Type())) {
+			continue;
+		}
+		auto stats = column_stats.find(field_index);
+		if (stats != column_stats.end() && stats->second.has_null_count) {
+			continue;
+		}
+		// a file that lacks the column reads its default
+		if (!field_id->GetColumnData().initial_default.IsNull() && file_lacks_field(field_index)) {
+			continue;
+		}
+		throw InvalidInputException("The statistics of a file need a null_count for NOT NULL column %s.%s",
+		                            SQLIdentifier(name), SQLIdentifier(field_id->Name()));
+	}
+}
+
 unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &context, column_t column_id) {
 	if (IsVirtualColumn(column_id)) {
 		// virtual columns (rowid, filename, file_row_number, ...) carry no column statistics
@@ -742,6 +763,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	}
 	if (!stats_show_no_nulls) {
 		VerifyNoNullValues(context, transaction, *this, col);
+		transaction.SetNoNullValues(GetTableId(), field_id.GetFieldIndex(), field_id.Type());
 	}
 
 	table_info.constraints.push_back(make_uniq<NotNullConstraint>(col.Logical()));

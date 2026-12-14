@@ -1321,6 +1321,25 @@ void DuckLakeRESTCommit::CheckFilesNotNull(const DuckLakeTableEntry &table, cons
 		for (auto &entry : file.column_stats) {
 			latest_table.CheckNotNullStats(not_null_fields, entry.first, entry.second, deleted_rows);
 		}
+		if (deleted_rows >= file.row_count) {
+			continue;
+		}
+		shared_ptr<const DuckLakeNameMap> name_map;
+		// the server reads no data file, so a file with live rows has to count the NULL values of its columns
+		latest_table.RequireNullCounts(not_null_fields, file.column_stats, [&](FieldIndex field_index) {
+			if (!file.mapping_id.IsValid()) {
+				return false;
+			}
+			if (!name_map) {
+				name_map = transaction.GetMappingById(file.mapping_id);
+			}
+			for (auto &entry : name_map->column_maps) {
+				if (entry->target_field_id.index == field_index.index) {
+					return false;
+				}
+			}
+			return true;
+		});
 	}
 }
 

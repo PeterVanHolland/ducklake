@@ -3043,7 +3043,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			    UpdateStatsForDroppedFiles(get_stats_map(), context, attempt_dropped_file_stats, recomputed_stats);
 		}
 		if (recomputed_stats && !commit_state.took_file_id) {
-			// REST clients cache the statistics by the next file id, which a commit without new files keeps
+			// the next file id is the statistics version a REST client passes, which a commit without new files keeps
 			commit_state.TakeFileId();
 		}
 	}

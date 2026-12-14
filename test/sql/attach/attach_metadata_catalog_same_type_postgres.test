@@ -1,0 +1,81 @@
+# name: test/sql/attach/attach_metadata_catalog_same_type_postgres.test
+# description: the metadata catalog of a DuckLake on Postgres has the name of another attached Postgres database
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# another Postgres database is not replaced
+statement ok
+ATTACH 'dbname=postgres' AS pg_meta (TYPE postgres, READ_ONLY)
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/same_type_postgres', METADATA_CATALOG 'pg_meta')
+----
+is the name of another attached database
+
+query I
+SELECT * FROM postgres_query('pg_meta', 'SELECT current_database()')
+----
+postgres
+
+statement ok
+DETACH pg_meta
+
+# the database of the metadata attached with another option is not the attachment of the DuckLake
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg_meta (SCHEMA 'information_schema')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/same_type_postgres', METADATA_CATALOG 'pg_meta')
+----
+is the name of another attached database
+
+statement ok
+DETACH pg_meta
+
+# attached by the user as the DuckLake attaches it, it is the metadata database
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg_meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/same_type_postgres', METADATA_CATALOG 'pg_meta')
+
+statement ok
+DETACH lake
+
+# metadata left behind by a failed detach is attached again
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/same_type_postgres', METADATA_CATALOG 'pg_meta')
+
+statement ok con2
+CREATE TABLE lake.t AS SELECT 7 AS id
+
+statement ok con2
+USE pg_meta
+
+statement error con2
+DETACH lake
+----
+Cannot detach database
+
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'pg_meta')
+
+query I con2
+SELECT id FROM lake.t
+----
+7

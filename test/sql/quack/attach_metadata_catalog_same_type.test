@@ -1,0 +1,28 @@
+# name: test/sql/quack/attach_metadata_catalog_same_type.test
+# description: the Quack database of the metadata is attached under the name of the metadata catalog before the DuckLake
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS quack_meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/quack_same_type', METADATA_SCHEMA 'quack_same_type', METADATA_CATALOG 'quack_meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS id
+
+query I
+SELECT id FROM lake.t
+----
+7

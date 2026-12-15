@@ -55,6 +55,23 @@ transaction is launched in read-only mode
 statement ok
 ROLLBACK
 
+# an option that a read-only transaction tried to set stays unset
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL lake.set_option('parquet_compression', 'zstd')
+----
+Cannot write to database "lake" - transaction is launched in read-only mode
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.options() WHERE option_name = 'parquet_compression'
+----
+0
+
 statement ok
 BEGIN TRANSACTION READ ONLY
 

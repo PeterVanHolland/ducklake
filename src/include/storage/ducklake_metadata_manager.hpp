@@ -282,6 +282,8 @@ public:
 	}
 	//! Whether metadata reads inside a transaction can show commits of other transactions
 	virtual bool ShowsConcurrentCommits() const;
+	//! The type of a metadata column that a migration adds for a timestamp with time zone
+	string TimestampTzColumnType() const;
 	//! Whether transactions that started before a metadata table was dropped still read it
 	virtual bool DroppedTablesStayReadable() const;
 	//! Whether a commit inserts inlined rows after its batch instead of sending them as VALUES text in it
@@ -475,10 +477,6 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
-	//! A read that sees the metadata catalog with every commit made so far
-	virtual unique_ptr<QueryResult> QueryLatest(string query);
-	//! Prepares the connection of such a read, returns the statements that its transaction runs first
-	virtual vector<string> PrepareLatestRead(ClientContext &context);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -486,6 +484,8 @@ public:
 	unique_ptr<QueryResult> Execute(string &&query);
 	unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &&query);
 	unique_ptr<QueryResult> Query(string &&query);
+	//! Reads at the head of the catalog rather than in the view of the transaction
+	unique_ptr<QueryResult> QueryAtHead(string query);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
@@ -609,7 +609,7 @@ public:
 	//! until the caller releases the lock
 	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
 	                                                                unique_lock<mutex> &removal_lock);
-	//! The paths of all files the metadata refers to, with every commit made so far
+	//! The paths of all files the metadata refers to
 	virtual vector<string> GetKnownFilePaths();
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
@@ -984,6 +984,13 @@ public:
 	static vector<DuckLakeBranchInfo> ReadBranches(QueryResult &result);
 	//! Every branch of the catalog
 	virtual vector<DuckLakeBranchInfo> LoadBranches();
+	//! The statement that reads the steps of a side, oldest first
+	static string BranchStepsQuery(const DuckLakeBranchSide &side);
+	static vector<DuckLakeBranchStep> ReadBranchSteps(QueryResult &result);
+	//! Counts the snapshot ids of the side that have no snapshot row
+	static DuckLakeExpiredBranchSteps ExpiredBranchSteps(const DuckLakeBranchSide &side,
+	                                                     const vector<DuckLakeBranchStep> &steps);
+	unique_ptr<QueryResult> QueryBranchSteps(const DuckLakeBranchSide &side);
 	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
 	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
 	//! The statement that reads the newest snapshot a branch holds itself, NULL when it holds none
@@ -1032,6 +1039,8 @@ public:
 	//! The snapshot additions of 2.0 a catalog is missing, probed so an interrupted migration resumes
 	struct V2_0SnapshotAdditions {
 		bool snapshot_tag_table = true;
+		//! The expiry time of tags, which a 2.0-dev1 tag table can lack
+		bool snapshot_tag_expiry = false;
 		bool branch_table = true;
 		vector<V2_0SnapshotTable> tables_to_rebuild;
 	};
@@ -1039,7 +1048,7 @@ public:
 	//! The first batch of a rebuild, which takes the snapshot tables away by name and commits
 	static string V2_0SnapshotRenameSql(const V2_0SnapshotAdditions &add);
 	//! The other additions, the second batch of a rebuild copies from the renamed tables
-	static string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add);
+	string V2_0SnapshotAdditionsSql(const V2_0SnapshotAdditions &add) const;
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {
 		string kind;

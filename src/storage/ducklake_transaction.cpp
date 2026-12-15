@@ -862,7 +862,8 @@ LocalTableChangeIterationHelper LocalTableChanges::Changes() const {
 DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, TransactionManager &manager,
                                          ClientContext &context)
     : Transaction(manager, context), ducklake_catalog(ducklake_catalog), db(*context.db),
-      local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START), catalog_version(0) {
+      name_at_start(ducklake_catalog.GetName()), local_catalog_id(DuckLakeConstants::TRANSACTION_LOCAL_ID_START),
+      catalog_version(0) {
 	metadata_manager = DuckLakeMetadataManager::Create(*this);
 	schema_pins = make_uniq<DuckLakeSchemaPinState>();
 	state = make_uniq<DuckLakeTransactionState>(db, ducklake_catalog.IsCommitInfoRequired(), new_name_maps,
@@ -979,7 +980,6 @@ void DuckLakeTransaction::Rollback() {
 		}
 		connection.reset();
 	}
-	metadata_layout_changed = false;
 	state->CleanupFiles();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
@@ -991,6 +991,8 @@ void DuckLakeTransaction::Rollback() {
 	pending_name_map_cache_invalidations.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
+	catalog_created = false;
+	catalog_migrated = false;
 }
 
 unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
@@ -1041,13 +1043,6 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	metadata_transaction_released = false;
 }
 
-shared_ptr<AttachedDatabase> DuckLakeTransaction::UseMetadataDatabase() {
-	auto &metadata_context = *GetConnection().context;
-	auto &db_manager = DatabaseManager::Get(metadata_context);
-	auto metadata_database = db_manager.GetDatabase(metadata_context, ducklake_catalog.MetadataDatabaseName());
-	return metadata_database ? metadata_database->shared_from_this() : nullptr;
-}
-
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	lock_guard<mutex> lock(connection_lock);
 	if (connection && connection->HasActiveTransaction()) {
@@ -1071,6 +1066,12 @@ map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &DuckLakeTransaction::GetNewMac
 
 bool DuckLakeTransaction::ChangesMade() const {
 	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
+}
+
+bool DuckLakeTransaction::HasPendingWrites() {
+	lock_guard<mutex> guard(maintenance_lock);
+	return ChangesMade() || !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
+	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty();
 }
 
 bool DuckLakeTransaction::SupportsBranchWrites() const {
@@ -2403,6 +2404,11 @@ vector<DuckLakeBranchInfo> DuckLakeTransaction::GetBranches() {
 	return result;
 }
 
+vector<DuckLakeBranchInfo> DuckLakeTransaction::GetDroppedBranches() {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return state->dropped_branches;
+}
+
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
 	return GetSnapshotTagsInternal();
@@ -2647,18 +2653,30 @@ bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	return expired_in_metadata_transaction;
 }
 
+bool DuckLakeTransaction::WroteMetadata() {
+	return metadata_written || !config_option_undo.empty() || ExpiredSnapshotsInMetadataTransaction();
+}
+
 void DuckLakeTransaction::MarkMetadataWritten() {
 	if (!GetMetadataManager().CommitsEachStatement()) {
 		metadata_written = true;
 	}
 }
 
-void DuckLakeTransaction::MarkMetadataLayoutChanged() {
-	metadata_layout_changed = true;
+bool DuckLakeTransaction::CreatedCatalog() const {
+	return catalog_created;
 }
 
-bool DuckLakeTransaction::MetadataLayoutChanged() const {
-	return metadata_layout_changed;
+void DuckLakeTransaction::MarkCatalogCreated() {
+	catalog_created = !GetMetadataManager().CommitsEachStatement();
+}
+
+bool DuckLakeTransaction::MigratedCatalog() const {
+	return catalog_migrated;
+}
+
+void DuckLakeTransaction::MarkCatalogMigrated() {
+	catalog_migrated = !GetMetadataManager().CommitsEachStatement();
 }
 
 void DuckLakeTransaction::MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id,
@@ -2691,39 +2709,15 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	return std::move(result);
 }
 
-unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawLatest(string query) {
-	auto metadata_database = UseMetadataDatabase();
-	if (metadata_database) {
-		auto &metadata_catalog = metadata_database->GetCatalog();
-		if (metadata_catalog.InMemory() && !metadata_catalog.IsDuckCatalog()) {
-			// in-memory SQLite has one transaction at a time, so no commit can be missing from the read of this one
-			return ExecuteRaw(std::move(query));
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
+	{
+		lock_guard<mutex> lock(connection_lock);
+		if (!head_connection) {
+			head_connection = NewMetadataConnection();
 		}
 	}
-	auto latest = NewMetadataConnection();
-	// BEGIN starts no transaction in a database that has the name of the metadata database by now
-	Settings::Set<ImmediateTransactionModeSetting>(*latest->context, SetScope::SESSION, Value::BOOLEAN(false));
 	auto start = std::chrono::steady_clock::now();
-	latest->BeginTransaction();
-	if (metadata_database) {
-		// the read uses the metadata database of this transaction, whatever has its name by now
-		auto &name = ducklake_catalog.MetadataDatabaseName();
-		auto &latest_transaction = MetaTransaction::Get(*latest->context);
-		latest_transaction.UseDatabase(metadata_database);
-		if (latest_transaction.GetReferencedDatabase(name).get() != metadata_database.get()) {
-			throw TransactionException("Cannot read the latest metadata of DuckLake %s: its metadata database %s was "
-			                           "renamed while this transaction was open",
-			                           ducklake_catalog.GetName(), name);
-		}
-	}
-	for (auto &statement : metadata_manager->PrepareLatestRead(*latest->context)) {
-		auto setup_result = latest->Query(statement);
-		if (setup_result->HasError()) {
-			ReportMetadataQuery(statement, std::chrono::steady_clock::now() - start);
-			return std::move(setup_result);
-		}
-	}
-	auto result = latest->Query(query);
+	auto result = head_connection->Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }
@@ -2739,8 +2733,16 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStat
 
 void DuckLakeTransaction::ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed) {
 	auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+	auto &catalog_name = ducklake_catalog.GetName().GetIdentifierName();
 
-	DUCKDB_LOG(db, DuckLakeMetadataLogType, ducklake_catalog.GetName().GetIdentifierName(), query, elapsed_ms);
+	auto caller_context = context.lock();
+	if (caller_context) {
+		DUCKDB_LOG(*caller_context, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
+	} else {
+		// LCOV_EXCL_START
+		DUCKDB_LOG(db, DuckLakeMetadataLogType, catalog_name, query, elapsed_ms);
+		// LCOV_EXCL_STOP
+	}
 
 	auto &cb = ducklake_catalog.GetQueryCallback();
 	if (cb) {

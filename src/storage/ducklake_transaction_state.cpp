@@ -4066,7 +4066,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		ended_branch_keys[merge.branch.branch_id] = merge.head + 1;
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {
-		// cached stats are keyed by the next file id, which a merge that writes no file again keeps
+		// a merge that took no file id still moves the statistics version of a REST client
 		commit_state.TakeFileId();
 	}
 	batch_queries += DuckLakeMetadataManager::WriteBranchChanges(new_branches, next_branch_id, ended_branches,

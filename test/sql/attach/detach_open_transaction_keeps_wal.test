@@ -38,6 +38,12 @@ SELECT i FROM lake.t
 ----
 1
 
+# also on its connection for reads at the head of the catalog
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
 statement ok con1
 COMMIT
 

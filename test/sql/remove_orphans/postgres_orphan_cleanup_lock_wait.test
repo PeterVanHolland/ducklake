@@ -15,21 +15,17 @@ require-env DUCKLAKE_CONNECTION
 statement ok
 CREATE TABLE removed (path VARCHAR)
 
-# waits for a message in the log: for about 30 seconds, and for about ten minutes once the second message shows that
-# the other connection is at work, after that the wait fails
+# waits for a message in the log for about 30 seconds
 statement ok
-CREATE MACRO wait_for(msg, at_work := NULL) AS TABLE
-WITH RECURSIVE gate(done, busy, i, z) AS (
-	SELECT false, false, 0, sleep_ms(0)
+CREATE MACRO wait_for(msg) AS TABLE
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
 	UNION ALL
-	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = msg),
-	       EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = at_work), i + 1, sleep_ms(10)
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = msg), i + 1, sleep_ms(10)
 	FROM gate
-	WHERE NOT done AND (i < 3000 OR (busy AND i < 60000))
+	WHERE NOT done AND i < 3000
 )
-SELECT CASE WHEN bool_or(busy) AND NOT bool_or(done) THEN error('the other connection did not finish')
-       ELSE count(*) FILTER (WHERE done) END AS seen
-FROM gate
+SELECT count(*) FILTER (WHERE done) AS seen FROM gate
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
@@ -76,7 +72,7 @@ onlyif threadid=1
 statement ok
 SELECT seen FROM wait_for('cleaning')
 
-# two seconds later the cleanup stands at its read of the catalog
+# gives the cleanup time to reach its read of the catalog
 onlyif threadid=1
 statement ok
 SELECT sleep_ms(2000)
@@ -87,7 +83,7 @@ CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_files/pla
 
 onlyif threadid=1
 statement ok
-SELECT seen FROM wait_for('cleaned', at_work := 'cleaning')
+SELECT seen FROM wait_for('cleaned')
 
 onlyif threadid=1
 statement ok

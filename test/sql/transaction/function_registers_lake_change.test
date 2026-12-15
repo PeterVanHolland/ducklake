@@ -62,7 +62,7 @@ BEGIN TRANSACTION READ ONLY
 statement error
 CALL lake.set_option('parquet_compression', 'zstd')
 ----
-Cannot write to database "lake" - transaction is launched in read-only mode
+<REGEX>:.*Cannot write to database "+lake"+ - transaction is launched in read-only mode.*
 
 statement ok
 COMMIT

@@ -523,6 +523,14 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(batch);
 }
 
+vector<string> PostgresMetadataManager::LockWaitBound(ClientContext &context) {
+	// scan connections take no timeout, so the read stays on the connection of its transaction
+	DuckLakeUtil::SetExtensionSetting(context, "pg_use_ctid_scan", Value::BOOLEAN(false));
+	string lock_timeout = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 5000')";
+	SubstituteCatalogPlaceholders(lock_timeout);
+	return {lock_timeout};
+}
+
 void PostgresMetadataManager::ClearCache() {
 	// clear the cache of the metadata catalog alone, a global clear breaks queries running in other Postgres catalogs
 	auto &catalog = transaction.GetCatalog();

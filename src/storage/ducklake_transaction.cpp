@@ -2709,7 +2709,7 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	return std::move(result);
 }
 
-unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query, bool bound_lock_wait) {
 	// another database can have the name of the metadata database by now
 	auto metadata_database = GetMetadataCatalog().GetAttached().shared_from_this();
 	// the connection goes with the read, and with it the transaction that the statement runs in
@@ -2724,10 +2724,23 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 		                           "was renamed while this transaction was open",
 		                           ducklake_catalog.GetName(), name);
 	}
-	auto start = std::chrono::steady_clock::now();
-	auto result = head_connection->Query(query);
-	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
-	return std::move(result);
+	auto run = [&](const string &statement) {
+		auto start = std::chrono::steady_clock::now();
+		auto result = head_connection->Query(statement);
+		ReportMetadataQuery(statement, std::chrono::steady_clock::now() - start);
+		return result;
+	};
+	if (bound_lock_wait) {
+		for (auto &statement : metadata_manager->LockWaitBound(head_context)) {
+			// the bound and the read share the transaction, which ends with the connection
+			head_context.transaction.SetAutoCommit(false);
+			auto bound = run(statement);
+			if (bound->HasError()) {
+				return std::move(bound);
+			}
+		}
+	}
+	return run(query);
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {

@@ -219,7 +219,7 @@ public:
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Runs a read outside the metadata transaction, on a connection that sees every commit made so far
-	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
+	unique_ptr<QueryResult> ExecuteRawAtHead(string query, bool bound_lock_wait = false);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();

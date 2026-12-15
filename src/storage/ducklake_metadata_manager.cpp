@@ -9088,16 +9088,20 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query, bool bound_lock_wait) {
 	if (CommitsEachStatement()) {
 		// such a catalog reads its head with every statement
 		return Query(query);
 	}
 	SubstituteCatalogPlaceholders(query);
-	return transaction.ExecuteRawAtHead(std::move(query));
+	return transaction.ExecuteRawAtHead(std::move(query), bound_lock_wait);
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
+vector<string> DuckLakeMetadataManager::LockWaitBound(ClientContext &context) {
+	return {};
+}
+
+vector<string> DuckLakeMetadataManager::GetKnownFilePaths(bool bound_lock_wait) {
 	auto query = GetKnownFilesForCleanupQuery();
 	vector<string> result;
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
@@ -9114,7 +9118,7 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 		read_view = true;
 	} else if (!transaction.CreatedCatalog()) {
 		// the head names what other transactions committed
-		auto head_files_res = QueryAtHead(query);
+		auto head_files_res = QueryAtHead(query, bound_lock_wait);
 		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
 		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
 		if (!locked_out) {
@@ -9192,7 +9196,8 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	transaction_manager.GetWrittenFiles(written_files);
 	// a head read here includes writers that committed before the second collection
 	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths()) {
+	// a statement that waits for the removal lock can hold a lock of the catalog, so this read gives up on one
+	for (auto &path : GetKnownFilePaths(true)) {
 		known_files.insert(canonical_path(path));
 	}
 	for (auto &path : written_files) {

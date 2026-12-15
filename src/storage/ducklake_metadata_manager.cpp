@@ -9130,7 +9130,7 @@ vector<string> DuckLakeMetadataManager::GetMetadataTableNames() {
 	auto &catalog = transaction.GetCatalog();
 	auto &schema_name = catalog.MetadataSchemaName();
 	auto &context = *transaction.GetConnection().context;
-	auto renamed = transaction.MetadataDatabaseRenamedResult();
+	auto renamed = transaction.MetadataDatabaseRenamedResult(transaction.GetConnection());
 	if (renamed) {
 		renamed->ThrowError();
 	}

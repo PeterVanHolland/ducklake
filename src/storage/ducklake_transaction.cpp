@@ -1069,18 +1069,18 @@ Connection &DuckLakeTransaction::GetConnection() {
 	return *connection;
 }
 
-unique_ptr<QueryResult> DuckLakeTransaction::MetadataDatabaseRenamedResult() {
-	auto connection_state = connection->context->registered_state->Get<DuckLakeInternalConnectionState>(
+unique_ptr<QueryResult> DuckLakeTransaction::MetadataDatabaseRenamedResult(Connection &metadata_connection) {
+	auto connection_state = metadata_connection.context->registered_state->Get<DuckLakeInternalConnectionState>(
 	    DuckLakeInternalConnectionState::KEY);
 	auto &metadata_database = connection_state->metadata_database;
 	if (!metadata_database) {
 		return nullptr;
 	}
 	bool renamed;
-	if (connection->HasActiveTransaction()) {
+	if (metadata_connection.HasActiveTransaction()) {
 		renamed = connection_state->metadata_database_renamed;
 	} else {
-		// a statement after the commit begins a transaction of its own, too late to keep it from being bound
+		// a statement outside a transaction begins one of its own, too late to keep it from being bound
 		renamed = metadata_database->GetName() != connection_state->metadata_database_name;
 	}
 	if (!renamed) {
@@ -2784,7 +2784,7 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
-	auto renamed = MetadataDatabaseRenamedResult();
+	auto renamed = MetadataDatabaseRenamedResult(connection);
 	if (renamed) {
 		return renamed;
 	}
@@ -2801,6 +2801,10 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 			head_connection = NewMetadataConnection();
 		}
 	}
+	auto renamed = MetadataDatabaseRenamedResult(*head_connection);
+	if (renamed) {
+		return renamed;
+	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
@@ -2809,7 +2813,7 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
 	auto &connection = GetConnection();
-	auto renamed = MetadataDatabaseRenamedResult();
+	auto renamed = MetadataDatabaseRenamedResult(connection);
 	if (renamed) {
 		return renamed;
 	}

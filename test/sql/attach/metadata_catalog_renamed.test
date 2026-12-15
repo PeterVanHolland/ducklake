@@ -25,7 +25,7 @@ ATTACH 'ducklake:{TEST_DIR}/metadata_catalog_renamed_a.ducklake' AS lake
 statement ok
 CREATE TABLE lake.t AS SELECT 1 AS i
 
-# two transactions that began before the rename
+# three transactions that began before the rename
 statement ok con1
 BEGIN
 
@@ -38,6 +38,14 @@ statement ok con2
 BEGIN
 
 query I con2
+SELECT i FROM lake.t
+----
+1
+
+statement ok con3
+BEGIN
+
+query I con3
 SELECT i FROM lake.t
 ----
 1
@@ -58,6 +66,20 @@ statement error
 SELECT * FROM lake.t
 ----
 The metadata database "meta" of the DuckLake was renamed
+
+# the orphan cleanup of an open transaction reads the catalog at its head, in a transaction that begins after the rename
+statement error con3
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+The metadata database "meta" of the DuckLake was renamed
+
+statement ok con3
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/metadata_catalog_renamed_a/**/*.parquet')
+----
+1
 
 # an open transaction goes on with the database it began on
 statement ok con1

@@ -239,7 +239,7 @@ public:
 	//! Binds the metadata connection and the catalog to the metadata database that the connection attached
 	void BindMetadataDatabase(const unique_lock<mutex> &metadata_database_lock);
 	//! The error of a statement that would name a renamed metadata database, nullptr when it can run
-	unique_ptr<QueryResult> MetadataDatabaseRenamedResult();
+	unique_ptr<QueryResult> MetadataDatabaseRenamedResult(Connection &metadata_connection);
 
 	//! Keep a schema cache entry alive for as long as this transaction lives. Transaction-local catalog entries hold
 	//! bare references into the cached catalog set, and those references are read again at commit time, so the entry

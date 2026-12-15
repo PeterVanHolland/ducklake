@@ -2710,11 +2710,19 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
-	{
-		lock_guard<mutex> lock(connection_lock);
-		if (!head_connection) {
-			head_connection = NewMetadataConnection();
-		}
+	// another database can have the name of the metadata database by now
+	auto metadata_database = GetMetadataCatalog().GetAttached().shared_from_this();
+	// the connection goes with the read, and with it the transaction that the statement runs in
+	auto head_connection = NewMetadataConnection();
+	auto &head_context = *head_connection->context;
+	head_context.transaction.BeginTransaction();
+	auto &head_transaction = MetaTransaction::Get(head_context);
+	head_transaction.UseDatabase(metadata_database);
+	auto &name = ducklake_catalog.MetadataDatabaseName();
+	if (head_transaction.GetReferencedDatabase(name).get() != metadata_database.get()) {
+		throw TransactionException("Cannot read the catalog of DuckLake %s at its head: its metadata database %s "
+		                           "was renamed while this transaction was open",
+		                           ducklake_catalog.GetName(), name);
 	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);

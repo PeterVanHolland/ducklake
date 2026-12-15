@@ -465,7 +465,7 @@ private:
 	void FlushChanges();
 	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
-	//! Closes the metadata connection, and its metadata database when that is detached and no longer used
+	//! Closes the metadata connections, and their metadata database when that is detached and no longer used
 	void ResetConnection();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();

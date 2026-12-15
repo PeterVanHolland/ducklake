@@ -1076,8 +1076,7 @@ void DuckLakeTransaction::BindMetadataDatabase(const unique_lock<mutex> &metadat
 	connection_state->metadata_database = metadata_database.shared_from_this();
 }
 
-void DuckLakeTransaction::ResetConnection() {
-	auto metadata_connection = std::move(connection);
+static void CloseMetadataConnection(unique_ptr<Connection> metadata_connection) {
 	if (!metadata_connection) {
 		return;
 	}
@@ -1088,6 +1087,11 @@ void DuckLakeTransaction::ResetConnection() {
 		// a detached database is closed here as at the end of the last transaction that used it
 		AttachedDatabase::InvokeCloseIfLastReference(connection_state->metadata_database, metadata_context);
 	}
+}
+
+void DuckLakeTransaction::ResetConnection() {
+	CloseMetadataConnection(std::move(head_connection));
+	CloseMetadataConnection(std::move(connection));
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {

@@ -1,0 +1,121 @@
+# name: test/sql/metadata/sqlite_catalog_times_session.test
+# description: The times that a SQLite catalog stores do not follow the calendar and the time zone of the session
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+require icu
+
+statement ok
+LOAD sqlite_scanner
+
+statement ok
+SET Calendar = 'islamic'
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session.db' AS dl (DATA_PATH '{TEST_DIR}/sqlite_catalog_times_session', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the merge schedules its two source files in its commit
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+# the update replaces the merged file
+statement ok
+UPDATE dl.t SET i = 7 * i
+
+statement ok
+SET Calendar = 'gregorian'
+
+# every snapshot is from the last day
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_time > now() - INTERVAL 1 DAY AND snapshot_time <= now()) FROM ducklake_snapshots('dl')
+----
+6	6
+
+statement error
+SELECT count(*) FROM dl.t AT (TIMESTAMP => now() - INTERVAL 1 YEAR)
+----
+No snapshot found
+
+# the stored text is the one of DuckDB's default cast
+statement ok
+ATTACH '{TEST_DIR}/sqlite_catalog_times_session.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_time LIKE '20%+00') FROM raw.ducklake_snapshot
+----
+6	6
+
+query II
+SELECT count(*), count(*) FILTER (WHERE schedule_start LIKE '20%+00') FROM raw.ducklake_files_scheduled_for_deletion
+----
+2	2
+
+statement ok
+DETACH raw
+
+# no snapshot is older than a week, and no scheduled file has waited a week
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now() - INTERVAL 7 DAY)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', older_than => now() - INTERVAL 7 DAY)
+----
+0
+
+# an expiry in the other calendar schedules the file that the UPDATE replaced
+statement ok
+SET Calendar = 'islamic'
+
+query I
+SELECT count(*) FROM ducklake_expire_snapshots('dl', older_than => now())
+----
+5
+
+statement ok
+SET Calendar = 'gregorian'
+
+statement ok
+ATTACH '{TEST_DIR}/sqlite_catalog_times_session.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE schedule_start LIKE '20%+00') FROM raw.ducklake_files_scheduled_for_deletion
+----
+3	3
+
+statement ok
+DETACH raw
+
+# the scheduled file has not waited a week
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', older_than => now() - INTERVAL 7 DAY)
+----
+0
+
+query I
+SELECT count(*) > 0 FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+true
+
+query I
+SELECT sum(i) FROM dl.t
+----
+21

@@ -46,9 +46,9 @@ public:
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
-	//! Whether the transaction has modified another attach of the DuckLake
+	//! Whether the transaction has modified an attach of the DuckLake at another branch
 	static bool ModifiedOtherAttach(ClientContext &context, DuckLakeCatalog &catalog);
-	//! As RegisterCatalogWrite, but registers nothing behind a write to another attach of the DuckLake
+	//! As RegisterCatalogWrite, but registers nothing behind a write to an attach of the DuckLake at another branch
 	static void RegisterLakeWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                              DatabaseModificationType modification);
 	//! The name of a tag or a branch, the kind names it in the error

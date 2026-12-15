@@ -139,8 +139,8 @@ bool DuckLakeTableFunctionUtil::ModifiedOtherAttach(ClientContext &context, Duck
 		return false;
 	}
 	auto &other = modified->GetCatalog().Cast<DuckLakeCatalog>();
-	if (!catalog.OwnsMetadataDatabase() || !other.OwnsMetadataDatabase() ||
-	    catalog.MetadataDatabaseName() != other.MetadataDatabaseName() ||
+	if (catalog.AttachedBranchId() == other.AttachedBranchId() || !catalog.OwnsMetadataDatabase() ||
+	    !other.OwnsMetadataDatabase() || catalog.MetadataDatabaseName() != other.MetadataDatabaseName() ||
 	    catalog.MetadataSchemaName().GetIdentifierName() != other.MetadataSchemaName().GetIdentifierName()) {
 		return false;
 	}

@@ -197,3 +197,25 @@ query I
 SELECT list(id) FROM lake.whole WHERE vertex_extract(g, 'z') > 50
 ----
 [30]
+
+# a catalog that is 2.0 already and lacks a later step keeps the range, which was computed on 2.0
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_remap
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_table_range_missing_dimension',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+EXPLAIN SELECT id FROM lake.whole WHERE vertex_extract(g, 'z') > 500
+----
+physical_plan	<REGEX>:.*Empty Result.*

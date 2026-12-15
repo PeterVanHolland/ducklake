@@ -283,3 +283,44 @@ query I
 SELECT list(tenant_code ORDER BY tenant_code) FROM lake.several
 ----
 [test-tenant-1, test-tenant-3, test-tenant-5]
+
+# a catalog that is 2.0 already and lacks a later step keeps a bound that the delete of a whole file lowered
+statement ok
+CREATE TABLE lake.lowered (tenant_code VARCHAR, location VARCHAR)
+
+statement ok
+CALL ducklake_set_option('lake', 'data_inlining_row_limit', 0, table_name => 'lowered')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'lowered', '{TEST_DIR}/invalid_utf8_string_bounds_clean.parquet')
+
+statement ok
+INSERT INTO lake.lowered VALUES ('test-tenant-9', 'yam')
+
+statement ok
+INSERT INTO lake.lowered VALUES ('test-tenant-10', 'zebra')
+
+statement ok
+DELETE FROM lake.lowered WHERE location = 'zebra'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_remap
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/invalid_utf8_string_bounds_added_file',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_table_column_stats WHERE column_id = 2
+AND table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'lowered')
+----
+apple	yam

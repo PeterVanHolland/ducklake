@@ -9170,8 +9170,7 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 		auto path_end = query_start == string::npos ? normalized.size() : query_start;
 		return normalized.substr(path_start, path_end - path_start);
 	};
-	// files of running statements and of the open transactions of every DuckLake, collected before the listing and
-	// again behind it, a file goes from its statement to its transaction
+	// files of running statements, then of the open transactions of every DuckLake, before the listing and behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
 	auto &db = transaction.GetCatalog().GetDatabase();
 	vector<string> written_files;

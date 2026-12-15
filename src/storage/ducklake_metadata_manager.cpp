@@ -2166,14 +2166,33 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
+	auto inlined_drops = V2_0InlinedDropsSql(layout.inlined);
+	auto drop_limit = MaxDropsPerTransaction();
+	// more drops than one transaction takes run after the other steps, the missing companion keeps the step open
+	bool separate_drops = drop_limit > 0 && inlined_drops.size() > drop_limit && !layout.inlined.has_companion;
 	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
-	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
+	                     V2_0RowCompanionsSql(layout.rows);
+	if (!separate_drops) {
+		migrate_query += StringUtil::Join(inlined_drops, "") + V2_0InlinedCompanionSql(layout.inlined);
+	}
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
-	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
+	try {
+		ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
+	} catch (std::exception &) {
+		if (!rename_query.empty() && !CommitsEachStatement()) {
+			// the batch is rolled back whole, without the renames of this attach the catalog is as it was
+			transaction.RollbackMetadataTransaction();
+			UndoV2_0Renames(layout, from_version);
+		}
+		throw;
+	}
+	if (separate_drops) {
+		DropV2_0InlinedTables(inlined_drops, drop_limit, layout.inlined, from_version);
+	}
 }
 
 string DuckLakeMetadataManager::VisibilityEventBackfillSql(const string &visibility_table, const string &file_table,
@@ -2710,13 +2729,14 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedCompanion(const V2_0Layout &layou
 	}
 }
 
-string DuckLakeMetadataManager::V2_0InlinedCompanionSql(const V2_0InlinedCompanion &inlined) const {
+vector<string> DuckLakeMetadataManager::V2_0InlinedDropsSql(const V2_0InlinedCompanion &inlined) const {
 	// the step converts no rows, a writer creates the payload and the deletion table it needs in the shape of 2.0
-	string query;
+	vector<string> drops;
 	for (auto &payload : inlined.payloads) {
 		if (!payload.Incomplete()) {
 			continue;
 		}
+		string query;
 		if (payload.present) {
 			query += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", payload.table);
 		}
@@ -2724,17 +2744,22 @@ string DuckLakeMetadataManager::V2_0InlinedCompanionSql(const V2_0InlinedCompani
 		query +=
 		    StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_tables WHERE table_name = %s;\n",
 		                       SQLString(payload.table.GetIdentifierName()));
+		drops.push_back(std::move(query));
 	}
 	for (auto &table : inlined.deletion_tables) {
 		if (!table.has_branch_column) {
-			query += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", table.table);
+			drops.push_back(StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", table.table));
 		}
 	}
+	return drops;
+}
+
+string DuckLakeMetadataManager::V2_0InlinedCompanionSql(const V2_0InlinedCompanion &inlined) const {
 	// the companion closes the step, the probe of a complete layout binds it
-	if (!inlined.has_companion) {
-		query += GetInlinedVisibilityTableStatement(RowVisibilityTableName("inlined_data")) + "\n";
+	if (inlined.has_companion) {
+		return string();
 	}
-	return query;
+	return GetInlinedVisibilityTableStatement(RowVisibilityTableName("inlined_data")) + "\n";
 }
 
 string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
@@ -2757,17 +2782,38 @@ string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
 	return query;
 }
 
+void DuckLakeMetadataManager::UndoV2_0Renames(const V2_0Layout &layout, const string &from_version) {
+	auto undo_query = V2_0RenameUndoSql(layout);
+	if (!undo_query.empty()) {
+		ExecuteMigration(undo_query, false, from_version, "2.0-dev1");
+		transaction.ReleaseMetadataTransaction();
+	}
+}
+
 void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version) {
 	try {
 		VerifyV2_0InlinedCompanion(layout);
 	} catch (std::exception &) {
 		// a writer of the previous layout can commit until the first batch, its rows are flushed at that version
-		auto undo_query = V2_0RenameUndoSql(layout);
-		if (!undo_query.empty()) {
-			ExecuteMigration(undo_query, false, from_version, "2.0-dev1");
-			transaction.ReleaseMetadataTransaction();
-		}
+		UndoV2_0Renames(layout, from_version);
 		throw;
+	}
+}
+
+void DuckLakeMetadataManager::DropV2_0InlinedTables(const vector<string> &drops, idx_t limit,
+                                                    const V2_0InlinedCompanion &inlined, const string &from_version) {
+	vector<string> batches;
+	for (idx_t i = 0; i < drops.size(); i++) {
+		if (i % limit == 0) {
+			batches.emplace_back();
+		}
+		batches.back() += drops[i];
+	}
+	batches.back() += V2_0InlinedCompanionSql(inlined);
+	for (auto &batch : batches) {
+		// the catalog is at 2.0 without this step, a batch that fails leaves the rest to the next migrating attach
+		transaction.ReleaseMetadataTransaction();
+		ExecuteMigration(batch, false, from_version, "2.0-dev1");
 	}
 }
 
@@ -10472,13 +10518,17 @@ WHERE scope = 'table' AND scope_id IN (%s);)",
 		options_result->ThrowIfError("Failed to delete table options in DuckLake: ");
 
 		// Drop orphaned inlined tables
+		if (MaxDropsPerTransaction() > 0) {
+			// one transaction cannot drop all of them, so they go in batches once the expiry is committed
+			orphaned_inlined_tables = true;
+			inlined_tables_to_drop.clear();
+		}
 		string drop_inlined_tables;
 		for (auto &inlined_table_name : inlined_tables_to_drop) {
 			drop_inlined_tables +=
 			    StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;", inlined_table_name);
 		}
 		if (!drop_inlined_tables.empty()) {
-			// a Postgres catalog sends the batch in one postgres_execute, so the drops are not bound one by one
 			auto result = Execute(transaction.GetSnapshot(), drop_inlined_tables);
 			result->ThrowIfError("Failed to drop inlined-data table in DuckLake: ");
 		}
@@ -10636,6 +10686,61 @@ WHERE NOT EXISTS (
 	}
 	catalog.InvalidateTableStatsCaches(expired_next_file_ids);
 	ClearCache();
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::DropTablesInTransaction(string &drops) {
+	return ExecuteDropInTransaction(drops);
+}
+
+vector<Identifier> DuckLakeMetadataManager::ListOrphanedInlinedTables() {
+	// a catalog without a limit drops the tables inside its expiry
+	return vector<Identifier>();
+}
+
+void DuckLakeMetadataManager::DropOrphanedInlinedTables() {
+	if (!orphaned_inlined_tables) {
+		return;
+	}
+	orphaned_inlined_tables = false;
+	// the listing also names what an earlier expiry could not drop or was stopped before
+	auto tables = ListOrphanedInlinedTables();
+	auto drop_tables = [&](idx_t start, idx_t end) {
+		string drops;
+		for (idx_t i = start; i < end; i++) {
+			drops += StringUtil::Format("DROP TABLE IF EXISTS {METADATA_CATALOG}.%s;\n", tables[i]);
+		}
+		return DropTablesInTransaction(drops);
+	};
+	vector<string> kept_tables;
+	unique_ptr<QueryResult> failed_drop;
+	auto limit = MaxDropsPerTransaction();
+	for (idx_t start = 0; start < tables.size(); start += limit) {
+		auto end = MinValue<idx_t>(tables.size(), start + limit);
+		if (!drop_tables(start, end)->HasError()) {
+			continue;
+		}
+		// a table that cannot be dropped keeps the others of its batch, so they go one by one
+		for (idx_t i = start; i < end; i++) {
+			auto result = drop_tables(i, i + 1);
+			if (!result->HasError()) {
+				continue;
+			}
+			kept_tables.push_back(tables[i].GetIdentifierName());
+			if (!failed_drop) {
+				failed_drop = std::move(result);
+			}
+		}
+	}
+	// the cleanup of the expiry cleared the cache while the tables were still in place
+	ClearCache();
+	if (failed_drop) {
+		auto kept_count = kept_tables.size();
+		kept_tables.resize(MinValue<idx_t>(kept_count, 10));
+		failed_drop->ThrowIfError(StringUtil::Format(
+		    "Failed to drop %d inlined-data table(s) of expired tables in DuckLake, the next expiry that removes a "
+		    "table tries again (%s%s): ",
+		    kept_count, StringUtil::Join(kept_tables, ", "), kept_count > kept_tables.size() ? ", ..." : ""));
+	}
 }
 
 string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(const vector<FlushedInlinedTableInfo> &flushed_tables,

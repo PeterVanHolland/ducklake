@@ -1,0 +1,53 @@
+# name: benchmark/micro/maintenance/migrate_v11_inlined_tables.benchmark
+# description: Attach a v1.1 lake of 400 tables with a flushed inlined table each, migrating it to 2.0
+# group: [maintenance]
+
+name Migrate v1.1 Inlined Tables
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake migrate_v11_inlined_v1
+
+argument work migrate_v11_inlined_work
+
+cache_file ${lake}_ready.marker
+
+# The migration drops the empty inlined table of every table
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 100)
+BEGIN;
+@for k in range(400)
+CREATE TABLE lake.t@{k} (id INTEGER, v VARCHAR);
+INSERT INTO lake.t@{k} VALUES (1, 'a');
+@end
+COMMIT;
+CALL ducklake_flush_inlined_data('lake');
+SELECT CASE WHEN (SELECT count(*) <> 400 FROM __ducklake_metadata_lake.ducklake_inlined_data_tables)
+THEN error('unexpected migration fixture') END;
+DETACH lake;
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@copy ${lake}_pristine TO ${work}
+
+reload
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+cleanup
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+run
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', AUTOMATIC_MIGRATION TRUE)
+
+result_query III
+SELECT (SELECT value FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'version'),
+(SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables), count(*)
+FROM lake.t399
+----
+2.0-dev1	0	1

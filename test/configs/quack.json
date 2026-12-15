@@ -86,6 +86,7 @@
         "test/sql/metadata/postgres_cache_clear_scope.test",
         "test/sql/concurrent/postgres_concurrent_attach_new_migrate.test",
         "test/sql/migration/postgres_dev_migration_failure.test",
+        "test/sql/migration/postgres_inlined_step_failed_drop.test",
         "test/sql/migration/postgres_id_counter_retried_attach.test",
         "test/sql/migration/postgres_column_id_counter_retried_attach.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
@@ -93,6 +94,7 @@
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
         "test/sql/data_inlining/inlined_superseded_drop_failure_postgres.test",
+        "test/sql/compaction/postgres_expire_failed_inlined_drop.test",
         "test/sql/compaction/compaction_idle_metadata_transaction.test",
         "test/sql/compaction/postgres_expire_snapshots_time_zone.test",
         "test/sql/retry/postgres_commit_error_query_text.test",
@@ -451,6 +453,13 @@
       "paths": [
         "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
+      ]
+    },
+    {
+      "reason": "A quack catalog commits each statement, so a migration batch that fails is resumed instead of rolled back",
+      "paths": [
+        "test/sql/migration/v20_failed_batch_undoes_renames.test",
+        "test/sql/migration/v20_failed_batch_keeps_begun_migration.test"
       ]
     }
   ]

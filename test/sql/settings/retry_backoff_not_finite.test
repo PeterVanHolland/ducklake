@@ -1,0 +1,68 @@
+# name: test/sql/settings/retry_backoff_not_finite.test
+# description: The retry backoff must be a finite number
+# group: [settings]
+
+require ducklake
+
+foreach value 'NaN' 'Infinity' '-Infinity'
+
+statement error
+SET ducklake_retry_backoff = {value}::DOUBLE
+----
+ducklake_retry_backoff must be a finite number
+
+statement error
+SET GLOBAL ducklake_retry_backoff = {value}::DOUBLE
+----
+ducklake_retry_backoff must be a finite number
+
+statement error
+SET SESSION ducklake_retry_backoff = {value}::DOUBLE
+----
+ducklake_retry_backoff must be a finite number
+
+# a text is cast to the type of the setting first
+statement error
+SET ducklake_retry_backoff = {value}
+----
+ducklake_retry_backoff must be a finite number
+
+# the option of the commit function of a Quack server
+statement error
+SELECT * FROM ducklake_commit('missing_schema', 1, retry_backoff => {value}::DOUBLE)
+----
+retry_backoff must be a finite number
+
+endloop
+
+# the setting keeps its value
+query I
+SELECT current_setting('ducklake_retry_backoff')
+----
+1.5
+
+# a finite value is taken, also zero and a negative one
+foreach value 0 -1 2.5
+
+statement ok
+SET ducklake_retry_backoff = {value}
+
+query I
+SELECT current_setting('ducklake_retry_backoff') = {value}
+----
+true
+
+endloop
+
+statement error
+SELECT * FROM ducklake_commit('missing_schema', 1, retry_backoff => 2.5)
+----
+Server-side ducklake_commit
+
+statement ok
+RESET ducklake_retry_backoff
+
+query I
+SELECT current_setting('ducklake_retry_backoff')
+----
+1.5

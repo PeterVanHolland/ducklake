@@ -32,6 +32,7 @@ static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctio
 			result->retry_config.retry_wait_ms = entry.second.GetValue<uint64_t>();
 		} else if (entry.first == "retry_backoff") {
 			result->retry_config.retry_backoff = entry.second.GetValue<double>();
+			DuckLakeRetryConfig::CheckBackoff(result->retry_config.retry_backoff, "retry_backoff");
 		} else if (entry.first == "files_owned_by_client") {
 			result->files_owned_by_client = entry.second.GetValue<bool>();
 		}

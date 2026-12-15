@@ -4,6 +4,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "storage/ducklake_storage.hpp"
+#include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_version.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "functions/ducklake_table_functions.hpp"
@@ -34,12 +35,23 @@ struct DuckLakeNotNullSetting : public ExtensionOptionInfo {
 	string name;
 };
 
+//! Also refuses NaN and infinity
+struct DuckLakeRetryBackoffSetting : public DuckLakeNotNullSetting {
+	using DuckLakeNotNullSetting::DuckLakeNotNullSetting;
+
+	void OnSet(ClientContext &context, SetScope scope, Value &parameter, bool is_reset) const override {
+		DuckLakeNotNullSetting::OnSet(context, scope, parameter, is_reset);
+		DuckLakeRetryConfig::CheckBackoff(parameter.GetValue<double>(), name);
+	}
+};
+
+template <class INFO = DuckLakeNotNullSetting>
 static void AddNotNullSetting(DBConfig &config, const string &name, string description, LogicalType type,
                               Value default_value) {
 	D_ASSERT(!default_value.IsNull());
 	ExtensionOption option(std::move(description), std::move(type), nullptr, std::move(default_value), SetScope::GLOBAL,
 	                       false, false);
-	option.info = make_shared_ptr<DuckLakeNotNullSetting>(name);
+	option.info = make_shared_ptr<INFO>(name);
 	config.AddExtensionOption(Identifier(name), std::move(option));
 }
 
@@ -57,8 +69,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  Value::UBIGINT(10));
 	AddNotNullSetting(config, "ducklake_retry_wait_ms", "Time between retries", LogicalType::UBIGINT,
 	                  Value::UBIGINT(100));
-	AddNotNullSetting(config, "ducklake_retry_backoff", "Backoff factor for exponentially increasing retry wait time",
-	                  LogicalType::DOUBLE, Value::DOUBLE(1.5));
+	AddNotNullSetting<DuckLakeRetryBackoffSetting>(config, "ducklake_retry_backoff",
+	                                               "Backoff factor for exponentially increasing retry wait time",
+	                                               LogicalType::DOUBLE, Value::DOUBLE(1.5));
 	AddNotNullSetting(config, "ducklake_default_data_inlining_row_limit",
 	                  "Default row limit for data inlining (0 disables inlining)", LogicalType::UBIGINT,
 	                  Value::UBIGINT(10));

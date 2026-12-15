@@ -348,7 +348,7 @@ public:
 	//! Why the rows of the table cannot go to the inlined data table that it has, empty when they can
 	string GetInlinedTableObstacle(DuckLakeTableEntry &table);
 	//! Keeps the columns of a table that gets inlined rows for the comparison at the commit
-	void KeepInlinedTableColumns(const DuckLakeTableEntry &table);
+	virtual void KeepInlinedTableColumns(DuckLakeTableEntry &table);
 	//! Refuses a read that makes other values of the values of a column that the metadata profile creates with
 	//! another type: through a cast, or as it is for a reader that does not refuse the rows of another type
 	void VerifyInlinedColumnRead(const Identifier &inlined_table_name, const Identifier &column_name,

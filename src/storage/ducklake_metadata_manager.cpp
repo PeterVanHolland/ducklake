@@ -319,7 +319,9 @@ static bool SameColumnType(const LogicalType &left, const LogicalType &right) {
 }
 
 bool DuckLakeMetadataManager::ComparesInlinedColumnTypes() const {
-	return !HasBuiltInManager(transaction.GetCatalog().MetadataType());
+	auto &metadata_type = transaction.GetCatalog().MetadataType();
+	// a Quack server serves a DuckDB database, which a direct attach can have written under a metadata profile
+	return IsDuckDBMetadataType(metadata_type) || !HasBuiltInManager(metadata_type);
 }
 
 shared_ptr<const identifier_map_t<LogicalType>>
@@ -467,7 +469,7 @@ static bool CastChangesValues(const LogicalType &column_type, const LogicalType 
 	}
 }
 
-void DuckLakeMetadataManager::KeepInlinedTableColumns(const DuckLakeTableEntry &table) {
+void DuckLakeMetadataManager::KeepInlinedTableColumns(DuckLakeTableEntry &table) {
 	if (!ComparesInlinedColumnTypes()) {
 		return;
 	}

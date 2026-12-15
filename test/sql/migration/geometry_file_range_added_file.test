@@ -123,3 +123,31 @@ SELECT count(*), count(DISTINCT extra_stats) FROM meta.ducklake_file_column_stat
 WHERE extra_stats LIKE '%"xmin":-1.7976931348623157e308,%'
 ----
 3	1
+
+# a catalog that is 2.0 already and lacks a later step keeps the range of a file that was added on 2.0
+statement ok
+CREATE TABLE lake.added_later (id INTEGER, g GEOMETRY, v VARIANT)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'added_later', '{TEST_DIR}/geometry_file_range_added_file.parquet')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_remap
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/geometry_file_range_added_file',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT count(*) FROM meta.ducklake_file_column_stats WHERE extra_stats LIKE '%"zmin":10.0,"zmax":10.0,%'
+----
+1

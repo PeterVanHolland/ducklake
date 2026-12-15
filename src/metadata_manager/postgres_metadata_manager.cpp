@@ -524,7 +524,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 }
 
 vector<string> PostgresMetadataManager::LockWaitBound(ClientContext &context) {
-	// scan connections take no timeout, so the read stays on the connection of its transaction
+	// keeps the scans on the connection that has the lock timeout
 	DuckLakeUtil::SetExtensionSetting(context, "pg_use_ctid_scan", Value::BOOLEAN(false));
 	string lock_timeout = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 5000')";
 	SubstituteCatalogPlaceholders(lock_timeout);

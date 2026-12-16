@@ -1341,10 +1341,7 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 		// the options of a secret are not in the statement
 		return true;
 	}
-	// an option that differs, is missing or is new makes the statement attach the DuckLake that it describes
-	if (attach_options.options.size() != options.attach_options.size()) {
-		return true;
-	}
+	// an option of the statement that the attached DuckLake was not given in this form is read again
 	for (auto &entry : attach_options.options) {
 		if (StringUtil::CIEquals(entry.first, "snapshot_time")) {
 			// a time is read in the time zone of the session
@@ -1359,6 +1356,12 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 		auto &value = entry.second;
 		if (attached_value.type() != value.type() || attached_value.ToString() != value.ToString() ||
 		    attached_value.ToSQLString() != value.ToSQLString()) {
+			return true;
+		}
+	}
+	// the schema and the snapshot of the attached DuckLake also count when the statement leaves them out
+	for (const string name : {"metadata_schema", "snapshot_version", "snapshot_time"}) {
+		if (options.attach_options.count(name) && !DuckLakeUtil::FindAttachOption(attach_options.options, name)) {
 			return true;
 		}
 	}

@@ -1,0 +1,44 @@
+# name: test/sql/rest/rest_set_option_one_statement.test
+# description: Several ducklake_set_option calls and ducklake_options readers in one statement through the DuckLake REST API
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+include test/template/set_option_one_statement.test_template
+
+# a partitioned table created by a statement that also sets options: the request of the table gets its partitioning
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+loop k 0 20
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.created_{k} PARTITIONED BY (i) AS
+SELECT 1::INTEGER AS i
+FROM (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_compression', 'zstd')) w1
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'target_file_size', '100MB')) w2
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_version', '2')) w3
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM lake.created_{k}
+----
+1
+
+endloop
+
+statement ok
+USE memory
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

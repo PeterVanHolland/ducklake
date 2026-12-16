@@ -449,6 +449,7 @@
         "test/sql/branches/branch_ids.test",
         "test/sql/branches/branch_ids_hand_rows.test",
         "test/sql/branches/branch_keyed_tables.test",
+        "test/sql/branches/branch_late_schema_version_begin.test",
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_maintenance_beside_main.test",

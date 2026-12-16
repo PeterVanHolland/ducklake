@@ -936,6 +936,7 @@
         "test/sql/branches/branch_inlined_shared_version_number.test",
         "test/sql/branches/branch_inlined_table_changes.test",
         "test/sql/branches/branch_insertions_delete_choice.test",
+        "test/sql/branches/branch_late_schema_version_begin.test",
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_listing_after_main_flush.test",
         "test/sql/branches/branch_macro_rows.test",

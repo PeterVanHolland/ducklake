@@ -3459,15 +3459,20 @@ vector<idx_t> DuckLakeMetadataManager::GetColumnEndSnapshots(TableIndex table_id
 }
 
 vector<idx_t> DuckLakeMetadataManager::GetColumnChangeSnapshots(TableIndex table_id) {
-	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+	// from 2.0 on the columns and the ends of the chain count
+	auto &catalog = transaction.GetCatalog();
+	auto &chain = catalog.AttachedChain();
+	bool row_visibility = catalog.SupportsRowVisibility();
+	string ended_columns = "ducklake_column WHERE end_snapshot IS NOT NULL";
+	if (row_visibility) {
+		ended_columns = "ducklake_column_visibility WHERE " + ChainConjunct(chain, "", "end_snapshot");
+	}
 	auto result = Query(StringUtil::Format(R"(
 SELECT begin_snapshot FROM {METADATA_CATALOG}.ducklake_column WHERE table_id = %d%s
 UNION
 SELECT end_snapshot FROM {METADATA_CATALOG}.%s AND table_id = %d
 ORDER BY 1 ASC)",
-	                                       table_id.index, row_visibility ? " AND branch_id = 0" : "",
-	                                       row_visibility ? "ducklake_column_visibility WHERE branch_id = 0"
-	                                                      : "ducklake_column WHERE end_snapshot IS NOT NULL",
+	                                       table_id.index, BirthChainFilter(row_visibility, chain, ""), ended_columns,
 	                                       table_id.index));
 	result->ThrowIfError("Failed to get the snapshots that changed the columns of a table from DuckLake: ");
 	vector<idx_t> snapshots;
@@ -3485,15 +3490,20 @@ bool DuckLakeMetadataManager::HasColumnWithoutSchemaVersion(TableIndex table_id)
 		tables_without_schema_version = catalog.TryGetTablesWithoutSchemaVersion(schema_version);
 	}
 	if (!tables_without_schema_version) {
+		// the columns and the schema versions of the chain count
+		string own_columns;
+		if (catalog.SupportsRowVisibility()) {
+			own_columns = ChainConjunct(catalog.AttachedChain(), "col", "begin_snapshot") + " AND ";
+		}
 		auto result = Query(StringUtil::Format(R"(
 SELECT DISTINCT col.table_id
 FROM {METADATA_CATALOG}.ducklake_column col
 WHERE %sNOT EXISTS (
 	SELECT 1
 	FROM {METADATA_CATALOG}.ducklake_schema_versions sv
-	WHERE sv.table_id = col.table_id AND sv.begin_snapshot = col.begin_snapshot
+	WHERE sv.table_id = col.table_id AND sv.begin_snapshot = col.begin_snapshot%s
 ))",
-		                                       catalog.SupportsRowVisibility() ? "col.branch_id = 0 AND " : ""));
+		                                       own_columns, SchemaVersionsLineageFilter("sv")));
 		result->ThrowIfError("Failed to get the tables with a column outside of their schema versions from DuckLake: ");
 		auto tables = make_shared_ptr<unordered_set<idx_t>>();
 		for (auto &row : *result) {

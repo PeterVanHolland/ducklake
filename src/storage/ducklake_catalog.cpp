@@ -1556,8 +1556,11 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
 		return;
 	}
-	throw InvalidInputException("%s no longer stands for the attach that this %s was called on", GetName(),
-	                            checkpoint->caller);
+	// a step that reads another DuckLake finds it under that one's name
+	if (checkpoint->catalog.GetName() == GetName()) {
+		throw InvalidInputException("%s no longer stands for the attach that this %s was called on", GetName(),
+		                            checkpoint->caller);
+	}
 }
 
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {

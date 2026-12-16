@@ -64,7 +64,6 @@ public:
 	    : catalog(catalog), caller(caller) {
 	}
 	const DuckLakeCatalog &catalog;
-	//! Named by the error of a step that reaches another attach
 	const char *caller;
 };
 

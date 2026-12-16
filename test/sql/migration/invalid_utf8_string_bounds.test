@@ -1,0 +1,92 @@
+# name: test/sql/migration/invalid_utf8_string_bounds.test
+# description: the migration drops string bounds that older versions took from a statistic that is no valid UTF-8
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 and 2.0.1, every table took an added file whose max of location ends inside a character
+unzip data/old_ducklake/invalid_utf8_bounds_v156.db.gz {TEST_DIR}/invalid_utf8_string_bounds_v156.db
+
+unzip data/old_ducklake/invalid_utf8_bounds_v201.db.gz {TEST_DIR}/invalid_utf8_string_bounds_v201.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/invalid_utf8_string_bounds_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/invalid_utf8_bounds_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v156'
+)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/invalid_utf8_string_bounds_v201.db' AS v201 (
+	DATA_PATH 'data/old_ducklake/invalid_utf8_bounds_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v201'
+)
+
+statement ok
+SET VARIABLE largest = (SELECT max(location) FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet')
+
+foreach lake v156 v201
+
+# the text of the statistic was the max of the table
+query III
+SELECT (SELECT list(tenant_code) FROM {lake}.alone WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM {lake}.alone WHERE location > 'a'),
+	(SELECT count(*) FROM {lake}.alone WHERE location < 'z')
+----
+[test-tenant-1]	2	1
+
+# the larger value of another file had taken its place in the max of the table
+query III
+SELECT (SELECT list(tenant_code) FROM {lake}.merged WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM {lake}.merged WHERE location > 'zzz'),
+	(SELECT count(*) FROM {lake}.merged WHERE location < 'zzz')
+----
+[test-tenant-1]	2	2
+
+# hidden.parquet has two row groups, the max of the second had taken its place in the max of the file
+query III
+SELECT (SELECT list(tenant_code ORDER BY tenant_code) FROM {lake}.several WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM {lake}.several WHERE location > 'zzz'),
+	(SELECT count(*) FROM {lake}.several WHERE location < 'zzz')
+----
+[test-tenant-1, test-tenant-2]	3	4096
+
+# the release had merged the added file into a new one, no file shows the text and the max of the table had stayed
+query III
+SELECT (SELECT list(tenant_code) FROM {lake}.compacted WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM {lake}.compacted WHERE location > 'zzz'),
+	(SELECT count(*) FROM {lake}.compacted WHERE location < 'zzz')
+----
+[test-tenant-1]	2	2
+
+# the tables lost that max, the other bounds stay
+query IIII
+SELECT table_name, column_id, min_value, max_value FROM meta_{lake}.ducklake_table_column_stats
+JOIN meta_{lake}.ducklake_table USING (table_id) ORDER BY ALL
+----
+alone	1	test-tenant-1	test-tenant-3
+alone	2	Chicago, Illinois	NULL
+compacted	1	test-tenant-1	test-tenant-4
+compacted	2	Chicago, Illinois	NULL
+merged	1	test-tenant-1	test-tenant-4
+merged	2	Chicago, Illinois	NULL
+several	1	test-tenant-1	test-tenant-4
+several	2	Beijing	NULL
+
+# and so did every added file of a column where a file shows the text, the files that the release wrote keep theirs
+query IIII
+SELECT table_name, file.mapping_id IS NOT NULL, stats.min_value, stats.max_value
+FROM meta_{lake}.ducklake_file_column_stats AS stats
+JOIN meta_{lake}.ducklake_data_file AS file ON file.data_file_id = stats.data_file_id
+JOIN meta_{lake}.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+WHERE stats.column_id = 2 ORDER BY ALL
+----
+alone	true	Chicago, Illinois	NULL
+compacted	false	Chicago, Illinois	江苏省太仓市经济开发区
+merged	false	zebra	zebra
+merged	true	Chicago, Illinois	NULL
+several	true	Beijing	NULL
+several	true	Chicago, Illinois	NULL
+
+endloop

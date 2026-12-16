@@ -1,5 +1,5 @@
 # name: benchmark/micro/maintenance/migrate_v11_geometry_tables.benchmark
-# description: Attach a v1.1 lake of 200 tables with a geometry column, a written and an added file, migrating to v2.0
+# description: Attach a v1.1 lake of 200 tables with a geometry and a string column and an added file, migrating to v2.0
 # group: [maintenance]
 
 name Migrate v1.1 Geometry Tables
@@ -10,25 +10,28 @@ require ducklake
 
 require parquet
 
-argument lake migrate_v11_geometry_v2
+argument lake migrate_v11_geometry_v3
 
 argument work migrate_v11_geometry_work
 
 cache_file ${lake}_ready.marker
 
-# Every table has a range for its geometry column and so has its added file, the migration makes both unknown
+# Every table has a range for its geometry column and so has its added file, the migration makes both unknown.
+# The string bounds are right, the migration reads them for a statistic in invalid UTF-8 and keeps them
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
 @for k in range(200)
-CREATE TABLE lake.t@{k} (id INTEGER, g GEOMETRY);
-INSERT INTO lake.t@{k} VALUES (1, 'POINT(1 1)');
-COPY (SELECT 2 AS id, 'POINT(2 2)'::GEOMETRY AS g)
+CREATE TABLE lake.t@{k} (id INTEGER, g GEOMETRY, s VARCHAR);
+INSERT INTO lake.t@{k} VALUES (1, 'POINT(1 1)', 'written');
+COPY (SELECT 2 AS id, 'POINT(2 2)'::GEOMETRY AS g, 'added' AS s)
 TO '${BENCHMARK_DIR}/${lake}_files/added_@{k}.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE);
 CALL ducklake_add_data_files('lake', 't@{k}', '${BENCHMARK_DIR}/${lake}_files/added_@{k}.parquet');
 @end
 SELECT CASE WHEN (SELECT count(*) <> 200 FROM __ducklake_metadata_lake.ducklake_table_column_stats
-WHERE extra_stats LIKE '{"bbox":{"xmin":1.0,"xmax":2.0,%') THEN error('unexpected migration fixture') END;
+WHERE extra_stats LIKE '{"bbox":{"xmin":1.0,"xmax":2.0,%') OR
+(SELECT count(*) <> 200 FROM __ducklake_metadata_lake.ducklake_table_column_stats
+WHERE min_value = 'added' AND max_value = 'written') THEN error('unexpected migration fixture') END;
 DETACH lake;
 @seal ${lake}_pristine
 COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);

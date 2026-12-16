@@ -27,6 +27,7 @@
       "paths": [
         "test/sql/migration/geometry_file_range_added_file.test",
         "test/sql/migration/geometry_table_range_missing_dimension.test",
+        "test/sql/migration/invalid_utf8_string_bounds_added_file.test",
         "test/sql/migration/stale_version_after_migration.test",
         "test/sql/migration/v01_partitioned.test"
       ]

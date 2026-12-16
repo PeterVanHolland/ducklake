@@ -32,9 +32,6 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 	if (!result->dry_run) {
 		DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, ducklake_catalog,
 		                                             DatabaseModificationType::DELETE_DATA);
-		if (ducklake_catalog.OnBranch()) {
-			ducklake_catalog.ThrowUnsupportedOnBranch("expiring snapshots");
-		}
 	}
 	auto &filter = result->filter;
 	auto versions_entry = input.named_parameters.find("versions");

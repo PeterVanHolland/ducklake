@@ -45,10 +45,6 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	if (!result->dry_run) {
 		DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, ducklake_catalog,
 		                                             DatabaseModificationType::DELETE_DATA);
-		if (ducklake_catalog.OnBranch()) {
-			ducklake_catalog.ThrowUnsupportedOnBranch(type == CleanupType::OLD_FILES ? "cleaning up files"
-			                                                                         : "deleting orphaned files");
-		}
 	}
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;

@@ -31,9 +31,7 @@ static InsertionOrderPreservingMap<string> DuckLakeFunctionToString(TableFunctio
 
 	if (input.table_function.function_info) {
 		auto &table_info = input.table_function.function_info->Cast<DuckLakeFunctionInfo>();
-		result["Table"] = table_info.table.ParentSchema()
-		                      .GetQualifiedName(table_info.table_name)
-		                      .ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+		result["Table"] = table_info.GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	}
 
 	return result;
@@ -130,12 +128,16 @@ unique_ptr<BaseStatistics> DuckLakeStatisticsExtended(ClientContext &context, Ta
 optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const FunctionData> bind_data) {
 	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
 	auto &file_list = multi_file_data.file_list->Cast<DuckLakeMultiFileList>();
-	return &file_list.GetTable();
+	return file_list.TryPinTable() ? &file_list.GetTable() : nullptr;
 }
 
 virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr<FunctionData> bind_data_p) {
 	auto &bind_data = bind_data_p->Cast<MultiFileBindData>();
 	auto &file_list = bind_data.file_list->Cast<DuckLakeMultiFileList>();
+	auto pin = file_list.TryPinTable();
+	if (!pin) {
+		return bind_data.virtual_columns;
+	}
 	auto result = file_list.GetTable().GetVirtualColumns();
 	bind_data.virtual_columns = result;
 	return result;
@@ -281,7 +283,12 @@ DuckLakeFunctionInfo::DuckLakeFunctionInfo(DuckLakeTableEntry &table, DuckLakeTr
 shared_ptr<DuckLakeFunctionInfo>
 DuckLakeFunctionInfo::Create(DuckLakeTableEntry &table, DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
 	auto result = make_shared_ptr<DuckLakeFunctionInfo>(table, transaction, snapshot);
+	result->schema_pin = transaction.GetSchemaCachePin(table);
+	result->database = table.ParentCatalog().GetAttached().shared_from_this();
+	result->catalog_name = table.ParentCatalog().GetName();
+	result->schema_name = table.ParentSchema().name;
 	result->table_name = table.name;
+	result->qualified_name = table.ParentSchema().GetQualifiedName(table.name);
 	result->column_names = table.GetColumns().GetColumnNames();
 	result->column_types = table.GetColumns().GetColumnTypes();
 	result->table_id = table.GetTableId();
@@ -299,6 +306,29 @@ shared_ptr<DuckLakeTransaction> DuckLakeFunctionInfo::GetTransaction() {
 	return result;
 }
 
+shared_ptr<AttachedDatabase> DuckLakeFunctionInfo::TryPinTable() const {
+	if (!schema_pin && transaction.expired()) {
+		// the transaction owned the table
+		return nullptr;
+	}
+	return AttachedDatabase::TryGetReference(database);
+}
+
+Identifier DuckLakeFunctionInfo::GetCatalogName() const {
+	auto pin = TryPinTable();
+	return pin ? table.ParentCatalog().GetName() : catalog_name;
+}
+
+Identifier DuckLakeFunctionInfo::GetSchemaName() const {
+	auto pin = TryPinTable();
+	return pin ? table.ParentSchema().name : schema_name;
+}
+
+QualifiedName DuckLakeFunctionInfo::GetQualifiedName() const {
+	auto pin = TryPinTable();
+	return pin ? table.ParentSchema().GetQualifiedName(table_name) : qualified_name;
+}
+
 bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 	if (scan_type != DuckLakeScanType::SCAN_TABLE) {
 		return false;
@@ -311,9 +341,8 @@ bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
                            const BoundTableFunction &function) {
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();
-	auto &catalog = func_info.table.ParentCatalog();
-	serializer.WriteProperty(100, "catalog_name", catalog.GetName());
-	serializer.WriteProperty(101, "schema_name", func_info.table.ParentSchema().name);
+	serializer.WriteProperty(100, "catalog_name", func_info.GetCatalogName());
+	serializer.WriteProperty(101, "schema_name", func_info.GetSchemaName());
 	serializer.WriteProperty(102, "table_name", func_info.table_name);
 	serializer.WriteProperty(103, "snapshot", func_info.snapshot);
 	serializer.WriteProperty(104, "scan_type", static_cast<uint8_t>(func_info.scan_type));
@@ -322,8 +351,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionDa
 	if (has_start_snapshot) {
 		serializer.WriteProperty(106, "start_snapshot", *func_info.start_snapshot);
 	}
-	serializer.WriteProperty(107, "qualified_name",
-	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
+	serializer.WriteProperty(107, "qualified_name", func_info.GetQualifiedName());
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
 }
 
@@ -360,6 +388,9 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 
 	// Look up the DuckLake catalog and table
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
+	if (catalog.GetCatalogType() != "ducklake") {
+		throw CatalogException("Attached database %s does not refer to a DuckLake database", catalog_name);
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
 
@@ -369,7 +400,11 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		at_clause = make_uniq<BoundAtClause>("version", Value::UBIGINT(snapshot.snapshot_id));
 	}
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, qualified_name, at_clause.get(), QueryErrorContext());
-	auto &table_entry = Catalog::GetEntry(context, table_lookup).Cast<DuckLakeTableEntry>();
+	auto &entry = Catalog::GetEntry(context, table_lookup);
+	if (entry.type != CatalogType::TABLE_ENTRY || &entry.ParentCatalog() != &catalog) {
+		throw CatalogException("%s is not a table of the DuckLake %s", qualified_name.ToString(), catalog_name);
+	}
+	auto &table_entry = entry.Cast<DuckLakeTableEntry>();
 
 	function.function_info = DuckLakeFunctionInfo::Create(table_entry, transaction, snapshot);
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();

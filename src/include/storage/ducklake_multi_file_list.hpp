@@ -41,6 +41,8 @@ public:
 	unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override;
 	DuckLakeTableEntry &GetTable();
 	unique_ptr<MultiFileList> Copy() const override;
+	//! Keeps the catalog of the table alive while the result is held, nullptr once the table entry has no owner
+	shared_ptr<AttachedDatabase> TryPinTable() const;
 	vector<DuckLakeFileListExtendedEntry> GetFilesExtended() const;
 	const vector<DuckLakeFileListEntry> &GetFiles() const;
 	//! Sets the columns that the scan reads (field ids of top-level columns), before the file list is read: metadata

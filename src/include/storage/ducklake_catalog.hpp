@@ -151,6 +151,8 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 class DuckLakeSchemaPinState {
 public:
 	void Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The pinned entry whose catalog set holds the table, nullptr if no pinned set does
+	shared_ptr<DuckLakeSchemaCacheEntry> GetOwner(const DuckLakeTableEntry &table);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 

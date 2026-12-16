@@ -1,0 +1,80 @@
+# name: test/sql/general/scan_plan_table_names.test
+# description: The plan of a DuckLake scan names its table also for a table that the transaction created or changed
+# group: [general]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/scan_plan_table_names')
+
+statement ok
+CREATE SCHEMA ducklake.s
+
+statement ok
+CREATE TABLE ducklake.s.t (k BIGINT, v VARCHAR)
+
+statement ok
+INSERT INTO ducklake.s.t VALUES (1, 'a')
+
+# the serialized plan carries the names of the scan
+statement ok
+CREATE MACRO scan_names(query) AS regexp_extract(json_serialize_plan(query)::VARCHAR,
+	'"catalog_name":"[^"]*","schema_name":"[^"]*","table_name":"[^"]*"') || ' ' ||
+	regexp_extract(json_serialize_plan(query)::VARCHAR, '"qualified_name":\{"path":\[[^\]]*\]\}')
+
+query I
+SELECT scan_names('SELECT k FROM ducklake.s.t')
+----
+"catalog_name":"ducklake","schema_name":"s","table_name":"t" "qualified_name":{"path":["ducklake","s","t"]}
+
+query II
+EXPLAIN SELECT k FROM ducklake.s.t
+----
+physical_plan	<REGEX>:.*Table: ducklake\.s\.t\s.*
+
+statement ok
+BEGIN
+
+# a table that the transaction created
+statement ok
+CREATE TABLE ducklake.s.x (a INTEGER)
+
+query II
+EXPLAIN SELECT a FROM ducklake.s.x
+----
+physical_plan	<REGEX>:.*Table: ducklake\.s\.x\s.*
+
+query I
+SELECT scan_names('SELECT a FROM ducklake.s.x')
+----
+"catalog_name":"ducklake","schema_name":"s","table_name":"x" "qualified_name":{"path":["ducklake","s","x"]}
+
+# a table that the transaction renamed
+statement ok
+ALTER TABLE ducklake.s.t RENAME TO renamed
+
+query II
+EXPLAIN SELECT k FROM ducklake.s.renamed
+----
+physical_plan	<REGEX>:.*Table: ducklake\.s\.renamed\s.*
+
+query I
+SELECT scan_names('SELECT k FROM ducklake.s.renamed')
+----
+"catalog_name":"ducklake","schema_name":"s","table_name":"renamed" "qualified_name":{"path":["ducklake","s","renamed"]}
+
+statement ok
+ROLLBACK
+
+query II
+EXPLAIN SELECT k FROM ducklake.s.t
+----
+physical_plan	<REGEX>:.*Table: ducklake\.s\.t\s.*

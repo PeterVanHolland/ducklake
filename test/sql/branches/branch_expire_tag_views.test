@@ -1,0 +1,117 @@
+# name: test/sql/branches/branch_expire_tag_views.test
+# description: an expiry reads the tags that the other branches see with one statement, whatever their number
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+loop i 2 6
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# before forks main at 5, in front of every tag
+statement ok
+CALL ducklake_create_branch('dl', 'before')
+
+# both tags are born at 7
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_tag('dl', 'seen', version => 3)
+
+statement ok
+CALL ducklake_create_tag('dl', 'gone', version => 4)
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_drop_tag('dl', 'gone')
+
+# after forks main at 8, it reads seen
+statement ok
+CALL ducklake_create_branch('dl', 'after')
+
+statement ok
+CALL ducklake_drop_tag('dl', 'seen')
+
+statement ok
+CALL ducklake_create_tag('dl', 'late', version => 2)
+
+statement ok
+CALL ducklake_drop_tag('dl', 'late')
+
+# last forks main at 12, behind the end of every tag
+statement ok
+CALL ducklake_create_branch('dl', 'last')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the forks, the head and 3 stay, which after still reads through seen
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
+----
+[0, 1, 2, 4, 6, 7, 9, 10, 11]
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%UNION ALL%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'ducklake_snapshot_tag t\b')
+----
+1	0
+
+# a branch that the transaction creates at 7 reads gone, which main dropped at 8
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_create_branch('dl', 'pending', version => 7)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
+----
+[0, 1, 2, 6, 9, 10, 11]
+
+statement ok
+ROLLBACK
+
+# an end without a snapshot closes the row in no view with a cap
+statement ok
+UPDATE meta.ducklake_snapshot_tag_visibility SET end_snapshot = NULL WHERE tag_name = 'gone'
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
+----
+[0, 1, 2, 6, 7, 9, 10, 11]
+
+# rows written by hand for after, one without a begin and one without a snapshot
+statement ok
+INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot)
+SELECT v.tag_name, v.snapshot_id, 0, b.branch_id, v.begin_snapshot
+FROM meta.ducklake_branch b,
+    (VALUES ('no_begin', 6, NULL), ('no_snapshot', NULL, 9)) v(tag_name, snapshot_id, begin_snapshot)
+WHERE b.branch_name = 'after'
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
+----
+[0, 1, 2, 7, 9, 10, 11]

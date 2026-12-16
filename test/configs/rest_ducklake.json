@@ -899,6 +899,8 @@
         "test/sql/branches/branch_expire_dry_run.test",
         "test/sql/branches/branch_expire_inherited_tag.test",
         "test/sql/branches/branch_expire_inlined_end_only.test",
+        "test/sql/branches/branch_expire_tag_views.test",
+        "test/sql/branches/branch_expire_named_chains.test",
         "test/sql/branches/branch_expire_main_versions.test",
         "test/sql/branches/branch_expire_rewritten.test",
         "test/sql/branches/branch_expire_below_rewrite.test",

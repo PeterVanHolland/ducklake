@@ -1080,7 +1080,8 @@ public:
 	//! Whether the catalog holds any branch besides main, false before 2.0
 	bool HasBranches();
 	//! The resolved chain of every branch other than main, fails for a reset or dropped attach that read no head yet
-	vector<DuckLakeBranchChain> LoadBranchChains();
+	//! Named only leaves out the rows without a name, which have no view of their own
+	vector<DuckLakeBranchChain> LoadBranchChains(bool named_only = false);
 	//! The snapshots of a branch that the chains of the other branches continue from, the root caps for main
 	set<idx_t> LoadBranchCaps(idx_t branch_id);
 	//! The snapshots of a branch an expiry keeps, its head, the forks and the unexpired tag targets of other branches

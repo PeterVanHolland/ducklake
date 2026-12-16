@@ -1365,12 +1365,6 @@ void DuckLakeCatalog::OnDetach(ClientContext &context) {
 	db_manager.DetachDatabase(context, MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
 }
 
-void DuckLakeCatalog::TargetMaintenance(ClientContext &maintenance_context) {
-	auto target =
-	    maintenance_context.registered_state->GetOrCreate<DuckLakeMaintenanceTarget>(DuckLakeMaintenanceTarget::KEY);
-	target->database = GetAttached().shared_from_this();
-}
-
 optional_idx DuckLakeCatalog::GetCatalogVersion(ClientContext &context) {
 	return DuckLakeTransaction::Get(context, *this).GetCatalogVersion();
 }
@@ -1562,7 +1556,8 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
 		return;
 	}
-	throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
+	throw InvalidInputException("%s no longer stands for the attach that this %s was called on", GetName(),
+	                            checkpoint->caller);
 }
 
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {

@@ -245,10 +245,6 @@ DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context
 	if (catalog.GetCatalogType() != "ducklake") {
 		throw BinderException("Attached database \"%s\" does not refer to a DuckLake database", db_name);
 	}
-	auto target = context.registered_state->Get<DuckLakeMaintenanceTarget>(DuckLakeMaintenanceTarget::KEY);
-	if (target && target->database.get() != db.get()) {
-		throw CatalogException("DuckLake \"%s\" was detached, another database has its name", db_name);
-	}
 	auto &ducklake_catalog = catalog.Cast<DuckLakeCatalog>();
 	ducklake_catalog.VerifyCheckpointStep(context);
 	return ducklake_catalog;

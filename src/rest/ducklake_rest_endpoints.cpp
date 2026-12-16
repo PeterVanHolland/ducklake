@@ -695,9 +695,11 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	// the compaction runs in transactions of its own
 	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	auto &db = DatabaseInstance::GetDatabase(*request.connection.context);
-	Connection con(db);
 	// the transaction of the request keeps the DuckLake until here, the compaction finds it by its name
-	request.catalog->TargetMaintenance(*con.context);
+	auto served = request.catalog->GetAttached().shared_from_this();
+	Connection con(db);
+	con.context->registered_state->GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, *request.catalog,
+	                                                                    "compaction");
 	request.connection.Rollback();
 	bool flush = parameters.type == "flush_inlined_data";
 	const char *function = "ducklake_flush_inlined_data";

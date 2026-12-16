@@ -131,15 +131,6 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 	optional_idx GetEstimatedCacheMemory() const override;
 };
 
-//! Pins the DuckLake that the maintenance functions of a connection run for
-class DuckLakeMaintenanceTarget : public ClientContextState {
-public:
-	static constexpr const char *KEY = "ducklake_maintenance_target";
-
-public:
-	shared_ptr<AttachedDatabase> database;
-};
-
 //! The DuckLakes of a database instance, including those that are still attaching
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
@@ -254,7 +245,7 @@ public:
 	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
-	//! Throws when a step of a CHECKPOINT reaches another attach than its own
+	//! Throws when a step of a CHECKPOINT or a REST compaction reaches another attach than its own
 	void VerifyCheckpointStep(ClientContext &context) const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;
@@ -429,8 +420,6 @@ public:
 	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
 
 	void OnDetach(ClientContext &context) override;
-	//! Pins this DuckLake for the maintenance functions of the connection
-	void TargetMaintenance(ClientContext &maintenance_context);
 
 	optional_idx GetCatalogVersion(ClientContext &context) override;
 

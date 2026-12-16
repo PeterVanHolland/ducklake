@@ -56,13 +56,16 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
-//! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
+//! Marks the connection that runs the steps of a CHECKPOINT or a REST compaction with the catalog it was called on
 class DuckLakeCheckpointState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "ducklake_checkpoint";
-	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog, const char *caller = "CHECKPOINT")
+	    : catalog(catalog), caller(caller) {
 	}
 	const DuckLakeCatalog &catalog;
+	//! Named by the error of a step that reaches another attach
+	const char *caller;
 };
 
 struct FlushedInlinedTableInfo {

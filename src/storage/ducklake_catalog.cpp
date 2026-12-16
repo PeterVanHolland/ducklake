@@ -1562,11 +1562,7 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
 		return;
 	}
-	auto &origin = checkpoint->catalog;
-	bool writes_branch = OnBranch() && !GetAttached().IsReadOnly();
-	if (writes_branch || (origin.OnBranch() && !origin.GetAttached().IsReadOnly())) {
-		throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
-	}
+	throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
 }
 
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {

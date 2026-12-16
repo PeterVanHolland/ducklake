@@ -302,6 +302,14 @@ static string ReadPathOrParent(const QueryResultRow &row, idx_t col, const strin
 	return DuckLakeMetadataManager::FromRelativePath(ReadPath(row, col), parent_path, separator);
 }
 
+//! A count or a size of a file that DuckLake needs, which another writer or an edit of the metadata can leave NULL
+static idx_t RequiredFileStat(const QueryResultRow &row, idx_t col_idx, DataFileIndex file_id, const char *column) {
+	if (row.IsNull(col_idx)) {
+		throw InvalidInputException("File %d has no %s in the DuckLake metadata", file_id.index, column);
+	}
+	return row.GetValue<idx_t>(col_idx);
+}
+
 string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string>> &fields, const string &order) {
 	// DuckDB syntax: LIST({'key1': val1, 'key2': val2, ...})
 	auto fields_part = StringUtil::Join(fields, fields.size(), ", ", [](const pair<string, string> &entry) {
@@ -1770,7 +1778,7 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		if (!row.IsNull(11)) {
 			file.format = DeleteFileFormatFromString(row.GetValue<string>(11));
 		}
-		file.file_size_bytes = row.GetValue<idx_t>(12);
+		file.file_size_bytes = RequiredFileStat(row, 12, file.delete_file_id, "file_size_bytes");
 		if (!row.IsNull(13)) {
 			file.footer_size = row.GetValue<idx_t>(13);
 		}
@@ -1892,7 +1900,7 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 		file.path = row.GetValue<string>(2);
 		file.path_is_relative = row.GetValue<bool>(3);
 		file.begin_snapshot = row.GetValue<idx_t>(4);
-		file.file_size_bytes = row.GetValue<idx_t>(5);
+		file.file_size_bytes = RequiredFileStat(row, 5, file.data_file_id, "file_size_bytes");
 		if (!row.IsNull(6)) {
 			file.footer_size = row.GetValue<idx_t>(6);
 		}
@@ -4240,14 +4248,6 @@ string DuckLakeMetadataManager::GetDataFileSelectList(const string &prefix) {
 string DuckLakeMetadataManager::GetDeleteFileSelectList(const string &prefix) {
 	return GetFileSelectList(prefix) + ", " + prefix + ".format AS " + prefix + "_format" +
 	       GetFileCountsSelectList(prefix, "delete_count");
-}
-
-//! A count of a file that DuckLake needs, which another writer or an edit of the metadata can leave NULL
-static idx_t RequiredFileStat(const QueryResultRow &row, idx_t col_idx, DataFileIndex file_id, const char *column) {
-	if (row.IsNull(col_idx)) {
-		throw InvalidInputException("File %d has no %s in the DuckLake metadata", file_id.index, column);
-	}
-	return row.GetValue<idx_t>(col_idx);
 }
 
 DuckLakeFileData DuckLakeMetadataManager::ReadFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx,

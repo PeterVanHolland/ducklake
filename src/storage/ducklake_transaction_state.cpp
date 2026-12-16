@@ -3023,8 +3023,13 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				bool is_added = added.find(DataFileIndex(file_id)) != added.end();
 				if (!counted_file.IsValid() || counted_file.GetIndex() != file_id) {
 					counted_file = file_id;
-					auto &counted_rows = is_added ? added_rows : ended_rows;
-					counted_rows += AsIdx(row, 1);
+					if (row.IsNull(1)) {
+						// a file without a record count leaves the row count of the table unknown
+						new_stats.record_count_unknown = true;
+					} else {
+						auto &counted_rows = is_added ? added_rows : ended_rows;
+						counted_rows += AsIdx(row, 1);
+					}
 				}
 				if (!merges_bounds || !is_added || row.IsNull(3)) {
 					continue;

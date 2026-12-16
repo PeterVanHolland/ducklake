@@ -1,0 +1,107 @@
+# name: test/sql/rest/rest_serve_closed_database.test
+# description: A catalog that is served by name is no longer served once its database is closed
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files/')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, who VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (0, 'first database')
+
+statement ok con1
+SET VARIABLE served_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', prefix := 'srv'))
+
+statement ok con1
+SET VARIABLE address = regexp_extract(getvariable('served_uri'), '^(.*://[^/]+)', 1)
+
+set variable served_uri <variable:con1:served_uri>
+
+set variable address <variable:con1:address>
+
+statement ok
+ATTACH 'ducklake:rest:{served_uri}' AS r
+
+statement ok
+INSERT INTO r.t VALUES (10, 'rest')
+
+statement ok
+DETACH r
+
+# a DuckLake that is served by its path is in a database of the server
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_path.ducklake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'path', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_path_files/''')
+
+# the database is closed and opened again, which closes the DuckLake that the server served by name
+restart
+
+# the DuckLake of the server is still served
+statement ok
+ATTACH 'ducklake:rest:{address}/path' AS p
+
+statement ok
+CREATE TABLE p.t AS SELECT 42 AS i
+
+query I
+SELECT i FROM p.t
+----
+42
+
+statement ok
+DETACH p
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files/')
+
+statement error
+ATTACH 'ducklake:rest:{served_uri}' AS r
+----
+was closed
+
+statement ok
+INSERT INTO lake.t VALUES (1, 'direct')
+
+query IT
+SELECT * FROM lake.t ORDER BY i
+----
+0	first database
+1	direct
+10	rest
+
+# the catalog of the closed database is gone from the server, which still listens
+query I
+SELECT * FROM ducklake_rest_stop('{served_uri}')
+----
+false
+
+# the new database can serve the DuckLake under the same prefix
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'srv')
+
+statement ok
+ATTACH 'ducklake:rest:{served_uri}' AS r
+
+statement ok
+INSERT INTO r.t VALUES (11, 'rest')
+
+query IT
+SELECT * FROM lake.t ORDER BY i
+----
+0	first database
+1	direct
+10	rest
+11	rest
+
+statement ok
+DETACH r
+
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+true

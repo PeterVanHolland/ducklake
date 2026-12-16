@@ -360,3 +360,64 @@ query I
 SELECT list(id ORDER BY id) FROM config_lake.big
 ----
 [2]
+
+# a 2.0-dev1 catalog of a dev build that kept the ranges in its file tables lacks the file events
+statement ok
+ALTER TABLE config_meta.ducklake_data_file ADD COLUMN begin_snapshot BIGINT
+
+statement ok
+ALTER TABLE config_meta.ducklake_data_file ADD COLUMN end_snapshot BIGINT
+
+statement ok
+UPDATE config_meta.ducklake_data_file SET begin_snapshot = (SELECT v.snapshot_id
+	FROM config_meta.ducklake_file_visibility v
+	WHERE v.data_file_id = ducklake_data_file.data_file_id AND NOT CAST(v.is_delete AS BOOLEAN))
+
+statement ok
+UPDATE config_meta.ducklake_data_file SET end_snapshot = (SELECT v.snapshot_id
+	FROM config_meta.ducklake_file_visibility v
+	WHERE v.data_file_id = ducklake_data_file.data_file_id AND CAST(v.is_delete AS BOOLEAN))
+
+statement ok
+DROP TABLE config_meta.ducklake_file_visibility
+
+# the catalog holds no delete file
+statement ok
+ALTER TABLE config_meta.ducklake_delete_file ADD COLUMN begin_snapshot BIGINT
+
+statement ok
+ALTER TABLE config_meta.ducklake_delete_file ADD COLUMN end_snapshot BIGINT
+
+statement ok
+DROP TABLE config_meta.ducklake_delete_file_visibility
+
+# the file of healthy exceeds this bound
+statement ok
+UPDATE config_meta.ducklake_table_column_stats SET max_value = '2020-06-01'
+WHERE column_id = 2 AND table_id = (SELECT table_id FROM config_meta.ducklake_table WHERE table_name = 'healthy')
+
+statement ok
+DETACH config_lake
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS config_lake (
+	DATA_PATH '{DATA_PATH}/text_ordered_bounds_config_files', METADATA_CATALOG 'config_meta',
+	DUCKLAKE_VERSION '2.0-dev1'
+)
+----
+lacks the file visibility events
+
+# the last batch runs again and leaves the bounds alone, they are compared only when a catalog below 2.0 migrates
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS config_lake (
+	DATA_PATH '{DATA_PATH}/text_ordered_bounds_config_files', METADATA_CATALOG 'config_meta',
+	DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE
+)
+
+query III
+SELECT (SELECT count(*) FROM config_meta.ducklake_file_visibility v WHERE v.table_id = stats.table_id),
+	stats.min_value, stats.max_value
+FROM config_meta.ducklake_table_column_stats stats JOIN config_meta.ducklake_table tbl USING (table_id)
+WHERE tbl.table_name = 'healthy' AND stats.column_id = 2
+----
+1	2019-06-01	2020-06-01

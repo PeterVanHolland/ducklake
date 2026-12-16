@@ -1,0 +1,228 @@
+# name: test/sql/compaction/postgres_expire_failed_inlined_drop.test
+# description: an expiry drops inlined data tables 100 per transaction after its commit, a later one what it could not
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS expire_failed_drop CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/expire_failed_drop',
+    METADATA_SCHEMA 'expire_failed_drop', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.keep AS SELECT range AS i FROM range(100)
+
+# the table that stays has an inlined deletion table, which no expiry may take for one that is left behind
+statement ok
+DELETE FROM dl.keep WHERE i < 3
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+BEGIN
+
+loop i 0 101
+
+statement ok
+CREATE TABLE dl.s.t{i} (i INTEGER)
+
+statement ok
+INSERT INTO dl.s.t{i} VALUES ({i})
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+DROP SCHEMA dl.s CASCADE
+
+query I
+SELECT count(*) FROM dl.snapshots()
+----
+6
+
+# a view on one of the 101 inlined data tables makes its drop fail
+statement ok
+SET VARIABLE blocked_table = (SELECT min(table_name) FROM postgres_query('pg',
+    'SELECT table_name FROM expire_failed_drop.ducklake_inlined_data_tables'))
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW expire_failed_drop.blocker AS SELECT * FROM expire_failed_drop.' ||
+    getvariable('blocked_table'))
+
+# an expiry that is rolled back drops nothing
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM dl.snapshots()), * FROM postgres_query('pg',
+    'SELECT count(*) FROM pg_tables WHERE schemaname = ''expire_failed_drop''
+     AND tablename ~ ''^ducklake_inlined_data_[0-9]''')
+----
+6	102
+
+statement ok
+CALL enable_logging(level = 'debug', storage = 'memory')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the tables are in place until the commit, the scanner lists them again
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.expire_failed_drop.ducklake_inlined_data_3_3
+----
+1
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the scanner no longer lists a dropped table
+statement error
+SELECT count(*) FROM __ducklake_metadata_dl.expire_failed_drop.ducklake_inlined_data_3_3
+----
+Table with name
+
+# the server gets a batch of at most 100 tables as one text, the tables of the failed batch are sent one by one
+query III
+SELECT count(*), count(*) FILTER (contains(query, 'prepare=FALSE')),
+    max((len(query) - len(replace(query, 'DROP TABLE IF EXISTS', ''))) // len('DROP TABLE IF EXISTS'))
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'DROP TABLE IF EXISTS')
+----
+102	102	100
+
+# the snapshots are expired and the catalog only knows the inlined data table of the table that is left
+query II
+SELECT (SELECT count(*) FROM dl.snapshots()), * FROM postgres_query('pg',
+    'SELECT count(*) FROM expire_failed_drop.ducklake_inlined_data_tables')
+----
+2	1
+
+# the table of the view stays next to it, the 99 other tables of its batch and the last table are dropped
+query II
+SELECT count(*), count(*) FILTER (tablename = getvariable('blocked_table')) FROM postgres_query('pg',
+    'SELECT tablename FROM pg_tables WHERE schemaname = ''expire_failed_drop''
+     AND tablename ~ ''^ducklake_inlined_data_[0-9]''')
+----
+2	1
+
+# the table that stays is reported
+query I
+SELECT count(*) FROM duckdb_logs WHERE contains(message, 'Failed to drop 1 inlined-data table(s)')
+    AND contains(message, getvariable('blocked_table')) AND contains(message, 'other objects depend on it')
+----
+1
+
+statement ok
+CALL postgres_execute('pg', 'DROP VIEW expire_failed_drop.blocker')
+
+# a table that a transaction of another connection still reads is left as well, the expiry does not wait for it
+statement ok
+CREATE TABLE dl.held (i INTEGER)
+
+statement ok
+INSERT INTO dl.held VALUES (1)
+
+statement ok
+SET VARIABLE held_table = (SELECT * FROM postgres_query('pg',
+    'SELECT table_name FROM expire_failed_drop.ducklake_inlined_data_tables ORDER BY table_id DESC LIMIT 1'))
+
+statement ok reader
+SET VARIABLE held_table = (SELECT * FROM postgres_query('pg',
+    'SELECT table_name FROM expire_failed_drop.ducklake_inlined_data_tables ORDER BY table_id DESC LIMIT 1'))
+
+statement ok
+DROP TABLE dl.held
+
+statement ok reader
+BEGIN
+
+query I reader
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM expire_failed_drop.' || getvariable('held_table'))
+----
+1
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the expiry lists what earlier ones left, so the table of the view is gone now and the table of the reader stays
+query II
+SELECT count(*), count(*) FILTER (tablename = getvariable('held_table')) FROM postgres_query('pg',
+    'SELECT tablename FROM pg_tables WHERE schemaname = ''expire_failed_drop''
+     AND tablename ~ ''^ducklake_inlined_data_[0-9]''')
+----
+2	1
+
+statement ok reader
+COMMIT
+
+# a commit without an expiry looks for no table
+statement ok
+INSERT INTO dl.keep VALUES (1000)
+
+query II
+SELECT count(*), count(*) FILTER (tablename = getvariable('held_table')) FROM postgres_query('pg',
+    'SELECT tablename FROM pg_tables WHERE schemaname = ''expire_failed_drop''
+     AND tablename ~ ''^ducklake_inlined_data_[0-9]''')
+----
+2	1
+
+# the next expiry that removes a table drops it
+statement ok
+CREATE TABLE dl.last (i INTEGER)
+
+statement ok
+INSERT INTO dl.last VALUES (1)
+
+statement ok
+DROP TABLE dl.last
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the inlined data table and the inlined deletion table of the table that is left are in place
+query II
+SELECT count(*) FILTER (tablename ~ '^ducklake_inlined_data_[0-9]'),
+    count(*) FILTER (tablename ~ '^ducklake_inlined_delete_[0-9]') FROM postgres_query('pg',
+    'SELECT tablename FROM pg_tables WHERE schemaname = ''expire_failed_drop''')
+----
+1	1
+
+query II
+SELECT count(*), sum(i) FROM dl.keep
+----
+98	5947
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA expire_failed_drop CASCADE')

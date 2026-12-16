@@ -1,0 +1,63 @@
+# name: test/sql/migration/v20_failed_batch_keeps_begun_migration.test
+# description: an attach that fails to finish a migration to 2.0-dev1 keeps the renames of the attach that began it
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# a table under the name of the inlined companion makes the last statement of the inlined step fail
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_visibility (i INTEGER)
+
+# the first batch of a migration, as an attach leaves it that stops behind it
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+statement ok
+ALTER TABLE meta.ducklake_data_file RENAME TO ducklake_data_file_ranges
+
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO ducklake_delete_file_ranges
+
+statement ok
+DETACH dl
+
+# a failed migration is tried again for a few seconds, one attempt is enough here
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_inlined_data_visibility
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the attach that began the migration may still run, so its renames stay for the attach that finishes it
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+----
+a migration to 2.0-dev1 has begun on it

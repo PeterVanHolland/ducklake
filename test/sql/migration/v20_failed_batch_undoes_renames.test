@@ -1,0 +1,88 @@
+# name: test/sql/migration/v20_failed_batch_undoes_renames.test
+# description: a migration to 2.0-dev1 whose last batch fails moves its renames back, the catalog stays at its version
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the migration converts no inlined rows, the flush writes them to files
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# a table under the name of the inlined companion makes the last statement of the inlined step fail
+statement ok
+CREATE TABLE meta.ducklake_inlined_data_visibility (i INTEGER)
+
+statement ok
+DETACH dl
+
+# a failed migration is tried again for a few seconds, one attempt is enough here
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_inlined_data_visibility
+
+statement ok
+RESET ducklake_max_retry_count
+
+# the batch is rolled back and the renames are moved back, a writer of the previous layout goes on
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+1.1
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_visibility
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2

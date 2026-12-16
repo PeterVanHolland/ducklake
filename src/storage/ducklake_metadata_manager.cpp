@@ -3440,10 +3440,12 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetNewestTableSnapshot(TableIndex tabl
 }
 
 vector<idx_t> DuckLakeMetadataManager::GetColumnEndSnapshots(TableIndex table_id) {
-	// from 2.0 on a column ends in its companion
+	// from 2.0 on a column ends in its companion, the ends of the chain count
+	auto &catalog = transaction.GetCatalog();
 	string ended_columns = "ducklake_column WHERE end_snapshot IS NOT NULL";
-	if (transaction.GetCatalog().SupportsRowVisibility()) {
-		ended_columns = "ducklake_column_visibility WHERE branch_id = 0";
+	if (catalog.SupportsRowVisibility()) {
+		ended_columns =
+		    "ducklake_column_visibility WHERE " + ChainConjunct(catalog.AttachedChain(), "", "end_snapshot");
 	}
 	auto result = Query(StringUtil::Format("SELECT DISTINCT end_snapshot FROM {METADATA_CATALOG}.%s AND table_id = %d "
 	                                       "ORDER BY end_snapshot ASC",

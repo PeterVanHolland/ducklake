@@ -1216,6 +1216,10 @@ void DuckLakeCatalog::SetMetadataIsolation(idx_t database_oid, bool read_committ
 }
 
 void DuckLakeCatalog::CompareTableBounds(DuckLakeTransaction &transaction, const set<TableIndex> &tables) {
+	if (OnBranch()) {
+		// the scans of an attach at a branch use no table statistics
+		return;
+	}
 	auto snapshot = transaction.GetSnapshot();
 	vector<DuckLakeTableBounds> bounds;
 	for (auto &table_id : tables) {

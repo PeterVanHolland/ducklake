@@ -582,7 +582,6 @@
         "test/sql/branches/sqlite_wal_branch_write_main_maintenance_frame.test",
         "test/sql/quack/branch_write_delete_fallback_date.test",
         "test/sql/branches/branch_attach_compacted.test",
-        "test/sql/branches/branch_attach_or_replace_options.test",
         "test/sql/branches/branch_write_after_main_ddl.test",
         "test/sql/branches/branch_write_ahead.test",
         "test/sql/branches/branch_write_beside_expiry.test",

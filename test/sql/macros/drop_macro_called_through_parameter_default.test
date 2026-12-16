@@ -1,0 +1,91 @@
+# name: test/sql/macros/drop_macro_called_through_parameter_default.test
+# description: DROP MACRO is refused for a macro that a default reaches through a stored parameter default
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/drop_macro_parameter_default.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_default', METADATA_CATALOG 'lake_meta')
+
+statement ok
+USE lake
+
+statement ok
+CREATE MACRO inner1(x) AS x + 1
+
+statement ok
+CREATE MACRO inner2(x) AS x + 1
+
+statement ok
+CREATE MACRO outer1(x, y := 1) AS x + y
+
+# DuckDB stores the default of a parameter as a constant, another writer can store a call
+query I
+UPDATE lake_meta.ducklake_macro_parameters SET default_value = 'inner1(1)', default_value_type = 'expression'
+WHERE parameter_name = 'y'
+----
+1
+
+statement ok
+USE memory
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_default', METADATA_CATALOG 'lake_meta')
+
+statement ok
+USE lake
+
+statement ok
+CREATE TABLE t1 (i INTEGER DEFAULT outer1(1), j INTEGER)
+
+statement error
+DROP MACRO inner1
+----
+Cannot drop macro "inner1" because the default of column "i" of table "t1" calls it through macro "outer1"
+
+statement ok
+INSERT INTO t1 (j) VALUES (1)
+
+query II
+SELECT * FROM t1
+----
+3	1
+
+# the drop is open while such a macro and a table that calls it are stored
+statement ok con1
+USE lake
+
+statement ok con2
+USE lake
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO inner2
+
+statement ok con2
+CREATE MACRO outer2(x, z := 1) AS x + z
+
+query I con2
+UPDATE lake_meta.ducklake_macro_parameters SET default_value = 'inner2(1)', default_value_type = 'expression'
+WHERE parameter_name = 'z'
+----
+1
+
+statement ok con2
+CREATE TABLE t2 (i INTEGER DEFAULT outer2(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "inner2" - but another transaction has set a default or a sort key that calls it

@@ -19,6 +19,10 @@
 namespace duckdb {
 class DuckLakeTransaction;
 struct DefaultTableMacro;
+class DuckLakeTableEntry;
+
+//! The bodies and the parameter defaults of scalar macros, each with the name of its macro
+using ducklake_macro_bodies_t = vector<pair<Identifier, reference<const ParsedExpression>>>;
 
 class DuckLakeSchemaEntry : public SchemaCatalogEntry {
 public:
@@ -73,6 +77,14 @@ public:
 	void DropEntry(ClientContext &context, DropInfo &info, bool replacing);
 	//! Throws if a table calls one of the macros in its defaults or sort key
 	static void ThrowIfTablesCallMacros(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names);
+	//! Adds the bodies of a scalar macro and the defaults of its parameters
+	static void AddMacroBodies(CatalogEntry &macro, ducklake_macro_bodies_t &bodies);
+	//! Adds the macros that reach one of the macros through their body, each with the macro that it reaches
+	static void AddCallingMacros(const ducklake_macro_bodies_t &bodies, identifier_map_t<Identifier> &reached);
+	//! The macro that a default or the sort key of the table reaches, empty if it reaches none
+	static Identifier CalledMacroIn(DuckLakeTableEntry &table, const identifier_map_t<Identifier> &reached);
+	//! The macro that the expression reaches, empty if it reaches none
+	static Identifier CalledMacroIn(const ParsedExpression &expression, const identifier_map_t<Identifier> &reached);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 
 	void AddEntry(CatalogType type, unique_ptr<CatalogEntry> entry);

@@ -5844,7 +5844,8 @@ void DuckLakeMetadataManager::SetZonelessFields(DuckLakeTableEntry &table, vecto
 	}
 	auto zoned_types = StringUtil::Format("'%s', '%s'", DuckLakeTypes::ToString(LogicalType::TIMESTAMP_TZ),
 	                                      DuckLakeTypes::ToString(LogicalType::TIMESTAMP_TZ_NS));
-	string main_branch = transaction.GetCatalog().SupportsRowVisibility() ? " AND col.branch_id = 0" : "";
+	auto &catalog = transaction.GetCatalog();
+	auto lineage = BirthChainFilter(catalog.SupportsRowVisibility(), catalog.AttachedChain(), "col");
 	auto result = Query(StringUtil::Format(R"(
 SELECT col.column_id, MIN(col.begin_snapshot), EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column zoneless
@@ -5855,7 +5856,7 @@ WHERE col.table_id = %d AND col.column_type IN (%s)%s
 GROUP BY col.column_id
 )",
 	                                       table.GetTableId().index, zoned_types, table.GetTableId().index, zoned_types,
-	                                       main_branch));
+	                                       lineage));
 	result->ThrowIfError("Failed to get the time zone columns of a table from DuckLake: ");
 	unordered_map<idx_t, DuckLakeTimeZoneColumn> columns;
 	set<FieldIndex> column_ids;

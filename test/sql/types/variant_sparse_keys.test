@@ -1,0 +1,56 @@
+# name: test/sql/types/variant_sparse_keys.test
+# description: Sparse keys of VARIANT objects are written unshredded
+# group: [types]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/variant_sparse_keys', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (id BIGINT, v VARIANT)
+
+# every object has the key common and one of 200 other keys
+statement ok
+INSERT INTO ducklake.t
+SELECT i, json_object('common', i, 'k' || (i % 200), i % 7)::VARIANT FROM range(2000) t(i)
+
+statement ok
+SET VARIABLE data_path = (SELECT data_file FROM ducklake_list_files('ducklake', 't'))
+
+# only the common key has columns of its own in the data file
+query II
+SELECT count(*) FILTER (name = 'common'), count(*) FILTER (regexp_matches(name, '^k[0-9]+$'))
+FROM parquet_schema(getvariable('data_path'))
+----
+1	0
+
+query III
+SELECT count(*), sum(v.common::BIGINT), sum(v.k3::BIGINT) FROM ducklake.t
+----
+2000	1999000	28
+
+# a write of 5000 keys stays within a small memory limit
+statement ok
+SET memory_limit = '500MB'
+
+statement ok
+CREATE TABLE ducklake.wide (id BIGINT, v VARIANT)
+
+statement ok
+INSERT INTO ducklake.wide
+SELECT i, json_object('common', i, 'k' || (i % 5000), i % 7)::VARIANT FROM range(40000) t(i)
+
+query III
+SELECT count(*), sum(v.common::BIGINT), count(v.k3) FROM ducklake.wide
+----
+40000	799980000	8

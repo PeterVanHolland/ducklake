@@ -1,0 +1,28 @@
+# name: benchmark/micro/write/insert_variant_sparse_keys.benchmark
+# description: INSERT 200000 VARIANT objects with one key in common and one key out of 1000, with the commit
+# group: [write]
+
+name Insert Variant Sparse Keys
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+require json
+
+argument work variant_sparse_keys_work
+
+include benchmark/micro/fixtures/inlined_variant.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+INSERT INTO lake.t SELECT i, json_object('common', i, 'k' || (i % 1000), i % 7)::VARIANT FROM range(200000) t(i);
+
+# More rows than the table inlines, so they are in one data file
+result_query II
+SELECT Count, (SELECT count(*) FROM ducklake_list_files('lake', 't')) FROM __answer
+----
+200000	1

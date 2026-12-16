@@ -1,0 +1,101 @@
+# name: test/sql/rest/rest_stored_sql_parses.test
+# description: The REST server refuses a view or a macro whose SQL would be stored as text that does not parse
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 1 AS c
+
+# an empty column alias is refused
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v",
+  "sql": "SELECT * FROM (SELECT 1) AS t('''')"}}]}')
+----
+400	The SQL of view "v" cannot be stored, its text does not parse: zero-length delimited identifier
+
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v",
+  "sql": "WITH c('''') AS (SELECT 1) SELECT * FROM c"}}]}')
+----
+400
+
+# a type that loses its name when the server strips the name of the lake
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v",
+  "sql": "SELECT 1::rest_lake.struct(1) AS x"}}]}')
+----
+400
+
+# the expression of a scalar macro, the query of a table macro and the default of a parameter
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m",
+  "implementations": [{"sql": "(SELECT 1 FROM (SELECT 1) AS t(''''))", "type": "scalar", "parameters": []}]}}}]}')
+----
+400	The SQL of macro "m" cannot be stored, its text does not parse: zero-length delimited identifier
+
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m",
+  "implementations": [{"sql": "SELECT * FROM (SELECT 1) AS t('''')", "type": "table", "parameters": []}]}}}]}')
+----
+400
+
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m",
+  "implementations": [{"sql": "x", "type": "scalar", "parameters": [{"parameter_name": "x",
+  "parameter_type": "unknown", "default_value": "(SELECT 1 FROM (SELECT 1) AS t(''''))",
+  "default_value_type": "expression"}]}]}}}]}')
+----
+400
+
+# nothing was stored and the lake is read as before
+query III rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_view),
+       (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_macro), (SELECT c FROM rest_lake.t)
+----
+0	0	1
+
+# a query over a catalog that only a client has is stored, the server does not bind it
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "elsewhere",
+  "sql": "SELECT * FROM client_catalog.main.x"}}]}')
+----
+200
+
+# SQL whose text parses again is stored and runs
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v",
+  "sql": "SELECT c + 1 AS d FROM t AS s(c)"}},
+ {"create_macro": {"placeholder_id": -2, "schema_id": 0, "macro": {"macro_name": "m",
+  "implementations": [{"sql": "x + y", "type": "scalar", "parameters": [{"parameter_name": "x",
+  "parameter_type": "unknown", "default_value_type": "unknown"}, {"parameter_name": "y",
+  "parameter_type": "unknown", "default_value": "2", "default_value_type": "int32"}]}]}}},
+ {"create_macro": {"placeholder_id": -3, "schema_id": 0, "macro": {"macro_name": "tm",
+  "implementations": [{"sql": "SELECT * FROM (SELECT 7) AS s(seven)", "type": "table", "parameters": []}]}}}]}')
+----
+200
+
+query III rest_db:rest_server_con
+SELECT (SELECT d FROM rest_lake.v), rest_lake.m(1), (SELECT seven FROM rest_lake.tm())
+----
+2	3	7
+
+include test/template/rest_teardown.test_template

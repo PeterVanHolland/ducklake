@@ -2251,16 +2251,16 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		// a writer of the previous layout may have inlined rows before the renames fenced it
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
-	auto file_table = V2_0DataFileTable(layout.ranges);
 	string migrate_query;
 	// the statistics of older releases are repaired once, when a catalog below 2.0 migrates
 	if (!from_dev1) {
 		// first, so that a migration that is interrupted after the layout is complete has run them
+		auto file_table = V2_0DataFileTable(layout.ranges);
 		migrate_query += GeometryTableRangesSql() + GeometryFileRangesSql(file_table);
-	}
-	if (HasAddedStringBounds(file_table)) {
-		// two statements with subqueries cost more to plan than the migration of a small catalog takes
-		migrate_query += UnknownAddedStringBoundsSql(file_table);
+		if (HasAddedStringBounds(file_table)) {
+			// two statements with subqueries cost more to plan than the migration of a small catalog takes
+			migrate_query += UnknownAddedStringBoundsSql(file_table);
+		}
 	}
 	migrate_query += V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
 	                 V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);

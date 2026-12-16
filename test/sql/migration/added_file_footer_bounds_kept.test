@@ -146,3 +146,33 @@ kinds	ui	NULL	NULL
 kinds	us	9	10
 users	id	1	1000
 users	registration_dttm	NULL	NULL
+
+# a catalog that is 2.0 already and lacks a later step keeps the bounds, which were computed on 2.0
+statement ok
+DELETE FROM lake.kinds WHERE i = 3
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_remap
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/added_file_footer_bounds_kept',
+	METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT col.column_name, stats.min_value, stats.max_value FROM meta.ducklake_table_column_stats AS stats
+JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+WHERE col.column_name IN ('d', 'ts', 'ui') AND stats.table_id = (SELECT table_id FROM meta.ducklake_table
+	WHERE table_name = 'kinds') ORDER BY ALL
+----
+d	2.50	2.50
+ts	2020-01-01 00:00:02	2020-01-01 00:00:02
+ui	6	6

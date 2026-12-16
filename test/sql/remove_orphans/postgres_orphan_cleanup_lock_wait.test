@@ -15,7 +15,7 @@ require-env DUCKLAKE_CONNECTION
 statement ok
 CREATE TABLE removed (path VARCHAR)
 
-# waits for a message in the log for about 30 seconds
+# waits up to about 30 seconds for a message in the log
 statement ok
 CREATE MACRO wait_for(msg) AS TABLE
 WITH RECURSIVE gate(done, i, z) AS (
@@ -47,8 +47,8 @@ COPY (SELECT 1 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/stray.parquet'
 statement ok
 CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
 
-# connection 1 locks a table of the catalog in its transaction and adds a file while the cleanup of connection 0
-# waits for that lock. Postgres ends the session of the lock after 40 seconds, so that no wait is endless
+# connection 1 locks a table of the catalog and adds a file, meanwhile the cleanup of connection 0 meets the lock.
+# Postgres ends the session of the lock once it is idle for 40 seconds, so that no wait is endless
 concurrentloop threadid 0 2
 
 onlyif threadid=1

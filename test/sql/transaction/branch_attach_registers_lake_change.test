@@ -100,6 +100,76 @@ ROLLBACK
 statement ok
 DETACH twin
 
+# a merge on the branch attach can follow a write on main
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+statement ok
+ROLLBACK
+
+# a write on main cannot follow a merge on the branch attach
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+statement error
+INSERT INTO dl.t VALUES (3)
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a second attach of the branch is at the same branch, a merge cannot follow a write through it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev_twin.t VALUES (12)
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dev_twin
+
+# a read only transaction cannot merge on the branch attach
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
 foreach catalog <variable:catalog_type>
 
 # another lake in the same metadata catalog and data path is not the lake, SQLite has no second schema

@@ -245,7 +245,7 @@ public:
 	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
-	//! Throws when the name of a CHECKPOINT or a REST compaction stands for another attach in one of its steps
+	//! Throws when a step of a CHECKPOINT or a REST compaction finds another attach under its name
 	void VerifyCheckpointStep(ClientContext &context) const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;

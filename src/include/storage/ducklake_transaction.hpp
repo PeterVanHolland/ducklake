@@ -56,7 +56,7 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
-//! Marks the connection that runs the steps of a CHECKPOINT or a REST compaction with the catalog it was called on
+//! Marks the connection of a CHECKPOINT or a REST compaction with the catalog it was called on
 class DuckLakeCheckpointState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "ducklake_checkpoint";

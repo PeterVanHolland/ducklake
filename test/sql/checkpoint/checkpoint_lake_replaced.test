@@ -49,7 +49,7 @@ onlyif k=0
 statement maybe
 CHECKPOINT lake
 ----
-<REGEX>:.*(Failed to find attached database|not found|no longer stands for the attach that this CHECKPOINT was called on).*
+<REGEX>:.*(Failed to find attached database|not found|no longer stands for the attach that this CHECKPOINT).*
 
 # the other connection waits for the first file of the flush
 loop attempt 0 20

@@ -1,0 +1,213 @@
+# name: test/sql/rest/rest_read_only_lake.test
+# description: A REST server refuses the commits of clients to a DuckLake that it attached read-only or at a snapshot
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(id INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range, 'a' FROM range(100)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (200, 'b')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE second_time = (SELECT snapshot_time::VARCHAR FROM ducklake_snapshots('rest_lake') WHERE snapshot_id = 2)
+
+set variable second_time <variable:rest_server_con:second_time>
+
+# the server serves the lake at its second snapshot
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS pinned
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', SNAPSHOT_VERSION 2)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE pinned_uri = (SELECT listen_uri FROM ducklake_rest_serve('pinned', port := getvariable('rest_port')))
+
+set variable pinned_server <variable:rest_server_con:pinned_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{pinned_server}' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE files_before = (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**'))
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+100	4950
+
+statement error
+INSERT INTO lake.t VALUES (400, 'inlined')
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+# the client removes the file that it wrote
+statement error
+INSERT INTO lake.t SELECT range, 'file' FROM range(300, 350)
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+query I
+SELECT count(*) = getvariable('files_before') FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')
+----
+true
+
+statement error
+CREATE TABLE lake.n(a INTEGER)
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement error
+ALTER TABLE lake.t ADD COLUMN c INTEGER
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement error
+DELETE FROM lake.t WHERE id < 10
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement error
+CALL lake.set_option('target_file_size', '10MB')
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement error
+DROP TABLE lake.t
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+# group commits that wait together are refused one by one
+statement ok
+SET ducklake_rest_group_commit=true
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=2
+
+concurrentloop i 0 2
+
+statement error
+INSERT INTO lake.t VALUES (500 + {i}, 'group')
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+statement ok
+SET ducklake_rest_group_commit=false
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+100	4950
+
+statement ok
+DETACH lake
+
+statement ok rest_db:rest_server_con
+DETACH pinned
+
+# nothing reached the lake, which the server now serves read-only
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS frozen
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', READ_ONLY)
+
+query III rest_db:rest_server_con
+SELECT count(*), sum(id), (SELECT max(snapshot_id) FROM ducklake_snapshots('frozen')) FROM frozen.t
+----
+101	5150	3
+
+statement ok rest_db:rest_server_con
+SET VARIABLE frozen_uri = (SELECT listen_uri FROM ducklake_rest_serve('frozen', port := getvariable('rest_port')))
+
+set variable frozen_server <variable:rest_server_con:frozen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{frozen_server}' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+INSERT INTO lake.t VALUES (400, 'inlined')
+----
+Cannot write to "frozen", which is attached in read-only mode
+
+statement ok
+DETACH lake
+
+statement ok rest_db:rest_server_con
+DETACH frozen
+
+# a lake attached at the time of its second snapshot
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS timed
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', SNAPSHOT_TIME '{second_time}')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE timed_uri = (SELECT listen_uri FROM ducklake_rest_serve('timed', port := getvariable('rest_port')))
+
+set variable timed_server <variable:rest_server_con:timed_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{timed_server}' AS lake (DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+INSERT INTO lake.t VALUES (400, 'inlined')
+----
+Cannot write to "timed", which is attached in read-only mode
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+100	4950
+
+statement ok
+DETACH lake
+
+statement ok rest_db:rest_server_con
+DETACH timed
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', port := getvariable('rest_port'))
+
+# a relay that attached the lake of another server at a snapshot
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay (SNAPSHOT_VERSION 2)
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+                           '{"requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s1"}}]}')
+----
+400	Cannot write to "relay", which is attached in read-only mode
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+query III rest_db:rest_server_con
+SELECT count(*), sum(id), (SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake')) FROM rest_lake.t
+----
+101	5150	3
+
+include test/template/rest_teardown.test_template

@@ -1,0 +1,155 @@
+# name: test/sql/transaction/maintenance_registers_lake_change.test
+# description: Expiry, cleanup, file removal and a prepared flush are writes of their transaction
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/maintenance_change', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE TABLE other.n (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/maintenance_registers_lake_change.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/maintenance_registers_lake_change.parquet')
+
+# a read-only transaction cannot expire snapshots or delete files
+foreach function ducklake_cleanup_old_files ducklake_delete_orphaned_files
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL {function}('lake', cleanup_all => true)
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_expire_snapshots('lake', older_than => now())
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# a dry run changes nothing and stays allowed
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now(), dry_run => true)
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true, dry_run => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+
+statement ok
+COMMIT
+
+# nor can a transaction that changed another database
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.n VALUES (1)
+
+statement error
+CALL ducklake_expire_snapshots('lake', older_than => now())
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a file of the table cannot be removed in a read-only transaction
+statement ok
+SET VARIABLE added_file = (SELECT filename FROM lake.t WHERE i = 7)
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_remove_data_files('lake', 't', getvariable('added_file'))
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# file deletions are flushed while the function is bound, so a statement that only prepares the flush is a write
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100, 120)
+
+statement ok
+DELETE FROM lake.t WHERE i = 100
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+PREPARE flush AS SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.n VALUES (1)
+
+statement error
+PREPARE flush AS SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM other.n), count(*) FROM ducklake_list_files('lake', 't') WHERE delete_file IS NOT NULL
+----
+0	0
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't') WHERE delete_file IS NOT NULL
+----
+1
+
+query III
+SELECT count(*), min(i), max(i) FROM lake.t
+----
+21	1	119

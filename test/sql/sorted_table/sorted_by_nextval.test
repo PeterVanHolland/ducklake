@@ -38,9 +38,11 @@ CREATE TABLE ducklake.t2 SORTED BY (nextval('seq')) AS SELECT 1 AS id
 ----
 The sort keys of table t2 use database
 
-# the flush registers the sequence of its sort keys with its statement and works
-statement ok
+# the flush registers the sequence of its sort keys and the lake with its statement
+statement error
 CALL ducklake_flush_inlined_data('ducklake')
+----
+a single transaction can only write to a single attached database
 
 statement ok
 ALTER TABLE ducklake.t SET SORTED BY (nextval('temp.temp_seq'))

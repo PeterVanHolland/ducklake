@@ -118,6 +118,7 @@
         "test/sql/remove_orphans/orphan_cleanup_attach_in_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow",
+        "test/sql/transaction/maintenance_registers_lake_change.test",
         "test/sql/table_changes/table_changes_rewrite_memo_expiry.test"
       ]
     },
@@ -989,6 +990,7 @@
         "test/sql/migration/v20_column_id_counter_migration.test",
         "test/sql/migration/v20_id_counter_migration.test",
         "test/sql/retry/retry_conflict_read_branch_events.test",
+        "test/sql/transaction/branch_attach_registers_lake_change.test",
         "test/sql/branches/branch_write_after_main_ddl.test",
         "test/sql/branches/branch_write_ahead.test",
         "test/sql/branches/branch_write_attach.test",

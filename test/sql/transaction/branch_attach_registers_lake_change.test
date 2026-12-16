@@ -1,0 +1,250 @@
+# name: test/sql/transaction/branch_attach_registers_lake_change.test
+# description: Beside a branch attach of its lake a function is still a write of its transaction
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE catalog_type = (SELECT [catalog_type] FROM ducklake_settings('dl'))
+
+statement ok
+ATTACH ':memory:' AS other
+
+statement ok
+CREATE TABLE other.n (i INTEGER)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+# a read only transaction cannot flush main
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+# nor can a transaction that changed a database that is not the lake
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO other.n VALUES (1)
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a transaction that flushed main cannot write on the branch
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement error
+INSERT INTO dev.t VALUES (3)
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a second attach of main is at the same branch, a transaction that wrote through it cannot flush main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO twin.t VALUES (3)
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH twin
+
+# a merge on the branch attach can follow a write on main
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query TTII
+SELECT * FROM ducklake_merge_adjacent_files('dev')
+----
+main	t	2	1
+
+statement ok
+ROLLBACK
+
+# a write on main cannot follow a merge on the branch attach
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev')
+
+statement error
+INSERT INTO dl.t VALUES (3)
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+# a second attach of the branch is at the same branch, a merge cannot follow a write through it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_twin (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev_twin.t VALUES (12)
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+a single transaction can only write to a single attached database
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dev_twin
+
+# a read only transaction cannot merge on the branch attach
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+statement error
+CALL ducklake_merge_adjacent_files('dev')
+----
+transaction is launched in read-only mode
+
+statement ok
+ROLLBACK
+
+foreach catalog <variable:catalog_type>
+
+# another lake in the same metadata catalog and data path is not the lake, SQLite has no second schema
+skipif catalog=sqlite
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'metadata_s2')
+
+skipif catalog=sqlite
+statement ok
+CREATE TABLE dl2.t (i INTEGER)
+
+skipif catalog=sqlite
+statement ok
+BEGIN
+
+skipif catalog=sqlite
+statement ok
+INSERT INTO dl2.t VALUES (1)
+
+skipif catalog=sqlite
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+a single transaction can only write to a single attached database
+
+skipif catalog=sqlite
+statement ok
+ROLLBACK
+
+endloop
+
+# a lake that takes the metadata catalog name of a detached lake is not that lake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS a (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files',
+    METADATA_CATALOG 'reused')
+
+statement ok
+CREATE TABLE a.t (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO a.t VALUES (1)
+
+statement ok
+DETACH a
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS b (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files',
+    METADATA_CATALOG 'reused')
+
+statement error con1
+CALL ducklake_flush_inlined_data('b')
+----
+a single transaction can only write to a single attached database
+
+statement ok con1
+ROLLBACK
+
+# a missing metadata catalog reports a query error
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dev.t VALUES (3)
+
+statement ok
+DETACH meta
+
+statement error con1
+CALL ducklake_flush_inlined_data('dl')
+----
+Failed to query most recent snapshot for DuckLake
+
+statement ok con1
+ROLLBACK

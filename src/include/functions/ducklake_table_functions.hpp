@@ -47,6 +47,11 @@ public:
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
+	//! Whether the transaction has modified an attach of the DuckLake at another branch
+	static bool ModifiedOtherAttach(ClientContext &context, DuckLakeCatalog &catalog);
+	//! As RegisterCatalogWrite, but registers nothing behind a write to an attach of the DuckLake at another branch
+	static void RegisterLakeWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
+	                              DatabaseModificationType modification);
 	//! The name of a tag or a branch, the kind names it in the error
 	static string NameFromInput(const Value &input, const char *kind);
 	//! Refuses a name that reads as a snapshot id
@@ -87,7 +92,8 @@ struct DuckLakeRunOnceState : public GlobalTableFunctionState {
 //! The table and the paths that ducklake_add_data_files and ducklake_remove_data_files are called with
 struct DuckLakeDataFilesBindData : public TableFunctionData {
 	//! Binds the table, whose catalog has to be writable
-	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input);
+	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+	                          DatabaseModificationType modification);
 	//! Reads a path or a list of paths
 	void BindPaths(const Value &input);
 	//! The overloads of a function for a path and for a list of paths

@@ -7,6 +7,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "common/ducklake_util.hpp"
 #include "common/ducklake_version.hpp"
 #include "storage/ducklake_catalog.hpp"
@@ -125,6 +126,37 @@ void DuckLakeTableFunctionUtil::RegisterCatalogWrite(ClientContext &context, Tab
 	if (input.binder) {
 		input.binder->GetStatementProperties().RegisterDBModify(catalog, context, modification);
 	}
+}
+
+static optional_ptr<Catalog> AttachedMetadataCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+	auto &metadata_context = *DuckLakeTransaction::Get(context, catalog).GetConnection().context;
+	return Catalog::GetCatalogEntry(metadata_context, catalog.MetadataDatabaseName());
+}
+
+bool DuckLakeTableFunctionUtil::ModifiedOtherAttach(ClientContext &context, DuckLakeCatalog &catalog) {
+	auto modified = MetaTransaction::Get(context).ModifiedDatabase();
+	if (!modified || modified.get() == &catalog.GetAttached() ||
+	    modified->GetCatalog().GetCatalogType() != "ducklake") {
+		return false;
+	}
+	auto &other = modified->GetCatalog().Cast<DuckLakeCatalog>();
+	if (catalog.AttachedBranchId() == other.AttachedBranchId() || !catalog.OwnsMetadataDatabase() ||
+	    !other.OwnsMetadataDatabase() || catalog.MetadataDatabaseName() != other.MetadataDatabaseName() ||
+	    catalog.MetadataSchemaName().GetIdentifierName() != other.MetadataSchemaName().GetIdentifierName()) {
+		return false;
+	}
+	// attaches of one DuckLake read the same schema of the same attached metadata catalog
+	auto metadata_catalog = AttachedMetadataCatalog(context, catalog);
+	return metadata_catalog && metadata_catalog == AttachedMetadataCatalog(context, other);
+}
+
+void DuckLakeTableFunctionUtil::RegisterLakeWrite(ClientContext &context, TableFunctionBindInput &input,
+                                                  DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	if (ModifiedOtherAttach(context, catalog)) {
+		catalog.VerifyWritable();
+		return;
+	}
+	RegisterCatalogWrite(context, input, catalog, modification);
 }
 
 string DuckLakeTableFunctionUtil::NameFromInput(const Value &input, const char *kind) {
@@ -329,8 +361,8 @@ unique_ptr<GlobalTableFunctionState> DuckLakeRunOnceState::Init(ClientContext &c
 }
 
 static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctionBindInput &input,
-                                            DuckLakeCatalog &catalog) {
-	catalog.VerifyWritable();
+                                            DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	DuckLakeTableFunctionUtil::RegisterLakeWrite(context, input, catalog, modification);
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}
@@ -339,9 +371,10 @@ static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctio
 	                                                   StringValue::Get(input.inputs[1]));
 }
 
-DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input)
+DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+                                                     DatabaseModificationType modification)
     : catalog(DuckLakeBaseMetadataFunction::GetCatalog(context, input)),
-      table(GetWritableTable(context, input, catalog)) {
+      table(GetWritableTable(context, input, catalog, modification)) {
 }
 
 void DuckLakeDataFilesBindData::BindPaths(const Value &input) {

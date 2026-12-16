@@ -23,10 +23,13 @@ public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::EXTENSION;
 
 public:
-	DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOperator &child, Catalog &catalog, idx_t inline_row_limit);
+	DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOperator &child, Catalog &catalog, idx_t inline_row_limit,
+	                   idx_t column_count);
 
 	Catalog &catalog;
 	idx_t inline_row_limit;
+	//! The columns of the table at the start of a row, an update adds the row id behind them
+	idx_t column_count;
 	optional_ptr<DuckLakeInsert> insert;
 
 public:

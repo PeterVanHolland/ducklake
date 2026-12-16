@@ -314,7 +314,208 @@ static bool ContainsNulByte(Vector &vector, idx_t offset, idx_t count) {
 	}
 }
 
-bool PostgresMetadataManager::CanInlineValues(DataChunk &chunk) {
+//! The bytes a row can take in a page of 8192 bytes, the default block size of a server
+static constexpr idx_t POSTGRES_MAX_ROW_SIZE = 8160;
+static constexpr idx_t POSTGRES_ROW_HEADER_SIZE = 23;
+//! A wider value of variable length is compressed or moved out of a row that is too wide for a page
+static constexpr idx_t POSTGRES_TOAST_THRESHOLD = 24;
+//! The pointer that a moved value leaves in the row
+static constexpr idx_t POSTGRES_TOAST_POINTER_SIZE = 18;
+//! Only pglz compresses a value to less than the pointer, it takes values from this size
+static constexpr idx_t POSTGRES_PGLZ_MIN_SIZE = 32;
+//! The least bytes of a value that pglz compressed, without its bytes that are no part of a copy
+static constexpr idx_t POSTGRES_PGLZ_HEADER_SIZE = 12;
+//! A compressed value up to the threshold stays in the row behind a padding of up to three bytes
+static constexpr idx_t POSTGRES_MAX_VARIABLE_WIDTH = POSTGRES_TOAST_THRESHOLD + 3;
+static constexpr idx_t POSTGRES_COMPRESSION_SEARCH_SIZE = 64;
+
+//! The least bytes of a value that pglz may compress, a copy repeats three or more earlier bytes
+static idx_t MinToastedWidth(const_data_ptr_t data, idx_t size) {
+	const idx_t search_size = MinValue<idx_t>(size, POSTGRES_COMPRESSION_SEARCH_SIZE);
+	// a copy can begin in the last searched bytes of a longer value
+	const idx_t literal_end = search_size < size ? search_size - 2 : search_size;
+	idx_t width = POSTGRES_PGLZ_HEADER_SIZE;
+	idx_t copy_end = 0;
+	for (idx_t pos = 0; pos < literal_end && width < POSTGRES_TOAST_POINTER_SIZE; pos++) {
+		for (idx_t prev = 0; prev < pos && pos + 3 <= search_size; prev++) {
+			if (memcmp(data + prev, data + pos, 3) == 0) {
+				copy_end = pos + 3;
+				break;
+			}
+		}
+		if (pos >= copy_end) {
+			width++;
+		}
+	}
+	return width;
+}
+
+static idx_t VariableWidth(const string_t &value) {
+	const idx_t size = value.GetSize();
+	if (size < POSTGRES_TOAST_THRESHOLD) {
+		// the value follows a header of one byte
+		return size + 1;
+	}
+	if (size < POSTGRES_PGLZ_MIN_SIZE) {
+		return POSTGRES_TOAST_POINTER_SIZE;
+	}
+	return MinToastedWidth(const_data_ptr_cast(value.GetData()), size);
+}
+
+//! The least bytes of a NUMERIC for the text of a decimal
+static idx_t NumericWidth(const string_t &text) {
+	auto data = text.GetData();
+	const idx_t size = text.GetSize();
+	auto point_data = static_cast<const char *>(memchr(data, '.', size));
+	const idx_t point = point_data ? NumericCast<idx_t>(point_data - data) : size;
+	// the decimal digits are grouped by four from the decimal point, the groups of zeros at both ends are not stored
+	idx_t first_group = 0;
+	idx_t last_group = 0;
+	bool is_zero = true;
+	for (idx_t pos = 0; pos < size; pos++) {
+		if (data[pos] < '1' || data[pos] > '9') {
+			continue;
+		}
+		// the group in front of the decimal point gets the number size, so that no number is negative
+		last_group = pos < point ? size + (point - 1 - pos) / 4 : size - 1 - (pos - point - 1) / 4;
+		if (is_zero) {
+			first_group = last_group;
+			is_zero = false;
+		}
+	}
+	// a group takes two bytes behind headers of three bytes
+	const idx_t width = 3 + (is_zero ? 0 : 2 * (first_group - last_group + 1));
+	// a NUMERIC above the threshold is too short for pglz and leaves the pointer
+	return width > POSTGRES_TOAST_THRESHOLD ? POSTGRES_TOAST_POINTER_SIZE : width;
+}
+
+//! The bytes of the column type of a value, 0 for a type of variable length
+static idx_t FixedWidth(const LogicalType &type, idx_t &alignment) {
+	alignment = 8;
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+		alignment = 1;
+		return 1;
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+		alignment = 2;
+		return 2;
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::FLOAT:
+		alignment = 4;
+		return 4;
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::TIME:
+		return 8;
+	case LogicalTypeId::TIME_TZ:
+		return 12;
+	case LogicalTypeId::INTERVAL:
+		return 16;
+	case LogicalTypeId::UUID:
+		alignment = 1;
+		return 16;
+	default:
+		return 0;
+	}
+}
+
+//! Adds the least bytes of the values of a column to the widths of the rows, values holds the column or its text
+static void AddValueWidths(Vector &values, const LogicalType &type, idx_t count, vector<idx_t> &widths,
+                           vector<bool> &has_null) {
+	idx_t alignment = 1;
+	const idx_t fixed_width = FixedWidth(type, alignment);
+	const bool is_string = DuckLakeTypes::IsStringType(values.GetType());
+	UnifiedVectorFormat format;
+	values.ToUnifiedFormat(count, format);
+	auto strings = is_string ? UnifiedVectorFormat::GetData<string_t>(format) : nullptr;
+	for (idx_t row = 0; row < count; row++) {
+		const idx_t index = format.sel->get_index(row);
+		if (!format.validity.RowIsValid(index)) {
+			has_null[row] = true;
+		} else if (fixed_width > 0) {
+			widths[row] = AlignValue<idx_t>(widths[row], alignment) + fixed_width;
+		} else if (!is_string) {
+			// a value whose bytes in the table are not known has a header of one byte
+			widths[row]++;
+		} else if (type.id() == LogicalTypeId::DECIMAL) {
+			widths[row] += NumericWidth(strings[index]);
+		} else if (type.id() == LogicalTypeId::TIMESTAMP_TZ || type.id() == LogicalTypeId::TIMESTAMP_TZ_NS) {
+			// a commit of many rows writes the text of the session, which can be long enough to leave the pointer
+			widths[row] += MinValue<idx_t>(VariableWidth(strings[index]), POSTGRES_TOAST_POINTER_SIZE);
+		} else {
+			widths[row] += VariableWidth(strings[index]);
+		}
+	}
+}
+
+bool PostgresMetadataManager::WidthFromText(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::DECIMAL) {
+		return true;
+	}
+	// the text of a nested value differs with a VARIANT, and in the session with a TIMESTAMP WITH TIME ZONE
+	if (DuckLakeTypes::IsNested(type) && (TypeVisitor::Contains(type, LogicalTypeId::VARIANT) ||
+	                                      TypeVisitor::Contains(type, LogicalTypeId::TIMESTAMP_TZ) ||
+	                                      TypeVisitor::Contains(type, LogicalTypeId::TIMESTAMP_TZ_NS))) {
+		return false;
+	}
+	// the tables hold a nested value and a value of a type that they map to VARCHAR as text
+	return DuckLakeTypes::IsNested(type) || GetColumnTypeInternal(type) == "VARCHAR";
+}
+
+bool PostgresMetadataManager::InlinedRowsCanFitPage(DataChunk &chunk, idx_t column_count) {
+	const idx_t header_size = AlignValue<idx_t>(POSTGRES_ROW_HEADER_SIZE);
+	const idx_t null_mask_size = (DuckLakeInlinedColNames::COLUMN_COUNT + column_count + 7) / 8;
+	const idx_t null_header_size = AlignValue<idx_t>(POSTGRES_ROW_HEADER_SIZE + null_mask_size);
+	const bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+	auto row_width = [&](idx_t width, bool has_null) -> idx_t {
+		const idx_t header = has_null ? null_header_size : header_size;
+		if (row_visibility) {
+			// the branch id follows the values
+			return header + AlignValue<idx_t>(width) + sizeof(int64_t);
+		}
+		// before 2.0 the end snapshot is NULL until the delete of the row sets it
+		return AlignValue<idx_t>(MaxValue<idx_t>(header + sizeof(int64_t), null_header_size) + width);
+	};
+	// the row id and the begin snapshot stand in front of the values
+	const idx_t internal_width = 2 * sizeof(int64_t);
+	// no value has to be read when a row of the widest values fits
+	idx_t max_width = internal_width;
+	for (idx_t col = 0; col < column_count; col++) {
+		idx_t alignment = 1;
+		const idx_t fixed_width = FixedWidth(chunk.data[col].GetType(), alignment);
+		max_width = fixed_width > 0 ? AlignValue<idx_t>(max_width, alignment) + fixed_width
+		                            : max_width + POSTGRES_MAX_VARIABLE_WIDTH;
+	}
+	if (row_width(max_width, true) <= POSTGRES_MAX_ROW_SIZE) {
+		return true;
+	}
+	const idx_t count = chunk.size();
+	vector<idx_t> widths(count, internal_width);
+	vector<bool> has_null(count, false);
+	for (idx_t col = 0; col < column_count; col++) {
+		auto &column = chunk.data[col];
+		auto &type = column.GetType();
+		if (WidthFromText(type)) {
+			Vector text(LogicalType::VARCHAR, count);
+			VectorOperations::DefaultCast(column, text, count);
+			AddValueWidths(text, type, count, widths, has_null);
+		} else {
+			AddValueWidths(column, type, count, widths, has_null);
+		}
+	}
+	for (idx_t row = 0; row < count; row++) {
+		if (row_width(widths[row], has_null[row]) > POSTGRES_MAX_ROW_SIZE) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool PostgresMetadataManager::CanInlineValues(DataChunk &chunk, idx_t column_count) {
 	// nested values are stored as text, which cannot hold a NUL byte
 	for (auto &column : chunk.data) {
 		auto &type = column.GetType();
@@ -323,7 +524,7 @@ bool PostgresMetadataManager::CanInlineValues(DataChunk &chunk) {
 			return false;
 		}
 	}
-	return true;
+	return InlinedRowsCanFitPage(chunk, column_count);
 }
 
 string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_type) {

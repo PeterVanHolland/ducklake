@@ -1,0 +1,45 @@
+# name: benchmark/micro/write/insert_inlined_wide_rows.benchmark
+# description: Six inlined INSERTs of 512 rows into a table of 600 BIGINT, HUGEINT, DECIMAL and VARCHAR columns
+# group: [write]
+
+name Insert Inlined Wide Rows
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument lake wide_inlined_v1
+
+argument work wide_inlined_work
+
+argument wide_columns 600
+
+argument wide_types ['BIGINT','HUGEINT','DECIMAL(18,3)','VARCHAR']
+
+argument wide_rows 512
+
+argument wide_inlining 100000
+
+include benchmark/micro/fixtures/wide_table.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# A PostgreSQL catalog measures the values, a row of the widest values of these types would not fit a page
+run
+INSERT INTO lake.wide FROM wide_source;
+INSERT INTO lake.wide FROM wide_source;
+INSERT INTO lake.wide FROM wide_source;
+INSERT INTO lake.wide FROM wide_source;
+INSERT INTO lake.wide FROM wide_source;
+INSERT INTO lake.wide FROM wide_source;
+
+# The rows must equal the source in every column, and a data file means they were not inlined
+result_query IIII
+SELECT (SELECT count(*) FROM lake.wide),
+(SELECT count(*) FROM (FROM lake.wide EXCEPT ALL SELECT wide_source.* FROM wide_source, range(6))),
+(SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'wide'),
+(SELECT count(*) FROM ducklake_list_files('lake', 'wide'))
+----
+3072	0	600	0

@@ -233,8 +233,8 @@ public:
 	const DuckLakeMetadataProfile &GetMetadataProfile() const;
 
 	virtual bool TypeIsNativelySupported(const LogicalType &type);
-	//! Check if a type supports data inlining on this metadata backend
-	virtual bool SupportsInlining(const LogicalType &type);
+	//! The types that do not support data inlining on this metadata backend, also inside a nested type
+	virtual vector<LogicalType> GetNonInlinableTypes();
 	//! Check if the inlined data tables of this metadata backend can store the values of the chunk
 	virtual bool CanInlineValues(DataChunk &chunk);
 	//! Check if this metadata manager supports the DuckDB Appender API for fast inserts
@@ -340,6 +340,10 @@ public:
 	virtual idx_t MaxColumnCount() const;
 	//! Names of the system columns that the tables of this backend have
 	virtual vector<string> SystemColumnNames() const;
+	//! Whether nested values stored as text can contain NUL bytes
+	virtual bool NestedTextHoldsNulByte() const {
+		return true;
+	}
 
 	//! Why the rows of a table with the given columns cannot be inlined, empty when they can
 	string GetInliningObstacle(const ColumnList &columns);
@@ -1338,8 +1342,8 @@ public:
 protected:
 	vector<DuckLakeColumnMappingInfo> GetColumnMappingsWhere(const string &filter);
 	string GetInlinedTableQuery(const DuckLakeTableInfo &table, const Identifier &table_name);
-	bool CanInlineColumn(const Identifier &name, const LogicalType &type);
-	string GetInliningObstacle(const Identifier &name, const LogicalType &type);
+	string GetInliningObstacle(const Identifier &name, const LogicalType &type,
+	                           const vector<LogicalType> &non_inlinable_types);
 	string GetColumnType(const DuckLakeColumnInfo &col);
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery() const;

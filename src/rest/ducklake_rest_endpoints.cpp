@@ -22,6 +22,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_util.hpp"
+#include "functions/ducklake_compaction_functions.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include <algorithm>
 #include "storage/ducklake_catalog.hpp"
@@ -145,6 +146,23 @@ static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &
 //===--------------------------------------------------------------------===//
 // Read Endpoints
 //===--------------------------------------------------------------------===//
+//! What the metadata database of the served catalog cannot hold as inlined rows
+static unique_ptr<RESTInliningLimits> GetInliningLimits(DuckLakeMetadataManager &metadata_manager) {
+	auto result = make_uniq<RESTInliningLimits>();
+	auto max_identifier_length = metadata_manager.MaxIdentifierLength();
+	if (max_identifier_length != NumericLimits<idx_t>::Maximum()) {
+		result->max_identifier_length = max_identifier_length;
+	}
+	auto max_column_count = metadata_manager.MaxColumnCount();
+	if (max_column_count != NumericLimits<idx_t>::Maximum()) {
+		result->max_column_count = max_column_count;
+	}
+	result->system_column_names = metadata_manager.SystemColumnNames();
+	result->unsupported_types = metadata_manager.GetNonInlinableTypes();
+	result->nested_text_holds_nul = metadata_manager.NestedTextHoldsNulByte();
+	return result;
+}
+
 RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters) {
 	RESTConfigResponse result;
 	result.defaults = request.server->ClientDefaults();
@@ -154,6 +172,7 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		result.endpoints.push_back(route.method + " " + route.path);
 	}
+	result.inlining_limits = GetInliningLimits(request.GetMetadataManager());
 	return result;
 }
 
@@ -801,6 +820,8 @@ private:
 	void RemapNameMap(DuckLakeDataFile &file);
 	//! Deletes inlined rows, which are in the inlined data of any schema version of the table
 	void AddInlinedDeletes(DuckLakeTableEntry &table, const set<idx_t> &row_ids);
+	//! Refuses rows that the metadata database cannot inline, which a client writes to files
+	void VerifyInlinedRows(const DuckLakeTableEntry &table, ColumnDataCollection &rows);
 	//! Maps the id of a partitioning that the client set to the id of the partitioning of the table
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
@@ -1288,11 +1309,36 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	}
 }
 
+void DuckLakeRESTCommit::VerifyInlinedRows(const DuckLakeTableEntry &table, ColumnDataCollection &rows) {
+	if (catalog.IsREST()) {
+		// the server that the commit is passed on to checks the rows
+		return;
+	}
+	auto &metadata_manager = transaction.GetMetadataManager();
+	// the requests in front can have changed the columns
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(catalog, transaction, table);
+	auto obstacle = metadata_manager.GetInliningObstacle(latest_table.GetColumns());
+	if (obstacle.empty()) {
+		for (auto &chunk : rows.Chunks()) {
+			if (!metadata_manager.CanInlineValues(chunk)) {
+				obstacle = "the metadata database cannot store their values";
+				break;
+			}
+		}
+	}
+	if (!obstacle.empty()) {
+		throw InvalidInputException("The rows of table %s cannot be inlined, because %s. Write them to data files, "
+		                            "or set the data_inlining_row_limit of the table to 0",
+		                            latest_table.name, obstacle);
+	}
+}
+
 void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	auto new_data = make_uniq<DuckLakeInlinedData>();
 	// the server reads the rows of a request into a collection of its own
 	D_ASSERT(parameters.rows.owned_rows);
+	VerifyInlinedRows(table, *parameters.rows.owned_rows);
 	new_data->data = std::move(parameters.rows.owned_rows);
 	new_data->row_ids = std::move(parameters.row_ids);
 	new_data->column_stats = std::move(parameters.column_stats);

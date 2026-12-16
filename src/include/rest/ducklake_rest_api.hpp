@@ -142,6 +142,7 @@ struct RESTErrorResponse;
 struct RESTFileOrder;
 struct RESTFileRowDeletes;
 struct RESTInlinedRows;
+struct RESTInliningLimits;
 struct RESTOptionSetting;
 struct RESTRemoveColumn;
 struct RESTRemoveField;
@@ -275,6 +276,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTFileRowDeletes &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeGlobalColumnStatsInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeGlobalStatsInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTInliningLimits &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroImplementation &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeMacroParameters &value);
@@ -403,6 +405,8 @@ template <>
 DuckLakeGlobalColumnStatsInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeGlobalStatsInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTInliningLimits DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeMacroImplementation DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -889,6 +893,20 @@ struct RESTRowSet {
 //! A set of rows, e.g. the rows of an inlined data table, as the table of an Arrow IPC stream. The columns of the table
 struct RESTInlinedRows : public RESTRowSet {};
 
+//! What the metadata database of a catalog cannot hold in an inlined data table.
+struct RESTInliningLimits {
+	//! The longest name of a column in bytes, any length if absent.
+	optional_idx max_identifier_length;
+	//! The most columns of a table of the metadata database, any number if absent.
+	optional_idx max_column_count;
+	//! The names that a column of an inlined data table cannot have.
+	vector<string> system_column_names;
+	//! The types that cannot be inlined, also as a part of a nested type.
+	vector<LogicalType> unsupported_types;
+	//! Whether a string in a nested value can hold a NUL byte.
+	bool nested_text_holds_nul = true;
+};
+
 struct RESTRemoveColumn : public RESTAlteration {
 	static constexpr const RESTAlterationType TYPE = RESTAlterationType::REMOVE_COLUMN;
 
@@ -1093,6 +1111,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The limits of the metadata database of the catalog for inlined rows, no limits if absent.
+	unique_ptr<RESTInliningLimits> inlining_limits;
 };
 
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};

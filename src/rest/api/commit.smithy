@@ -234,6 +234,9 @@ structure SetOptionRequest {
 }
 
 /// Inserts rows that are inlined in the catalog.
+///
+/// The server refuses rows that its metadata database cannot hold in an inlined data table, see the
+/// `inlining_limits` of `GET /v1/config`. A client registers such rows as files with `insert_files`.
 structure InsertRowsRequest {
     /// The table.
     @required

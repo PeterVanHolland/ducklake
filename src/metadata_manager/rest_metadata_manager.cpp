@@ -1,5 +1,6 @@
 #include "metadata_manager/rest_metadata_manager.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 
@@ -62,6 +63,39 @@ DuckLakeRESTClient &RESTMetadataManager::GetClient() {
 
 bool RESTMetadataManager::HasPendingChanges() const {
 	return !catalog_requests.empty();
+}
+
+const RESTInliningLimits &RESTMetadataManager::GetInliningLimits() const {
+	return transaction.GetCatalog().GetRESTClient().InliningLimits();
+}
+
+vector<LogicalType> RESTMetadataManager::GetNonInlinableTypes() {
+	auto result = GetInliningLimits().unsupported_types;
+	// keep the restrictions of the client
+	for (auto &type : DuckLakeMetadataManager::GetNonInlinableTypes()) {
+		if (std::find(result.begin(), result.end(), type) == result.end()) {
+			result.push_back(type);
+		}
+	}
+	return result;
+}
+
+idx_t RESTMetadataManager::MaxIdentifierLength() const {
+	auto &limit = GetInliningLimits().max_identifier_length;
+	return limit.IsValid() ? limit.GetIndex() : DuckLakeMetadataManager::MaxIdentifierLength();
+}
+
+idx_t RESTMetadataManager::MaxColumnCount() const {
+	auto &limit = GetInliningLimits().max_column_count;
+	return limit.IsValid() ? limit.GetIndex() : DuckLakeMetadataManager::MaxColumnCount();
+}
+
+vector<string> RESTMetadataManager::SystemColumnNames() const {
+	return GetInliningLimits().system_column_names;
+}
+
+bool RESTMetadataManager::NestedTextHoldsNulByte() const {
+	return GetInliningLimits().nested_text_holds_nul;
 }
 
 //===--------------------------------------------------------------------===//

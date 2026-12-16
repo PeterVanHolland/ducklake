@@ -32,6 +32,8 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/tableref/column_data_ref.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -190,19 +192,73 @@ bool DuckLakeMetadataManager::TypeIsNativelySupported(const LogicalType &type) {
 	return !GetMetadataProfile().natively_unsupported_types.count(type.id());
 }
 
-bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::GEOMETRY) {
-		return false;
-	}
-	if (type.id() == LogicalTypeId::VARIANT && !TypeIsNativelySupported(type) &&
-	    !transaction.GetCatalog().SupportsV1_1Metadata()) {
+vector<LogicalType> DuckLakeMetadataManager::GetNonInlinableTypes() {
+	vector<LogicalType> result;
+	if (!TypeIsNativelySupported(LogicalType::VARIANT()) && !transaction.GetCatalog().SupportsV1_1Metadata()) {
 		// Parquet VARIANT storage requires DuckLake 1.1
+		result.push_back(LogicalType::VARIANT());
+	}
+	result.push_back(LogicalType::GEOMETRY());
+	return result;
+}
+
+static bool IsNonInlinable(const LogicalType &type, const vector<LogicalType> &non_inlinable_types) {
+	for (auto &non_inlinable_type : non_inlinable_types) {
+		if (non_inlinable_type.id() == type.id()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool ContainsNulByte(Vector &vector, idx_t offset, idx_t count) {
+	vector.Flatten();
+	auto &validity = FlatVector::Validity(vector);
+	switch (vector.GetType().id()) {
+	case LogicalTypeId::VARCHAR: {
+		auto strings = FlatVector::GetData<string_t>(vector);
+		for (idx_t i = offset; i < offset + count; i++) {
+			if (validity.RowIsValid(i) && memchr(strings[i].GetData(), '\0', strings[i].GetSize())) {
+				return true;
+			}
+		}
 		return false;
 	}
-	return true;
+	case LogicalTypeId::STRUCT:
+		for (auto &child : StructVector::GetEntries(vector)) {
+			if (ContainsNulByte(child, offset, count)) {
+				return true;
+			}
+		}
+		return false;
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP: {
+		auto entries = FlatVector::GetData<list_entry_t>(vector);
+		auto &child = ListVector::GetChildMutable(vector);
+		for (idx_t i = offset; i < offset + count; i++) {
+			if (validity.RowIsValid(i) && ContainsNulByte(child, entries[i].offset, entries[i].length)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	default:
+		return false;
+	}
 }
 
 bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
+	if (NestedTextHoldsNulByte()) {
+		return true;
+	}
+	// nested values are stored as text
+	for (auto &column : chunk.data) {
+		auto &type = column.GetType();
+		if (DuckLakeTypes::IsNested(type) && TypeVisitor::Contains(type, LogicalTypeId::VARCHAR) &&
+		    ContainsNulByte(column, 0, chunk.size())) {
+			return false;
+		}
+	}
 	return true;
 }
 
@@ -211,7 +267,8 @@ bool DuckLakeInlinedColNames::ConflictsWith(const Identifier &name) const {
 	       name == "_ducklake_internal_snapshot_id" || name == "_ducklake_internal_row_id";
 }
 
-string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, const LogicalType &type) {
+string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, const LogicalType &type,
+                                                    const vector<LogicalType> &non_inlinable_types) {
 	if (InlinedColNames().ConflictsWith(name)) {
 		return StringUtil::Format("column %s has the name of an internal column of inlined data tables", name);
 	}
@@ -223,14 +280,10 @@ string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, cons
 			return StringUtil::Format("column %s has the name of a system column of the metadata database", name);
 		}
 	}
-	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); })) {
+	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return IsNonInlinable(t, non_inlinable_types); })) {
 		return StringUtil::Format("column %s has type %s, which cannot be inlined", name, type);
 	}
 	return string();
-}
-
-bool DuckLakeMetadataManager::CanInlineColumn(const Identifier &name, const LogicalType &type) {
-	return GetInliningObstacle(name, type).empty();
 }
 
 bool DuckLakeMetadataManager::InlinedTableFits(idx_t column_count) const {
@@ -241,8 +294,9 @@ string DuckLakeMetadataManager::GetInliningObstacle(const ColumnList &columns) {
 	if (!InlinedTableFits(columns.LogicalColumnCount())) {
 		return "it has more columns than an inlined data table can hold";
 	}
+	auto non_inlinable_types = GetNonInlinableTypes();
 	for (auto &col : columns.Logical()) {
-		auto obstacle = GetInliningObstacle(col.Name(), col.Type());
+		auto obstacle = GetInliningObstacle(col.Name(), col.Type(), non_inlinable_types);
 		if (!obstacle.empty()) {
 			return obstacle;
 		}
@@ -254,8 +308,9 @@ bool DuckLakeMetadataManager::CanInlineColumns(const vector<DuckLakeColumnInfo> 
 	if (!InlinedTableFits(columns.size())) {
 		return false;
 	}
+	auto non_inlinable_types = GetNonInlinableTypes();
 	for (auto &col : columns) {
-		if (!CanInlineColumn(col.name, DuckLakeTypes::FromColumnInfo(col))) {
+		if (!GetInliningObstacle(col.name, DuckLakeTypes::FromColumnInfo(col), non_inlinable_types).empty()) {
 			return false;
 		}
 	}

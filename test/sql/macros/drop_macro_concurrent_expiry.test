@@ -1,0 +1,64 @@
+# name: test/sql/macros/drop_macro_concurrent_expiry.test
+# description: DROP MACRO conflicts with a concurrent default that calls the macro after the snapshots before it expire
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/drop_macro_concurrent_expiry')
+
+statement ok
+CREATE MACRO lake.f1(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.f2(x) AS x + 1
+
+# the table is open while the macro is dropped and the snapshot of the table expires
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.t1 (i INTEGER DEFAULT f1(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.f1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+COMMIT
+----
+attempting to call macro "f1" in a default or a sort key of table "t1" - but another transaction has dropped the macro
+
+# the drop is open while the table is created and the snapshot of the drop expires
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.f2
+
+statement ok con2
+CREATE TABLE lake.t2 (i INTEGER DEFAULT f2(1), j INTEGER)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "f2" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t2 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t2
+----
+2	1

@@ -1,0 +1,58 @@
+# name: test/sql/migration/added_file_footer_bounds.test
+# description: the migration to 2.0 makes timestamp and decimal bounds of files that older versions added unknown
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 and 2.0.1, the added files of old writers have deprecated statistics, which order values wrong
+unzip data/old_ducklake/added_file_footer_bounds_v156.db.gz {TEST_DIR}/added_file_footer_bounds_v156.db
+
+unzip data/old_ducklake/added_file_footer_bounds_v201.db.gz {TEST_DIR}/added_file_footer_bounds_v201.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/added_file_footer_bounds_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/added_file_footer_bounds_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v156'
+)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/added_file_footer_bounds_v201.db' AS v201 (
+	DATA_PATH 'data/old_ducklake/added_file_footer_bounds_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v201'
+)
+
+foreach lake v156 v201
+
+# a decimal in a fixed length byte array, the stored min 2.00 left the row with 1.00 out
+query II
+SELECT (SELECT count(*) FROM {lake}.dec WHERE value >= 2), (SELECT min(value) FROM {lake}.dec)
+----
+23	1.00
+
+# an INT96 timestamp, the stored min was above the smallest value
+query I
+SELECT min(event_timestamp) FROM {lake}.events
+----
+2022-11-22 00:01:00.871
+
+# the added files and their tables have no bounds for these columns
+query IIII
+SELECT table_name, col.column_name, stats.min_value, stats.max_value
+FROM meta_{lake}.ducklake_file_column_stats AS stats
+JOIN meta_{lake}.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+JOIN meta_{lake}.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+ORDER BY ALL
+----
+dec	value	NULL	NULL
+events	event_name	NULL	NULL
+events	event_timestamp	NULL	NULL
+
+query II
+SELECT count(*), count(*) FILTER (min_value IS NOT NULL OR max_value IS NOT NULL)
+FROM meta_{lake}.ducklake_table_column_stats
+----
+3	0
+
+endloop

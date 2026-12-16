@@ -1091,7 +1091,12 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
-	return CommitChangesMade() || !state->merged_branches.empty();
+	if (CommitChangesMade()) {
+		return true;
+	}
+	// a merge records its branch under this lock
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return !state->merged_branches.empty();
 }
 
 bool DuckLakeTransaction::CommitChangesMade() const {

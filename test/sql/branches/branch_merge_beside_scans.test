@@ -1,0 +1,73 @@
+# name: test/sql/branches/branch_merge_beside_scans.test
+# description: scans ask whether the transaction changed while the merge of a branch beside them runs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 8
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# four tables with two inlined rows under the schema version before their second column
+loop k 0 4
+
+statement ok
+CREATE TABLE dl.u{k} (i INTEGER)
+
+statement ok
+INSERT INTO dl.u{k} VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.u{k} ADD COLUMN j INTEGER
+
+endloop
+
+loop n 0 4
+
+# the branch commits a file, a merge takes no branch with inlined rows
+statement ok
+CALL ducklake_create_branch('dl', 'dev{n}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev{n}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES ({n})
+
+statement ok
+DETACH dev
+
+# a new attachment has no cached schema versions, so every scan asks whether the transaction made changes
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT (SELECT sum(i) FROM dl.u0) + (SELECT sum(i) FROM dl.u1) +
+       (SELECT sum(i) FROM dl.u2) + (SELECT sum(i) FROM dl.u3) +
+       (SELECT count(*) FROM ducklake_merge_branch('dl', 'dev{n}'))
+----
+13
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+4	6

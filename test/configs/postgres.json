@@ -149,16 +149,16 @@
       ]
     },
     {
+      "reason": "The pinned Postgres scanner keeps the attached metadata database for an ATTACH OR REPLACE with another SCHEMA",
+      "paths": [
+        "test/sql/attach/attach_or_replace_metadata_schema.test"
+      ]
+    },
+    {
       "reason": "duckdb_columns lists every schema of the PostgreSQL database, also the catalogs of other tests",
       "paths": [
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_statements.test"
-      ]
-    },
-    {
-      "reason": "The pinned Postgres scanner keeps the attached metadata database for an ATTACH OR REPLACE with another SCHEMA",
-      "paths": [
-        "test/sql/attach/attach_or_replace_metadata_schema.test"
       ]
     }
   ]

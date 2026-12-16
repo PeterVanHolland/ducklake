@@ -32,13 +32,13 @@ DETACH lake
 statement ok con2
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files')
 
-# the transaction still works on the first lake: its cleanup takes the orphan and not the file of the table
+# the transaction still works on the first lake, its cleanup takes the orphan and not the file of the table
 query I con1
 SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
 ----
 1
 
-# also when BEGIN starts a transaction in every attached database
+# the same with immediate_transaction_mode on for every connection
 statement ok con2
 SET GLOBAL immediate_transaction_mode = true
 

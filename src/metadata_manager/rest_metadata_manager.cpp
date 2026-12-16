@@ -335,6 +335,48 @@ static void AppendEntries(vector<T> &entries, vector<T> &page) {
 	std::move(page.begin(), page.end(), std::back_inserter(entries));
 }
 
+static constexpr idx_t MAX_PLAN_ATTEMPTS = 3;
+
+//! Fetches all pages of a response and plans again when the server no longer has a page
+template <class RESPONSE, class SEND, class FETCH, class APPEND>
+static RESPONSE SendPaged(DuckLakeRESTClient &client, DuckLakeCatalog &catalog, bool parallel, const SEND &send,
+                          const FETCH &fetch_page, const APPEND &append_page) {
+	for (idx_t attempt = 0;; attempt++) {
+		// the pages are on the server that planned the scan, a scan that is planned again uses one connection
+		unique_ptr<DuckLakeRESTClient::ConnectionHold> hold;
+		if (attempt > 0) {
+			hold = make_uniq<DuckLakeRESTClient::ConnectionHold>(client);
+		}
+		auto response = send();
+		catalog.AddNameMaps(std::move(response.column_mappings));
+		try {
+			if (parallel && !hold) {
+				AddPages<RESPONSE>(catalog, response.page_tokens, fetch_page,
+				                   [&](RESPONSE &page) { append_page(response, page); });
+			} else {
+				for (auto &page_token : response.page_tokens) {
+					auto page = fetch_page(page_token);
+					catalog.AddNameMaps(std::move(page.column_mappings));
+					append_page(response, page);
+				}
+			}
+			return response;
+		} catch (std::exception &ex) {
+			// the server answers the request for a page that it does not have with a 404
+			if (ErrorData(ex).Type() != ExceptionType::CATALOG || attempt + 1 == MAX_PLAN_ATTEMPTS) {
+				throw;
+			}
+		}
+	}
+}
+
+static RESTSelectResponse SelectPage(DuckLakeRESTClient &client, idx_t table_id, const string &page_token) {
+	RESTSelectRequest page_request;
+	page_request.table_id = table_id;
+	page_request.page_token = page_token;
+	return client.Select(page_request);
+}
+
 static RESTColumnIdentifier ToColumnIdentifier(idx_t field_id, const RESTInlinedField &field) {
 	RESTColumnIdentifier result;
 	result.field_id = field_id;
@@ -394,17 +436,10 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
 		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
 	}
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
-	auto response = GetClient().Select(request);
-	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
-	AddPages<RESTSelectResponse>(
-	    transaction.GetCatalog(), response.page_tokens,
-	    [&](const string &page_token) {
-		    RESTSelectRequest page_request;
-		    page_request.table_id = table.GetTableId().index;
-		    page_request.page_token = page_token;
-		    return GetClient().Select(page_request);
-	    },
-	    [&](RESTSelectResponse &page) {
+	auto response = SendPaged<RESTSelectResponse>(
+	    GetClient(), transaction.GetCatalog(), true, [&]() { return GetClient().Select(request); },
+	    [&](const string &page_token) { return SelectPage(GetClient(), request.table_id, page_token); },
+	    [](RESTSelectResponse &response, RESTSelectResponse &page) {
 		    AppendEntries(response.files, page.files);
 		    AppendEntries(response.extended_files, page.extended_files);
 	    });
@@ -735,10 +770,6 @@ vector<DuckLakeTableSizeInfo> RESTMetadataManager::GetTableSizes(DuckLakeSnapsho
 	auto &client = GetClient();
 	for (auto &table : data.catalog->tables) {
 		DuckLakeTableSizeInfo size;
-		size.schema_id = table.schema_id;
-		size.table_id = table.id;
-		size.table_name = table.name.GetIdentifierName();
-		size.table_uuid = table.uuid;
 		auto add_files = [&](const vector<DuckLakeFileListExtendedEntry> &files) {
 			for (auto &file : files) {
 				size.file_count++;
@@ -755,14 +786,21 @@ vector<DuckLakeTableSizeInfo> RESTMetadataManager::GetTableSizes(DuckLakeSnapsho
 		request.extended = true;
 		// no columns of the inlined rows are needed
 		request.columns = RESTOptional<vector<RESTColumnIdentifier>>(vector<RESTColumnIdentifier>());
-		auto response = client.Select(request);
-		add_files(response.extended_files);
-		for (auto &page_token : response.page_tokens) {
-			RESTSelectRequest page_request;
-			page_request.table_id = table.id.index;
-			page_request.page_token = page_token;
-			add_files(client.Select(page_request).extended_files);
-		}
+		// one page after the other, the files of a page are only counted
+		SendPaged<RESTSelectResponse>(
+		    client, transaction.GetCatalog(), false,
+		    [&]() {
+			    size = DuckLakeTableSizeInfo();
+			    auto response = client.Select(request);
+			    add_files(response.extended_files);
+			    return response;
+		    },
+		    [&](const string &page_token) { return SelectPage(client, request.table_id, page_token); },
+		    [&](RESTSelectResponse &, RESTSelectResponse &page) { add_files(page.extended_files); });
+		size.schema_id = table.schema_id;
+		size.table_id = table.id;
+		size.table_name = table.name.GetIdentifierName();
+		size.table_uuid = table.uuid;
 		result.push_back(std::move(size));
 	}
 	return result;
@@ -787,17 +825,15 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 	auto plan = PlanInlinedRows(inlined_key, projection);
 	SetProjection(request, plan);
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
-	auto response = GetClient().TableChanges(request);
-	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
-	AddPages<RESTTableChangesResponse>(
-	    transaction.GetCatalog(), response.page_tokens,
+	auto response = SendPaged<RESTTableChangesResponse>(
+	    GetClient(), transaction.GetCatalog(), true, [&]() { return GetClient().TableChanges(request); },
 	    [&](const string &page_token) {
 		    RESTTableChangesRequest page_request;
 		    page_request.table_id = table.GetTableId().index;
 		    page_request.page_token = page_token;
 		    return GetClient().TableChanges(page_request);
 	    },
-	    [&](RESTTableChangesResponse &page) {
+	    [](RESTTableChangesResponse &response, RESTTableChangesResponse &page) {
 		    AppendEntries(response.insertions, page.insertions);
 		    AppendEntries(response.deletions, page.deletions);
 	    });

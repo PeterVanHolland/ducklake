@@ -182,50 +182,82 @@ void DuckLakeRESTServer::AddCatalog(const string &prefix, shared_ptr<DatabaseIns
 	catalogs[prefix] = ServedCatalog {prefix, std::move(db), std::move(catalog_name), std::move(commit_queue)};
 }
 
-//! Plans expire after this many seconds
+//! Plans that were not used for this many seconds expire
 static constexpr int64_t PLAN_EXPIRATION_SECONDS = 600;
 //! The number of plans that are kept
 static constexpr idx_t MAX_PLANS = 256;
+//! Above this number of pages, the plans that no client read a page of for UNREAD_PLAN_SECONDS go
+static constexpr idx_t MAX_PLAN_PAGES = 100;
+static constexpr int64_t UNREAD_PLAN_SECONDS = 10;
 
-string DuckLakeRESTPlans::Add(shared_ptr<DuckLakeRESTPlan> plan) {
-	plan->created = std::chrono::steady_clock::now();
-	auto id = UUID::ToString(UUID::GenerateRandomUUID());
-	lock_guard<mutex> guard(lock);
-	for (auto entry = plans.begin(); entry != plans.end();) {
-		if (plan->created - entry->second->created > std::chrono::seconds(PLAN_EXPIRATION_SECONDS)) {
-			entry = plans.erase(entry); // LCOV_EXCL_LINE: plans expire after PLAN_EXPIRATION_SECONDS
-		} else {
-			entry++;
+bool DuckLakeRESTPlans::RemoveOldest(std::chrono::steady_clock::time_point now, int64_t unused_seconds, bool unread,
+                                     vector<shared_ptr<DuckLakeRESTPlan>> &removed) {
+	auto oldest = plans.end();
+	for (auto entry = plans.begin(); entry != plans.end(); entry++) {
+		if (unread && entry->second->returned_page_count > 0) {
+			continue;
+		}
+		if (oldest == plans.end() || entry->second->last_used < oldest->second->last_used) {
+			oldest = entry;
 		}
 	}
-	while (plans.size() >= MAX_PLANS) {
-		// the oldest plan goes
-		auto oldest = plans.begin();
-		for (auto entry = plans.begin(); entry != plans.end(); entry++) {
-			if (entry->second->created < oldest->second->created) {
-				oldest = entry;
-			}
-		}
-		plans.erase(oldest);
+	if (oldest == plans.end() || now - oldest->second->last_used < std::chrono::seconds(unused_seconds)) {
+		return false;
 	}
-	plans.emplace(id, std::move(plan));
-	return id;
+	kept_page_count -= oldest->second->returned_pages.size();
+	removed.push_back(std::move(oldest->second));
+	plans.erase(oldest);
+	return true;
 }
 
-shared_ptr<DuckLakeRESTPlan> DuckLakeRESTPlans::Get(const string &id) {
+void DuckLakeRESTPlans::Expire(std::chrono::steady_clock::time_point now) {
+	// the file lists of the plans are freed after the lock is released
+	vector<shared_ptr<DuckLakeRESTPlan>> removed;
 	lock_guard<mutex> guard(lock);
+	bool unused = true;
+	while (unused) {
+		unused = RemoveOldest(now, PLAN_EXPIRATION_SECONDS, false, removed) ||
+		         (kept_page_count > MAX_PLAN_PAGES && RemoveOldest(now, UNREAD_PLAN_SECONDS, true, removed));
+	}
+}
+
+void DuckLakeRESTPlans::Add(shared_ptr<DuckLakeRESTPlan> plan, idx_t lost_plans) {
+	vector<shared_ptr<DuckLakeRESTPlan>> removed;
+	lock_guard<mutex> guard(lock);
+	if (lost_plan_count < lost_plans) {
+		lost_plan_count++;
+		return;
+	}
+	plan->last_used = std::chrono::steady_clock::now();
+	while (plans.size() >= MAX_PLANS) {
+		RemoveOldest(plan->last_used, 0, false, removed);
+	}
+	kept_page_count += plan->returned_pages.size();
+	auto id = plan->id;
+	plans.emplace(std::move(id), std::move(plan));
+}
+
+shared_ptr<DuckLakeRESTPlan> DuckLakeRESTPlans::GetPage(const string &id, const string &prefix, idx_t table_id,
+                                                        idx_t page_index) {
+	lock_guard<mutex> guard(lock);
+	auto now = std::chrono::steady_clock::now();
 	auto entry = plans.find(id);
-	if (entry == plans.end()) {
+	if (entry == plans.end() || entry->second->prefix != prefix || entry->second->table_id != table_id ||
+	    now - entry->second->last_used > std::chrono::seconds(PLAN_EXPIRATION_SECONDS)) {
 		return nullptr;
 	}
-	if (std::chrono::steady_clock::now() - entry->second->created > std::chrono::seconds(PLAN_EXPIRATION_SECONDS)) {
-		// LCOV_EXCL_START
-		// plans expire after PLAN_EXPIRATION_SECONDS
-		plans.erase(entry);
-		return nullptr;
-		// LCOV_EXCL_STOP
+	auto plan = entry->second;
+	plan->last_used = now;
+	if (page_index < plan->returned_pages.size() && !plan->returned_pages[page_index]) {
+		plan->returned_pages[page_index] = true;
+		plan->returned_page_count++;
+		if (plan->returned_page_count == plan->returned_pages.size()) {
+			// a client that asks for a page again plans the scan again
+			kept_page_count -= plan->returned_pages.size();
+			plans.erase(entry);
+		}
 	}
-	return entry->second;
+	return plan;
 }
 
 void DuckLakeRESTServer::SetClientProperties(map<string, string> defaults, map<string, string> overrides) {
@@ -297,11 +329,11 @@ static string ErrorBody(ExceptionType type, const string &message, int32_t statu
 	return DuckLakeRESTSerializer::ToJSON(response);
 }
 
-//! The number of commits that a test holds back until they all wait in the queue
-static idx_t CommitHold(DatabaseInstance &db) {
-	Value hold;
-	db.TryGetCurrentSetting(Identifier("ducklake_debug_rest_commit_hold"), hold);
-	return hold.IsNull() ? 0 : hold.GetValue<idx_t>();
+//! The number that a test gave a debug setting, zero without one
+static idx_t DebugSetting(DatabaseInstance &db, const string &name) {
+	Value value;
+	db.TryGetCurrentSetting(Identifier(name), value);
+	return value.IsNull() ? 0 : value.GetValue<idx_t>();
 }
 
 int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<const string> prefix,
@@ -349,7 +381,7 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 			commit.shares_snapshot = group_commit && DuckLakeRESTCommitGroup::IsAppendOnly(request_json);
 			commit.request_json = std::move(request_json);
 			served.commit_queue->Submit(
-			    commit, CommitHold(*served.db),
+			    commit, DebugSetting(*served.db, "ducklake_debug_rest_commit_hold"),
 			    [&](vector<reference<DuckLakeRESTPendingCommit>> &commits) { RunCommits(served, commits); });
 			if (commit.interrupted) {
 				// LCOV_EXCL_START: only the failure of the queue itself interrupts a commit
@@ -385,6 +417,10 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	try {
 		response = endpoint(request);
 		content_type = request.content_type;
+		// the pages are kept from here, where the response is ready
+		for (auto &plan : request.new_plans) {
+			request.server->Plans().Add(std::move(plan), DebugSetting(*served.db, "ducklake_debug_rest_lost_plans"));
+		}
 		// the endpoint of a commit commits the transaction of the request itself
 		if (request.connection.HasActiveTransaction()) {
 			request.connection.Commit();
@@ -484,9 +520,11 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 					query.emplace_back(param.first, param.second);
 				}
 				string content_type;
+				auto started = std::chrono::steady_clock::now();
 				res.status = HandleRequest(route, with_prefix ? optional_ptr<const string>(&prefix) : nullptr,
 				                           path_values, query, req.body, req.get_header_value("Content-Type"),
 				                           req.get_header_value("Accept"), response, content_type);
+				plans.Expire(started);
 				res.set_content(response, content_type);
 			};
 			auto pattern = route.PathPattern(with_prefix);

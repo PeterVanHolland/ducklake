@@ -45,6 +45,11 @@ static constexpr int64_t MAX_IDLE_SECONDS = 3;
 unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reused) {
 	{
 		lock_guard<mutex> guard(lock);
+		auto held = held_connections.find(ThreadUtil::GetThreadId());
+		if (held != held_connections.end() && held->second) {
+			reused = true;
+			return std::move(held->second);
+		}
 		auto now = std::chrono::steady_clock::now();
 		while (!idle_connections.empty()) {
 			auto idle = std::move(idle_connections.back());
@@ -75,7 +80,31 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 
 void DuckLakeRESTClient::ReturnConnection(unique_ptr<duckdb_httplib::Client> connection) {
 	lock_guard<mutex> guard(lock);
+	auto held = held_connections.find(ThreadUtil::GetThreadId());
+	if (held != held_connections.end()) {
+		held->second = std::move(connection);
+		return;
+	}
 	idle_connections.push_back({std::move(connection), std::chrono::steady_clock::now()});
+}
+
+DuckLakeRESTClient::ConnectionHold::ConnectionHold(DuckLakeRESTClient &client_p) : client(client_p) {
+	lock_guard<mutex> guard(client.lock);
+	D_ASSERT(client.held_connections.find(ThreadUtil::GetThreadId()) == client.held_connections.end());
+	client.held_connections[ThreadUtil::GetThreadId()] = nullptr;
+}
+
+DuckLakeRESTClient::ConnectionHold::~ConnectionHold() {
+	unique_ptr<duckdb_httplib::Client> connection;
+	{
+		lock_guard<mutex> guard(client.lock);
+		auto held = client.held_connections.find(ThreadUtil::GetThreadId());
+		connection = std::move(held->second);
+		client.held_connections.erase(held);
+	}
+	if (connection) {
+		client.ReturnConnection(std::move(connection));
+	}
 }
 
 int32_t DuckLakeRESTClient::Send(const string &method, const string &target, const string &body, bool idempotent,

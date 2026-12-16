@@ -1,0 +1,46 @@
+# name: benchmark/micro/read/rest_paged_scans.benchmark
+# description: Plan the scan of a table of 2,000 files 50 times through a REST client, 100 files per page
+# group: [read]
+
+name REST Paged Scans
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file rest_paged_scans_ready.marker
+
+# The client is attached by an expression, the literal of a DuckLake path is kept for @attach
+load
+@create rest_paged_scans
+@attach rest_paged_scans AS lake (DATA_PATH '${BENCHMARK_DIR}/rest_paged_scans_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.t (i INTEGER, p INTEGER);
+ALTER TABLE lake.t SET PARTITIONED BY (p);
+INSERT INTO lake.t SELECT range, range FROM range(2000);
+DETACH lake;
+@seal rest_paged_scans
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/rest_paged_scans_ready.marker' (FORMAT CSV);
+@attach rest_paged_scans AS lake
+SET VARIABLE rest_client =
+(SELECT concat('ducklake', ':rest:', listen_uri) FROM ducklake_rest_serve('lake', files_per_page := 100));
+ATTACH getvariable('rest_client') AS dl;
+
+reload
+@attach rest_paged_scans AS lake
+SET VARIABLE rest_client =
+(SELECT concat('ducklake', ':rest:', listen_uri) FROM ducklake_rest_serve('lake', files_per_page := 100));
+ATTACH getvariable('rest_client') AS dl;
+
+# Every scan asks the server for its 20 pages and reads one file
+run
+@for k in range(50)
+SELECT count(*) FROM (SELECT i FROM dl.t LIMIT 1);
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+1

@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/main/connection.hpp"
 #include "rest/ducklake_rest_api.hpp"
 
@@ -52,6 +53,16 @@ public:
 	int32_t SendRaw(const string &method, const string &target, const string &body, string &response,
 	                string &content_type, const string &accept = string());
 
+	//! While it lives, the requests of its thread use one connection
+	class ConnectionHold {
+	public:
+		explicit ConnectionHold(DuckLakeRESTClient &client);
+		~ConnectionHold();
+
+	private:
+		DuckLakeRESTClient &client;
+	};
+
 	//! The schema version and data version (next file id) of the latest catalog and statistics the client loaded
 	atomic<idx_t> loaded_metadata_version {DConstants::INVALID_INDEX};
 	atomic<idx_t> loaded_data_version {DConstants::INVALID_INDEX};
@@ -85,6 +96,8 @@ private:
 	weak_ptr<DatabaseInstance> db;
 	mutex lock;
 	vector<IdleConnection> idle_connections;
+	//! The connections of the threads that hold one, nullptr while the thread has none or uses it
+	map<thread_id, unique_ptr<duckdb_httplib::Client>> held_connections;
 };
 
 } // namespace duckdb

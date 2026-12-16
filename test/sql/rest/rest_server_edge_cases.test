@@ -148,6 +148,9 @@ statement ok
 INSERT INTO dl.t VALUES (2)
 
 statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
 SET VARIABLE first_page = (SELECT response->>'$.page_tokens[0]' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
 
 query II
@@ -155,14 +158,18 @@ SELECT status, json_array_length(response->'$.files') FROM ducklake_rest_request
 ----
 200	1
 
+# 256 other scans that a client reads
 loop i 0 256
 
 statement ok
-SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}')
+SET VARIABLE other_page = (SELECT response->>'$.page_tokens[0]' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}'))
+
+statement ok
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || getvariable('other_page') || '"}')
 
 endloop
 
-# the oldest plan made way for newer ones
+# the plan that was not used for the longest time made way for newer ones
 query II
 SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"page_token": "' || getvariable('first_page') || '"}')
 ----

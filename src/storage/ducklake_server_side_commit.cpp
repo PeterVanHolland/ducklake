@@ -681,6 +681,16 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		// Snapshot-scoped placeholders are absent on this path; empty snapshot is a no-op.
 		return Query(std::move(q), DuckLakeSnapshot());
 	};
+	ctx.inlined_table_columns = [this](TableIndex table_id) {
+		auto query = [this](string q) {
+			return Query(std::move(q), DuckLakeSnapshot());
+		};
+		auto row_visibility = SupportsRowVisibility(catalog_version);
+		// a commit runs on a complete layout, whose schema versions carry their branch
+		return DuckLakeMetadataManager::InlinedTableColumns(
+		    query, DuckLakeInlinedColNames(SupportsV1_1Metadata(catalog_version), row_visibility), table_id.index,
+		    row_visibility, DuckLakeBranchChain::Main(), true);
+	};
 	ctx.query_metadata_with_snapshot = [this](DuckLakeSnapshot snapshot, string q) {
 		return Query(std::move(q), snapshot);
 	};

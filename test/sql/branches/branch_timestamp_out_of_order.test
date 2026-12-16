@@ -1,0 +1,134 @@
+# name: test/sql/branches/branch_timestamp_out_of_order.test
+# description: a branch is reset to and created at the snapshot that the order of the commits gives for a time
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER)
+
+# dev continues from snapshot 1 of main, its creation is snapshot 2 of main
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+# the snapshots 2 to 5 of dev, and the snapshots 3 to 5 of main
+loop i 1 5
+
+statement ok
+INSERT INTO dev.t VALUES ({i})
+
+endloop
+
+loop i 11 14
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# the commits of a clock that was one hour ahead: up to snapshot 3 of both branches, from 01:00:00 on
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = to_timestamp(1577840400 + snapshot_id) WHERE snapshot_id <= 3
+
+# the clock was set back: the snapshots 4 and 5 of both branches at 00:00:00 and 00:00:01
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = to_timestamp(1577836800 + snapshot_id - 4) WHERE snapshot_id >= 4
+
+# snapshot 5 of main was committed half a second later, dev has no snapshot at that time
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = to_timestamp(1577836800.5) WHERE branch_id = 0 AND snapshot_id = 5
+
+query I
+SELECT list(k ORDER BY k) FROM dev.t AT (TIMESTAMP => to_timestamp(1577847600))
+----
+[1, 2, 3, 4]
+
+# behind the time of snapshot 5 of main dev is at its snapshot 4
+query I
+SELECT list(k ORDER BY k) FROM dev.t AT (TIMESTAMP => to_timestamp(1577836800.75))
+----
+[1, 2, 3]
+
+# the changes of dev from that time on are those of its snapshot 5, from a time before its lineage on all of them
+query II
+SELECT (SELECT list(k ORDER BY k) FROM ducklake_table_insertions('dev', 'main', 't', to_timestamp(1577836800.75),
+        to_timestamp(1577847600))),
+    (SELECT list(k ORDER BY k) FROM ducklake_table_insertions('dev', 'main', 't', to_timestamp(1577836000),
+        to_timestamp(1577847600)))
+----
+[4]	[1, 2, 3, 4]
+
+# behind every snapshot time dev is at its head, a reset to that time has nothing to remove
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => to_timestamp(1577847600))
+----
+Branch "dev" is at snapshot 5 already
+
+# at the time of an earlier snapshot of dev as well, a later commit has an earlier time
+statement error
+CALL ducklake_reset_branch('dl', 'dev', timestamp => to_timestamp(1577840403))
+----
+Branch "dev" is at snapshot 5 already
+
+query I
+SELECT list(k ORDER BY k) FROM dev.t
+----
+[1, 2, 3, 4]
+
+# a branch that is created at that time starts at the head of main
+statement ok
+CALL ducklake_create_branch('dl', 'at_then', timestamp => to_timestamp(1577847600))
+
+query III
+SELECT branch_name, parent_id, parent_branch_snapshot FROM ducklake_branches('dl') ORDER BY branch_id
+----
+main	NULL	NULL
+dev	0	1
+at_then	0	5
+
+# a tag at the time of snapshot 1 of main names its snapshot 5, at the time of snapshot 4 that one
+statement ok
+CALL ducklake_create_tag('dl', 'then', timestamp => to_timestamp(1577840401))
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+then	5
+
+statement ok
+CALL ducklake_replace_tag('dl', 'then', timestamp => to_timestamp(1577836800))
+
+query II
+SELECT tag_name, snapshot_id FROM ducklake_tags('dl')
+----
+then	4
+
+# a reset to the time of snapshot 4 of dev removes snapshot 5
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', timestamp => to_timestamp(1577836800))
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+query I
+SELECT list(k ORDER BY k) FROM dev.t
+----
+[1, 2, 3]

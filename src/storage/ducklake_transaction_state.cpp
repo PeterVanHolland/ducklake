@@ -1536,7 +1536,7 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 			};
 			checks.files = []() {
 			};
-			// a branch attach refuses compaction, so the type changes of main are not looked up for its snapshots
+			// a branch compacts files of its own inserts, which conflict with every type change of main on their table
 			checks.retypes = []() {
 			};
 			checks.renames = [&]() {

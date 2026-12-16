@@ -1,0 +1,53 @@
+# name: test/sql/checkpoint/checkpoint_reads_other_lake.test
+# description: a step of a CHECKPOINT that reads another DuckLake under that one's own name is not refused
+# group: [checkpoint]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/checkpoint_reads_other_lake_other.db' AS other
+    (DATA_PATH '{TEST_DIR}/checkpoint_reads_other_lake_other/')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/checkpoint_reads_other_lake.db' AS lake
+    (DATA_PATH '{TEST_DIR}/checkpoint_reads_other_lake/', DATA_INLINING_ROW_LIMIT 10)
+
+# a typed parameter is bound with every bind of the sort key, and its argument names the other DuckLake
+statement ok
+CREATE MACRO memory.main.checkpoint_reads_other_lake_key(x BIGINT) AS 0
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY
+    (i + memory.main.checkpoint_reads_other_lake_key((SELECT count(*) FROM ducklake_snapshots('other'))))
+
+statement ok
+INSERT INTO lake.t VALUES (3), (1), (2)
+
+# the flush of the CHECKPOINT sorts by the key
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100, 120)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(200, 220)
+
+# and so does its merge
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('lake', 't')), (SELECT count(*) FROM lake.t)
+----
+1	43

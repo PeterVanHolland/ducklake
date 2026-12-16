@@ -1,0 +1,37 @@
+# name: benchmark/micro/write/rest_insert_nested_rows_commits.benchmark
+# description: Commit 200 inserts of five inlined rows with nested strings through a REST server, which checks the rows
+# group: [write]
+
+name REST Insert Nested Rows Commits
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work rest_insert_nested_rows_work
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+# Every INSERT is a commit with one insert_rows request
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest;
+CREATE TABLE rest.n (k BIGINT, a BIGINT, c VARCHAR, s STRUCT(t VARCHAR, n INTEGER), l VARCHAR[]);
+@for k in range(200)
+INSERT INTO rest.n SELECT i, i * 7, 'row-' || i, {'t': 'text-' || i, 'n': i::INTEGER}, ['a' || i, 'b' || i]
+FROM range(@{k * 5}, @{k * 5 + 5}) r(i);
+@end
+SELECT count(*) AS row_count, sum(a) AS a_sum, (SELECT count(*) FROM ducklake_list_files('rest', 'n')) AS file_count
+FROM rest.n;
+DETACH rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# A data file means the rows were not inlined
+result_query III
+SELECT row_count, a_sum, file_count FROM __answer
+----
+1000	3496500	0

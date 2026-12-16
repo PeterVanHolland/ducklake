@@ -1016,6 +1016,32 @@ DuckLakeGlobalStatsInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTInliningLimits &value) {
+	auto result = writer.CreateObject();
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "max_identifier_length", value.max_identifier_length,
+	                                   !RESTIsNull(value.max_identifier_length));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "max_column_count", value.max_column_count,
+	                                   !RESTIsNull(value.max_column_count));
+	result.Add("system_column_names",
+	           RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.system_column_names));
+	result.Add("unsupported_types",
+	           RESTWriteValue<RESTListCodec<RESTLogicalTypeCodec>>(writer, value.unsupported_types));
+	result.Add("nested_text_holds_nul", RESTWriteValue<RESTBoolCodec>(writer, value.nested_text_holds_nul));
+	return result;
+}
+
+template <>
+RESTInliningLimits DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "InliningLimits");
+	RESTInliningLimits result;
+	RESTReadOptional<RESTUInt64Codec>(in, "max_identifier_length", result.max_identifier_length);
+	RESTReadOptional<RESTUInt64Codec>(in, "max_column_count", result.max_column_count);
+	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "system_column_names", result.system_column_names);
+	RESTReadOptional<RESTListCodec<RESTLogicalTypeCodec>>(in, "unsupported_types", result.unsupported_types);
+	RESTReadOptional<RESTBoolCodec>(in, "nested_text_holds_nul", result.nested_text_holds_nul, true);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeMacroImplementation &value) {
 	auto result = writer.CreateObject();
 	result.Add("dialect", RESTWriteValue<RESTStringCodec>(writer, value.dialect));
@@ -1741,6 +1767,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	result.Add("defaults", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.defaults));
 	result.Add("overrides", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.overrides));
 	result.Add("endpoints", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.endpoints));
+	RESTWriteOptional<RESTObjectCodec<RESTInliningLimits>>(writer, result, "inlining_limits", value.inlining_limits,
+	                                                       !RESTIsNull(value.inlining_limits));
 	return result;
 }
 
@@ -1751,6 +1779,7 @@ RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "defaults", result.defaults);
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "overrides", result.overrides);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "endpoints", result.endpoints);
+	RESTReadOptional<RESTObjectCodec<RESTInliningLimits>>(in, "inlining_limits", result.inlining_limits);
 	return result;
 }
 

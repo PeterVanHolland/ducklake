@@ -1,0 +1,109 @@
+# name: test/sql/rest/rest_inlining_limits_sqlite.test
+# description: A REST client writes rows to files that the SQLite catalog of its server cannot inline
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/rest_inlining_limits_sqlite.db' AS srv (
+	DATA_PATH '{TEST_DIR}/rest_inlining_limits_sqlite'
+)
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('srv'))
+
+query IIII
+SELECT limits->>'$.max_identifier_length', limits->>'$.max_column_count', limits->>'$.system_column_names',
+       limits->>'$.nested_text_holds_nul'
+FROM (
+	SELECT response->'$.inlining_limits' AS limits
+	FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/config', '')
+)
+----
+NULL	2000	["rowid","oid","_rowid_"]	true
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# 1997 columns and the three of an inlined data table are the 2000 columns of a table
+statement ok
+CREATE TABLE dl.fits AS
+SELECT * FROM (PIVOT (SELECT 'c' || i AS k, 1 AS v FROM range(1997) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+CREATE TABLE dl.wide AS
+SELECT * FROM (PIVOT (SELECT 'c' || i AS k, 1 AS v FROM range(1998) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+INSERT INTO dl.fits (c0, c1) VALUES (1, 11), (2, 22)
+
+statement ok
+INSERT INTO dl.wide (c0, c1) VALUES (1, 11), (2, 22)
+
+# the name of a system column
+statement ok
+CREATE TABLE dl.system_name (k INTEGER, rowid INTEGER)
+
+statement ok
+INSERT INTO dl.system_name VALUES (1, 5)
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('srv') ORDER BY table_name
+----
+fits	0
+system_name	1
+wide	1
+
+query IIII
+SELECT (SELECT sum(c0) FROM dl.fits), (SELECT sum(c1) FROM dl.wide), k, "rowid" FROM dl.system_name
+----
+3	33	1	5
+
+# a catalog of version 1.0 stores a VARIANT as bytes and does not inline it
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/rest_inlining_limits_sqlite_old.db' AS old_srv (
+	DATA_PATH '{TEST_DIR}/rest_inlining_limits_sqlite_old', DUCKLAKE_VERSION '1.0'
+)
+
+statement ok
+SET VARIABLE old_uri = (SELECT listen_uri FROM ducklake_rest_serve('old_srv'))
+
+query I
+SELECT response->>'$.inlining_limits.unsupported_types'
+FROM ducklake_rest_request(getvariable('old_uri'), 'GET', '/v1/config', '')
+----
+[{"id":"variant"},{"id":"geometry"}]
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('old_uri') AS old (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE old.t (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO old.t VALUES (1, 42::INTEGER::VARIANT)
+
+query IIIII
+SELECT id, v, variant_typeof(v), (SELECT count(*) FROM ducklake_list_files('old_srv', 't')),
+       (SELECT count(*) FROM __ducklake_metadata_old_srv.ducklake_inlined_data_tables)
+FROM old.t
+----
+1	42	INT32	1	0
+
+statement ok
+DETACH old
+
+statement ok
+DETACH dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('old_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))

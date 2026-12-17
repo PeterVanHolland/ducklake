@@ -162,7 +162,10 @@ statement ok
 CALL ducklake_add_data_files('ducklake', 'added', '{DATA_PATH}/remove_local_files_together_added.parquet')
 
 statement ok
-CALL ducklake_remove_data_files('ducklake', 'added', '{DATA_PATH}/remove_local_files_together_added.parquet')
+SET VARIABLE added_file = (SELECT DISTINCT filename FROM ducklake.added WHERE k = 7)
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 'added', getvariable('added_file'))
 
 query II
 SELECT k, count(*) FROM ducklake.added GROUP BY k ORDER BY k

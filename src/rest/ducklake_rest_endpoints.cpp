@@ -16,6 +16,7 @@
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -29,6 +30,8 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_state.hpp"
+#include "storage/ducklake_view_entry.hpp"
 
 namespace duckdb {
 
@@ -1027,6 +1030,20 @@ void DuckLakeRESTCommit::CreateTable(RESTCreateTableRequest &parameters) {
 	AddPlaceholder(parameters.placeholder_id, CatalogType::TABLE_ENTRY, schema_path, parameters.table_name);
 }
 
+template <class READ>
+static void VerifyStoredSQL(const char *entry_type, const string &entry_name, READ read_stored_sql) {
+	try {
+		read_stored_sql();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::PARSER) {
+			throw;
+		}
+		throw InvalidInputException("The SQL of %s \"%s\" cannot be stored, its text does not parse: %s", entry_type,
+		                            entry_name, error.RawMessage());
+	}
+}
+
 void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	CheckPlaceholderId(parameters.placeholder_id);
 	auto schema_path = GetSchemaPath(parameters.schema_id);
@@ -1044,8 +1061,15 @@ void DuckLakeRESTCommit::CreateView(RESTCreateViewRequest &parameters) {
 	for (auto &entry : parameters.column_comments) {
 		info->column_comments_map[Identifier(entry.first)] = Value(entry.second);
 	}
-	AddCreatedEntry(schema.CreateViewExtended(catalog.GetCatalogTransaction(context), *info, parameters.view_uuid),
-	                parameters.placeholder_id);
+	auto entry = schema.CreateViewExtended(catalog.GetCatalogTransaction(context), *info, parameters.view_uuid);
+	if (entry) {
+		// the server cannot bind the query, its catalogs may exist only on the client
+		VerifyStoredSQL("view", parameters.view_name, [&]() {
+			auto stored_sql_parser = Parser::GetBuiltinParser();
+			CreateViewInfo::ParseSelect(stored_sql_parser, entry->Cast<DuckLakeViewEntry>().GetQuerySQL());
+		});
+	}
+	AddCreatedEntry(entry, parameters.placeholder_id);
 	AddPlaceholder(parameters.placeholder_id, CatalogType::VIEW_ENTRY, schema_path, parameters.view_name);
 }
 
@@ -1065,6 +1089,10 @@ void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
 	auto entry = schema.CreateFunction(catalog.GetCatalogTransaction(context), *info);
 	AddCreatedEntry(entry, parameters.placeholder_id);
 	if (entry) {
+		VerifyStoredSQL("macro", entry->name.GetIdentifierName(), [&]() {
+			auto stored_macro = DuckLakeTransactionState::GetMacroInfo(entry->Cast<MacroCatalogEntry>());
+			CreateMacroInfoFromDucklake(context, stored_macro, schema.name);
+		});
 		AddPlaceholder(parameters.placeholder_id, entry->type, schema_path, entry->name.GetIdentifierName());
 	}
 }

@@ -1,0 +1,35 @@
+# name: benchmark/micro/write/rest_view_macro_commits.benchmark
+# description: Create 40 views and 40 macros through a REST client, each in a commit that the server checks
+# group: [write]
+
+name REST View Macro Commits
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work rest_view_macro_commits_work
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+# Every statement is a commit with one create_view or create_macro request
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest;
+@for k in range(40)
+CREATE VIEW rest.v@{k} AS SELECT a + @{k} AS x, f AS y FROM rest.t AS s WHERE b > @{k};
+CREATE MACRO rest.m@{k}(p, q := @{k}) AS (SELECT max(a) + p + q FROM rest.t);
+@end
+SELECT (SELECT count(*) FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal) AS view_count,
+(SELECT count(DISTINCT function_name) FROM duckdb_functions() WHERE database_name = 'lake') AS macro_count;
+DETACH rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+result_query II
+SELECT view_count, macro_count FROM __answer
+----
+40	40

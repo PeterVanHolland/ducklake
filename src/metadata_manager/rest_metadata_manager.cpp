@@ -581,8 +581,16 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSn
 }
 
 optional_idx RESTMetadataManager::GetRowCountEstimate(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
-	// a count that the server cannot answer exactly comes back as a whole scan, too much for an estimate
-	return optional_idx();
+	auto &client = GetClient();
+	if (!client.Supports("row_count_estimate")) {
+		// LCOV_EXCL_START
+		return optional_idx();
+		// LCOV_EXCL_STOP
+	}
+	RESTRowCountEstimateRequest request;
+	request.table_id = table.GetTableId().index;
+	request.snapshot = snapshot;
+	return client.RowCountEstimate(request).row_count;
 }
 
 optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {

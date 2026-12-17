@@ -1,8 +1,10 @@
 # name: test/sql/rest/rest_scan_estimate_older_snapshot.test
-# description: A REST client plans the scan of an older snapshot without a scan request for its estimate
+# description: A REST client estimates the scan of an older snapshot with one request that lists no files
 # group: [rest]
 
 include test/template/rest_setup.test_template
+
+require json
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
@@ -21,29 +23,121 @@ SELECT max(snapshot_id) FROM dl.snapshots()
 ----
 3
 
-# warm the catalog of the older snapshot
-statement ok
-EXPLAIN SELECT * FROM dl.t AT (VERSION => 2)
-
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata')
 
-statement ok
+# the first plan asks the server for the rows of the snapshot
+query II
 EXPLAIN SELECT * FROM dl.t AT (VERSION => 2)
-
-statement ok rest_db:rest_server_con
-CALL disable_logging()
-
-# the server listed no files and counted nothing
-query I rest_db:rest_server_con
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE contains(query, 'ducklake_data_file') OR contains(query, 'SUM(record_count)')
 ----
-0
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# the count is kept for the next plans
+query II
+EXPLAIN SELECT * FROM dl.t AT (VERSION => 2)
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+# the server counted once and listed no files
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (contains(query, 'SUM(record_count)')), count(*) FILTER (contains(query, 'ducklake_data_file'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
 
 query I
 SELECT count(*) FROM dl.t AT (VERSION => 2)
 ----
 20000
+
+# a table that holds at least half of the rows it ever got is estimated with its record count, without a request
+statement ok
+CREATE TABLE dl.u (id BIGINT)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(10000)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(10)
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN SELECT * FROM dl.u AT (VERSION => 5)
+----
+physical_plan	<REGEX>:.*~10,010 rows.*
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+0
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# a client that is pinned to the snapshot
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS pinned (SNAPSHOT_VERSION 2)
+
+query II
+EXPLAIN SELECT * FROM pinned.t
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+query I
+SELECT count(*) FROM pinned.t
+----
+20000
+
+statement ok
+DETACH pinned
+
+query II
+SELECT status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/row-count-estimate', '{"snapshot_id": 2}')
+----
+200	{"row_count":20000}
+
+query II
+SELECT status, response FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/row-count-estimate', '{}')
+----
+200	{"row_count":0}
+
+query II
+SELECT status, response->>'$.error.type'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1000/row-count-estimate', '{}')
+----
+404	Catalog
+
+query II
+SELECT status, json_contains(response->'$.endpoints', '"POST /v1/tables/{table_id}/row-count-estimate"')
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+----
+200	true
+
+# a relay passes the request on to its server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, response
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/1/row-count-estimate', '{"snapshot_id": 2}')
+----
+200	{"row_count":20000}
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+DETACH dl
 
 include test/template/rest_teardown.test_template

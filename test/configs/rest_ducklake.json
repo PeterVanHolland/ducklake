@@ -730,12 +730,6 @@
       ]
     },
     {
-      "reason": "Expects the estimate of a scan of an older snapshot to hold the rows of that snapshot, which a REST client cannot count without a scan request",
-      "paths": [
-        "test/sql/time_travel/scan_estimate_older_snapshot.test"
-      ]
-    },
-    {
       "reason": "Explains the plan of a compaction, which a REST client sends to the REST server",
       "paths": [
         "test/sql/compaction/explain_compaction_and_flush.test"

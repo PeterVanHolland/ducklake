@@ -143,6 +143,11 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 	at_branch = !branch_name.empty();
 }
 
+bool DuckLakeRESTClient::Supports(const string &endpoint) const {
+	auto &route = DuckLakeRESTAPI::GetRoute(endpoint);
+	return endpoints.find(route.method + " " + route.path) != endpoints.end();
+}
+
 string DuckLakeRESTClient::GetProperty(const string &name, const string &client_value) const {
 	auto override_entry = overrides.find(name);
 	if (override_entry != overrides.end()) {

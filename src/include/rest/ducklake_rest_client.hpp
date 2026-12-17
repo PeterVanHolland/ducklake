@@ -33,6 +33,8 @@ public:
 
 	RESTHttpResponse Call(const string &endpoint, const string &json, bool idempotent,
 	                      const vector<RESTBodyPart> &parts) override;
+	//! Whether the server lists the endpoint
+	bool Supports(const string &endpoint) const;
 	shared_ptr<ClientContext> GetContext() override;
 
 	//! Asks the server how to connect to a catalog: the properties of the server are merged with the properties of the

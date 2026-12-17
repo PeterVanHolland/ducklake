@@ -1,0 +1,35 @@
+# name: benchmark/micro/time_travel/rest_join_emptied_fact_at_version.benchmark
+# description: Through a REST client, join the 50,000,000 rows of a version of an emptied fact table with 100 rows
+# group: [time_travel]
+
+name REST Join Emptied Fact At Version
+group micro
+subgroup time_travel
+
+require ducklake
+
+require parquet
+
+argument lake fact_dim_emptied
+
+argument empty_fact true
+
+argument work rest_join_emptied_fact_at_version_work
+
+include benchmark/micro/fixtures/fact_dim.benchmark.in
+
+# The client has to ask the server for the rows of the old version, or the hash join builds on its 50,000,000 rows
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;
+SET VARIABLE full_version = (SELECT max(snapshot_id) - 1 FROM remote.snapshots());
+SELECT d.name, count(*), sum(f.v) FROM (SELECT * FROM remote.fact AT (VERSION => getvariable('full_version'))) f
+JOIN remote.dim d ON f.k = d.k GROUP BY 1 ORDER BY 1 LIMIT 2;
+
+cleanup
+DETACH DATABASE IF EXISTS remote;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+result III
+name0	500000	225000000
+name1	500000	225500000

@@ -231,6 +231,27 @@ structure PublishedInlinedData {
     path: DataPath
 }
 
+/// Returns an upper bound on the row count of the table at a snapshot.
+///
+/// The server reads it from the catalog and lists no files, so a client can ask it for the estimate of a plan. A data
+/// file that the snapshot sees in part counts with all its rows, and a delete file that holds later deletions is not
+/// subtracted. `row_count` is absent if the server cannot tell the bound, as for a catalog at a branch.
+@http(method: "POST", uri: "/v1/tables/{table_id}/row-count-estimate")
+@readonly
+operation RowCountEstimate {
+    input := with [SnapshotReference] {
+        /// The table.
+        @required
+        @httpLabel
+        table_id: UInt64
+    }
+
+    output := {
+        /// The upper bound of the rows of the table at the snapshot.
+        row_count: UInt64
+    }
+}
+
 /// Returns the snapshots, optionally filtered.
 @http(method: "GET", uri: "/v1/snapshots")
 @readonly

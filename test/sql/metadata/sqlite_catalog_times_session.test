@@ -119,3 +119,105 @@ query I
 SELECT sum(i) FROM dl.t
 ----
 21
+
+# a delete that replaces the delete file of an earlier one schedules that file in its commit
+statement ok
+SET Calendar = 'islamic'
+
+statement ok
+INSERT INTO dl.t VALUES (3), (4), (5)
+
+statement ok
+DELETE FROM dl.t WHERE i = 3
+
+statement ok
+DELETE FROM dl.t WHERE i = 4
+
+statement ok
+ATTACH '{TEST_DIR}/sqlite_catalog_times_session.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE schedule_start LIKE '20%+00') FROM raw.ducklake_files_scheduled_for_deletion
+----
+1	1
+
+statement ok
+DETACH raw
+
+# a second lake names its version, so it has branches under any default version
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS bl
+    (DATA_PATH '{TEST_DIR}/sqlite_catalog_times_session_branches', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE bl.t (i INTEGER)
+
+# the drop of a branch schedules the file the branch wrote
+statement ok
+CALL ducklake_create_branch('bl', 'dropped')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS at_dropped (BRANCH 'dropped')
+
+statement ok
+INSERT INTO at_dropped.t VALUES (1)
+
+statement ok
+DETACH at_dropped
+
+statement ok
+CALL ducklake_drop_branch('bl', 'dropped')
+
+statement ok
+ATTACH '{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE schedule_start LIKE '20%+00') FROM raw.ducklake_files_scheduled_for_deletion
+----
+1	1
+
+# a branch merges its two files, which schedules them in a commit of the branch
+statement ok
+CALL ducklake_create_branch('bl', 'merged')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS at_merged (BRANCH 'merged')
+
+statement ok
+INSERT INTO at_merged.t VALUES (2)
+
+statement ok
+INSERT INTO at_merged.t VALUES (3)
+
+statement ok
+CALL ducklake_merge_adjacent_files('at_merged')
+
+statement ok
+DETACH at_merged
+
+query II
+SELECT count(*), count(*) FILTER (WHERE schedule_start LIKE '20%+00') FROM raw.ducklake_files_scheduled_for_deletion
+----
+3	3
+
+# the merge of the branch into main writes the merged file again and schedules the one it replaces
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('bl', 'merged')
+----
+1
+
+query II
+SELECT count(*), count(*) FILTER (WHERE schedule_start LIKE '20%+00') FROM raw.ducklake_files_scheduled_for_deletion
+----
+4	4
+
+# the snapshots that the merge moved to main carry the time of the merge
+query II
+SELECT count(*), count(*) FILTER (WHERE snapshot_time LIKE '20%+00') FROM raw.ducklake_snapshot
+----
+9	9
+
+query I
+SELECT list(i ORDER BY i) FROM bl.t
+----
+[2, 3]

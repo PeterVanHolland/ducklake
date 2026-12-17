@@ -308,6 +308,15 @@ bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 	       !active_transaction->GetCatalog().CatalogSnapshot() && !active_transaction->GetCatalog().OnBranch();
 }
 
+optional_idx DuckLakeFunctionInfo::GetSnapshotRowCount() {
+	auto active_transaction = GetTransaction();
+	auto &catalog = active_transaction->GetCatalog();
+	if (scan_type != DuckLakeScanType::SCAN_TABLE || catalog.OnBranch()) {
+		return optional_idx();
+	}
+	return catalog.GetSnapshotRowCount(*active_transaction, table, snapshot);
+}
+
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
                            const BoundTableFunction &function) {
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();

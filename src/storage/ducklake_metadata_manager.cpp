@@ -8401,9 +8401,10 @@ static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path,
 	                          DuckLakeUtil::BoolLiteral(path.path_is_relative), schedule_start);
 }
 
-static string ScheduledDeletionTupleWithSize(idx_t file_id, const DuckLakePath &path, optional_idx file_size_bytes) {
-	return StringUtil::Format("(%d, %s, %s, NOW(), %s)", file_id, SQLString(path.path),
-	                          DuckLakeUtil::BoolLiteral(path.path_is_relative),
+static string ScheduledDeletionTupleWithSize(idx_t file_id, const DuckLakePath &path, optional_idx file_size_bytes,
+                                             const string &schedule_start = "{SNAPSHOT_TIME}") {
+	return StringUtil::Format("(%d, %s, %s, %s, %s)", file_id, SQLString(path.path),
+	                          DuckLakeUtil::BoolLiteral(path.path_is_relative), schedule_start,
 	                          DuckLakeUtil::OptionalIdxOrNull(file_size_bytes));
 }
 
@@ -10529,8 +10530,9 @@ AND NOT EXISTS (
 		for (auto &file : files) {
 			auto path = GetRelativePath(file.path);
 			scheduled_deletions.push_back(
-			    schedule_file_size ? ScheduledDeletionTupleWithSize(file.id.index, path, file.file_size_bytes)
-			                       : ScheduledDeletionTuple(file.id.index, path, CurrentTimeLiteral()));
+			    schedule_file_size
+			        ? ScheduledDeletionTupleWithSize(file.id.index, path, file.file_size_bytes, CurrentTimeLiteral())
+			        : ScheduledDeletionTuple(file.id.index, path, CurrentTimeLiteral()));
 		}
 		auto result = Execute(InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions));
 		result->ThrowIfError("Failed to schedule files for clean-up in DuckLake: ");

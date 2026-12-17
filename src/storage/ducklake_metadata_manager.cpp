@@ -5079,6 +5079,22 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
+	if (file_list_type == FileListType::PRUNED_COUNT) {
+		if (filter_result.where_conditions.empty()) {
+			return string();
+		}
+		// a file whose condition is not true is left out of the scan
+		return query + StringUtil::Format(R"(
+SELECT CAST(COALESCE(SUM(CASE WHEN %s THEN 0 ELSE data.record_count END), 0) AS BIGINT)
+FROM %s data
+%s
+WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
+  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
+		)",
+		                                  filter_result.where_conditions,
+		                                  DataFileSource(file_events, chain, metadata_table_prefix, table_id.index),
+		                                  stats_join_list, table_id.index);
+	}
 
 	string stats_select_list;
 	string order_by_clause;
@@ -5147,6 +5163,24 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_I
 		query += "\nAND " + filter_result.where_conditions;
 	}
 	return query + order_by_clause;
+}
+
+optional_idx DuckLakeMetadataManager::GetPrunedRecordCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                           const FilterPushdownInfo &filter_info) {
+	vector<idx_t> runtime_filter_stats_columns;
+	auto query = GenerateFileListQuery(table, snapshot, &filter_info, {}, runtime_filter_stats_columns,
+	                                   FileListType::PRUNED_COUNT);
+	if (query.empty()) {
+		return optional_idx();
+	}
+	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get the pruned record count from DuckLake: ");
+	for (auto &row : *result) {
+		return row.GetValue<idx_t>(0);
+	}
+	// LCOV_EXCL_START
+	return optional_idx();
+	// LCOV_EXCL_STOP
 }
 
 vector<DuckLakeFileListEntry>

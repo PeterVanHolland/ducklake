@@ -539,6 +539,9 @@ public:
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The rows of the data files that the filters rule out, invalid when no condition can rule a file out
+	virtual optional_idx GetPrunedRecordCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+	                                          const FilterPushdownInfo &filter_info);
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
@@ -1284,7 +1287,7 @@ public:
 	string GetPathSeparator(const string &path);
 
 protected:
-	enum class FileListType : uint8_t { SCAN, EXTENDED };
+	enum class FileListType : uint8_t { SCAN, EXTENDED, PRUNED_COUNT };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
 	virtual string GetLatestSnapshotQuery() const;

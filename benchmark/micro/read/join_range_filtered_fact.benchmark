@@ -1,0 +1,28 @@
+# name: benchmark/micro/read/join_range_filtered_fact.benchmark
+# description: Join 5000 rows of a fact table, a range that leaves one of its 24 files, with a dimension 50 times
+# group: [read]
+
+name Join Range Filtered Fact
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/fact_by_day.benchmark.in
+
+# Each join checks its own count, since only the first result is verified
+run
+SELECT count(*) AS matches, sum(f.v) AS total, sum(length(f.tag)) AS tags, sum(length(d.name)) AS names
+FROM lake.fact f JOIN lake.dim d ON f.k = d.k WHERE f.v >= 2500000 AND f.v < 2505000;
+@for q in range(1, 50)
+SELECT CASE WHEN count(*) = 5000 THEN sum(f.v) + sum(length(f.tag)) + sum(length(d.name))
+ELSE error('the join must return 5000 rows') END
+FROM lake.fact f JOIN lake.dim d ON f.k = d.k WHERE f.v >= @{q * 480000} AND f.v < @{q * 480000 + 5000};
+@end
+
+result_query II
+SELECT matches, total FROM __answer
+----
+5000	12512497500

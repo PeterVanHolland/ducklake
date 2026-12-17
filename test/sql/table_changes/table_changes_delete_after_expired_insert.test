@@ -1,0 +1,138 @@
+# name: test/sql/table_changes/table_changes_delete_after_expired_insert.test
+# description: a kept snapshot reports the rows of the files it ended after the snapshot that inserted them is expired
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE ducklake
+
+# snapshots 2 and 3 insert, 4 deletes the whole file of 3
+statement ok
+CREATE TABLE t(i INTEGER)
+
+statement ok
+INSERT INTO t VALUES (10), (11)
+
+statement ok
+INSERT INTO t VALUES (1), (2)
+
+statement ok
+DELETE FROM t WHERE i < 10
+
+# snapshot 6 inserts and 7 updates every row of that file
+statement ok
+CREATE TABLE u(i INTEGER)
+
+statement ok
+INSERT INTO u VALUES (1), (2)
+
+statement ok
+UPDATE u SET i = i + 100
+
+statement ok
+INSERT INTO t VALUES (20)
+
+# snapshot 10 inserts, 11 deletes one row into a delete file and 12 the rest of the file
+statement ok
+CREATE TABLE v(i INTEGER)
+
+statement ok
+INSERT INTO v VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM v WHERE i = 1
+
+statement ok
+DELETE FROM v
+
+statement ok
+INSERT INTO v VALUES (4)
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [3, 6, 10, 11])
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+
+query III
+SELECT snapshot_id, change_type, i FROM table_changes('t', 4, 4) ORDER BY ALL
+----
+4	delete	1
+4	delete	2
+
+query II
+SELECT snapshot_id, i FROM ducklake_table_deletions('ducklake', 'main', 't', 4, 4) ORDER BY ALL
+----
+4	1
+4	2
+
+# a range over the expired insert reports the rows as before the expiry
+query III
+SELECT snapshot_id, change_type, i FROM table_changes('t', 2, 8) ORDER BY ALL
+----
+2	insert	10
+2	insert	11
+3	insert	1
+3	insert	2
+4	delete	1
+4	delete	2
+8	insert	20
+
+query III
+SELECT snapshot_id, change_type, i FROM table_changes('u', 7, 7) ORDER BY ALL
+----
+7	update_postimage	101
+7	update_postimage	102
+7	update_preimage	1
+7	update_preimage	2
+
+# the delete file stays with its data file, so the rest of the file is all that snapshot 12 reports
+query III
+SELECT snapshot_id, change_type, i FROM table_changes('v', 12, 12) ORDER BY ALL
+----
+12	delete	2
+12	delete	3
+
+query I
+SELECT list(i ORDER BY i) FROM t AT (VERSION => 4)
+----
+[10, 11]
+
+# the ended files stay until the snapshots that ended them are expired
+query II
+SELECT (SELECT count(*) FROM ducklake_meta.ducklake_data_file),
+    (SELECT count(*) FROM ducklake_meta.ducklake_delete_file)
+----
+7	1
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [4, 7, 12])
+
+query II
+SELECT (SELECT count(*) FROM ducklake_meta.ducklake_data_file),
+    (SELECT count(*) FROM ducklake_meta.ducklake_delete_file)
+----
+4	0
+
+query III
+SELECT snapshot_id, change_type, i FROM table_changes('t', 2, 8) ORDER BY ALL
+----
+2	insert	10
+2	insert	11
+8	insert	20
+
+query I
+SELECT list(i ORDER BY i) FROM u
+----
+[101, 102]

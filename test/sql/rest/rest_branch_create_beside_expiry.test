@@ -13,7 +13,7 @@ ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{B
 statement ok rest_db:rest_server_con
 CREATE TABLE dl.t(i INTEGER)
 
-# the snapshots 2, 4 and 6 each read a file no other snapshot reads, the head 8 reads the fourth file
+# the snapshots 2, 4 and 6 each scan a file no other snapshot scans, the head 8 scans the fourth file
 statement ok rest_db:rest_server_con
 INSERT INTO dl.t VALUES (1)
 
@@ -48,14 +48,14 @@ SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 4)
 ----
 [2]
 
-# an expiry of the snapshots 2 and 4 is open on the server, a creation at snapshot 4 commits, the expiry commits
+# an expiry of the snapshots 2 to 5 is open on the server, a creation at snapshot 4 commits, the expiry commits
 statement ok rest_db:srv1
 BEGIN
 
 query I rest_db:srv1
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [2, 4])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [2, 3, 4, 5])
 ----
-[2, 4]
+[2, 3, 4, 5]
 
 statement ok rest_db:srv2
 CALL ducklake_create_branch('dl', 'held', version => 4)
@@ -73,15 +73,15 @@ SELECT list(i ORDER BY i) FROM client.t AT (VERSION => 'held')
 query I rest_db:rest_server_con
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
 ----
-[0, 1, 3, 4, 5, 6, 7, 8, 9, 10]
+[0, 1, 4, 6, 7, 8, 9, 10]
 
 query II rest_db:rest_server_con
 SELECT snapshot_id, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 8 ORDER BY snapshot_id
 ----
 9	{branches_created=[held]}
-10	{snapshots_expired=[2]}
+10	{snapshots_expired=[2, 3, 5]}
 
-# the mirror, a creation at snapshot 6 is open while the expiry of the snapshot and a cleanup commit
+# the mirror, a creation at snapshot 6 is open while an expiry of 6 and 7 and a cleanup commit
 statement ok rest_db:srv2
 BEGIN
 
@@ -89,9 +89,9 @@ statement ok rest_db:srv2
 CALL ducklake_create_branch('dl', 'dev', version => 6)
 
 query I rest_db:srv1
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [6])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [6, 7])
 ----
-[6]
+[6, 7]
 
 # the files of the snapshots 2 and 6
 query I rest_db:srv1

@@ -678,6 +678,8 @@
         "test/sql/transaction/commit_unknown_publication_internal_error.test",
         "test/sql/table_changes/table_changes_expired_rewrite_snapshots.test",
         "test/sql/table_changes/table_changes_retained_rewrite_files.test",
+        "test/sql/table_changes/table_changes_delete_after_expired_insert.test",
+        "test/sql/table_changes/table_changes_inlined_delete_after_expired_insert.test",
         "test/sql/branches/branch_expire_dropped_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_marker.test",
         "test/sql/branches/branch_expire_rewrite_snapshot.test",

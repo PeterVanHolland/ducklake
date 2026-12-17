@@ -19,6 +19,10 @@ CREATE TABLE dl.t AS SELECT range i FROM range(10)
 statement ok
 DELETE FROM dl.t
 
+# an expiry keeps the newest snapshot, and a delete reads the file it ended in its change feed
+statement ok
+CREATE SCHEMA dl.later
+
 statement ok
 BEGIN
 

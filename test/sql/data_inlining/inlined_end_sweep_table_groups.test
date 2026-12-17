@@ -60,12 +60,16 @@ SELECT count(*), count(DISTINCT table_id) FROM meta.ducklake_inlined_data_visibi
 ----
 201	201
 
+# a head behind the deletes, whose change feed reads the versions they ended
+statement ok
+CREATE SCHEMA dl.later
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 # the head alone stays, no snapshot reads a deleted version any more
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [0, 1, 2])
+CALL ducklake_expire_snapshots('dl', versions => [0, 1, 2, 3])
 
 statement ok
 CALL disable_logging()

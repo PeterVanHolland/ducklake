@@ -29,12 +29,12 @@ DELETE FROM dl.v
 statement ok
 CREATE TABLE dl.u (i INTEGER)
 
-# the retry expires snapshot 1 again
+# the retry expires the snapshots 1 and 2 again, which read and ended the first file of t
 statement ok a
 BEGIN
 
 statement ok a
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
 
 statement ok a
 INSERT INTO dl.t VALUES (10)
@@ -55,7 +55,7 @@ statement ok a
 BEGIN
 
 statement ok a
-CALL ducklake_expire_snapshots('dl', versions => [3])
+CALL ducklake_expire_snapshots('dl', versions => [3, 4])
 
 statement ok a
 INSERT INTO dl.t VALUES (11)

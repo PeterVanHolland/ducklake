@@ -20,6 +20,10 @@ CREATE TABLE dl.t AS SELECT 42 AS i
 statement ok
 DELETE FROM dl.t
 
+# a snapshot behind the delete, so that the delete can be expired
+statement ok
+CREATE SCHEMA dl.later
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -27,7 +31,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
 
 statement ok
 CALL disable_logging()
@@ -55,7 +59,7 @@ INSERT INTO dl.u VALUES (8)
 
 # the branch forks at the snapshot of the first expiry, before u is created
 statement ok
-CALL ducklake_create_branch('dl', 'dev', version => 3)
+CALL ducklake_create_branch('dl', 'dev', version => 4)
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -64,7 +68,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [4])
+CALL ducklake_expire_snapshots('dl', versions => [5])
 
 statement ok
 CALL disable_logging()
@@ -73,7 +77,7 @@ CALL disable_logging()
 query I
 SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%NOT EXISTS (SELECT 1 FROM%ducklake_branch b%'
-AND query LIKE '%f.begin_snapshot <= 3 AND (f.end_snapshot IS NULL OR 3 < f.end_snapshot)%'
+AND query LIKE '%f.begin_snapshot <= 4 AND (f.end_snapshot IS NULL OR 4 < f.end_snapshot)%'
 ----
 true
 

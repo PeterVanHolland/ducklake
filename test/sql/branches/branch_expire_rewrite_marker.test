@@ -43,9 +43,13 @@ INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, 
 statement ok
 INSERT INTO meta.ducklake_snapshot_changes VALUES (3, 'rewrite_delete:1', NULL, NULL, NULL, 1)
 
-# the expiry leaves no snapshot of main in the range of file 0, the marker of dev does not keep it
+# a snapshot of main behind the delete, so that the delete can be expired
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [2])
+CREATE SCHEMA lake.later
+
+# the expiry leaves no snapshot of main from the begin to the end of file 0, the marker of dev does not keep it
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2, 3])
 
 query I
 SELECT count(*) FROM meta.ducklake_data_file

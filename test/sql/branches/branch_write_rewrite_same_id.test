@@ -121,13 +121,18 @@ SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 1, 7) ORDER BY ALL
 6	insert	4
 7	delete	4
 
-# main expires 4 to 6, its rewrite snapshot among them, dev holds a snapshot at each of the ids
+# a snapshot of main behind the delete at 7, so that the delete can be expired
+statement ok
+CREATE SCHEMA dl.later
+
+# main expires 4 to 7, its rewrite snapshot among them, dev holds a snapshot at each of the ids
 query I
-SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4, 5, 6]) ORDER BY ALL
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [4, 5, 6, 7]) ORDER BY ALL
 ----
 4
 5
 6
+7
 
 # the expiry took snapshots of main alone, its rewrite snapshot among them
 query ITT
@@ -136,7 +141,7 @@ SELECT branch_id, list(snapshot_id ORDER BY snapshot_id),
 FROM meta.ducklake_snapshot JOIN meta.ducklake_snapshot_changes USING (branch_id, snapshot_id)
 GROUP BY ALL ORDER BY ALL
 ----
-0	[0, 1, 2, 3, 7, 8]	NULL
+0	[0, 1, 2, 3, 8, 9]	NULL
 1	[3, 4, 5, 6, 7]	[7]
 
 # the snapshot 5 of dev keeps no delete file the rewrite ended, its marker at 7 no data file main ended there
@@ -153,7 +158,7 @@ data file	5	NULL
 
 # the snapshot 5 of dev hides no rewrite, the feed of main reports the rewrite at 5 by the two data files left
 query ITI
-SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 1, 7) ORDER BY ALL
+SELECT snapshot_id, change_type, i FROM dl.table_changes('t', 1, 8) ORDER BY ALL
 ----
 2	insert	1
 2	insert	2

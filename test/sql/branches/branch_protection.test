@@ -151,7 +151,7 @@ SELECT COUNT(*) FROM ducklake_expire_snapshots('dl', versions => [2], dry_run =>
 1
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [2, 3, 4], dry_run => false)
+CALL ducklake_expire_snapshots('dl', versions => [2, 3, 4, 5], dry_run => false)
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)

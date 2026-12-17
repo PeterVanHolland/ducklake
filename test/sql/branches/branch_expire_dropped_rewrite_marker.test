@@ -52,9 +52,9 @@ SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND 
 ----
 rewrite_delete:1
 
-# the expiry leaves no snapshot of main in the range of file 0, the marker gone left behind does not keep it
+# the expiry leaves no snapshot of main from the begin to the end of file 0, the marker gone left does not keep it
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [2])
+CALL ducklake_expire_snapshots('lake', versions => [2, 3])
 
 query I
 SELECT count(*) FROM meta.ducklake_data_file

@@ -10,13 +10,14 @@ require ducklake
 
 require parquet
 
-argument lake expire_inlined_ends_v1
+argument lake expire_inlined_ends_v2
 
 argument work expire_inlined_ends_work
 
 cache_file ${lake}_ready.marker
 
 # Three transactions create 200 tables, inline three rows into each and delete one of them
+# The deleted rows stay until the snapshot of the delete is expired, so a later snapshot follows
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
@@ -34,6 +35,7 @@ COMMIT; BEGIN;
 DELETE FROM lake.e@{k} WHERE i = 2;
 @end
 COMMIT;
+CREATE SCHEMA lake.later;
 SELECT CASE WHEN (SELECT count(*) <> 200 FROM __ducklake_metadata_lake.ducklake_inlined_data_visibility)
 OR (SELECT count(*) <> 2 FROM lake.e199)
 THEN error('unexpected expire inlined ends fixture') END;
@@ -63,4 +65,4 @@ SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => 
 result_query II
 SELECT expired, (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_visibility) FROM __answer
 ----
-3	0
+4	0

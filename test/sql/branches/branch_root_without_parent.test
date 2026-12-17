@@ -20,6 +20,10 @@ CREATE TABLE dl.t AS SELECT 42 AS i
 statement ok
 DELETE FROM dl.t
 
+# a snapshot behind the delete, so that the delete can be expired
+statement ok
+CREATE SCHEMA dl.later
+
 statement ok
 INSERT INTO meta.ducklake_branch VALUES (1, 'island', NULL, NULL)
 
@@ -30,7 +34,7 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
 
 statement ok
 CALL disable_logging()
@@ -56,7 +60,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()
 ----
-[0, 2, 3]
+[0, 3, 4]
 
 statement ok
 DETACH dl

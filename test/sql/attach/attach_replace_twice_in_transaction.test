@@ -15,12 +15,12 @@ CREATE TABLE lake.t AS SELECT 1 AS i
 statement ok
 DELETE FROM lake.t
 
-# the expiry of a snapshot schedules its file for deletion
-statement ok
-CALL ducklake_expire_snapshots('lake', versions => [1])
-
 statement ok
 INSERT INTO lake.t VALUES (2)
+
+# the expiry of the snapshots that read a file schedules it for deletion
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1, 2])
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
@@ -33,7 +33,7 @@ statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
 
 statement ok
-CALL ducklake_expire_snapshots('lake', versions => [2])
+CALL ducklake_expire_snapshots('lake', versions => [0])
 
 statement error
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_other.db' AS lake
@@ -105,7 +105,7 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_replace_twice_old.db' AS lake
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('lake')
 ----
-[0, 2, 3]
+[0, 3]
 
 # an insert holds the next replacement back also behind a replacement by another connection
 statement ok

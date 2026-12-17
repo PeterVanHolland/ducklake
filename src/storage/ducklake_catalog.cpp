@@ -551,13 +551,23 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	DuckLakeSnapshot snapshot;
+	bool on_branch = OnBranch();
+	if (on_branch) {
+		// a branch numbers its own schema versions, the version rows of main name the version of the table
+		snapshot = metadata_manager.GetSnapshotForSchemaVersion(table_id, schema_version);
+		schema_version = snapshot.schema_version;
+	}
 	// a schema that is cached for the version saves the load at the begin snapshot
 	auto cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(schema_version));
 	auto entry = cached ? cached->catalog_set.GetEntryById(table_id) : nullptr;
 	if (entry) {
 		transaction.PinSchemaCacheEntry(std::move(cached));
 	} else {
-		auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
+		if (!on_branch) {
+			snapshot = metadata_manager.GetSnapshotForSchemaVersion(table_id, schema_version);
+		}
 		// the begin snapshot may belong to another schema version
 		entry = GetSchemaForSnapshot(transaction, snapshot, true).GetEntryById(table_id);
 	}

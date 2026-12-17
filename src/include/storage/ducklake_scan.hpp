@@ -36,7 +36,7 @@ public:
 
 	static CopyFunctionCatalogEntry &GetCopyFunction(ClientContext &context, const Identifier &name);
 
-	//! Marks the scans of a bound statement whose rows a join reads
+	//! Marks the scans of a bound statement that has a join, and those whose rows a join reads
 	static void MarkJoinedScans(PlannerExtensionInput &input, BoundStatement &statement);
 };
 
@@ -69,6 +69,7 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	bool include_local_changes = true;
 	//! Whether a join reads the rows of the scan
 	bool feeds_join = false;
+	bool statement_has_join = false;
 
 	//! An estimate of the committed rows at the snapshot of a table scan, invalid when not known
 	optional_idx GetSnapshotRowCount();

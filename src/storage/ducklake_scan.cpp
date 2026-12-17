@@ -22,6 +22,9 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -298,6 +301,18 @@ static bool FeedsJoin(const LogicalOperator &op, bool joined) {
 	}
 }
 
+static bool HasJoin(const LogicalOperator &op) {
+	if (IsJoin(op)) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (HasJoin(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Marks the scans whose rows a join reads and collects the CTEs that a join reads through a reference
 static void MarkJoinedScans(LogicalOperator &op, bool joined, unordered_set<idx_t> &joined_ctes) {
 	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
@@ -315,10 +330,20 @@ static void MarkJoinedScans(LogicalOperator &op, bool joined, unordered_set<idx_
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
-		if (joined && get.function.GetName() == "ducklake_scan") {
-			get.function.function_info->Cast<DuckLakeFunctionInfo>().feeds_join = true;
+		if (get.function.GetName() == "ducklake_scan") {
+			auto &info = get.function.function_info->Cast<DuckLakeFunctionInfo>();
+			info.statement_has_join = true;
+			info.feeds_join = info.feeds_join || joined;
 		}
 	}
+	// the subquery in the condition of an outer join is planned later
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
+		ExpressionIterator::EnumerateExpression(*expression, [&](Expression &child) {
+			if (child.GetExpressionClass() == ExpressionClass::BOUND_SUBQUERY) {
+				MarkJoinedScans(*child.Cast<BoundSubqueryExpression>().SubqueryMutable().plan, false, joined_ctes);
+			}
+		});
+	});
 	joined = FeedsJoin(op, joined);
 	for (auto &child : op.children) {
 		MarkJoinedScans(*child, joined, joined_ctes);
@@ -326,7 +351,7 @@ static void MarkJoinedScans(LogicalOperator &op, bool joined, unordered_set<idx_
 }
 
 void DuckLakeFunctions::MarkJoinedScans(PlannerExtensionInput &, BoundStatement &statement) {
-	if (statement.plan) {
+	if (statement.plan && HasJoin(*statement.plan)) {
 		unordered_set<idx_t> joined_ctes;
 		duckdb::MarkJoinedScans(*statement.plan, false, joined_ctes);
 	}
@@ -380,7 +405,7 @@ optional_idx DuckLakeFunctionInfo::GetSnapshotRowCount() {
 	if (scan_type != DuckLakeScanType::SCAN_TABLE || catalog.OnBranch()) {
 		return optional_idx();
 	}
-	return catalog.GetSnapshotRowCount(*active_transaction, table, snapshot);
+	return catalog.GetSnapshotRowCount(*active_transaction, table, snapshot, statement_has_join);
 }
 
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
@@ -401,6 +426,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionDa
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
 	serializer.WritePropertyWithDefault<bool>(110, "feeds_join", func_info.feeds_join, false);
+	serializer.WritePropertyWithDefault<bool>(111, "statement_has_join", func_info.statement_has_join, false);
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -426,6 +452,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
 	auto feeds_join = deserializer.ReadPropertyWithExplicitDefault<bool>(110, "feeds_join", false);
+	auto statement_has_join = deserializer.ReadPropertyWithExplicitDefault<bool>(111, "statement_has_join", false);
 
 	// If ducklake_scan was registered before parquet was loaded, we set it now
 	if (!function.bind) {
@@ -454,6 +481,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
 	func_info.feeds_join = feeds_join;
+	func_info.statement_has_join = statement_has_join;
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }

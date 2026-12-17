@@ -1263,23 +1263,33 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 }
 
 optional_idx DuckLakeCatalog::GetSnapshotRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
-                                                  DuckLakeSnapshot snapshot) {
-	// next_row_id bounds the rows of every snapshot, a record count of at least half of it needs no query
-	static constexpr idx_t MAX_ROW_ID_FACTOR = 2;
-	auto stats = GetTableStats(transaction, table.GetTableId());
-	if (stats && !stats->record_count_unknown && stats->next_row_id <= MAX_ROW_ID_FACTOR * stats->record_count) {
-		return stats->record_count;
-	}
+                                                  DuckLakeSnapshot snapshot, bool count_rows) {
 	auto key = SnapshotRowCountCacheKey(table.GetTableId(), snapshot.snapshot_id);
 	auto cached = GetObjectCacheInstance().Get<DuckLakeTableNetRowCountCacheEntry>(key);
 	if (cached) {
 		return cached->row_count;
 	}
-	auto row_count = transaction.GetMetadataManager().GetRowCountEstimate(table, snapshot);
-	if (row_count.IsValid()) {
-		PutCacheEntry(std::move(key),
-		              make_shared_ptr<DuckLakeTableNetRowCountCacheEntry>(snapshot.snapshot_id, row_count.GetIndex()));
+	shared_ptr<DuckLakeTableStats> stats;
+	if (snapshot.snapshot_id <= transaction.GetSnapshot().snapshot_id) {
+		// a pinned catalog reads snapshots above its pin, which its stats can predate
+		stats = GetTableStats(transaction, table.GetTableId());
 	}
+	// next_row_id bounds the rows of every snapshot, a record count of at least half of it can stand for them
+	static constexpr idx_t MAX_ROW_ID_FACTOR = 2;
+	if (!count_rows && stats && !stats->record_count_unknown &&
+	    stats->next_row_id <= MAX_ROW_ID_FACTOR * stats->record_count) {
+		return stats->record_count;
+	}
+	auto row_count = transaction.GetMetadataManager().GetRowCountEstimate(table, snapshot);
+	if (!row_count.IsValid()) {
+		return row_count;
+	}
+	if (stats) {
+		// partially visible files can count rewritten rows twice
+		row_count = MinValue(row_count.GetIndex(), stats->next_row_id);
+	}
+	PutCacheEntry(std::move(key),
+	              make_shared_ptr<DuckLakeTableNetRowCountCacheEntry>(snapshot.snapshot_id, row_count.GetIndex()));
 	return row_count;
 }
 

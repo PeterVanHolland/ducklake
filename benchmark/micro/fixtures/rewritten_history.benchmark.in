@@ -4,7 +4,7 @@
 
 argument lake rewritten_history
 
-# The snapshot that the fixture expires, none by default
+# The snapshots that the fixture expires, none by default
 argument expired 99
 
 cache_file ${lake}_ready.marker
@@ -29,10 +29,12 @@ DELETE FROM lake.t WHERE id % 100 = @{r}; COMMIT; BEGIN;
 @end
 COMMIT;
 CALL ducklake_expire_snapshots('lake', versions => [${expired}]);
-SELECT CASE WHEN (SELECT count(*) <> 33 - (${expired} <= 32)::INT FROM lake.snapshots() WHERE snapshot_id <= 32)
-OR (SELECT count(*) <> 1 FROM lake.snapshots() WHERE snapshot_id = 22 AND changes::VARCHAR LIKE '%rewrite_delete%')
+SELECT CASE WHEN (SELECT count(*) <> 33 - (SELECT count(*) FROM unnest([${expired}]) e(v) WHERE v <= 32)
+FROM lake.snapshots() WHERE snapshot_id <= 32)
+OR (SELECT count(*) <> 1 - list_contains([${expired}], 22)::INT FROM lake.snapshots()
+WHERE snapshot_id = 22 AND changes::VARCHAR LIKE '%rewrite_delete%')
 OR (SELECT count(*) <> 1 FROM __ducklake_metadata_lake.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 22)
-THEN error('${lake}: expected 33 snapshots without the expired one and one rewritten file at snapshot 22') END;
+THEN error('${lake}: expected 33 snapshots without the expired ones and one rewritten file at snapshot 22') END;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;
 @seal ${lake}

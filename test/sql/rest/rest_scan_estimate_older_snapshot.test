@@ -1,0 +1,49 @@
+# name: test/sql/rest/rest_scan_estimate_older_snapshot.test
+# description: A REST client plans the scan of an older snapshot without a scan request for its estimate
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id BIGINT)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20000)
+
+statement ok
+DELETE FROM dl.t
+
+query I
+SELECT max(snapshot_id) FROM dl.snapshots()
+----
+3
+
+# warm the catalog of the older snapshot
+statement ok
+EXPLAIN SELECT * FROM dl.t AT (VERSION => 2)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+EXPLAIN SELECT * FROM dl.t AT (VERSION => 2)
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server listed no files and counted nothing
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'ducklake_data_file') OR contains(query, 'SUM(record_count)')
+----
+0
+
+query I
+SELECT count(*) FROM dl.t AT (VERSION => 2)
+----
+20000
+
+include test/template/rest_teardown.test_template

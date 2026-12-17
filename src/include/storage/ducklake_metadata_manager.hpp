@@ -366,6 +366,9 @@ public:
 	//! is read as it is, so it is cast to the type
 	string InlinedColumnForBounds(const Identifier &inlined_table_name, const Identifier &column_name,
 	                              const LogicalType &type);
+	//! The same for a column that is read as it is, by the type it has in the metadata database
+	static string InlinedColumnForBounds(const Identifier &inlined_table_name, const Identifier &column_name,
+	                                     const LogicalType &column_type, const LogicalType &type);
 	//! The inlined rows to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table);
 	//! The order of the rows in a flushed file

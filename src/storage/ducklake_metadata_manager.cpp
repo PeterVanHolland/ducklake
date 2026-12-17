@@ -544,8 +544,23 @@ string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined
 		return read;
 	}
 	auto entry = column_types->find(column_name);
-	if (entry == column_types->end() || SameColumnType(entry->second, type)) {
+	if (entry == column_types->end()) {
 		return read;
+	}
+	return InlinedColumnForBounds(inlined_table_name, column_name, entry->second, type);
+}
+
+string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined_table_name,
+                                                       const Identifier &column_name, const LogicalType &column_type,
+                                                       const LogicalType &type) {
+	auto column = SQLQuotedIdentifier::ToString(column_name);
+	if (SameColumnType(column_type, type)) {
+		return column;
+	}
+	if (CastChangesValues(column_type, type, false)) {
+		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: column %s is %s in the "
+		                            "metadata database, which the metadata profile creates as %s",
+		                            inlined_table_name, column_name, column_type, type);
 	}
 	// the smallest text is not the smallest number
 	return "CAST(" + column + " AS " + type.ToString() + ")";

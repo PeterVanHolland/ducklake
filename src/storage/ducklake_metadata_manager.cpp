@@ -557,7 +557,8 @@ string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined
 	if (SameColumnType(column_type, type)) {
 		return column;
 	}
-	if (CastChangesValues(column_type, type, false)) {
+	// a string that is read from bytes gets escape codes
+	if (type.id() == LogicalTypeId::VARCHAR && CastChangesValues(column_type, type, false)) {
 		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: column %s is %s in the "
 		                            "metadata database, which the metadata profile creates as %s",
 		                            inlined_table_name, column_name, column_type, type);

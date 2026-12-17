@@ -1,5 +1,5 @@
 # name: test/sql/quack/inlined_table_other_profile_bounds.test
-# description: A commit that the Quack server carries out reads the bounds of inlined rows as their type when a direct attach has created their column under a metadata profile: the smallest text 10 was stored as the minimum of 2, 10 and 99 and a filter below it lost the row 2
+# description: A commit of the Quack server reads the bounds of inlined rows by the type of their column
 # group: [quack]
 
 require ducklake
@@ -13,7 +13,9 @@ require quack
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile_bounds', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/quack_other_profile_bounds', DATA_INLINING_ROW_LIMIT 10
+)
 
 # each table has a data file with 20 rows and inlined rows
 foreach tbl dropped rewritten
@@ -44,19 +46,24 @@ DELETE FROM dl.rewritten WHERE id <= 11
 
 # the columns as a direct attach creates them under a profile that stores INTEGER as text and strings as bytes
 statement ok
-CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN i TYPE VARCHAR')
+CALL quack_query_by_name('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN i TYPE VARCHAR')
 
 statement ok
-CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_2_2 ALTER COLUMN i TYPE VARCHAR')
+CALL quack_query_by_name('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_2_2 ALTER COLUMN i TYPE VARCHAR')
 
 statement ok
-CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_3_3 ALTER COLUMN s TYPE BLOB USING encode(s)')
+CALL quack_query_by_name('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_3_3 ALTER COLUMN s TYPE BLOB USING encode(s)')
 
 statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile_bounds', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/quack_other_profile_bounds', DATA_INLINING_ROW_LIMIT 10
+)
 
 statement ok
 CALL enable_logging('QueryLog', storage = 'memory')
@@ -69,7 +76,8 @@ statement ok
 CALL ducklake_rewrite_data_files('dl', 'rewritten', delete_threshold => 0)
 
 query IITT
-SELECT table_id, column_id, min_value, max_value FROM __ducklake_metadata_dl.ducklake_table_column_stats WHERE table_id <= 2 AND column_id = 2 ORDER BY table_id
+SELECT table_id, column_id, min_value, max_value FROM __ducklake_metadata_dl.ducklake_table_column_stats
+WHERE table_id <= 2 AND column_id = 2 ORDER BY table_id
 ----
 1	2	2	99
 2	2	2	119
@@ -78,14 +86,15 @@ SELECT table_id, column_id, min_value, max_value FROM __ducklake_metadata_dl.duc
 statement error
 DELETE FROM dl.strings WHERE id <= 20
 ----
-Failed to read inlined data from DuckLake table "ducklake_inlined_data_3_3": column "s" is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+column "s" is BLOB in the metadata database, which the metadata profile creates as VARCHAR
 
 statement ok
 CALL disable_logging()
 
-# the server carried out the three commits
+# the three commits were sent to the server
 query I
-SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%FROM ducklake_commit(%' AND message NOT LIKE '%duckdb_logs%'
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'QueryLog' AND message LIKE '%FROM ducklake_commit(%' AND message NOT LIKE '%duckdb_logs%'
 ----
 3
 
@@ -96,16 +105,20 @@ SELECT count(*) FROM ducklake_list_files('dl', 'strings')
 
 # with the column as this attachment creates it, a filter below the smallest text finds its row
 statement ok
-CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN i TYPE INTEGER')
+CALL quack_query_by_name('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN i TYPE INTEGER')
 
 statement ok
-CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_2_2 ALTER COLUMN i TYPE INTEGER')
+CALL quack_query_by_name('__ducklake_metadata_dl',
+	'ALTER TABLE ducklake_inlined_data_2_2 ALTER COLUMN i TYPE INTEGER')
 
 statement ok
 DETACH dl
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile_bounds', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/quack_other_profile_bounds', DATA_INLINING_ROW_LIMIT 10
+)
 
 foreach tbl dropped rewritten
 

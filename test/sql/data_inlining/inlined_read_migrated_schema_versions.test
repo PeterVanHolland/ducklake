@@ -61,6 +61,12 @@ SELECT * FROM dl.t2
 ----
 7	70
 
+# one statement looks t1 up at its begin snapshot and reads t2, which the schema of that snapshot does not hold
+query II
+SELECT rows_flushed, (SELECT c1 FROM dl.t2) FROM ducklake_flush_inlined_data('dl', table_name => 't1')
+----
+2	70
+
 query II
 SELECT * FROM dl.t2 AT (VERSION => 4)
 ----

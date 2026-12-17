@@ -38,6 +38,10 @@ DELETE FROM dl.a WHERE id < 1003
 statement ok
 COMMIT
 
+# the record count is written by hand
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 40
+
 # the two live files of the table hold 45 records
 query I
 SELECT record_count FROM meta.ducklake_table_stats

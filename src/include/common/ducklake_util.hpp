@@ -117,6 +117,8 @@ public:
 	//! Copy extension-registered settings from one context onto another. Core engine settings
 	//! are not copied, and settings that change the types read are turned off.
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
+	//! Throws the error of a failed thread start when a test allows no more than the started threads
+	static void CheckThreadStart(DatabaseInstance &db, idx_t started_threads);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
 	//! Sets an extension setting of the session, if the extension that defines it is loaded

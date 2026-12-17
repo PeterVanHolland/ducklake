@@ -301,9 +301,34 @@ optional_idx DuckLakeSchemaCacheEntry::GetEstimatedCacheMemory() const {
 void DuckLakeSchemaPinState::Clear() {
 	lock_guard<mutex> guard(lock);
 	pins.clear();
+	query_entries.clear();
 }
 
-void DuckLakeSchemaPinState::Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+void DuckLakeSchemaPinState::SetQuery(transaction_t query) {
+	if (entries_query != query) {
+		entries_query = query;
+		query_entries.clear();
+	}
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetQueryEntry(transaction_t query, idx_t schema_version) {
+	lock_guard<mutex> guard(lock);
+	SetQuery(query);
+	auto entry = query_entries.find(schema_version);
+	return entry == query_entries.end() ? nullptr : entry->second;
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t query, idx_t schema_version,
+                                                                 shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	D_ASSERT(entry);
+	lock_guard<mutex> guard(lock);
+	SetQuery(query);
+	auto *raw = entry.get();
+	pins.emplace(raw, entry);
+	return query_entries.emplace(schema_version, std::move(entry)).first->second;
+}
+
+void DuckLakeSchemaPinState::Keep(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	D_ASSERT(entry);
 	lock_guard<mutex> guard(lock);
 	auto *raw = entry.get();
@@ -358,9 +383,11 @@ void DuckLakeCatalog::ConnectREST() {
 	if (entry != options.metadata_parameters.end()) {
 		catalog_name = entry->second.ToString();
 	}
+	// the branch that the client names to the server, none for main
+	auto branch_name = StringUtil::CIEquals(options.branch_name, "main") ? string() : options.branch_name;
 	auto client = make_uniq<DuckLakeRESTClient>(GetDatabase(), std::move(url), std::move(token));
 	// the server tells the client the prefix of the catalog, and which requests it supports
-	client->Discover(catalog_name);
+	client->Discover(catalog_name, branch_name);
 	rest_client = std::move(client);
 }
 
@@ -560,11 +587,17 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 		schema_version = snapshot.schema_version;
 	}
 	// a schema that is cached for the version saves the load at the begin snapshot
-	auto cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(schema_version));
+	auto cached = transaction.GetQuerySchemaCacheEntry(schema_version);
+	if (!cached) {
+		cached = GetObjectCacheInstance().Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(schema_version));
+	}
 	auto entry = cached ? cached->catalog_set.GetEntryById(table_id) : nullptr;
 	if (entry) {
-		transaction.PinSchemaCacheEntry(std::move(cached));
-	} else {
+		// the set that the query reads for the version
+		cached = transaction.PinSchemaCacheEntry(schema_version, std::move(cached));
+		entry = cached->catalog_set.GetEntryById(table_id);
+	}
+	if (!entry) {
 		if (!on_branch) {
 			snapshot = metadata_manager.GetSnapshotForSchemaVersion(table_id, schema_version);
 		}
@@ -581,29 +614,42 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot, bool at_snapshot) {
+	if (!at_snapshot) {
+		// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
+		auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
+		if (query_entry) {
+			return query_entry;
+		}
+	}
 	auto &cache = GetObjectCacheInstance();
 	auto key =
 	    SchemaCacheKey(snapshot.schema_version, at_snapshot ? optional_idx(snapshot.snapshot_id) : optional_idx());
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
-	if (cached) {
+	if (!cached) {
+		auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
+		lock_guard<mutex> guard(cache_entries_lock);
+		cached =
+		    cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set), GetNewUncommittedCatalogVersion());
+		TrackCacheEntry(key, cached);
+		if (at_snapshot) {
+			snapshot_schema_cache_keys[snapshot.schema_version].insert(key);
+		}
+	}
+	if (at_snapshot) {
+		// a set of a begin snapshot is not the set that a query reads for the schema version
+		transaction.KeepSchemaCacheEntry(cached);
 		return cached;
 	}
-	auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
-	lock_guard<mutex> guard(cache_entries_lock);
-	auto entry = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set));
-	TrackCacheEntry(key, entry);
-	if (at_snapshot) {
-		snapshot_schema_cache_keys[snapshot.schema_version].insert(key);
-	}
-	return entry;
+	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
 DuckLakeCatalogSet &DuckLakeCatalog::GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
                                                           bool at_snapshot) {
-	auto entry = GetSchemaCacheEntry(transaction, snapshot, at_snapshot);
-	auto &catalog_set = entry->catalog_set;
-	transaction.PinSchemaCacheEntry(std::move(entry));
-	return catalog_set;
+	return GetSchemaCacheEntry(transaction, snapshot, at_snapshot)->catalog_set;
+}
+
+idx_t DuckLakeCatalog::GetSchemaCatalogVersion(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
+	return GetSchemaCacheEntry(transaction, snapshot)->catalog_version;
 }
 
 //! `parent_path` is the quoted path of the enclosing column (e.g. "s"), empty for a top-level column

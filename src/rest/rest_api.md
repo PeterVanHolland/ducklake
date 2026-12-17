@@ -225,6 +225,11 @@ end snapshot is `NULL`. Types that Arrow does not have are
 DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
 inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
 
+An Arrow interval holds its time part in nanoseconds, about 292 years. A column with an `interval` whose time part is
+larger is sent as the three parts of its intervals instead: a struct with the members `months` (`int32`), `days`
+(`int32`) and `micros` (`int64`) that has the extension name `ducklake.interval`. That holds for the intervals inside
+of lists, structs and maps too, and for the rows of an `insert_rows` request.
+
 ## Specification
 
 The API is specified as a [Smithy](https://smithy.io) model in `src/rest/api/*.smithy`: the `DuckLake` service, an

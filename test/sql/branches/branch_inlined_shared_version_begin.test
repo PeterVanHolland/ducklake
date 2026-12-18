@@ -1,0 +1,133 @@
+# name: test/sql/branches/branch_inlined_shared_version_begin.test
+# description: a branch reads the rows main inlined at schema versions without a begin of their own with their columns
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (7, 70)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (8, 80, 800)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.u VALUES (1, 10, 100)
+
+# the schema versions of t begin with its table rows, as DuckDB 1.5.1 migrated a table that was renamed at version 2
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 2 WHERE table_id = 1 AND schema_version = 3
+
+statement ok
+INSERT INTO meta.ducklake_schema_versions VALUES (1, 2, 1, 0)
+
+# the last version of u begins with the table after a version with a begin of its own
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 6 WHERE table_id = 2 AND schema_version = 6
+
+# the next version of t has a begin of its own
+statement ok
+ALTER TABLE dl.t ADD COLUMN e INTEGER
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query III
+SELECT begin_snapshot, schema_version, table_id FROM meta.ducklake_schema_versions
+ORDER BY schema_version, begin_snapshot
+----
+1	1	1
+1	2	1
+2	2	1
+2	3	1
+6	4	2
+7	5	2
+6	6	2
+10	7	1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the rows of every inlined table keep the columns of their schema version
+query IIII
+SELECT * FROM dev.t ORDER BY a
+----
+7	70	NULL	NULL
+8	80	800	NULL
+
+query III
+SELECT * FROM dev.u
+----
+1	10	100
+
+# a copy through the branch keeps the values
+statement ok
+INSERT INTO dev.t SELECT a + 100, b, c, e FROM dev.t WHERE a = 8
+
+query IIII
+SELECT * FROM dev.t WHERE a = 108
+----
+108	80	800	NULL
+
+statement ok
+DETACH dev
+
+# without a snapshot of their schema version the rows of u are read at the next snapshot of main, the rows of t at 3
+# right before its next version, and the rows of t at 2 at the later begin of that version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2, 3, 4, 5, 6, 7, 8, 9])
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query III
+SELECT * FROM dev.u
+----
+1	10	100
+
+query IIII
+SELECT * FROM dev.t ORDER BY a
+----
+7	70	NULL	NULL
+8	80	800	NULL
+108	80	800	NULL
+
+statement ok
+DETACH dev

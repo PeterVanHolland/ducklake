@@ -1,0 +1,129 @@
+# name: test/sql/rowid/ducklake_row_id_transaction_local.test
+# description: the rows of a transaction keep distinct row ids when it changes its inlined rows and writes a data file
+# group: [rowid]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 2)
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+# an update of an inlined row of the transaction, then three rows that go to a data file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (1, 0), (2, 0)
+
+statement ok
+UPDATE lake.t SET b = 1 WHERE a = 1
+
+statement ok
+INSERT INTO lake.t VALUES (3, 0), (4, 0), (5, 0)
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+5	5
+
+statement ok
+DELETE FROM lake.t WHERE rowid = (SELECT rowid FROM lake.t WHERE a = 4)
+
+query II
+SELECT a, b FROM lake.t ORDER BY a
+----
+1	1
+2	0
+3	0
+5	0
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000 FROM lake.t
+----
+4	4	true
+
+# a delete of an inlined row of the transaction, then a data file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (6, 0), (7, 0)
+
+statement ok
+DELETE FROM lake.t WHERE a = 6
+
+statement ok
+INSERT INTO lake.t VALUES (8, 0), (9, 0), (10, 0)
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+8	8
+
+statement ok
+UPDATE lake.t SET b = 7 WHERE rowid = (SELECT rowid FROM lake.t WHERE a = 7)
+
+query I
+SELECT a FROM lake.t WHERE b = 7
+----
+7
+
+statement ok
+COMMIT
+
+# an update of a committed row, a data file and an inlined row, in both orders
+statement ok
+BEGIN
+
+statement ok
+UPDATE lake.t SET b = 2 WHERE a = 2
+
+statement ok
+INSERT INTO lake.t VALUES (11, 0), (12, 0), (13, 0)
+
+statement ok
+INSERT INTO lake.t VALUES (14, 0)
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+12	12
+
+statement ok
+UPDATE lake.t SET b = 3 WHERE a = 3
+
+statement ok
+INSERT INTO lake.t VALUES (15, 0), (16, 0)
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM lake.t
+----
+14	14
+
+statement ok
+DELETE FROM lake.t WHERE rowid = (SELECT rowid FROM lake.t WHERE a = 11)
+
+query I
+SELECT count(*) FROM lake.t
+----
+13
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), count(DISTINCT rowid), max(rowid) < 1000000000000000000, sum(b) FROM lake.t
+----
+13	13	true	13

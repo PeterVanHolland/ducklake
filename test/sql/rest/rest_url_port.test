@@ -29,6 +29,67 @@ SELECT * FROM ducklake_rest_request('http://localhost:65536', 'GET', '/v1/config
 ----
 the port has to be a number from 1 to 65535
 
+# a number in front of other text is not a port
+foreach port 1abc 1:90 1.5 1e0 1abc?x=1
+
+statement error
+ATTACH 'ducklake:rest:http://localhost:{port}' AS dl
+----
+the port has to be a number from 1 to 65535
+
+endloop
+
+statement error
+ATTACH 'ducklake:rest:http://localhost:1 /catalog' AS dl
+----
+"http://localhost:1 " is not a valid URL of a DuckLake REST server: the port has to be a number from 1 to 65535
+
+statement error
+ATTACH 'ducklake:rest:http://localhost:1' || chr(9) || '/catalog' AS dl
+----
+the port has to be a number from 1 to 65535
+
+statement error
+ATTACH 'ducklake:rest:http://[::1]:1abc' AS dl
+----
+the port has to be a number from 1 to 65535
+
+# a colon without a port behind it
+foreach host localhost [::1]
+
+statement error
+ATTACH 'ducklake:rest:http://{host}:' AS dl
+----
+the port has to be a number from 1 to 65535
+
+statement error
+SELECT * FROM ducklake_rest_request('{host}:', 'GET', '/v1/config', '')
+----
+the port has to be a number from 1 to 65535
+
+endloop
+
+# a scheme alone has no port, it is tried as the name of a host
+statement error
+SELECT * FROM ducklake_rest_request('http://', 'GET', '/v1/config', '')
+----
+Failed to send DuckLake REST request "GET /v1/config" to http://:
+
+# user information is refused as such, the colon in it does not start the port
+statement error
+SELECT * FROM ducklake_rest_request('http://u:p@localhost:80', 'GET', '/v1/config', '')
+----
+"http://u:p@localhost:80" is not a valid URL of a DuckLake REST server: user information is not supported
+
+foreach user u:p u u:1
+
+statement error
+ATTACH 'ducklake:rest:http://{user}@localhost:1' AS dl
+----
+user information is not supported
+
+endloop
+
 # nothing is attached and the database goes on
 query I
 SELECT count(*) FROM duckdb_databases() WHERE database_name = 'dl'

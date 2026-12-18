@@ -1,0 +1,139 @@
+# name: test/sql/data_inlining/postgres_flush_between_scan_reads_read_committed.test
+# description: A scan on a Postgres catalog at READ COMMITTED sees the rows a concurrent flush moves to a file
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/flush_between_reads_read_committed', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+SET threads = 1
+
+statement ok
+CREATE TABLE dl.flush_0 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.flush_1 (i INTEGER)
+
+statement ok
+CREATE TABLE dl.committed (i INTEGER)
+
+statement ok
+INSERT INTO dl.flush_1 SELECT range FROM range(3000000)
+
+statement ok
+INSERT INTO dl.flush_1 VALUES (-1), (-2)
+
+# an inlined row that is deleted before the scans moves to the file as well
+statement ok
+INSERT INTO dl.flush_1 VALUES (-5)
+
+statement ok
+DELETE FROM dl.flush_1 WHERE i = -5
+
+# the first connection keeps scanning the file of flush_1 for seconds
+statement ok
+CREATE VIEW step_0 AS SELECT count(*) AS c FROM dl.flush_1 WHERE md5(md5(md5(md5(i::VARCHAR)))) <> 'x'
+
+# the second connection waits, then flushes the inlined rows of flush_1 while that scan runs
+statement ok
+CREATE VIEW step_1 AS SELECT 3000002 + count(*) - 2000000 AS c FROM range(2000000) WHERE md5(md5(range::VARCHAR)) <> 'x'
+
+concurrentloop t 0 2
+
+statement ok
+SELECT CASE WHEN c = 3000002 THEN true ELSE error('scan read ' || c || ' rows') END FROM step_{t}
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'flush_{t}')
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i < 0) FROM dl.flush_1
+----
+3000002	2
+
+statement ok
+INSERT INTO dl.flush_1 VALUES (-3), (-4)
+
+# the first connection deletes an inlined row through the same slow scan and records that its transaction committed
+concurrentloop t 0 2
+
+statement ok
+SELECT c FROM step_1 WHERE {t} = 1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.flush_1 WHERE {t} = 0 AND md5(md5(md5(md5(i::VARCHAR)))) = md5(md5(md5(md5('-3'))))
+
+statement ok
+INSERT INTO dl.committed SELECT 1 WHERE {t} = 0
+
+statement maybe
+COMMIT
+----
+Transaction conflict
+
+statement maybe
+CALL ducklake_flush_inlined_data('dl', table_name => 'flush_{t}')
+----
+Transaction conflict
+
+endloop
+
+# the delete either conflicted with the flush or removed its row
+query I
+SELECT (SELECT count(*) FROM dl.committed) = 0 OR (SELECT count(*) FROM dl.flush_1 WHERE i = -3) = 0
+----
+true
+
+query II
+SELECT count(*) FILTER (WHERE i >= -2), count(*) FILTER (WHERE i = -4) FROM dl.flush_1
+----
+3000002	1
+
+statement ok
+INSERT INTO dl.flush_1 VALUES (-6)
+
+# the first connection merges an inlined key through the same slow scan, a merge that misses the key inserts it again
+concurrentloop t 0 2
+
+statement ok
+SELECT c FROM step_1 WHERE {t} = 1
+
+statement maybe
+MERGE INTO dl.flush_1 AS tgt USING (SELECT -6 AS i WHERE {t} = 0) src
+ON (md5(md5(md5(md5(tgt.i::VARCHAR)))) = md5(md5(md5(md5(src.i::VARCHAR)))))
+WHEN MATCHED THEN UPDATE SET i = src.i WHEN NOT MATCHED THEN INSERT VALUES (src.i)
+----
+Transaction conflict
+
+statement maybe
+CALL ducklake_flush_inlined_data('dl', table_name => 'flush_{t}')
+----
+Transaction conflict
+
+endloop
+
+# the merge either conflicted with the flush or updated its row
+query I
+SELECT count(*) FROM dl.flush_1 WHERE i = -6
+----
+1

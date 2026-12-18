@@ -1,0 +1,74 @@
+# name: test/sql/rest/rest_listen_queue.test
+# description: The REST server asks for a longer listen queue and keeps the socket options of the library
+# group: [rest]
+
+require linux
+
+include test/template/rest_setup.test_template
+
+# the connects that a full listen queue of the system dropped so far
+statement ok
+CREATE MACRO listen_overflows() AS (
+	SELECT string_split(counters[2], ' ')[list_position(string_split(counters[1], ' '), 'ListenOverflows')]::BIGINT
+	FROM (SELECT list_filter(string_split(content, chr(10)), lambda line: starts_with(line, 'TcpExt:')) AS counters
+	      FROM read_text('/proc/net/netstat')))
+
+statement ok
+SET VARIABLE overflows_before = listen_overflows()
+
+set variable overflows_before <variable:overflows_before>
+
+# a system that allows no queue of 450 connections shows nothing
+statement ok
+SET VARIABLE retry_ms = (SELECT CASE WHEN content::BIGINT < 450 THEN 3600000 ELSE 1000 END
+                         FROM read_text('/proc/sys/net/core/somaxconn'))
+
+set variable retry_ms <variable:retry_ms>
+
+statement ok
+SET VARIABLE burst_at = epoch_ms(now()) + 1000
+
+set variable burst_at <variable:burst_at>
+
+# 450 clients wake up at one moment and connect
+concurrentloop i 0 450
+
+statement ok
+SELECT sleep_ms(greatest({burst_at} - epoch_ms(now()), 0)::INTEGER)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+----
+200
+
+# a dropped connect is sent again after a second and moves the counter of the system
+query I
+SELECT epoch_ms(now()) - {burst_at} < {retry_ms} OR listen_overflows() = {overflows_before}
+----
+true
+
+endloop
+
+# a server that stopped leaves its port to the next one at once, also when a client was connected
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake',
+                                  port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

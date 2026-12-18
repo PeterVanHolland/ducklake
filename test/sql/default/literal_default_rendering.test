@@ -173,7 +173,7 @@ SELECT k, d = TIMESTAMPTZ_NS '2020-01-01 05:00:00+00' FROM dl.dt ORDER BY k
 1	true
 2	true
 
-# a literal that does not cast to the new type fails when used, also within the transaction
+# a literal that the new type cannot read as text is cast as the value it is, also within the transaction
 statement ok
 CREATE TABLE dl.b (v BOOLEAN)
 
@@ -190,15 +190,13 @@ query I
 SELECT column_default FROM information_schema.columns
 WHERE table_catalog = 'dl' AND table_name = 'b' AND column_name = 'v'
 ----
-'true'
+1
 
 statement ok
 COMMIT
 
-statement error
+statement ok
 INSERT INTO dl.b DEFAULT VALUES
-----
-Could not convert string 'true' to INT32
 
 statement ok
 BEGIN
@@ -206,13 +204,82 @@ BEGIN
 statement ok
 ALTER TABLE dl.b ALTER v TYPE BIGINT
 
-statement error
+statement ok
 INSERT INTO dl.b DEFAULT VALUES
+
+query II
+SELECT v, typeof(v) FROM dl.b
 ----
-Could not convert string 'true' to INT64
+1	BIGINT
+1	BIGINT
 
 statement ok
 ROLLBACK
+
+# a literal that the new type holds neither as text nor as a value fails when used, also within the transaction
+statement ok
+CREATE TABLE dl.h (v HUGEINT)
+
+statement ok
+ALTER TABLE dl.h ALTER v SET DEFAULT 170141183460469231731687303715884105727
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.h ALTER v TYPE DECIMAL(38,10)
+
+query I
+SELECT column_default FROM information_schema.columns
+WHERE table_catalog = 'dl' AND table_name = 'h' AND column_name = 'v'
+----
+'170141183460469231731687303715884105727'
+
+statement error
+INSERT INTO dl.h DEFAULT VALUES
+----
+Could not convert string "170141183460469231731687303715884105727" to DECIMAL(38,10)
+
+statement ok
+ROLLBACK
+
+statement ok
+ALTER TABLE dl.h ALTER v TYPE DECIMAL(38,10)
+
+statement error
+INSERT INTO dl.h DEFAULT VALUES
+----
+Could not convert string "170141183460469231731687303715884105727" to DECIMAL(38,10)
+
+# another spelling that only the old type reads
+statement ok
+CREATE TABLE dl.hex (k INTEGER, v INTEGER DEFAULT '0x10')
+
+statement ok
+ALTER TABLE dl.hex ALTER v TYPE DOUBLE
+
+statement ok
+INSERT INTO dl.hex (k) VALUES (1)
+
+query I
+SELECT v FROM dl.hex
+----
+16.0
+
+# a text that the session reads in a time zone type is kept
+statement ok
+CREATE TABLE dl.zone (k INTEGER, ts TIMESTAMP DEFAULT '2020-01-01 00:00:00 America/New_York')
+
+statement ok
+ALTER TABLE dl.zone ALTER ts TYPE TIMESTAMPTZ
+
+statement ok
+INSERT INTO dl.zone (k) VALUES (1)
+
+query I
+SELECT ts = TIMESTAMPTZ '2020-01-01 05:00:00+00' FROM dl.zone
+----
+true
 
 # expression and NULL defaults are kept through a type change
 statement ok

@@ -1,0 +1,331 @@
+# name: test/sql/alter/promote_boolean_default.test
+# description: A BOOLEAN column with a default is promoted to an integer type, the default becomes 1 or 0
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/promote_boolean_default')
+
+# a column added with a default, the row from before the column reads the default
+statement ok
+CREATE TABLE dl.o (id INTEGER)
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+ALTER TABLE dl.o ADD COLUMN flag BOOLEAN DEFAULT true
+
+statement ok
+SET VARIABLE before_promotion = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+ALTER TABLE dl.o ALTER COLUMN flag TYPE INTEGER
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.o
+----
+1	1	INTEGER
+
+query I
+SELECT count(*) FROM dl.o WHERE flag = 1
+----
+1
+
+query I
+SELECT count(*) FROM dl.o WHERE flag = 0
+----
+0
+
+# before the promotion the default is the BOOLEAN
+query III
+SELECT id, flag, typeof(flag) FROM dl.o AT (VERSION => getvariable('before_promotion'))
+----
+1	true	BOOLEAN
+
+# a row inserted after the promotion gets the default as well
+statement ok
+INSERT INTO dl.o (id) VALUES (2)
+
+query II
+SELECT id, flag FROM dl.o ORDER BY id
+----
+1	1
+2	1
+
+# a column created with a default
+statement ok
+CREATE TABLE dl.r (id INTEGER, flag BOOLEAN DEFAULT false)
+
+statement ok
+INSERT INTO dl.r (id) VALUES (1)
+
+statement ok
+ALTER TABLE dl.r ALTER COLUMN flag TYPE BIGINT
+
+statement ok
+INSERT INTO dl.r (id) VALUES (2)
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.r ORDER BY id
+----
+1	0	BIGINT
+2	0	BIGINT
+
+# the row from before the column is in a data file
+statement ok
+CREATE TABLE dl.f (id INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
+
+statement ok
+INSERT INTO dl.f VALUES (1)
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN flag BOOLEAN DEFAULT true
+
+statement ok
+INSERT INTO dl.f VALUES (2, false)
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN flag TYPE UTINYINT
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.f ORDER BY id
+----
+1	1	UTINYINT
+2	0	UTINYINT
+
+query I
+SELECT id FROM dl.f WHERE flag = 1
+----
+1
+
+query I
+SELECT id FROM dl.f WHERE flag = 0
+----
+2
+
+# every integer type reads the default as the value it is
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+BEGIN
+
+foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN yes_{type} BOOLEAN DEFAULT true
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN no_{type} BOOLEAN DEFAULT false
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN yes_{type} TYPE {type}
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN no_{type} TYPE {type}
+
+endloop
+
+statement ok
+COMMIT
+
+query IIIIIIIIIIIIIIIIIIII
+SELECT * EXCLUDE (id) FROM dl.t
+----
+1	0	1	0	1	0	1	0	1	0	1	0	1	0	1	0	1	0	1	0
+
+query I
+SELECT string_agg(data_type, ' ' ORDER BY column_name) FROM information_schema.columns
+WHERE table_catalog = 'dl' AND table_name = 't' AND column_name LIKE 'yes%'
+----
+BIGINT HUGEINT INTEGER SMALLINT TINYINT UBIGINT UHUGEINT UINTEGER USMALLINT UTINYINT
+
+# a field of a struct
+statement ok
+CREATE TABLE dl.s (id INTEGER, st STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.s VALUES (1, {'a': 1})
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN st.flag BOOLEAN DEFAULT true
+
+statement ok
+ALTER TABLE dl.s ALTER COLUMN st TYPE STRUCT(a INTEGER, flag INTEGER)
+
+query II
+SELECT id, st FROM dl.s
+----
+1	{'a': 1, 'flag': 1}
+
+# a default spelled as a string is the BOOLEAN it reads as
+statement ok
+CREATE TABLE dl.q (id INTEGER, yes BOOLEAN DEFAULT 'TRUE')
+
+statement ok
+INSERT INTO dl.q (id) VALUES (1)
+
+statement ok
+ALTER TABLE dl.q ADD COLUMN no BOOLEAN DEFAULT 'f'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.q ALTER COLUMN yes TYPE INTEGER
+
+statement ok
+ALTER TABLE dl.q ALTER COLUMN no TYPE INTEGER
+
+statement ok
+INSERT INTO dl.q (id) VALUES (2)
+
+query III
+SELECT id, yes, no FROM dl.q ORDER BY id
+----
+1	1	0
+2	1	0
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.q (id) VALUES (3)
+
+query III
+SELECT id, yes, no FROM dl.q ORDER BY id
+----
+1	1	0
+2	1	0
+3	1	0
+
+# both changes in one transaction
+statement ok
+CREATE TABLE dl.x (id INTEGER)
+
+statement ok
+INSERT INTO dl.x VALUES (1)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.x ADD COLUMN flag BOOLEAN DEFAULT true
+
+statement ok
+ALTER TABLE dl.x ALTER COLUMN flag TYPE SMALLINT
+
+query II
+SELECT id, flag FROM dl.x
+----
+1	1
+
+statement ok
+COMMIT
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.x
+----
+1	1	SMALLINT
+
+# a table created and promoted in one transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.c (id INTEGER, flag BOOLEAN DEFAULT true)
+
+statement ok
+ALTER TABLE dl.c ALTER COLUMN flag TYPE INTEGER
+
+statement ok
+COMMIT
+
+query I
+SELECT data_type FROM information_schema.columns
+WHERE table_catalog = 'dl' AND table_name = 'c' AND column_name = 'flag'
+----
+INTEGER
+
+# a default that the new type holds neither as text nor as a value still fails
+statement ok
+CREATE TABLE dl.h (id INTEGER, big HUGEINT DEFAULT 170141183460469231731687303715884105727)
+
+statement error
+ALTER TABLE dl.h ALTER COLUMN big TYPE DECIMAL(38,10)
+----
+Could not convert string
+
+# the catalog stored defaults that it reads again, and promotes a default that it loaded
+statement ok
+CREATE TABLE dl.late (id INTEGER)
+
+statement ok
+INSERT INTO dl.late VALUES (1)
+
+statement ok
+ALTER TABLE dl.late ADD COLUMN flag BOOLEAN DEFAULT true
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/promote_boolean_default')
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.o ORDER BY id
+----
+1	1	INTEGER
+2	1	INTEGER
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.f ORDER BY id
+----
+1	1	UTINYINT
+2	0	UTINYINT
+
+query II
+SELECT id, st FROM dl.s
+----
+1	{'a': 1, 'flag': 1}
+
+query IIIIIIIIIIIIIIIIIIII
+SELECT * EXCLUDE (id) FROM dl.t
+----
+1	0	1	0	1	0	1	0	1	0	1	0	1	0	1	0	1	0	1	0
+
+statement ok
+ALTER TABLE dl.late ALTER COLUMN flag TYPE INTEGER
+
+statement ok
+INSERT INTO dl.late (id) VALUES (2)
+
+query III
+SELECT id, flag, typeof(flag) FROM dl.late ORDER BY id
+----
+1	1	INTEGER
+2	1	INTEGER

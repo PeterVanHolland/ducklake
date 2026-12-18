@@ -1,0 +1,124 @@
+# name: test/sql/remove_files/remove_data_files_one_statement.test
+# description: the scans of a statement check the dropped files while its ducklake_remove_data_files calls drop theirs
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+# eight tables with two files each for the calls
+loop k 1 9
+
+statement ok
+CREATE TABLE lake.t{k} AS SELECT range AS i FROM range(100)
+
+statement ok
+INSERT INTO lake.t{k} SELECT range + 100 FROM range(50)
+
+statement ok
+SET VARIABLE f{k} = (SELECT filename FROM lake.t{k} WHERE i = 0)
+
+endloop
+
+# a table with eight files for the scans
+statement ok
+CREATE TABLE lake.s (i INTEGER)
+
+loop k 0 8
+
+statement ok
+INSERT INTO lake.s SELECT range FROM range(100)
+
+endloop
+
+# two inlined rows, stored under the schema version before the second column
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'u')
+
+statement ok
+INSERT INTO lake.u VALUES (1), (2)
+
+statement ok
+ALTER TABLE lake.u ADD COLUMN j INTEGER
+
+statement ok
+SET threads = 8
+
+# four transactions that are rolled back, then one that commits
+foreach end_transaction ROLLBACK ROLLBACK ROLLBACK ROLLBACK COMMIT
+
+statement ok
+BEGIN
+
+# with a file dropped before, every scan of s looks its files up among the dropped files, and the scan of u asks for
+# the schema version of its inlined rows whether the transaction made changes
+statement ok
+CALL ducklake_remove_data_files('lake', 't8', getvariable('f8'))
+
+query I
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 't1', getvariable('f1'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't2', getvariable('f2'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't3', getvariable('f3'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't4', getvariable('f4'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't5', getvariable('f5'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't6', getvariable('f6'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't7', getvariable('f7'))) +
+       (SELECT count(*) FROM lake.s a JOIN lake.s b USING (i) JOIN lake.s c USING (i)) +
+       (SELECT sum(i) FROM lake.u)
+----
+51203
+
+# every call dropped the file of its table
+query II
+SELECT count(*), sum(i) FROM (
+    SELECT i FROM lake.t1 UNION ALL SELECT i FROM lake.t2 UNION ALL
+    SELECT i FROM lake.t3 UNION ALL SELECT i FROM lake.t4 UNION ALL
+    SELECT i FROM lake.t5 UNION ALL SELECT i FROM lake.t6 UNION ALL
+    SELECT i FROM lake.t7 UNION ALL SELECT i FROM lake.t8)
+----
+400	49800
+
+statement ok
+{end_transaction}
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM (
+    SELECT i FROM lake.t1 UNION ALL SELECT i FROM lake.t2 UNION ALL
+    SELECT i FROM lake.t3 UNION ALL SELECT i FROM lake.t4 UNION ALL
+    SELECT i FROM lake.t5 UNION ALL SELECT i FROM lake.t6 UNION ALL
+    SELECT i FROM lake.t7 UNION ALL SELECT i FROM lake.t8)
+----
+400	49800
+
+statement ok
+SET VARIABLE last_file = (SELECT filename FROM lake.t1 WHERE i = 100)
+
+statement ok
+BEGIN
+
+# one call drops a file, the other call of the statement does not find it anymore
+statement error
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('lake', 't1', getvariable('last_file'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('lake', 't1', getvariable('last_file'), schema => 'main'))
+----
+is not a data file of table
+
+statement ok
+ROLLBACK
+
+query II
+SELECT count(*), sum(i) FROM lake.t1
+----
+50	6225

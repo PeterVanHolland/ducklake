@@ -50,6 +50,7 @@ public:
 	bool IsRetryableCommitError(const string &message) const override;
 	bool ProbeMetadataColumns() override;
 	string CommitErrorWithoutQuery(const string &message) const override;
+	unique_ptr<QueryResult> ExecuteDrop(DuckLakeSnapshot snapshot, string &query) override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 

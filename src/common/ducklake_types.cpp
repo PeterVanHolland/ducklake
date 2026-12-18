@@ -189,7 +189,7 @@ string DuckLakeTypes::ToString(const LogicalType &type) {
 		if (type.IsJSONType()) {
 			return "json";
 		}
-		throw InvalidInputException("Unsupported user-defined type");
+		throw InvalidInputException("Unsupported user-defined type %s", type.ToString());
 	}
 	switch (type.id()) {
 	case LogicalTypeId::STRUCT:
@@ -218,7 +218,8 @@ string DuckLakeTypes::ToString(const LogicalType &type) {
 }
 
 void DuckLakeTypes::CheckSupportedType(const LogicalType &type, DuckLakeVersion version) {
-	TypeVisitor::VisitReplace(type, [version](const LogicalType &type) {
+	// visits the types themselves, a rebuilt copy of a nested type has lost its alias
+	TypeVisitor::Contains(type, [version](const LogicalType &type) {
 		if (type.id() == LogicalTypeId::SQLNULL && version < DuckLakeVersion::V1_1) {
 			ThrowUnsupportedByVersion(version, "the NULL type");
 		}
@@ -226,7 +227,7 @@ void DuckLakeTypes::CheckSupportedType(const LogicalType &type, DuckLakeVersion 
 			ThrowUnsupportedByVersion(version, "the TIMESTAMPTZ_NS type");
 		}
 		DuckLakeTypes::ToString(type);
-		return type;
+		return false;
 	});
 }
 

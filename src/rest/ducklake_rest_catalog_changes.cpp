@@ -10,6 +10,16 @@
 
 namespace duckdb {
 
+static Value ReadInitialDefaultText(const string &text, const LogicalType &type, const string &column_name) {
+	auto initial_default = Value(text).DefaultCastAs(type);
+	if (!DuckLakeUtil::HasExplicitOffset(text, type)) {
+		throw InvalidInputException("The initial_default of column \"%s\" requires an explicit offset, the server "
+		                            "does not know the time zone of the client",
+		                            column_name);
+	}
+	return initial_default;
+}
+
 static unique_ptr<ParsedExpression> ReadExpression(const string &expression) {
 	if (expression.empty()) {
 		return nullptr;
@@ -42,7 +52,7 @@ Value DuckLakeRESTCatalogChanges::GetInitialDefault(ClientContext &context, cons
 
 Value DuckLakeRESTCatalogChanges::ReadInitialDefault(ClientContext &context, const RESTColumnDefinition &column) {
 	if (column.initial_default.has_value) {
-		return Value(column.initial_default.value).DefaultCastAs(column.column_type);
+		return ReadInitialDefaultText(column.initial_default.value, column.column_type, column.column_name);
 	}
 	if (!column.default_value.empty()) {
 		auto expression = ReadExpression(column.default_value);

@@ -42,7 +42,7 @@ struct RESTCachedInlinedRows {
 struct RESTInlinedRowsResponse {
 	RESTInlinedField projection;
 	shared_ptr<RESTCachedInlinedRows> rows;
-	//! The largest data file id of the file list that came with the rows, a later flush writes a larger one
+	//! The largest id of the files written since the snapshot in the list that came with the rows
 	optional_idx max_file_id;
 	//! The rows in the form a scan reads, built once
 	mutex committed_lock;

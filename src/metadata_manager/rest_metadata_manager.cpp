@@ -387,12 +387,16 @@ static bool HasNewerFile(const RESTInlinedRowsResponse &response, optional_idx m
 	       (!response.max_file_id.IsValid() || response.max_file_id.GetIndex() < max_file_id.GetIndex());
 }
 
-//! The largest data file id of a file list, a flush of the inlined rows writes a larger one
+//! The largest id of the listed data files that were written since the snapshot
 template <class T>
-static optional_idx MaxFileId(const vector<T> &files) {
+static optional_idx MaxFileId(const vector<T> &files, DuckLakeSnapshot snapshot) {
 	optional_idx result;
 	for (auto &file : files) {
-		if (file.file_id.IsValid() && (!result.IsValid() || file.file_id.index > result.GetIndex())) {
+		// a filter decides which older files are listed, a flush writes a file from the next file id on
+		if (!file.file_id.IsValid() || file.file_id.index < snapshot.next_file_id) {
+			continue;
+		}
+		if (!result.IsValid() || file.file_id.index > result.GetIndex()) {
 			result = file.file_id.index;
 		}
 	}
@@ -432,7 +436,8 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(
 			    AppendEntries(response.files, page.files);
 			    AppendEntries(response.extended_files, page.extended_files);
 		    });
-		auto max_file_id = extended ? MaxFileId(response.extended_files) : MaxFileId(response.files);
+		auto max_file_id =
+		    extended ? MaxFileId(response.extended_files, snapshot) : MaxFileId(response.files, snapshot);
 		if (plan.fetch) {
 			rows_response =
 			    inlined_rows_cache.Add(inlined_key, plan.projection, std::move(response.inlined_data), max_file_id);
@@ -489,7 +494,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		request.snapshot = snapshot;
 		request.table_id = key.table_id;
 		auto response = GetClient().Select(request);
-		max_file_id = MaxFileId(response.files);
+		max_file_id = MaxFileId(response.files, snapshot);
 		inlined_data = std::move(response.inlined_data);
 	} else {
 		// LCOV_EXCL_START

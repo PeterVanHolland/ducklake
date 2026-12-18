@@ -1,0 +1,30 @@
+# name: benchmark/micro/read/count_star_after_commits.benchmark
+# description: The metadata-only COUNT(*) over 4096 files with a delete file each, computed again after each commit
+# group: [read]
+
+name Count Star After Commits
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work count_star_after_commits_work
+
+include benchmark/micro/fixtures/delete_files.benchmark.in
+
+# an inlined row in another table gives a new snapshot, so each count misses the cache
+run
+@for i in range(50)
+INSERT INTO lake.t_0 VALUES (-1);
+SELECT count(*) FROM lake.bg;
+@end
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# each run adds 50 snapshots to the 5 of the fixture
+result_query III
+SELECT (SELECT count(*) FROM lake.snapshots()), (SELECT count(*) FROM lake.t_0), (SELECT count(*) FROM lake.bg)
+----
+55	4145	8384512

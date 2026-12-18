@@ -1,0 +1,67 @@
+# name: test/sql/rest/rest_count_legacy_flushed_deletes.test
+# description: The count of an older snapshot is not answered from a delete file that DuckDB 1.5.6 flushed
+# group: [rest]
+
+require json
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, six inlined rows at snapshot 2, deletes at snapshots 3 and 4, flushed at snapshot 5
+unzip data/old_ducklake/flushed_inlined_deletes.db.gz {TEST_DIR}/rest_count_legacy_flushed_deletes.db
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_count_legacy_flushed_deletes.db' AS rest_lake
+    (DATA_PATH 'data/old_ducklake/flushed_inlined_deletes/', OVERRIDE_DATA_PATH TRUE, READ_ONLY)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+# the delete file holds the deletes of both snapshots, begins at the first and has no partial_max
+query III rest_db:rest_server_con
+SELECT begin_snapshot, delete_count, partial_max FROM __ducklake_metadata_rest_lake.ducklake_delete_file
+----
+3	3	NULL
+
+query IIII rest_db:rest_server_con
+SELECT (SELECT count(*) FROM rest_lake.g AT (VERSION => 2)), (SELECT count(*) FROM rest_lake.g AT (VERSION => 3)),
+       (SELECT count(*) FROM rest_lake.g AT (VERSION => 4)), (SELECT count(*) FROM rest_lake.g AT (VERSION => 5))
+----
+6	5	3	3
+
+# snapshot 2 does not see the delete file
+query II
+SELECT status, response->>'$.aggregate_results[0].value'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+                           '{"snapshot_id": 2, "aggregates": [{"function": "count_star"}]}')
+----
+200	6
+
+# snapshot 3 sees it with one of its three deletes, so the files have to be read
+query III
+SELECT status, response->>'$.aggregate_results[0].answered', json_array_length(response->'$.files')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+                           '{"snapshot_id": 3, "aggregates": [{"function": "count_star"}]}')
+----
+200	false	1
+
+# snapshot 4 sees all three, which the catalog cannot tell without a partial_max
+query III
+SELECT status, response->>'$.aggregate_results[0].answered', json_array_length(response->'$.files')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+                           '{"snapshot_id": 4, "aggregates": [{"function": "count_star"}]}')
+----
+200	false	1
+
+# the snapshot of the flush is answered from the statistics
+query III
+SELECT status, response->>'$.aggregate_results[0].value', json_array_length(response->'$.files')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',
+                           '{"snapshot_id": 5, "aggregates": [{"function": "count_star"}]}')
+----
+200	3	0
+
+include test/template/rest_teardown.test_template

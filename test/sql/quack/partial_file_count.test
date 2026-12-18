@@ -151,3 +151,55 @@ query II
 EXPLAIN ANALYZE SELECT count(*) FROM x.del_t
 ----
 analyzed_plan	<!REGEX>:.*TABLE_SCAN.*
+
+# A flush writes the deletes of rows that were still inlined into one delete file.
+statement ok
+CALL x.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE x.inl_t(id INTEGER)
+
+statement ok
+INSERT INTO x.inl_t VALUES (1),(2),(3),(4)
+
+statement ok
+DELETE FROM x.inl_t WHERE id=1
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM x.inl_t ORDER BY id
+----
+2
+3
+4
+
+statement ok
+DELETE FROM x.inl_t WHERE id=2
+
+statement ok
+CALL ducklake_flush_inlined_data('x')
+
+query I con1
+SELECT count(*) FROM x.inl_t
+----
+3
+
+query II con1
+EXPLAIN ANALYZE SELECT count(*) FROM x.inl_t
+----
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM x.inl_t
+----
+2
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM x.inl_t
+----
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*

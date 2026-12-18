@@ -116,17 +116,51 @@ field ID 2 is not a live field
 statement ok
 ROLLBACK
 
-# the field ids of the row lineage columns are refused also in a file of another writer
+# a row lineage field id marks a file of another writer, its rows get new row ids
 statement ok
 CREATE TABLE lake.ice (a BIGINT)
 
 statement ok
 COPY (SELECT 1::BIGINT AS a, 100::BIGINT AS _row_id) TO '{DATA_PATH}/foreign_row_id.parquet' (FIELD_IDS {a: 7, _row_id: 2147483540})
 
-statement error
+statement ok
 CALL ducklake_add_data_files('lake', 'ice', '{DATA_PATH}/foreign_row_id.parquet', ignore_extra_columns => true)
+
+query II
+SELECT a, rowid FROM lake.ice
 ----
-field ID 2147483540 is not a live field
+1	0
+
+# also beside field ids of the table, the lineage columns map by name
+statement ok
+CREATE TABLE lake.ice_v3 (a BIGINT, _row_id BIGINT, _last_updated_sequence_number BIGINT)
+
+statement ok
+COPY (SELECT 2::BIGINT AS a, 100::BIGINT AS _row_id, 9::BIGINT AS _last_updated_sequence_number)
+TO '{DATA_PATH}/foreign_lineage.parquet'
+(FIELD_IDS {a: 1, _row_id: 2147483540, _last_updated_sequence_number: 2147483539})
+
+statement ok
+CALL ducklake_add_data_files('lake', 'ice_v3', '{DATA_PATH}/foreign_lineage.parquet')
+
+query IIIII
+SELECT a, _row_id, _last_updated_sequence_number, rowid, snapshot_id = (SELECT max(snapshot_id) FROM lake.snapshots())
+FROM lake.ice_v3
+----
+2	100	9	0	true
+
+# and beside the field id of a dropped column
+statement ok
+COPY (SELECT 3 AS a, 'z' AS b, 9::BIGINT AS _last_updated_sequence_number) TO '{DATA_PATH}/foreign_stale.parquet'
+(FIELD_IDS {a: 1, b: 2, _last_updated_sequence_number: 2147483539})
+
+statement ok
+CALL ducklake_add_data_files('lake', 'r', '{DATA_PATH}/foreign_stale.parquet', ignore_extra_columns => true)
+
+query II
+SELECT a, b FROM lake.r
+----
+3	z
 
 # a file with DuckLake's internal columns was written by DuckLake, so its ids are checked
 statement ok

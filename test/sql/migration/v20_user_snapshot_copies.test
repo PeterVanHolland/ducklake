@@ -1,0 +1,128 @@
+# name: test/sql/migration/v20_user_snapshot_copies.test
+# description: copies of the snapshot tables under the names of the renamed ones are named before the migration to 2.0
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a 1.0 catalog with copies of both snapshot tables, as a user makes them before an upgrade
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (43)
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_old AS FROM meta.ducklake_snapshot
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_changes_old AS FROM meta.ducklake_snapshot_changes
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+names that the migration to 2.0 uses: ducklake_snapshot_old, ducklake_snapshot_changes_old. Rename or drop them
+
+# the refusal comes before the first change, the lake still attaches at its version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.0
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+42
+43
+
+# the step to 1.1 does not use the names
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+# the user renames the copies and the migration runs
+statement ok
+ALTER TABLE meta.ducklake_snapshot_old RENAME TO ducklake_snapshot_backup
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes_old RENAME TO ducklake_snapshot_changes_backup
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+42
+43
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_snapshot_backup),
+    (SELECT count(*) FROM meta.ducklake_snapshot_changes_backup)
+----
+3	3
+
+# the names of a DuckDB catalog match in any case, a copy in upper case is named as well
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_case.db' AS dl_case (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_case_files',
+    METADATA_CATALOG 'meta_case', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl_case.t AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE meta_case.DUCKLAKE_SNAPSHOT_REBUILD AS FROM meta_case.ducklake_snapshot
+
+statement ok
+DETACH dl_case
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_case.db' AS dl_case (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_case_files',
+    METADATA_CATALOG 'meta_case', AUTOMATIC_MIGRATION TRUE)
+----
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild. Rename or drop them
+
+# the snapshot table kept its name
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_case.db' AS dl_case (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_case_files',
+    METADATA_CATALOG 'meta_case', DUCKLAKE_VERSION '1.1')
+
+query II
+SELECT (SELECT value FROM meta_case.ducklake_metadata WHERE key = 'version'),
+    (SELECT count(*) FROM meta_case.ducklake_snapshot)
+----
+1.1	2

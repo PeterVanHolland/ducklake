@@ -1,0 +1,174 @@
+# name: test/sql/migration/v20_user_rebuild_copies.test
+# description: a table of the user under a name of the snapshot rebuild is named and kept by the migration to 2.0
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a 1.1 catalog with copies under the name of the rebuilt tables
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_rebuild AS FROM meta.ducklake_snapshot
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_changes_rebuild AS FROM meta.ducklake_snapshot_changes
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild, ducklake_snapshot_changes_rebuild. Rename or drop
+
+# the lake still attaches at its version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1')
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+# tables with other columns are no copies of the rebuild
+statement ok
+DROP TABLE meta.ducklake_snapshot_rebuild
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_changes_rebuild
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_rebuild AS SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e, 7 AS branch_id
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_changes_rebuild AS
+SELECT *, 7 AS branch_id, 'mine' AS payload FROM meta.ducklake_snapshot_changes
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild, ducklake_snapshot_changes_rebuild. Rename or drop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1')
+
+query II
+SELECT (SELECT branch_id FROM meta.ducklake_snapshot_rebuild),
+    (SELECT DISTINCT payload FROM meta.ducklake_snapshot_changes_rebuild)
+----
+7	mine
+
+# a catalog that an older build left behind its first batch names a copy without the branch key as well
+statement ok
+DROP TABLE meta.ducklake_snapshot_rebuild
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_changes_rebuild
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_rebuild AS SELECT *, 'mine' AS payload FROM meta.ducklake_snapshot
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild. Rename or drop them
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_check
+
+statement ok
+DROP TABLE meta_check.ducklake_snapshot_rebuild
+
+statement ok
+DETACH meta_check
+
+# without the copy the rebuild resumes from the renamed table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+# tables under the names next to the rebuilt tables, a catalog that lacks a later step does not drop them
+statement ok
+CREATE TABLE meta.ducklake_snapshot_rebuild AS FROM meta.ducklake_snapshot
+
+statement ok
+CREATE TABLE meta.ducklake_snapshot_changes_old AS SELECT 7 AS snapshot_id, 'mine' AS payload
+
+statement ok
+DROP TABLE meta.ducklake_snapshot_remap
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild, ducklake_snapshot_changes_old. Rename or drop them
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_check
+
+statement ok
+ALTER TABLE meta_check.ducklake_snapshot_rebuild RENAME TO ducklake_snapshot_backup
+
+statement ok
+ALTER TABLE meta_check.ducklake_snapshot_changes_old RENAME TO ducklake_snapshot_changes_mine
+
+statement ok
+DETACH meta_check
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT count(*) > 0 FROM meta.ducklake_snapshot_backup),
+    (SELECT payload FROM meta.ducklake_snapshot_changes_mine)
+----
+true	mine
+
+query I
+SELECT i FROM dl.t
+----
+42

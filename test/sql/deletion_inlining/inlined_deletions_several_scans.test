@@ -1,0 +1,51 @@
+# name: test/sql/deletion_inlining/inlined_deletions_several_scans.test
+# description: Several scans of one statement read a table with an inlined file deletion
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlined_deletions_several_scans', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 4)
+
+statement ok
+USE ducklake
+
+# the scans of a statement start on several threads also on a machine with fewer cores
+statement ok
+SET threads = 4
+
+statement ok
+CREATE TABLE t (i INTEGER, g INTEGER)
+
+statement ok
+INSERT INTO t SELECT range, range % 8 FROM range(160)
+
+statement ok
+DELETE FROM t WHERE i = 3
+
+statement ok
+SET VARIABLE d = (SELECT id FROM current_snapshot())
+
+# the scans of a join start together, and each asks for the inlined deletion table of t when it starts
+loop k 0 10
+
+query I
+SELECT count(*) FROM t a JOIN t b ON a.i = b.i JOIN t c ON a.i = c.i JOIN t e ON a.i = e.i
+----
+159
+
+# the same for the change feed, EXCEPT ALL is planned as a join
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('d') - 1, getvariable('d')) EXCEPT ALL SELECT * FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('d'), getvariable('d')))
+    UNION ALL (SELECT * FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('d') - 2, getvariable('d')) EXCEPT ALL SELECT * FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('d') - 1, getvariable('d'))))
+----
+0
+
+endloop

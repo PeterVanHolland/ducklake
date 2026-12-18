@@ -43,6 +43,8 @@ struct DuckLakeRESTRequestContext {
 	idx_t branch_id = 0;
 	//! The directory this catalog publishes inline rows to, empty if disabled
 	string inlined_data_path;
+	//! How the paths of the catalog go to its clients, resolved when the catalog was served
+	RESTServedDataPath served_path;
 	//! Whether the lists of the response are Arrow IPC streams in a multipart response, rather than JSON
 	bool accepts_arrow = false;
 	//! The parts of the request that are tables, if it is a multipart request, and the data they are regions of
@@ -113,6 +115,8 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! The data path as clients get it: absolute, as they have another working directory and home directory
+	const string &ClientDataPath() const;
 
 	Connection connection;
 	DuckLakeCatalog *catalog;
@@ -121,6 +125,11 @@ public:
 	string content_type = "application/json";
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
+
+private:
+	//! Maps the paths of the request and of the response between a relative data path and its absolute form
+	unique_ptr<RESTPathMapper> path_mapper;
+	unique_ptr<RESTPathScope> path_scope;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while
@@ -162,7 +171,7 @@ public:
 
 	//! Serves a catalog at its branch under the prefix, replacing the catalog that was served under it
 	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id,
-	                string inlined_data_path);
+	                string inlined_data_path, RESTServedDataPath served_path);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -220,6 +229,7 @@ private:
 		string catalog_name;
 		string inlined_data_path;
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;
+		RESTServedDataPath served_path;
 		//! The branch the catalog was attached at when it was served, 0 for main
 		idx_t branch_id = 0;
 	};

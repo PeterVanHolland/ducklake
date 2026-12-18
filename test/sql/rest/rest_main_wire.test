@@ -12,7 +12,9 @@ include test/template/rest_setup.test_template
 # a text without what a run decides, the directory of the lake, uuids, times, the build and the sizes of files
 statement ok rest_db:rest_server_con
 CREATE MACRO fixed(wire_text, lake) AS regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
-    replace(wire_text, lake, 'LAKE'),
+    replace(CASE WHEN lake[1] = '/' THEN wire_text ELSE replace(replace(wire_text,
+        '"{WORKING_DIRECTORY}/' || lake, '"LAKE'),
+        '"' || regexp_replace('{WORKING_DIRECTORY}/' || lake, '/[^/]+/\.\./', '/'), '"LAKE') END, lake, 'LAKE'),
     '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'UUID', 'g'),
     '\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?([+-]\d\d(:\d\d)?)?', 'TIME', 'g'),
     'DuckDB \w+', 'DuckDB BUILD', 'g'),

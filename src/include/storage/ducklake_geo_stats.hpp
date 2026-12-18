@@ -26,8 +26,8 @@ struct DuckLakeColumnGeoStats final : public DuckLakeColumnExtraStats {
 	void Deserialize(const string &stats) override;
 
 	unique_ptr<BaseStatistics> ToStats() const;
-	//! Cover every finite coordinate, which older clients read too, unlike an infinite extent
-	void SetUnknownExtent();
+	//! Give a dimension of the geometries that lacks a range the widest finite one, which older clients read too
+	void SetMissingExtentUnknown();
 	void SetUnknownTypes();
 
 public:

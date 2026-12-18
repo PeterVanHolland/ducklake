@@ -1,0 +1,74 @@
+# name: test/sql/rest/rest_compaction_inlined_cte.test
+# description: The compaction functions of a REST catalog in a CTE that DuckDB tries to inline
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# the plan of the function cannot be copied, so the CTE stays materialized and the server flushes once
+query III
+WITH c AS NOT MATERIALIZED (SELECT * FROM ducklake_flush_inlined_data('dl'))
+SELECT * FROM c UNION ALL SELECT * FROM c
+----
+main	t	1
+main	t	1
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+1
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+query IIII
+WITH c AS NOT MATERIALIZED (SELECT * FROM ducklake_merge_adjacent_files('dl'))
+SELECT * FROM c UNION ALL SELECT * FROM c
+----
+main	t	2	1
+main	t	2	1
+
+statement ok
+DELETE FROM dl.t WHERE i > 1
+
+query IIII
+WITH c AS NOT MATERIALIZED (SELECT * FROM ducklake_rewrite_data_files('dl', delete_threshold := 0.5))
+SELECT * FROM c UNION ALL SELECT * FROM c
+----
+main	t	1	1
+main	t	1	1
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+0
+1
+1
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+# the plan verification keeps a plan that cannot be serialized
+statement ok
+SET debug_verify_serializer = true
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('dl')
+----
+main	t	1
+
+statement ok
+RESET debug_verify_serializer
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -146,11 +146,24 @@ static bool CanSkipFileByTopNDynamicFilter(const DuckLakeFileColumnStats &column
 	}
 }
 
-static bool CanSkipFileByStatistics(const DuckLakeFileColumnStats &file_stats, const ColumnFilterInfo &column_filter,
-                                    ClientContext &context) {
+bool DuckLakeMultiFileReader::CanSkipFileByStatistics(const DuckLakeColumnStats &column_stats,
+                                                      const ColumnFilterInfo &column_filter, ClientContext &context) {
 	if (!DuckLakeColumnStats::StatsFromBounds(column_filter.column_type)) {
 		return false;
 	}
+	auto stats = column_stats.ToStats();
+	if (!stats) {
+		return false;
+	}
+	// numeric statistics without bounds come without the null counts
+	column_stats.SetValidity(*stats);
+	const auto prune_result = column_filter.table_filter->CheckStatistics(context, *stats);
+	return prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	       prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+}
+
+static bool CanSkipFileByBounds(const DuckLakeFileColumnStats &file_stats, const ColumnFilterInfo &column_filter,
+                                ClientContext &context) {
 	DuckLakeColumnStats column_stats(column_filter.column_type);
 	column_stats.min = file_stats.min;
 	column_stats.max = file_stats.max;
@@ -158,14 +171,7 @@ static bool CanSkipFileByStatistics(const DuckLakeFileColumnStats &file_stats, c
 	column_stats.has_max = file_stats.has_max;
 	column_stats.contains_nan = file_stats.contains_nan;
 	column_stats.has_contains_nan = file_stats.has_contains_nan;
-
-	auto stats = column_stats.ToStats();
-	if (!stats) {
-		return false;
-	}
-	const auto prune_result = column_filter.table_filter->CheckStatistics(context, *stats);
-	return prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-	       prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	return DuckLakeMultiFileReader::CanSkipFileByStatistics(column_stats, column_filter, context);
 }
 
 static bool CanSkipFileByRuntimeFilter(const DuckLakeFileListEntry &file_entry, const FilterPushdownInfo &filter_info,
@@ -181,7 +187,7 @@ static bool CanSkipFileByRuntimeFilter(const DuckLakeFileListEntry &file_entry, 
 		}
 		const auto &column_stats = stats_entry->second;
 		if (CanSkipFileByTopNDynamicFilter(column_stats, column_filter) ||
-		    CanSkipFileByStatistics(column_stats, column_filter, context)) {
+		    CanSkipFileByBounds(column_stats, column_filter, context)) {
 			return true;
 		}
 	}

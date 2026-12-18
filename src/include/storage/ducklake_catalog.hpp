@@ -137,6 +137,8 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
 	vector<reference<DuckLakeCatalog>> catalogs;
+	//! Held while a DuckLake detaches its metadata database, a DuckLake that attaches registers after that
+	std::recursive_mutex detach_lock;
 
 	static string ObjectType() {
 		return "ducklake_attached_catalogs";
@@ -257,7 +259,7 @@ public:
 	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
-	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
+	//! Throws when a step of a CHECKPOINT or a REST compaction finds another attach under its name
 	void VerifyCheckpointStep(ClientContext &context) const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] void ThrowUnsupportedOnBranch(const string &what, const string &hint = string()) const;

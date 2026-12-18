@@ -65,3 +65,15 @@ statement error
 ALTER TABLE ducklake.test ADD COLUMN s.y UNION(i INT, j VARCHAR);
 ----
 unsupported type
+
+# a struct member without a name, which a Parquet file can have
+statement error
+CREATE TABLE ducklake.unnamed AS SELECT m FROM read_parquet('duckdb/data/parquet-testing/empty_field_names.parquet')
+----
+unsupported type STRUCT("" INTEGER, x VARCHAR)
+
+statement error
+CREATE TABLE ducklake.unnamed AS
+SELECT [m] AS ms FROM read_parquet('duckdb/data/parquet-testing/empty_field_names.parquet') LIMIT 0
+----
+unsupported type STRUCT("" INTEGER, x VARCHAR)

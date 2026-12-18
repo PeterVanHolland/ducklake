@@ -58,6 +58,7 @@ public:
 	//! Whether filters can prune files by their stats
 	bool SupportsFilterPushdown() const;
 	bool IsDeleteScan() const;
+	bool IsChangeFeed() const;
 	const DuckLakeDeleteScanEntry &GetDeleteScanEntry(idx_t file_idx);
 	static DuckLakeFileData GetDeleteData(const DuckLakeDataFile &file);
 	static DuckLakeFileData GetDeleteData(const DuckLakeDeleteFile &delete_file);

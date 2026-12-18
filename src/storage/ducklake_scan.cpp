@@ -145,6 +145,11 @@ vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<Fun
 	vector<column_t> result;
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+	auto &file_list = bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>();
+	if (file_list.IsChangeFeed()) {
+		// the versions of an inlined row share its position and differ by the snapshot of the change
+		result.emplace_back(DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID);
+	}
 	return result;
 }
 

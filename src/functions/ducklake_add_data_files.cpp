@@ -208,6 +208,10 @@ static bool TryGetCount(const VectorIterator<int64_t>::ValueEntry &entry, idx_t 
 	return entry.IsValid() && TryCast::Operation<int64_t, idx_t>(entry.GetValue(), result);
 }
 
+static bool IsMarkedInexact(const VectorIterator<bool>::ValueEntry &is_exact) {
+	return is_exact.IsValid() && !is_exact.GetValue();
+}
+
 static InvalidInputException MappingError(const string &column_name, const string &file_path,
                                           const DuckLakeTableEntry &table, const string &failures) {
 	return InvalidInputException("Failed to map column \"%s\" from file \"%s\" to the column in table %s\n* %s",
@@ -414,6 +418,11 @@ FROM parquet_full_metadata(%s)
 					                   StringUtil::Format("The value %s of type %s in the file does not fit type %s",
 					                                      *dropped_value, column.bounds_type, stats.type));
 				}
+			}
+			if (RequiresValueComparison(stats.type)) {
+				// the catalog holds these bounds as exact, an inexact one is left out
+				stats.has_min = stats.has_min && !IsMarkedInexact(stats_entry.GetChildValue<8>());
+				stats.has_max = stats.has_max && !IsMarkedInexact(stats_entry.GetChildValue<9>());
 			}
 			if (column.skip_bounds) {
 				stats.ClearBounds();

@@ -1,0 +1,92 @@
+# name: test/sql/add_files/add_files_inexact_numeric_bounds.test
+# description: A numeric bound that a Parquet footer marks as inexact is not stored as a bound of the file
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/add_files_inexact_numeric_bounds', METADATA_CATALOG 'metadata'
+)
+
+# each file holds 1 and 5, the footers give other bounds and mark them as inexact
+query IIIII
+SELECT parse_filename(file_name), stats_min_value, stats_max_value, min_is_exact, max_is_exact
+FROM parquet_metadata('data/parquet/inexact_numeric_*.parquet') ORDER BY ALL
+----
+inexact_numeric_bounds.parquet	0	8	false	false
+inexact_numeric_max.parquet	1	8	true	false
+inexact_numeric_min.parquet	0	5	false	true
+
+statement ok
+CREATE TABLE ducklake.both_inexact (v INTEGER)
+
+statement ok
+CREATE TABLE ducklake.min_inexact (v INTEGER)
+
+statement ok
+CREATE TABLE ducklake.max_inexact (v INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'both_inexact', 'data/parquet/inexact_numeric_bounds.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'min_inexact', 'data/parquet/inexact_numeric_min.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'max_inexact', 'data/parquet/inexact_numeric_max.parquet')
+
+foreach tbl both_inexact min_inexact max_inexact
+
+query I
+SELECT min(v) FROM ducklake.{tbl}
+----
+1
+
+query I
+SELECT max(v) FROM ducklake.{tbl}
+----
+5
+
+query III
+SELECT
+	(SELECT count(*) FROM ducklake.{tbl} WHERE v = 0),
+	(SELECT count(*) FROM ducklake.{tbl} WHERE v >= 0),
+	(SELECT count(*) FROM ducklake.{tbl} WHERE v > 1)
+----
+0	2	1
+
+endloop
+
+# only the bounds that the footer marks as exact are stored
+query III
+SELECT t.table_name, s.min_value, s.max_value
+FROM metadata.ducklake_file_column_stats s JOIN metadata.ducklake_table t USING (table_id) ORDER BY ALL
+----
+both_inexact	NULL	NULL
+max_inexact	1	NULL
+min_inexact	NULL	5
+
+# next to a file with exact bounds
+statement ok
+COPY (SELECT v::INTEGER AS v FROM (VALUES (10), (20)) t(v))
+TO '{DATA_PATH}/add_files_inexact_numeric_bounds_exact.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'both_inexact', '{DATA_PATH}/add_files_inexact_numeric_bounds_exact.parquet')
+
+query II
+SELECT min(v), max(v) FROM ducklake.both_inexact
+----
+1	20
+
+query II
+SELECT count(*), sum(v) FROM ducklake.both_inexact WHERE v BETWEEN 5 AND 10
+----
+2	15

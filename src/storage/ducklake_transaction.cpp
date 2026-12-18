@@ -1603,6 +1603,12 @@ idx_t DuckLakeRetryConfig::WaitMs(idx_t attempt, idx_t remaining_ms, double mult
 	return (idx_t)ClampValue<double>(wait_ms, 0.0, (double)MinValue(remaining_ms, MAX_WAIT_MS));
 }
 
+void DuckLakeRetryConfig::CheckBackoff(double retry_backoff, const string &name) {
+	if (!Value::IsFinite(retry_backoff)) {
+		throw InvalidInputException("%s must be a finite number", name);
+	}
+}
+
 void DuckLakeTransaction::FlushChanges() {
 	if (!ChangesMade() && ConfigOptionLockSql().empty()) {
 		// LCOV_EXCL_START

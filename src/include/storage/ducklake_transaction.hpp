@@ -199,6 +199,8 @@ struct DuckLakeRetryConfig {
 	static DuckLakeRetryConfig FromContext(ClientContext &context);
 	//! The wait of an attempt, never longer than the milliseconds left
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
+	//! Refuses NaN and infinity, name is the setting or the option
+	static void CheckBackoff(double retry_backoff, const string &name);
 };
 
 class DuckLakeTransaction : public Transaction, public enable_shared_from_this<DuckLakeTransaction> {

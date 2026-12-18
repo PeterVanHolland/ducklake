@@ -906,6 +906,7 @@ void DuckLakeTransaction::UndoConfigOptions() {
 }
 
 void DuckLakeTransaction::Commit() {
+	SetAppliesCommit();
 	if (connection) {
 		GetConnection();
 	}
@@ -1663,6 +1664,14 @@ void DuckLakeTransaction::SetFilesOwnedByClient() {
 
 bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
+}
+
+void DuckLakeTransaction::SetAppliesCommit() {
+	applies_commit = true;
+}
+
+bool DuckLakeTransaction::AppliesCommit() const {
+	return applies_commit;
 }
 
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {
@@ -2934,11 +2943,22 @@ Identifier DuckLakeTransaction::GetDefaultSchemaName() {
 	return *default_schema;
 }
 
+optional_idx DuckLakeTransaction::ActiveCallerQuery() const {
+	auto caller_context = context.lock();
+	if (!caller_context || !caller_context->transaction.HasActiveTransaction()) {
+		return optional_idx();
+	}
+	// a function that runs outside a query has no number of its own
+	auto query = caller_context->transaction.GetActiveQuery();
+	return query == MAXIMUM_QUERY_ID ? optional_idx() : optional_idx(query);
+}
+
 DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	lock_guard<mutex> guard(snapshot_lock);
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		snapshot_query = ActiveCallerQuery();
 	}
 	return *snapshot;
 }
@@ -2946,6 +2966,16 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 	lock_guard<mutex> guard(snapshot_lock);
 	snapshot = make_uniq<DuckLakeSnapshot>(new_snapshot);
+	snapshot_query = ActiveCallerQuery();
+}
+
+bool DuckLakeTransaction::HeadReadByThisStatement() {
+	auto caller_context = context.lock();
+	if (!caller_context || !caller_context->transaction.IsAutoCommit()) {
+		return false;
+	}
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot && snapshot_query.IsValid() && snapshot_query == ActiveCallerQuery();
 }
 
 DuckLakeSnapshot DuckLakeTransaction::GetCommittedSnapshot() const {

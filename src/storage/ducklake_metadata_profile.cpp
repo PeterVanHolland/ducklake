@@ -5,6 +5,7 @@
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "re2/re2.h"
 #include "storage/ducklake_metadata_manager.hpp"
@@ -82,6 +83,13 @@ private:
 				throw InvalidInputException("unknown field \"types.%s\"", key);
 			}
 		});
+		for (auto &entry : profile.column_type_overrides) {
+			if (!IsTypeName(entry.second)) {
+				throw InvalidInputException(
+				    "the column type override of \"%s\" must be the name of one type, not \"%s\"",
+				    EnumUtil::ToString(entry.first), entry.second);
+			}
+		}
 	}
 
 	void ParseCommitErrors(JSONValue rules) {
@@ -124,6 +132,18 @@ private:
 			throw InvalidInputException("invalid pattern \"%s\": %s", pattern, result->error());
 		}
 		return result;
+	}
+
+	//! Whether the text can be the type of a column in the statement that creates an inlined table
+	static bool IsTypeName(const string &text) {
+		try {
+			Parser::GetBuiltinParser().ParseQuery("SELECT CAST(NULL AS " + text + ")");
+			// text that closes the parenthesis of the cast itself does not parse without that parenthesis
+			Parser::GetBuiltinParser().ParseQuery("SELECT NULL:: " + text + ";");
+			return true;
+		} catch (std::exception &) {
+			return false;
+		}
 	}
 
 	static LogicalTypeId GetTypeId(const string &name) {

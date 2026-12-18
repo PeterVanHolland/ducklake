@@ -1,0 +1,1088 @@
+# name: test/sql/metadata/register_metadata_profile_existing_inlined_table.test
+# description: An inlined data table whose columns were created under another metadata profile gets no rows
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+# a table that is created without a profile has a VARCHAR column in its inlined data table
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'plain'), (2, 'it''s')
+
+statement ok
+DETACH dl
+
+# the profile of the issue stores strings as bytes, which that column would keep as text with escapes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 'it''s')
+
+statement ok
+INSERT INTO dl.t VALUES (5, 'ü')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'
+----
+2
+
+# the bounds of the table are not read from the text column as bytes either, here after the last row of a file
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE id = 5
+
+statement error
+COMMIT
+----
+column "s" is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+# an UPDATE writes its row to a file too
+statement ok
+INSERT INTO dl.t VALUES (6, 'six'), (7, 'seven')
+
+statement ok
+UPDATE dl.t SET s = 'a\x41b' WHERE id = 7
+
+# the rows that the table had before are not read as bytes
+statement error
+SELECT id, s FROM dl.t
+----
+column "s" is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+column "s" is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+query I
+SELECT count(*) FROM dl.t
+----
+6
+
+# a table that is created under the profile has a BLOB column
+statement ok
+CREATE TABLE dl.r (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 'plain'), (2, 'it''s')
+
+statement ok
+INSERT INTO dl.r VALUES (3, 'ü')
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table "r"%'
+----
+0
+
+query I
+SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 'r'
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# without the profile the rows of both sessions have their values, before and after a flush
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	plain	5
+2	it's	4
+4	it's	4
+5	ü	1
+6	six	3
+7	a\x41b	6
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	plain	5
+2	it's	4
+4	it's	4
+5	ü	1
+6	six	3
+7	a\x41b	6
+
+# the other direction: a cast to the BLOB column would read 'a\x41b' as three bytes and refuse 'ü'
+statement ok
+INSERT INTO dl.r VALUES (4, 'a\x41b'), (5, 'ü')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "r" to files instead of inlining them, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+statement error
+SELECT id, s FROM dl.r
+----
+expected VARCHAR for column 2 but read BLOB
+
+statement ok
+DETACH dl
+
+# a text column type of the profile reads the column with a cast, which would add escapes to the bytes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "TEXT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT id, s FROM dl.r
+----
+column "s" is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+statement ok
+DETACH dl
+
+# with the profile again the table has the rows of both sessions
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.r ORDER BY id
+----
+1	plain	5
+2	it's	4
+3	ü	1
+4	a\x41b	6
+5	ü	1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'r')
+
+query ITI
+SELECT id, s, len(s) FROM dl.r ORDER BY id
+----
+1	plain	5
+2	it's	4
+3	ü	1
+4	a\x41b	6
+5	ü	1
+
+# a row for the table of this profile is inlined as before
+statement ok
+INSERT INTO dl.r VALUES (6, 'it''s')
+
+query II
+SELECT count(*), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 'r') FROM dl.r
+----
+6	2
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+# a column type that is registered later is not the one of the INTEGER column that exists
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j JSON, st STRUCT(a INTEGER, b VARCHAR), l DECIMAL(9,2)[], m MAP(VARCHAR, INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, '{"k": 1}', {'a': 1, 'b': 'x'}, [1.50], MAP {'k': 1})
+
+# the columns of a table without a profile are the ones that are created, the next row is inlined
+statement ok
+INSERT INTO dl.t VALUES (2, '[2]', {'a': 2, 'b': 'y'}, [2.49], MAP {'k': 2})
+
+query III
+SELECT count(*), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'), (SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%') FROM dl.t
+----
+2	0	0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "BIGINT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (3, '3', {'a': 3, 'b': 'z'}, [3.00], MAP {'k': 3})
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "i" of its inlined data table is INTEGER in the metadata database, which the metadata profile creates as BIGINT
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query ITTT
+SELECT i, j, st, l FROM dl.t ORDER BY i
+----
+1	{"k": 1}	{'a': 1, 'b': x}	[1.50]
+2	[2]	{'a': 2, 'b': y}	[2.49]
+3	3	{'a': 3, 'b': z}	[3.00]
+
+statement ok
+DETACH dl
+
+# an older version stored the fields of a struct in the order of an ALTER: the same column, which gets the next row
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_types.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.reordered AS SELECT * REPLACE (CAST(st AS STRUCT(b VARCHAR, a INTEGER)) AS st) FROM metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+ALTER TABLE metadata_db.reordered RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (4, '4', {'a': 4, 'b': 'w'}, [4.00], MAP {'k': 4})
+
+query IT
+SELECT i, st FROM dl.t ORDER BY i
+----
+1	{'a': 1, 'b': x}
+2	{'a': 2, 'b': y}
+3	{'a': 3, 'b': z}
+4	{'a': 4, 'b': w}
+
+query II
+SELECT (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'), count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+1	0
+
+# a table that this transaction alters gets a new inlined data table, the one that exists is not looked at
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ALTER i TYPE BIGINT
+
+statement ok
+INSERT INTO dl.t VALUES (5, '5', {'a': 5, 'b': 'v'}, [5.00], MAP {'k': 5})
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'), (SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%') FROM dl.t
+----
+5	1	0
+
+statement ok
+DETACH dl
+
+# another value type of a map, another scale of a DECIMAL in a list and a struct without a field are other columns
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_types.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.changed AS SELECT * REPLACE (CAST(m AS MAP(VARCHAR, BIGINT)) AS m) FROM metadata_db.ducklake_inlined_data_1_2
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_2
+
+statement ok
+ALTER TABLE metadata_db.changed RENAME TO ducklake_inlined_data_1_2
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (6, '6', {'a': 6, 'b': 'u'}, [6.25], MAP {'k': 6})
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "m" of its inlined data table is MAP(VARCHAR, BIGINT) in the metadata database, which the metadata profile creates as MAP(VARCHAR, INTEGER)
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_types.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.changed AS SELECT * REPLACE (CAST(l AS DECIMAL(9,1)[]) AS l) FROM metadata_db.ducklake_inlined_data_1_2
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_2
+
+statement ok
+ALTER TABLE metadata_db.changed RENAME TO ducklake_inlined_data_1_2
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (7, '7', {'a': 7, 'b': 't'}, [7.25], MAP {'k': 7})
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "l" of its inlined data table is DECIMAL(9,1)[] in the metadata database, which the metadata profile creates as DECIMAL(9,2)[]
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_types.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.changed AS SELECT * REPLACE (CAST(st AS STRUCT(a INTEGER)) AS st) FROM metadata_db.ducklake_inlined_data_1_2
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_2
+
+statement ok
+ALTER TABLE metadata_db.changed RENAME TO ducklake_inlined_data_1_2
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (8, '8', {'a': 8, 'b': 's'}, [8.25], MAP {'k': 8})
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "st" of its inlined data table is STRUCT(a INTEGER) in the metadata database, which the metadata profile creates as STRUCT(a INTEGER, b VARCHAR)
+
+query ITT
+SELECT i, l, m FROM dl.t WHERE i >= 6 ORDER BY i
+----
+6	[6.25]	{k=6}
+7	[7.25]	{k=7}
+8	[8.25]	{k=8}
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a comment or a default in the transaction of the INSERT keeps the inlined data table, whose column is compared
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_comment.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_comment', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "BIGINT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_comment.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_comment', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+statement ok
+COMMENT ON TABLE dl.t IS 'comment'
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ALTER i SET DEFAULT 7
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+statement ok
+COMMIT
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "i" of its inlined data table is INTEGER in the metadata database, which the metadata profile creates as BIGINT
+
+query II
+SELECT count(*), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't') FROM dl.t
+----
+3	2
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a JSON column is a string column: with strings as bytes it gets no rows and is not read
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_json.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_json', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j JSON)
+
+statement ok
+INSERT INTO dl.t VALUES (1, '{"k": "it''s"}')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_json.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_json', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (4, '{"k": "ü"}')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "j" of its inlined data table is JSON in the metadata database, which the metadata profile creates as BLOB
+
+statement error
+SELECT j FROM dl.t
+----
+column "j" is JSON in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_json.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_json', DATA_INLINING_ROW_LIMIT 10)
+
+query IT
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	{"k": "it's"}
+4	{"k": "ü"}
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a text column type for VARCHAR is the text column that the JSON column is, it is read and gets the next row
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "TEXT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_json.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_json', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (5, '[5]')
+
+query IT
+SELECT i, j FROM dl.t ORDER BY i
+----
+1	{"k": "it's"}
+4	{"k": "ü"}
+5	[5]
+
+query II
+SELECT (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'), count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+1	0
+
+statement ok
+DETACH dl
+
+# the bytes of a VARIANT are not read with a cast to a VARIANT, which would wrap them
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 42::INTEGER::VARIANT)
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARIANT": "VARIANT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT variant_typeof(v) FROM dl.t
+----
+column "v" is BLOB in the metadata database, which the metadata profile creates as VARIANT
+
+statement ok
+INSERT INTO dl.t VALUES (2, 7::INTEGER::VARIANT)
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "v" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARIANT
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant', DATA_INLINING_ROW_LIMIT 10)
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.t ORDER BY id
+----
+1	INT32	42
+2	INT32	7
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the bytes of a VARIANT in a text column are not read with a cast to a VARIANT either
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_text.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_text', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 42::INTEGER::VARIANT)
+
+query IT
+SELECT id, variant_typeof(v) FROM dl.t
+----
+1	INT32
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARIANT": "VARIANT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_text.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_text', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT variant_typeof(v) FROM dl.t
+----
+column "v" is VARCHAR in the metadata database, which the metadata profile creates as VARIANT
+
+statement ok
+DETACH dl
+
+# a binary column type for the bytes reads the text column with the cast that reads the bytes, and gives it no rows
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_text.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_text', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 7::INTEGER::VARIANT)
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "v" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.t ORDER BY id
+----
+1	INT32	42
+2	INT32	7
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a struct that is stored as text with the bytes of its VARIANT field is not read with a cast to the struct
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT", "VARIANT"], "column_type_overrides": {"STRUCT": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_struct.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_struct', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, st STRUCT(v VARIANT))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'v': 42::INTEGER::VARIANT})
+
+query IT
+SELECT id, variant_typeof(st.v) FROM dl.t
+----
+1	INT32
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_struct.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_struct', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT variant_typeof(st.v) FROM dl.t
+----
+column "st" is VARCHAR in the metadata database, which the metadata profile creates as STRUCT(v VARIANT)
+
+statement error
+CALL ducklake_flush_inlined_data('dl')
+----
+column "st" is VARCHAR in the metadata database, which the metadata profile creates as STRUCT(v VARIANT)
+
+query I
+SELECT id FROM dl.t
+----
+1
+
+statement ok
+DETACH dl
+
+# the struct as text is not read with a cast to the struct by a profile that keeps the struct either
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_struct.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_struct', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT variant_typeof(st.v) FROM dl.t
+----
+column "st" is VARCHAR in the metadata database, which the metadata profile creates as STRUCT(v VARIANT)
+
+statement ok
+DETACH dl
+
+# a VARIANT column is not read as the bytes of a VARIANT, which a VARIANT that holds bytes would give
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_nested', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v VARIANT, st STRUCT(a INTEGER, v VARIANT), vs VARIANT[], m MAP(VARCHAR, VARIANT), s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 42::INTEGER::VARIANT, {'a': 1, 'v': 42::INTEGER::VARIANT}, [42::INTEGER::VARIANT], MAP {'k': 42::INTEGER::VARIANT}, 'a\x41b')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_nested', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT variant_typeof(v) FROM dl.t
+----
+column "v" is VARIANT in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+# a struct and a string in a VARIANT column, as column types of a profile made them, can hold bytes: not read
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.changed AS SELECT * REPLACE (CAST(st AS VARIANT) AS st, CAST(s AS VARIANT) AS s) FROM metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+ALTER TABLE metadata_db.changed RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_nested', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT st.a, variant_typeof(st.v) FROM dl.t
+----
+column "st" is VARIANT in the metadata database, which the metadata profile creates as STRUCT(a INTEGER, v VARIANT)
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "TEXT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_nested', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT s FROM dl.t
+----
+column "s" is VARIANT in the metadata database, which the metadata profile creates as VARCHAR
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+# bytes where the fields, the elements and the values are a VARIANT are not read with a cast, which would wrap them
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.changed AS SELECT * REPLACE ({'a': 1, 'v': '\x01'::BLOB} AS st, ['\x01'::BLOB] AS vs, MAP {'k': '\x01'::BLOB} AS m) FROM metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+ALTER TABLE metadata_db.changed RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_nested', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+SELECT st FROM dl.t
+----
+column "st" is STRUCT(a INTEGER, v BLOB) in the metadata database, which the metadata profile creates as STRUCT(a INTEGER, v VARIANT)
+
+statement error
+SELECT vs FROM dl.t
+----
+column "vs" is BLOB[] in the metadata database, which the metadata profile creates as VARIANT[]
+
+statement error
+SELECT m FROM dl.t
+----
+column "m" is MAP(VARCHAR, BLOB) in the metadata database, which the metadata profile creates as MAP(VARCHAR, VARIANT)
+
+query IT
+SELECT id, variant_typeof(v) FROM dl.t
+----
+1	INT32
+
+statement ok
+DETACH dl
+
+# a struct that lacks the field is read with a NULL, an array of bytes is not read as a list
+statement ok
+ATTACH '{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS metadata_db
+
+statement ok
+CREATE TABLE metadata_db.changed AS SELECT * REPLACE ({'a': 1} AS st, CAST(['\x01'::BLOB] AS BLOB[1]) AS vs) FROM metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+DROP TABLE metadata_db.ducklake_inlined_data_1_1
+
+statement ok
+ALTER TABLE metadata_db.changed RENAME TO ducklake_inlined_data_1_1
+
+statement ok
+DETACH metadata_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_variant_nested', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT st.a, st.v IS NULL FROM dl.t
+----
+1	true
+
+statement error
+SELECT vs FROM dl.t
+----
+column "vs" is BLOB[1] in the metadata database, which the metadata profile creates as VARIANT[]
+
+statement ok
+DETACH dl
+
+# the bounds that a commit reads are the ones of the type: 2 and not the text 10, false and not 0.00
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "VARCHAR", "BOOLEAN": "DECIMAL(3,2)", "SMALLINT": "BIGNUM", "TIME": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_bounds.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_bounds', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id BIGINT, n INTEGER, b BOOLEAN, s SMALLINT, t TIME)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 2, false, 2, TIME '00:00:00'), (2, 10, true, 10, TIME '23:59:59.999999'), (3, 99, false, 99, TIME '12:00:00')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_bounds.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_bounds', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 100, true, 100, TIME '13:00:00')
+
+statement ok
+DELETE FROM dl.t WHERE id = 4
+
+query ITT
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_dl.ducklake_table_column_stats WHERE table_id = 1 ORDER BY column_id
+----
+1	1	3
+2	2	99
+3	false	true
+4	2	99
+5	00:00:00	23:59:59.999999
+
+query II
+SELECT min(n), max(n) FROM dl.t
+----
+2	99
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# strings as bytes in a VARIANT column are the bytes that a binary column type decodes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "VARIANT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_bytes_variant.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_bytes_variant', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'it''s'), (2, 'ü'), (3, 'a\x41b')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_bytes_variant.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_bytes_variant', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 'plain')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "s" of its inlined data table is VARIANT in the metadata database, which the metadata profile creates as BLOB
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	it's	4
+2	ü	1
+3	a\x41b	6
+4	plain	5
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	it's	4
+2	ü	1
+3	a\x41b	6
+4	plain	5
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a column type that is no type of the metadata database creates no column, the text column gets no bytes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_no_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_no_type', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'seed')
+
+statement ok
+CREATE TABLE dl.native (id INTEGER, st STRUCT(v VARIANT))
+
+statement ok
+INSERT INTO dl.native VALUES (1, {'v': 42::INTEGER::VARIANT})
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "no_such_type"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_no_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_no_type', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 'it''s'), (3, 'ü')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as "no_such_type", which is no type there
+
+statement error
+SELECT s FROM dl.t
+----
+column "s" is VARCHAR in the metadata database, which the metadata profile creates as "no_such_type", which is no type there
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_no_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_no_type', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	seed	4
+2	it's	4
+3	ü	1
+
+statement ok
+DETACH dl
+
+# a struct that is read as it is has its VARIANT fields as they are, also where the profile would store bytes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT", "VARIANT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_no_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_no_type', DATA_INLINING_ROW_LIMIT 10)
+
+query IT
+SELECT id, variant_typeof(st.v) FROM dl.native
+----
+1	INT32

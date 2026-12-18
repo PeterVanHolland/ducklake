@@ -409,6 +409,23 @@ bool DuckLakeTableEntry::ChangedColumnType() {
 	});
 }
 
+bool DuckLakeTableEntry::GetsNewInlinedDataTable() {
+	// the changes for which DuckLakeTransactionState::GetNewTableInfo registers one
+	return AnyLocalChange(*this, [](DuckLakeTableEntry &entry) {
+		switch (entry.local_change.type) {
+		case LocalChangeType::NONE:
+		case LocalChangeType::SET_COMMENT:
+		case LocalChangeType::SET_COLUMN_COMMENT:
+		case LocalChangeType::SET_SORT_KEY:
+		case LocalChangeType::SET_NULL:
+		case LocalChangeType::SET_DEFAULT:
+			return false;
+		default:
+			return true;
+		}
+	});
+}
+
 bool DuckLakeTableEntry::AddedColumn(FieldIndex field_index) {
 	return AnyLocalChange(*this, [&](DuckLakeTableEntry &entry) {
 		return entry.local_change.type == LocalChangeType::ADD_COLUMN && entry.GetAddColumnInfo().id == field_index;

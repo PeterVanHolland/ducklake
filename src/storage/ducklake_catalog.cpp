@@ -1526,11 +1526,12 @@ idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeO
 }
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table) {
-	return GetInliningLimit(context, table.name, table, table.GetColumns());
+	return GetInliningLimit(context, table.name, table, table.GetColumns(), &table);
 }
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name,
-                                        const DuckLakeOptionScope &scope, const ColumnList &columns) {
+                                        const DuckLakeOptionScope &scope, const ColumnList &columns,
+                                        optional_ptr<DuckLakeTableEntry> table) {
 	idx_t limit = ConfiguredInliningRowLimit(context, scope);
 	if (limit == 0) {
 		return 0;
@@ -1539,8 +1540,11 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 	if (OnBranch()) {
 		obstacle = "the DuckLake is attached at a branch";
 	} else {
-		auto &transaction = DuckLakeTransaction::Get(context, *this);
-		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+		auto &metadata_manager = DuckLakeTransaction::Get(context, *this).GetMetadataManager();
+		obstacle = metadata_manager.GetInliningObstacle(columns);
+		if (obstacle.empty() && table) {
+			obstacle = metadata_manager.GetInlinedTableObstacle(*table);
+		}
 	}
 	if (!obstacle.empty()) {
 		DUCKDB_LOG_WARNING(context,

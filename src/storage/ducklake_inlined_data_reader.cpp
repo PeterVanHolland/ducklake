@@ -31,7 +31,7 @@ void DuckLakeInlinedDataReader::SetCommittedRows(shared_ptr<DuckLakeCommittedInl
 
 void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read_info,
                                                 DuckLakeMetadataManager &metadata_manager,
-                                                const DuckLakeInlinedColNames &col_names,
+                                                const DuckLakeInlinedColNames &col_names, const Identifier &table_name,
                                                 const MultiFileColumnDefinition &col, string &column,
                                                 LogicalType &type) {
 	if (!col.identifier.IsNull() && col.identifier.type().id() == LogicalTypeId::INTEGER) {
@@ -61,6 +61,7 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 	column = SQLIdentifier::ToString(col.name);
 	if (read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
 		// the flush source already casts its columns
+		metadata_manager.VerifyInlinedColumnRead(table_name, col.name, col.type);
 		column = metadata_manager.CastColumnToTarget(column, col.type);
 	}
 	type = col.type;
@@ -78,7 +79,7 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	for (auto &col : columns) {
 		string column;
 		LogicalType type;
-		GetColumnToRead(read_info, metadata_manager, col_names, col, column, type);
+		GetColumnToRead(read_info, metadata_manager, col_names, table_name, col, column, type);
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
@@ -150,7 +151,8 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 		for (auto &column_id : column_indexes) {
 			string column;
 			LogicalType type;
-			GetColumnToRead(read_info, metadata_manager, col_names, columns[column_id.GetPrimaryIndex()], column, type);
+			GetColumnToRead(read_info, metadata_manager, col_names, table_name, columns[column_id.GetPrimaryIndex()],
+			                column, type);
 			columns_to_read.push_back(std::move(column));
 			expected_types.push_back(std::move(type));
 		}

@@ -1,0 +1,65 @@
+# name: benchmark/micro/write/wide_table_inlined_commits.benchmark
+# description: 40 single-row commits into the inlined data table of a table of 120 BIGINT, DOUBLE and VARCHAR columns
+# group: [write]
+
+name Wide Table Inlined Commits
+group micro
+subgroup write
+
+require ducklake
+
+argument work wide_inlined_work
+
+include benchmark/micro/fixtures/wide_inlined_table.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Every INSERT finds the inlined data table of the fixture, whose columns are compared with the ones of the table
+run
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 1;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 2;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 3;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 4;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 5;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 6;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 7;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 8;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 9;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 10;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 11;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 12;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 13;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 14;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 15;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 16;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 17;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 18;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 19;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 20;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 21;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 22;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 23;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 24;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 25;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 26;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 27;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 28;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 29;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 30;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 31;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 32;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 33;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 34;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 35;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 36;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 37;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 38;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 39;
+INSERT INTO lake.wide SELECT * FROM wide_source WHERE c0 = 40;
+
+# The rows must equal the source in every column; a data file means that a row was not inlined
+result_query III
+SELECT (SELECT count(*) FROM lake.wide), (SELECT count(*) FROM (FROM lake.wide EXCEPT ALL FROM wide_source)),
+(SELECT count(*) FROM ducklake_list_files('lake', 'wide'))
+----
+41	0	0

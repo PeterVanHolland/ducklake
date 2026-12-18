@@ -21,6 +21,7 @@ class RE2;
 } // namespace duckdb_re2
 
 namespace duckdb {
+class ClientContext;
 class DatabaseInstance;
 
 //! How a commit error whose message matches the pattern is handled
@@ -38,6 +39,8 @@ struct DuckLakeMetadataProfile {
 	set<LogicalTypeId> natively_unsupported_types;
 	//! The type a column of the metadata tables is created with
 	map<LogicalTypeId, string> column_type_overrides;
+	//! The types whose column type does not give back every value, with what is wrong with it: not inlined
+	map<LogicalTypeId, string> unfit_column_types;
 	idx_t max_column_count = NumericLimits<idx_t>::Maximum();
 	vector<string> system_column_names;
 	bool dropped_tables_stay_readable = true;
@@ -54,6 +57,13 @@ struct DuckLakeMetadataProfile {
 
 	//! The profile of a metadata database that has none registered
 	static const DuckLakeMetadataProfile &Default();
+	//! Whether a column of the type gives back every value of the type of a profile entry after a cast there and back
+	static bool ColumnTypeHoldsEveryValue(LogicalTypeId type, const LogicalType &column_type);
+	//! The profile as it holds in a metadata database, whose connection resolves the column types: a column type that
+	//! does not give back every value of its type is listed as unfit, strings in a binary column are stored as bytes,
+	//! and the names in the profile are replaced by the types that they stand for there
+	static shared_ptr<const DuckLakeMetadataProfile> Resolve(shared_ptr<const DuckLakeMetadataProfile> profile,
+	                                                         ClientContext &metadata_context);
 };
 
 //! The profiles registered in a database, by the catalog type of the metadata database they describe

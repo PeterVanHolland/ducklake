@@ -1,0 +1,288 @@
+# name: test/sql/rest/rest_serve_attached_file.test
+# description: A REST server with a database of its own and the database that started it share no file that one writes
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+# the session has the file of the DuckLake attached
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database "__ducklake_metadata_lake"
+
+# under other spellings of its path
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:duckdb:{TEST_DIR}/./{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database "__ducklake_metadata_lake"
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:duckdb:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'', META_TYPE ''''')
+----
+is already attached by database "__ducklake_metadata_lake"
+
+# a detached DuckLake keeps its file while a transaction uses it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+DETACH lake
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+Failed to attach the DuckLake served over REST: Unique file handle conflict
+
+statement ok con1
+COMMIT
+
+# as a database of its own
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS metadata
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database "metadata"
+
+statement ok
+DETACH metadata
+
+# a server that attaches the file read-only starts while the session reads it
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS metadata (READ_ONLY)
+
+statement ok
+SET VARIABLE reader_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'META_READ_ONLY true'))
+
+query I
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('reader_uri'), '^(.*://[^/]+)', 1))
+----
+true
+
+statement ok
+DETACH metadata
+
+# a server with two access options for its metadata database counts as a writer
+statement ok
+SET VARIABLE writer_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'', READ_WRITE, META_READ_ONLY true'))
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', prefix := 'second', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'', READ_WRITE, META_READ_ONLY true')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest"
+
+query I
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('writer_uri'), '^(.*://[^/]+)', 1))
+----
+true
+
+# DuckLakes in memory have no file
+statement ok
+SET VARIABLE memory_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake::memory:', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_memory_files'''))
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake::memory:', port := regexp_extract(getvariable('memory_uri'), ':([0-9]+)/', 1)::UBIGINT, prefix := 'second', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_more_memory_files''')
+
+query I
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('memory_uri'), '^(.*://[^/]+)', 1))
+----
+true
+
+# a server that fails to start after it opened the file does not keep it
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_other_files''')
+----
+does not match
+
+# a server whose attach is retried reports the error of the attach
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old
+
+statement ok
+CREATE TABLE old.ducklake_metadata(key VARCHAR, value VARCHAR, scope VARCHAR, scope_id BIGINT)
+
+statement ok
+INSERT INTO old.ducklake_metadata VALUES ('version', '0.1', NULL, NULL)
+
+statement ok
+DETACH old
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_old_files'', AUTOMATIC_MIGRATION true')
+----
+Failed to migrate DuckLake from v0.1
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+statement ok
+SET VARIABLE rest_port = regexp_extract(getvariable('rest_uri'), ':([0-9]+)/', 1)::UBIGINT
+
+# the server has the file
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (READ_ONLY)
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+statement error
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS metadata
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+statement error
+ATTACH IF NOT EXISTS 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS ducklake_rest (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+# also not under the name that the server has for it
+statement error
+ATTACH IF NOT EXISTS '{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS __ducklake_metadata_ducklake_rest
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+# a second server does not open it either, on the same port or on another
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', port := getvariable('rest_port'), prefix := 'second', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest"
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', prefix := 'second', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest"
+
+# nor does the server of another database
+statement error other_db:other_con
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest"
+
+# the server works, and it is replaced under its prefix
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest_lake
+
+statement ok
+INSERT INTO rest_lake.t VALUES (2)
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', port := getvariable('rest_port'), attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+
+statement ok
+INSERT INTO rest_lake.t VALUES (3)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+statement ok
+DETACH rest_lake
+
+# a catalog that is no longer served gives its file back
+query I
+SELECT * FROM ducklake_rest_stop(getvariable('rest_uri'))
+----
+true
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+3
+
+statement ok
+DETACH lake
+
+# two databases that only read the file can both have it
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', port := getvariable('rest_port'), attach_options := 'READ_ONLY')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+is already attached by database "__ducklake_metadata_ducklake_rest of a DuckLake REST server"
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (READ_ONLY)
+
+# a read-only attach under the name that the server has for the file is an attach like any other
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS __ducklake_metadata_ducklake_rest (READ_ONLY)
+
+statement ok
+DETACH __ducklake_metadata_ducklake_rest
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest_lake
+
+query II
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM rest_lake.t)
+----
+3	3
+
+statement ok
+DETACH rest_lake
+
+# a server that reads the file starts while the session reads it, one that writes it does not
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', port := getvariable('rest_port'), prefix := 'second', attach_options := 'READ_ONLY')
+
+statement error
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', port := getvariable('rest_port'), prefix := 'third', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files''')
+----
+is already attached by database
+
+statement ok
+DETACH lake
+
+# a stopped server gives the files back, also in the other database
+query I
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+----
+true
+
+statement ok other_db:other_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok other_db:other_con
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+3
+4

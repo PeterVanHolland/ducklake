@@ -23,6 +23,8 @@ struct DuckLakeDeleteData {
 	             optional_idx snapshot_filter = optional_idx()) const;
 
 	bool HasEmbeddedSnapshots() const;
+	//! Drops the deletes dated past the snapshot
+	void TrimToSnapshot(idx_t snapshot_id);
 
 	optional_idx GetSnapshotForPosition(idx_t position) const;
 };
@@ -30,6 +32,8 @@ struct DuckLakeDeleteData {
 struct DeleteFileScanResult {
 	vector<idx_t> deleted_rows;
 	vector<idx_t> snapshot_ids;
+	//! Whether the delete file has embedded snapshot_id column
+	bool has_embedded_snapshots = false;
 };
 
 class DuckLakeDeleteFilter : public DeleteFilter {

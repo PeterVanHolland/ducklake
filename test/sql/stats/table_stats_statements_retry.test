@@ -1,5 +1,5 @@
 # name: test/sql/stats/table_stats_statements_retry.test
-# description: a retried commit of main that drops a whole file reads the stats of its table again on 2.0, 1.1 and 1.0
+# description: a retried commit of main that drops a whole file reads the stats of its table again on 2.0 and 1.1
 # group: [stats]
 
 require ducklake
@@ -64,7 +64,7 @@ COMMIT
 statement ok
 INSERT INTO logged SELECT '{version}', timestamp, query FROM duckdb_logs_parsed('DuckLakeMetadata')
 
-# the retry recomputed the stats of t from its first file
+# the retry left the record count of t at its first file
 query III
 SELECT table_id, record_count, next_row_id FROM meta.ducklake_table_stats ORDER BY table_id
 ----
@@ -84,7 +84,7 @@ endloop
 statement ok
 CALL disable_logging()
 
-# each version sent thirteen statements in two attempts, on 2.0 both also read the id counter row for a forced file id
+# 2.0 and 1.1 sent thirteen statements in two attempts, on 2.0 both also read the id counter row for a forced file id
 query IIII
 SELECT version, count(*), count(*) FILTER (WHERE query LIKE 'INSERT INTO%'),
     count(*) FILTER (WHERE contains(query, 'ducklake_id_counter;')) FROM logged GROUP BY version
@@ -92,7 +92,7 @@ ORDER BY version DESC
 ----
 2.0-dev1	15	2	2
 1.1	13	2	0
-1.0	13	2	0
+1.0	3	2	0
 
 # on 2.0 both batches leave the row counter out, between them the stats arm of the conflict read and the read of stats
 query I
@@ -121,13 +121,12 @@ WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_
 
 endloop
 
-# a 1.0 catalog has no exactness columns
+# a 1.0 catalog gets no recompute, both attempts clear the column statistics
 query I
 SELECT regexp_replace(statement, '^.* UNION ALL ', 'UNION ALL ') FROM stats_statements('1.0')
 ----
 UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N, next_row_id=40 WHERE table_id=2
-WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL)) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats FROM new_values WHERE table_id=2 AND column_id=cid
+DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=2
 UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC NULLS FIRST
-SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (2) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (2) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=20, file_size_bytes=N, next_row_id=40 WHERE table_id=2
-WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '0', '19', NULL)) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats FROM new_values WHERE table_id=2 AND column_id=cid
+DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=2

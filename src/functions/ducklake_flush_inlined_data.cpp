@@ -359,7 +359,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 			// the inlined deletions are merged with those of the existing delete file
 			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(context, file_info.existing_delete_file);
 			MergeDeletesWithSnapshots(existing_deletions, file_info.existing_delete_begin_snapshot, deletions);
-			file_info.max_snapshot = MaxValue(file_info.max_snapshot, MaxSnapshotId(deletions));
+			file_info.max_snapshot = MaxSnapshotId(deletions);
 		}
 
 		auto source = DeleteFileSource::FLUSH;

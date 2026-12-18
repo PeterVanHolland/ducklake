@@ -47,7 +47,11 @@ void MergeDeletesWithSnapshots(const T &deletes, idx_t fallback_snapshot, set<Po
 		pos_with_snap.position = static_cast<int64_t>(deletes.deleted_rows[i]);
 		auto snapshot_id = has_snapshots ? deletes.snapshot_ids[i] : fallback_snapshot;
 		pos_with_snap.snapshot_id = static_cast<int64_t>(snapshot_id);
-		result.insert(pos_with_snap);
+		auto entry = result.insert(pos_with_snap);
+		if (!entry.second && pos_with_snap.snapshot_id < entry.first->snapshot_id) {
+			// a row that two transactions deleted keeps its first deletion
+			result.insert(result.erase(entry.first), pos_with_snap);
+		}
 	}
 }
 

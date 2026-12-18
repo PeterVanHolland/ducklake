@@ -1,0 +1,185 @@
+# name: test/sql/deletion_inlining/flush_row_deleted_twice.test
+# description: a row deleted in a delete file and in an inlined deletion keeps its first deletion
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, where a delete file and an inlined deletion of the same row both commit
+unzip data/old_ducklake/double_delete.db.gz {TEST_DIR}/double_delete_0.db
+
+unzip data/old_ducklake/double_delete.db.gz {TEST_DIR}/double_delete_1.db
+
+# the second copy is flushed by a transaction that deleted from t before
+loop txn 0 2
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/double_delete_{txn}.db' AS lake (
+	DATA_PATH '{TEST_DIR}/double_delete_{txn}', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0'
+)
+
+# the flush writes into the table directories, which an empty insert creates for copies of the files
+foreach tbl t inlined_first dated
+
+statement ok
+INSERT INTO lake.{tbl} SELECT 0 WHERE false
+
+loop i 0 2
+
+statement ok
+SET VARIABLE data_file = (
+	SELECT file FROM glob('data/old_ducklake/double_delete/main/{tbl}/*.parquet') ORDER BY file LIMIT 1 OFFSET {i}
+)
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('data_file')))
+TO ('{TEST_DIR}/double_delete_{txn}/main/{tbl}/' || parse_filename(getvariable('data_file'))) (FORMAT BLOB)
+
+endloop
+
+endloop
+
+# the same reads on the catalog of the release, after the flush and after the migration to 2.0
+loop phase 0 3
+
+onlyif phase=1
+statement ok
+BEGIN
+
+onlyif phase=1
+onlyif txn=1
+statement ok
+DELETE FROM lake.t WHERE id >= 80
+
+onlyif phase=1
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+onlyif phase=1
+statement ok
+COMMIT
+
+onlyif phase=2
+statement ok
+DETACH lake
+
+onlyif phase=2
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/double_delete_{txn}.db' AS lake (
+	DATA_PATH '{TEST_DIR}/double_delete_{txn}', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '2.0-dev1',
+	AUTOMATIC_MIGRATION TRUE
+)
+
+# t has rows 0 to 19 in a delete file of snapshot 2 and row 5 in an inlined deletion of snapshot 3
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 5) FROM lake.t AT (VERSION => 2)
+----
+80	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 5) FROM lake.t AT (VERSION => 3)
+----
+80	0
+
+query III
+SELECT snapshot_id, count(*), count(*) FILTER (WHERE id = 5) FROM lake.table_changes('t', 2, 3)
+GROUP BY ALL ORDER BY ALL
+----
+2	20	1
+
+query I
+SELECT count(*) FROM lake.table_changes('t', 3, 3)
+----
+0
+
+# inlined_first has rows 5 and 50 in inlined deletions of snapshot 5 and rows 0 to 19 in a delete file of snapshot 6
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 5) FROM lake.inlined_first AT (VERSION => 5)
+----
+98	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 5) FROM lake.inlined_first AT (VERSION => 6)
+----
+79	0
+
+query III
+SELECT snapshot_id, count(*), count(*) FILTER (WHERE id = 5) FROM lake.table_changes('inlined_first', 5, 6)
+GROUP BY ALL ORDER BY ALL
+----
+5	2	1
+6	19	0
+
+query III
+SELECT snapshot_id, count(*), count(*) FILTER (WHERE id = 5) FROM lake.table_changes('inlined_first', 6, 6)
+GROUP BY ALL ORDER BY ALL
+----
+6	19	0
+
+# the delete file of dated has a snapshot per row, with rows 40 to 59 at snapshot 10, and rows 45 and 70 are in
+# inlined deletions of snapshot 11
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 45) FROM lake.dated AT (VERSION => 10)
+----
+40	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id = 45) FROM lake.dated AT (VERSION => 11)
+----
+39	0
+
+query III
+SELECT snapshot_id, count(*), count(*) FILTER (WHERE id = 45) FROM lake.table_changes('dated', 10, 11)
+GROUP BY ALL ORDER BY ALL
+----
+10	20	1
+11	1	0
+
+query II
+SELECT snapshot_id, id FROM lake.table_changes('dated', 11, 11)
+----
+11	70
+
+# the delete file of t holds no delete of snapshot 3
+onlyif phase=1
+onlyif txn=0
+query IIII
+SELECT table_id, begin_snapshot, partial_max, delete_count FROM __ducklake_metadata_lake.ducklake_delete_file
+ORDER BY table_id
+----
+1	2	2	20
+2	5	6	21
+3	8	11	61
+
+# the delete of the transaction is in the same file at its own snapshot
+onlyif phase=1
+onlyif txn=1
+query IIII
+SELECT table_id, begin_snapshot, partial_max, delete_count FROM __ducklake_metadata_lake.ducklake_delete_file
+ORDER BY table_id
+----
+1	2	12	40
+2	5	6	21
+3	8	11	61
+
+onlyif txn=1
+skipif phase=0
+query III
+SELECT snapshot_id, count(*), count(*) FILTER (WHERE id = 5) FROM lake.table_changes('t', 2, 12)
+GROUP BY ALL ORDER BY ALL
+----
+2	20	1
+12	20	0
+
+endloop
+
+query I
+SELECT value FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'version'
+----
+2.0-dev1
+
+statement ok
+DETACH lake
+
+endloop

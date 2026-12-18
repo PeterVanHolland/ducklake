@@ -1,0 +1,122 @@
+# name: test/sql/rest/rest_server_fatal_error.test
+# description: A FATAL error of a server does not invalidate the database of a client or of a server that relays to it
+# group: [rest]
+
+require json
+
+# the forced failure of a revert is not for the alternative verify build
+require no_alternative_verify
+
+include test/template/rest_setup.test_template
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CREATE TABLE local_rows AS SELECT 42 AS x
+
+# a transaction of the client that has written its file when the server fails
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+----
+2
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots/latest', '')
+----
+200
+
+# a commit of the serving process fails and cannot be reverted: DuckDB invalidates the database of the server
+statement ok rest_db:rest_server_con
+CREATE TABLE scratch(i INTEGER)
+
+statement ok rest_db:rest_server_con
+SET debug_force_commit_failure=true
+
+statement ok rest_db:rest_server_con
+SET debug_force_commit_revert_failure=true
+
+statement ok rest_db:rest_server_con
+BEGIN
+
+statement ok rest_db:rest_server_con
+INSERT INTO scratch VALUES (1)
+
+statement error rest_db:rest_server_con
+COMMIT
+----
+Forced commit failure
+
+# the server answers every request with a FATAL error from now on
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+----
+500	FATAL
+
+# the commit is rejected: the server published nothing, the client removes the file of the transaction
+statement error
+COMMIT
+----
+The DuckLake REST server failed with an error of the type FATAL
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+----
+1
+
+# a read raises the error of the server as the error of another process
+statement error
+SELECT count(*) FROM dl.t
+----
+HTTP Error: The DuckLake REST server failed with an error of the type FATAL: Failed: database has been invalidated
+
+# the database of the client is not invalidated
+query I
+SELECT x FROM local_rows
+----
+42
+
+# the relay answers with the error of its client and goes on too
+query IT
+SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/snapshots/latest', '')
+----
+500	HTTP
+
+query I relay_db:relay_con
+SELECT 42
+----
+42
+
+statement ok
+DETACH dl
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+# the database of the first server runs no statement any more, its server is stopped from here
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract('{rest_server}', '^(.*://[^/]+)', 1))

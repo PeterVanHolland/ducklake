@@ -30,6 +30,9 @@ string DuckLakeTableFunctionUtil::FormatTimestampOlderThan(const string &option,
 	}
 	auto current_time = Timestamp::GetCurrentTimestamp();
 	auto target_timestamp = SubtractOperator::Operation<timestamp_t, interval_t, timestamp_t>(current_time, interval);
+	if (target_timestamp > current_time) {
+		throw InvalidInputException("The %s option '%s' is negative, it reaches into the future", option, interval_str);
+	}
 	if (!IsFilterTimestamp(target_timestamp)) {
 		throw InvalidInputException("The %s option '%s' reaches back before the year 1", option, interval_str);
 	}

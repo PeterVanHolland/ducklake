@@ -16,9 +16,9 @@
 namespace duckdb {
 
 DuckLakeInlineData::DuckLakeInlineData(PhysicalPlan &physical_plan, PhysicalOperator &child, Catalog &catalog,
-                                       idx_t inline_row_limit)
+                                       idx_t inline_row_limit, idx_t column_count)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
-      catalog(catalog), inline_row_limit(inline_row_limit) {
+      catalog(catalog), inline_row_limit(inline_row_limit), column_count(column_count) {
 	children.push_back(child);
 }
 
@@ -106,7 +106,7 @@ OperatorResultType DuckLakeInlineData::Execute(ExecutionContext &context, DataCh
 	// add the count to the global count and check if we are still inlining rows
 	auto &metadata_manager = DuckLakeTransaction::Get(context.client, catalog).GetMetadataManager();
 	// a chunk over the limit is not inlined, so its values need no check
-	bool can_inline = input.size() > inline_row_limit || metadata_manager.CanInlineValues(input);
+	bool can_inline = input.size() > inline_row_limit || metadata_manager.CanInlineValues(input, column_count);
 	auto new_phase = gstate.AddRows(state, input.size(), can_inline);
 	if (new_phase != InlinePhase::INLINING_ROWS) {
 		if (state.inlined_data) {

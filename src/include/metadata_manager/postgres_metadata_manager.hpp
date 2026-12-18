@@ -21,7 +21,7 @@ public:
 	}
 
 	bool TypeIsNativelySupported(const LogicalType &type) override;
-	bool CanInlineValues(DataChunk &chunk) override;
+	bool CanInlineValues(DataChunk &chunk, idx_t column_count) override;
 	bool SupportsAppender() const override {
 		return false;
 	}
@@ -79,6 +79,10 @@ protected:
 private:
 	//! Where the server error starts in the error of the last Execute
 	optional_idx BatchServerErrorStart(const string &message) const;
+	//! Whether the text of a value tells its width in an inlined data table
+	bool WidthFromText(const LogicalType &type);
+	//! False when the least size of a row of the first columns of the chunk exceeds a page of the server
+	bool InlinedRowsCanFitPage(DataChunk &chunk, idx_t column_count);
 
 	//! The size of the last query of Execute, which the scanner repeats in front of a server error
 	idx_t executed_query_size = 0;

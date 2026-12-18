@@ -230,6 +230,105 @@ static DuckLakeColumnStats StringUpdateStats(Vector &input_vec, const LogicalTyp
 	return result;
 }
 
+//! The statistics of values compared in their own type, only the bounds are rendered as text
+template <class T>
+static DuckLakeColumnStats TypedUpdateStats(Vector &input_vec, const LogicalType &type, idx_t row_count) {
+	UnifiedVectorFormat format;
+	input_vec.ToUnifiedFormat(format);
+
+	auto data = UnifiedVectorFormat::GetData<T>(format);
+	auto &validity = format.validity;
+	DuckLakeColumnStats result(type);
+	result.any_valid = false;
+	result.has_null_count = true;
+	optional_idx min_row;
+	optional_idx max_row;
+	optional_idx min_idx;
+	optional_idx max_idx;
+
+	for (idx_t i = 0; i < row_count; i++) {
+		auto idx = format.sel->get_index(i);
+		if (!validity.RowIsValid(idx)) {
+			result.null_count++;
+			continue;
+		}
+		auto &val = data[idx];
+		if (!min_idx.IsValid() || LessThan::Operation(val, data[min_idx.GetIndex()])) {
+			min_idx = idx;
+			min_row = i;
+		}
+		if (!max_idx.IsValid() || GreaterThan::Operation(val, data[max_idx.GetIndex()])) {
+			max_idx = idx;
+			max_row = i;
+		}
+		result.any_valid = true;
+	}
+	if (min_idx.IsValid()) {
+		result.has_min = true;
+		result.has_max = true;
+		result.min = input_vec.GetValue(min_row.GetIndex()).ToString();
+		result.max = min_row == max_row ? result.min : input_vec.GetValue(max_row.GetIndex()).ToString();
+		result.min_is_exact = true;
+		result.max_is_exact = true;
+	}
+	return result;
+}
+
+//! The stats of a type whose physical values sort like its values, or nothing for other types
+static bool TryGetTypedStats(Vector &input_vec, idx_t row_count, DuckLakeColumnStats &result) {
+	auto &type = input_vec.GetType();
+	if (type.id() != LogicalTypeId::VARCHAR &&
+	    (!RequiresValueComparison(type) || type.id() == LogicalTypeId::TIME_TZ)) {
+		return false;
+	}
+	switch (type.InternalType()) {
+	case PhysicalType::BOOL:
+		result = TypedUpdateStats<bool>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::INT8:
+		result = TypedUpdateStats<int8_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::INT16:
+		result = TypedUpdateStats<int16_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::INT32:
+		result = TypedUpdateStats<int32_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::INT64:
+		result = TypedUpdateStats<int64_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::INT128:
+		result = TypedUpdateStats<hugeint_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::UINT8:
+		result = TypedUpdateStats<uint8_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::UINT16:
+		result = TypedUpdateStats<uint16_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::UINT32:
+		result = TypedUpdateStats<uint32_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::UINT64:
+		result = TypedUpdateStats<uint64_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::UINT128:
+		result = TypedUpdateStats<uhugeint_t>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::FLOAT:
+		result = TypedUpdateStats<float>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::DOUBLE:
+		result = TypedUpdateStats<double>(input_vec, type, row_count);
+		return true;
+	case PhysicalType::VARCHAR:
+		result = StringUpdateStats<StatsFallbackOperator>(input_vec, type, row_count);
+		return true;
+	default:
+		return false;
+	}
+}
+
 template <class T>
 static bool VectorContainsNaN(Vector &input_vec, idx_t row_count) {
 	UnifiedVectorFormat fmt;
@@ -283,14 +382,15 @@ static DuckLakeColumnStats GetVectorStats(Vector &input_vec, idx_t row_count) {
 	if (type.id() == LogicalTypeId::VARIANT) {
 		return GetVariantStats(input_vec, row_count);
 	}
-	Vector str_vector(LogicalType::VARCHAR, row_count);
-	VectorOperations::DefaultCast(input_vec, str_vector, row_count);
-	// FIXME: we can be more efficient here by templating on other types (numerics...)
 	DuckLakeColumnStats result(type);
-	if (RequiresValueComparison(type)) {
-		result = StringUpdateStats<StatsNumericFallbackOperator>(str_vector, type, row_count);
-	} else {
-		result = StringUpdateStats<StatsFallbackOperator>(str_vector, type, row_count);
+	if (!TryGetTypedStats(input_vec, row_count, result)) {
+		Vector str_vector(LogicalType::VARCHAR, row_count);
+		VectorOperations::DefaultCast(input_vec, str_vector, row_count);
+		if (RequiresValueComparison(type)) {
+			result = StringUpdateStats<StatsNumericFallbackOperator>(str_vector, type, row_count);
+		} else {
+			result = StringUpdateStats<StatsFallbackOperator>(str_vector, type, row_count);
+		}
 	}
 	if (type.id() == LogicalTypeId::FLOAT) {
 		result.has_contains_nan = true;

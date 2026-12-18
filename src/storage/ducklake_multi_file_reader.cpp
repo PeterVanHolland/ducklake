@@ -227,13 +227,20 @@ unique_ptr<MultiFileReader> DuckLakeMultiFileReader::CreateInstance(const BoundT
 shared_ptr<MultiFileList> DuckLakeMultiFileReader::CreateFileList(ClientContext &context, const vector<string> &paths,
                                                                   const FileGlobInput &options) {
 	vector<DuckLakeDataFile> transaction_local_files;
+	identifier_set_t flushed_inlined_tables;
 	if (read_info.include_local_changes) {
 		auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 		transaction_local_files = transaction.GetTransactionLocalFiles(read_info.table_id);
 		transaction_local_data = transaction.GetTransactionLocalInlinedData(read_info.table_id);
+		// the files of a flush replace its inlined table for the scans that are bound after it
+		for (auto &inlined_table : read_info.table.GetInlinedDataTables()) {
+			if (transaction.InlinedTableFlushed(inlined_table.table_name)) {
+				flushed_inlined_tables.insert(inlined_table.table_name);
+			}
+		}
 	}
-	auto result =
-	    make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files), transaction_local_data);
+	auto result = make_shared_ptr<DuckLakeMultiFileList>(read_info, std::move(transaction_local_files),
+	                                                     transaction_local_data, std::move(flushed_inlined_tables));
 	return std::move(result);
 }
 

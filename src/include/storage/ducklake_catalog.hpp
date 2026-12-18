@@ -176,6 +176,9 @@ private:
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
 
+//! Whether the metadata server runs a block of procedural code for this client
+enum class MetadataBlockSupport { ALLOWED, REFUSED, UNKNOWN };
+
 //! The CREATE MACRO info of a macro stored in DuckLake
 unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, DuckLakeMacroInfo &macro,
                                                         const Identifier &schema_name);
@@ -465,6 +468,13 @@ public:
 	void SetScopedCacheClear(bool value) {
 		scoped_cache_clear = value;
 	}
+	//! Whether the metadata server runs the block that completes a table, unknown until it was asked
+	MetadataBlockSupport BlockSupport() const {
+		return block_support;
+	}
+	void SetBlockSupport(bool allowed) {
+		block_support = allowed ? MetadataBlockSupport::ALLOWED : MetadataBlockSupport::REFUSED;
+	}
 
 	Value GetLastCommittedSnapshotId() const {
 		lock_guard<mutex> guard(commit_lock);
@@ -629,6 +639,7 @@ private:
 	//! Whether or not the metadata server can execute the commit retry loop server-side.
 	bool retrials_server_side = false;
 	atomic<bool> scoped_cache_clear {true};
+	atomic<MetadataBlockSupport> block_support {MetadataBlockSupport::UNKNOWN};
 	//! Cache for inlined deletion table existence checks
 	mutex inlined_deletion_cache_lock;
 	//! Table IDs where the inlined deletion table is known to exist (permanent - never invalidated)

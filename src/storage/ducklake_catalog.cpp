@@ -411,7 +411,9 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		}
 	}
 	RegisterCatalog(*context);
-	DuckLakeInitializer initializer(*context, *this, options);
+	// a transaction the caller opened lives on behind the attach
+	bool in_transaction = !con && !context->transaction.IsAutoCommit();
+	DuckLakeInitializer initializer(*context, *this, options, in_transaction);
 	try {
 		initializer.Initialize();
 	} catch (...) {

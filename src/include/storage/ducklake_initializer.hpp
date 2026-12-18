@@ -19,7 +19,8 @@ class DuckLakeMetadataManager;
 
 class DuckLakeInitializer {
 public:
-	DuckLakeInitializer(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeOptions &options);
+	DuckLakeInitializer(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeOptions &options,
+	                    bool in_transaction);
 
 public:
 	void Initialize();
@@ -44,6 +45,8 @@ private:
 	ClientContext &context;
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
+	//! Whether the caller keeps the transaction of the attach open
+	bool in_transaction;
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;

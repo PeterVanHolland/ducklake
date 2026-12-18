@@ -23,8 +23,9 @@
 
 namespace duckdb {
 
-DuckLakeInitializer::DuckLakeInitializer(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeOptions &options_p)
-    : context(context), catalog(catalog), options(options_p) {
+DuckLakeInitializer::DuckLakeInitializer(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeOptions &options_p,
+                                         bool in_transaction)
+    : context(context), catalog(catalog), options(options_p), in_transaction(in_transaction) {
 	InitializeDataPath();
 }
 
@@ -409,6 +410,14 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			migrating = catalog_version < target_version || !missing_step.empty();
 			if (migrating) {
 				transaction.MarkCatalogMigrated();
+			}
+			// an attach at a branch neither creates, migrates nor completes a catalog
+			bool at_branch = !options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main");
+			// the locks of the completion would live on with the transaction, as those of a migration do
+			bool keeps_locks = in_transaction && !migrating;
+			// an older client may have left the tables incomplete, the migrations update them
+			if (!catalog.GetAttached().IsReadOnly() && !at_branch && !keeps_locks) {
+				metadata_manager.CompleteMetadataTables();
 			}
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();

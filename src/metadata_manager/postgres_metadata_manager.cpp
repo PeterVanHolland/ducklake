@@ -481,6 +481,100 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 		result->ThrowIfError(
 		    StringUtil::Format("Failed to migrate the column types of inlined-data table %s: ", table_name));
 	}
+	// the rewritten tables start without an identity
+	CompleteMetadataTables();
+}
+
+//! Matches the tables with the default replica identity and no primary key
+static string TablesWithoutIdentity(const string &table_condition) {
+	return StringUtil::Format(R"(FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE %s
+AND c.relkind = 'r' AND c.relreplident = 'd'
+AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary))",
+	                          table_condition);
+}
+
+//! Gives the matching tables without a replica identity the full row as one, a locked table is skipped since a wait
+//! inside an attach deadlocks with other attaches
+static string ReplicaIdentityBlock(const string &table_condition) {
+	// one call alters at most as many tables as the server plans locks for a transaction, the catalog's own first
+	// a full lock table undoes what the call altered and gives back its locks
+	auto body = StringUtil::Format(R"(DECLARE t regclass; lock_wait text;
+room int := current_setting('max_locks_per_transaction'); BEGIN
+IF current_setting('transaction_read_only') = 'on' THEN RETURN; END IF;
+lock_wait := current_setting('lock_timeout');
+PERFORM set_config('lock_timeout', '1', true);
+BEGIN
+FOR t IN SELECT c.oid %s ORDER BY c.relname ~ '^ducklake_inlined_(data|delete)_[0-9]', c.oid LOOP
+EXIT WHEN room = 0;
+BEGIN EXECUTE format('ALTER TABLE %%s REPLICA IDENTITY FULL', t); room := room - 1;
+EXCEPTION WHEN insufficient_privilege OR lock_not_available THEN NULL; END;
+END LOOP;
+EXCEPTION WHEN out_of_memory THEN NULL; END;
+PERFORM set_config('lock_timeout', lock_wait, true); END)",
+	                               TablesWithoutIdentity(table_condition));
+	return "DO " + SQLString::ToString(body) + ";";
+}
+
+//! Whether the role may use the language of the block, a refused block fails before its own handler runs
+static constexpr const char *RUNS_BLOCK = "EXISTS (SELECT 1 FROM pg_language l WHERE l.lanname = 'plpgsql' AND "
+                                          "has_language_privilege(l.oid, 'USAGE')) AS runs_block";
+
+bool PostgresMetadataManager::RunsIdentityBlock() const {
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.BlockSupport() == MetadataBlockSupport::UNKNOWN) {
+		// an attach that left the tables alone has not asked the server
+		auto catalog_literal = SQLString::ToString(catalog.MetadataDatabaseName().GetIdentifierName());
+		auto result = transaction.ExecuteRaw(
+		    StringUtil::Format("SELECT * FROM postgres_query(%s, %s, use_transaction = true)", catalog_literal,
+		                       SQLString::ToString(string("SELECT ") + RUNS_BLOCK)));
+		result->ThrowIfError("Failed to read the privileges of the metadata role of DuckLake: ");
+		for (auto &row : *result) {
+			catalog.SetBlockSupport(row.GetValue<bool>(0));
+		}
+	}
+	return catalog.BlockSupport() == MetadataBlockSupport::ALLOWED;
+}
+
+string PostgresMetadataManager::AfterCreateTableSql(const Identifier &table_name) const {
+	if (!RunsIdentityBlock()) {
+		// the table waits for an attach of a role that may run the block
+		return string();
+	}
+	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	return ReplicaIdentityBlock(StringUtil::Format("n.nspname = %s AND c.relname = %s", schema,
+	                                               SQLString::ToString(table_name.GetIdentifierName())));
+}
+
+void PostgresMetadataManager::CompleteMetadataTables() {
+	auto &catalog = transaction.GetCatalog();
+	auto schema = SQLString::ToString(catalog.MetadataSchemaName().GetIdentifierName());
+	auto table_condition = StringUtil::Format("n.nspname = %s AND c.relname LIKE 'ducklake\\_%%'", schema);
+	// reading the identities needs no ownership, a complete catalog is left alone
+	auto probe = DuckLakeMetadataManager::Query(StringUtil::Format(
+	    "SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s, use_transaction = true)",
+	    SQLString::ToString(StringUtil::Format("SELECT %s, EXISTS (SELECT 1 %s) AS incomplete", RUNS_BLOCK,
+	                                           TablesWithoutIdentity(table_condition)))));
+	probe->ThrowIfError("Failed to read the replica identities of the metadata tables of DuckLake: ");
+	bool runs_block = false;
+	bool incomplete = false;
+	for (auto &row : *probe) {
+		runs_block = row.GetValue<bool>(0);
+		incomplete = row.GetValue<bool>(1);
+	}
+	// a role that may not run the block leaves the tables as they are
+	catalog.SetBlockSupport(runs_block);
+	if (!runs_block || !incomplete) {
+		return;
+	}
+	ExecuteOnServer(ReplicaIdentityBlock(table_condition))
+	    ->ThrowIfError("Failed to complete the metadata tables of DuckLake: ");
+}
+
+void PostgresMetadataManager::ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
+                                               const string &to_version) {
+	DuckLakeMetadataManager::ExecuteMigration(std::move(migrate_query), allow_failures, from_version, to_version);
+	// the tables this step created, before the next step updates them
+	CompleteMetadataTables();
 }
 
 string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const {
@@ -506,12 +600,16 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 		throw InvalidInputException("A DuckLake catalog on PostgreSQL cannot store text that contains a NUL byte, "
 		                            "such as a partition value, a name or a commit message");
 	}
-	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
 	// the scanner drops trailing semicolons before it repeats the query in an error
 	StringUtil::RTrim(query, "; \t\n\v\f\r");
 	executed_query_size = query.size();
+	return ExecuteOnServer(query);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::ExecuteOnServer(const string &query) {
+	auto catalog_literal = SQLString::ToString(transaction.GetCatalog().MetadataDatabaseName().GetIdentifierName());
 	return transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
 }

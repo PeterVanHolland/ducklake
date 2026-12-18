@@ -1,0 +1,210 @@
+# name: test/sql/data_inlining/inlined_time_zone_text.test
+# description: The text that a SQLite catalog stores for an inlined value with a time zone does not follow the session
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+require icu
+
+statement ok
+LOAD sqlite_scanner
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_time_zone_text.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ, s STRUCT(a TIMESTAMPTZ, b INTEGER), l TIMESTAMPTZ[], m MAP(VARCHAR, TIMESTAMPTZ))
+
+# the largest value: its local time in the session lies beyond the range
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', {'a': TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', 'b': 1}, [TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', NULL], MAP {'x': TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'})
+
+# a zone whose offset had seconds at the time
+statement ok
+SET TimeZone = 'America/New_York'
+
+statement ok
+INSERT INTO dl.t VALUES (2, TIMESTAMPTZ '1800-01-01 00:00:00+00', {'a': TIMESTAMPTZ '1800-01-01 00:00:00+00', 'b': 2}, [TIMESTAMPTZ '1800-01-01 00:00:00+00'], MAP {'x': TIMESTAMPTZ '1800-01-01 00:00:00+00'}), (3, 'infinity', {'a': '-infinity', 'b': NULL}, [], MAP {}), (4, NULL, NULL, NULL, NULL)
+
+# a calendar that is not the Gregorian one
+statement ok
+SET Calendar = 'islamic'
+
+statement ok
+INSERT INTO dl.t VALUES (5, TIMESTAMPTZ '2024-07-01 12:00:00.123456+00', {'a': TIMESTAMPTZ '2024-07-01 12:00:00.123456+00', 'b': 5}, [TIMESTAMPTZ '2024-07-01 12:00:00.123456+00'], MAP {'x': TIMESTAMPTZ '2024-07-01 12:00:00.123456+00'})
+
+statement ok
+SET Calendar = 'gregorian'
+
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+0
+
+query IIIII
+SELECT k, epoch_us(v), epoch_us(s.a), epoch_us(l[1]), epoch_us(m['x']) FROM dl.t ORDER BY k
+----
+1	9223372036854775806	9223372036854775806	9223372036854775806	9223372036854775806
+2	-5364662400000000	-5364662400000000	-5364662400000000	-5364662400000000
+3	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL
+5	1719835200123456	1719835200123456	1719835200123456	1719835200123456
+
+query III
+SELECT isinf(v), isinf(s.a), len(l) FROM dl.t WHERE k = 3
+----
+true	true	0
+
+# an instant finds its row
+query I
+SELECT k FROM dl.t WHERE v = TIMESTAMPTZ '1800-01-01 00:00:00+00'
+----
+2
+
+statement ok
+UPDATE dl.t SET k = 20 WHERE v = TIMESTAMPTZ '1800-01-01 00:00:00+00'
+
+# the stored text is the one of DuckDB's default cast
+statement ok
+ATTACH '{TEST_DIR}/inlined_time_zone_text.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query IIII
+SELECT v, s, l, m FROM raw.ducklake_inlined_data_1_1 WHERE k IN (1, 5) ORDER BY k
+----
+294247-01-10 04:00:54.775806+00	{'a': '294247-01-10 04:00:54.775806+00', 'b': 1}	['294247-01-10 04:00:54.775806+00', NULL]	{x='294247-01-10 04:00:54.775806+00'}
+2024-07-01 12:00:00.123456+00	{'a': '2024-07-01 12:00:00.123456+00', 'b': 5}	['2024-07-01 12:00:00.123456+00']	{x='2024-07-01 12:00:00.123456+00'}
+
+statement ok
+DETACH raw
+
+# another session zone reads the same instants, before and after a flush
+statement ok
+SET TimeZone = 'Asia/Kolkata'
+
+query IIIII
+SELECT k, epoch_us(v), epoch_us(s.a), epoch_us(l[1]), epoch_us(m['x']) FROM dl.t ORDER BY k
+----
+1	9223372036854775806	9223372036854775806	9223372036854775806	9223372036854775806
+3	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL
+5	1719835200123456	1719835200123456	1719835200123456	1719835200123456
+20	-5364662400000000	-5364662400000000	-5364662400000000	-5364662400000000
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+1
+
+query IIIII
+SELECT k, epoch_us(v), epoch_us(s.a), epoch_us(l[1]), epoch_us(m['x']) FROM dl.t ORDER BY k
+----
+1	9223372036854775806	9223372036854775806	9223372036854775806	9223372036854775806
+3	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL
+5	1719835200123456	1719835200123456	1719835200123456	1719835200123456
+20	-5364662400000000	-5364662400000000	-5364662400000000	-5364662400000000
+
+statement ok
+DETACH dl
+
+# a TIMESTAMPTZ_NS, and the smallest TIMESTAMPTZ in a zone behind UTC
+statement ok
+SET TimeZone = 'Etc/GMT+5'
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_time_zone_text_ns.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_ns', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.n (k INTEGER, v TIMESTAMPTZ_NS, w TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.n VALUES (1, TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00', TIMESTAMPTZ '290309-12-22 (BC) 00:00:00+00'), (2, 'infinity', '-infinity'), (3, NULL, NULL)
+
+# a VARIANT is encoded by an expression before the value becomes text
+statement ok
+CREATE TABLE dl.x (k INTEGER, s STRUCT(x VARIANT, v TIMESTAMPTZ), l STRUCT(x VARIANT, v TIMESTAMPTZ_NS)[])
+
+statement ok
+INSERT INTO dl.x VALUES (1, {'x': 42::VARIANT, 'v': TIMESTAMPTZ '290309-12-22 (BC) 00:00:00+00'}, [{'x': 'a'::VARIANT, 'v': TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00'}, NULL]), (2, {'x': NULL, 'v': NULL}, NULL)
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('dl') ORDER BY table_name
+----
+n	0
+x	0
+
+query IIII
+SELECT k, epoch_ns(v), v::VARCHAR = 'infinity', epoch_us(w) FROM dl.n ORDER BY k
+----
+1	1719835200123456789	false	-9223372022400000000
+2	NULL	true	NULL
+3	NULL	NULL	NULL
+
+query IIIIII
+SELECT k, s.x::INTEGER, epoch_us(s.v), l[1].x::VARCHAR, epoch_ns(l[1].v), l[2] IS NULL FROM dl.x ORDER BY k
+----
+1	42	-9223372022400000000	a	1719835200123456789	true
+2	NULL	NULL	NULL	NULL	true
+
+statement ok
+ATTACH '{TEST_DIR}/inlined_time_zone_text_ns.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query II
+SELECT v, w FROM raw.ducklake_inlined_data_1_1 ORDER BY k
+----
+2024-07-01 12:00:00.123456789+00	290309-12-22 (BC) 00:00:00+00
+infinity	-infinity
+NULL	NULL
+
+query II
+SELECT s LIKE '%''v'': ''290309-12-22 (BC) 00:00:00+00''}', l LIKE '%''v'': ''2024-07-01 12:00:00.123456789+00''}, NULL]' FROM raw.ducklake_inlined_data_2_2 WHERE k = 1
+----
+true	true
+
+statement ok
+DETACH raw
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'n')
+
+query IIII
+SELECT k, epoch_ns(v), v::VARCHAR = 'infinity', epoch_us(w) FROM dl.n ORDER BY k
+----
+1	1719835200123456789	false	-9223372022400000000
+2	NULL	true	NULL
+3	NULL	NULL	NULL
+
+statement ok
+DETACH dl
+
+# a profile that names the column type of the unsupported type in another spelling
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "TIMESTAMPTZ"}}}')
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_time_zone_text_spelling.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_spelling', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'), (2, TIMESTAMPTZ '1800-01-01 00:00:00+00')
+
+query II
+SELECT k, epoch_us(v) FROM dl.t ORDER BY k
+----
+1	9223372036854775806
+2	-5364662400000000

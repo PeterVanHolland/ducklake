@@ -1,0 +1,194 @@
+# name: test/sql/metadata/register_metadata_profile_sqlite_stored_types.test
+# description: A profile registered for SQLite keeps what the profile of the sqlite extension does not store or read as it is
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# a profile without "base", also when it is registered before the sqlite extension registers its profile
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"types": {"natively_unsupported": ["STRUCT"]}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_stored_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_stored_types', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.v (v VARIANT, l VARIANT[], m MAP(VARCHAR, VARIANT), x DOUBLE, y FLOAT)
+
+statement ok
+INSERT INTO dl.v VALUES (42::INTEGER::VARIANT, [42::INTEGER::VARIANT], MAP {'k': 42::INTEGER::VARIANT}, 'nan', 'nan')
+
+query IIIII
+SELECT variant_typeof(v), variant_typeof(l[1]), variant_typeof(m['k']), x, y FROM dl.v
+----
+INT32	INT32	INT32	nan	nan
+
+query I
+SELECT sql FROM sqlite_query('__ducklake_metadata_dl', 'SELECT sql FROM sqlite_master WHERE name = ''ducklake_inlined_data_1_1''')
+----
+CREATE TABLE ducklake_inlined_data_1_1(_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, _ducklake_end_snapshot BIGINT, v BLOB, l VARCHAR, m VARCHAR, x VARCHAR, y VARCHAR)
+
+# other profiles that leave out types or overrides of the extension read and write the same rows
+foreach profile {} {"max_column_count":500} {"types":{"column_type_overrides":{"VARIANT":"BLOB"}}} {"base":"sqlite","types":{"natively_unsupported":["STRUCT"]}}
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('SQLite', '{profile}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_stored_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_stored_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.v VALUES (42::INTEGER::VARIANT, [42::INTEGER::VARIANT], MAP {'k': 42::INTEGER::VARIANT}, 'nan', 'nan')
+
+endloop
+
+query IIIIII
+SELECT count(*), variant_typeof(v), variant_typeof(l[1]), variant_typeof(m['k']), x, y FROM dl.v GROUP BY ALL
+----
+5	INT32	INT32	INT32	nan	nan
+
+# a flush writes the values to the file
+statement ok
+CREATE TABLE dl.f (v VARIANT, x DOUBLE)
+
+statement ok
+INSERT INTO dl.f VALUES (42::INTEGER::VARIANT, 'nan')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'f')
+
+query II
+SELECT variant_typeof(v), x FROM dl.f
+----
+INT32	nan
+
+# the other fields are those of the registered profile, which has no system column names
+statement ok
+CREATE TABLE dl.s (rowid INTEGER)
+
+statement ok
+INSERT INTO dl.s VALUES (7)
+
+query I
+SELECT rowid FROM dl.s
+----
+7
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('dl') ORDER BY table_name
+----
+f	1
+s	0
+v	0
+
+statement ok
+DETACH dl
+
+# a type that the registered profile overrides with its own name is stored as it is, another override of the
+# profile is used, and the other entries of the extension stay
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"column_type_overrides": {"INTEGER": "BIGINT", "FLOAT": "DOUBLE", "VARIANT": "variant"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_stored_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_stored_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.i (i INTEGER, x DOUBLE, y FLOAT, v VARIANT)
+
+statement ok
+INSERT INTO dl.i VALUES (1, 'nan', 2.5, 'text'::VARIANT)
+
+query IIIII
+SELECT i, x, y, variant_typeof(v), v FROM dl.i
+----
+1	nan	2.5	VARCHAR	text
+
+query I
+SELECT sql FROM sqlite_query('__ducklake_metadata_dl', 'SELECT sql FROM sqlite_master WHERE name = ''ducklake_inlined_data_4_4''')
+----
+CREATE TABLE ducklake_inlined_data_4_4(_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, _ducklake_end_snapshot BIGINT, i BIGINT, x VARCHAR, y DOUBLE, v VARCHAR)
+
+statement ok
+DETACH dl
+
+# a later profile without replace is not the profile of the extension, "base" is the registered profile,
+# and the settings that the extension resets stay reset
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"types": {"column_type_overrides": {"DOUBLE": "BLOB"}}}', replace := false)
+
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "reset_settings": []}')
+
+statement ok
+SET sqlite_all_varchar = true
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_stored_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_stored_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.r (i INTEGER, x DOUBLE)
+
+statement ok
+INSERT INTO dl.r VALUES (2, 'nan')
+
+query II
+SELECT i, x FROM dl.r
+----
+2	nan
+
+statement ok
+SET sqlite_all_varchar = false
+
+query I
+SELECT sql FROM sqlite_query('__ducklake_metadata_dl', 'SELECT sql FROM sqlite_master WHERE name = ''ducklake_inlined_data_5_5''')
+----
+CREATE TABLE ducklake_inlined_data_5_5(_ducklake_row_id BIGINT, _ducklake_begin_snapshot BIGINT, _ducklake_end_snapshot BIGINT, i BIGINT, x VARCHAR)
+
+statement ok
+DETACH dl
+
+# a base of another name is the registered profile without the entries of the extension, and a profile without
+# replace for a catalog type without a storage extension stays without effect behind a registered one
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"base": "sqlite"}')
+
+statement ok
+CALL ducklake_register_metadata_profile('DuckDB', '{"types": {"column_type_overrides": {"DOUBLE": "VARCHAR"}}}', replace := false)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_stored_types_duckdb.db' AS nl (DATA_PATH '{TEST_DIR}/profile_stored_types_duckdb', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE nl.t (i INTEGER, x DOUBLE)
+
+statement ok
+INSERT INTO nl.t VALUES (1, 1.5)
+
+query II
+SELECT typeof(i), typeof(x) FROM __ducklake_metadata_nl.ducklake_inlined_data_1_1
+----
+BIGINT	DOUBLE
+
+# a type that the registered profile lists as natively unsupported itself stays so with an override of its own name
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"VARIANT": "VARIANT"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_stored_types.db' AS dl (DATA_PATH '{TEST_DIR}/profile_stored_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.e (v VARIANT)
+
+statement ok
+INSERT INTO dl.e VALUES (42::INTEGER::VARIANT)
+
+query I
+SELECT variant_typeof(v) FROM dl.e
+----
+INT32

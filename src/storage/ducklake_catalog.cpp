@@ -1379,7 +1379,8 @@ set<pair<idx_t, idx_t>> DuckLakeCatalog::GetNarrowBounds(DuckLakeTransaction &tr
 		// the server of a REST catalog compares the bounds before it sends them
 		return narrow;
 	}
-	if (snapshot.snapshot_id != transaction.GetSnapshot().snapshot_id) {
+	// the latest snapshot is not loaded only to compare bounds
+	if (!transaction.HasLatestSnapshot() || snapshot.snapshot_id != transaction.GetSnapshot().snapshot_id) {
 		// the statistics are not versioned, so their comparison with the files of another snapshot is not kept
 		return metadata_manager.GetNarrowTableBounds(snapshot, bounds);
 	}

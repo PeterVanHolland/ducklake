@@ -21,6 +21,10 @@ public:
 	}
 
 	bool TypeIsNativelySupported(const LogicalType &type) override;
+	//! a cast would take the text that another metadata manager stored for the bytes of a value
+	bool ReadsInlinedVariantBytes() const override {
+		return true;
+	}
 	bool CanInlineValues(DataChunk &chunk) override;
 	bool SupportsAppender() const override {
 		return false;
@@ -57,6 +61,7 @@ public:
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 
 	void ClearCache() override;
+	void VerifyInlinedTableStorage(const Identifier &inlined_table_name, const vector<LogicalType> &types) override;
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {
 		return false;

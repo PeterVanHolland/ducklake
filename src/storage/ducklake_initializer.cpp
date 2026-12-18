@@ -45,8 +45,10 @@ string DuckLakeInitializer::GetAttachOptions() {
 		// open a visible metadata catalog as DuckDB explicitly so DuckDB does not warn that it is a DuckLake catalog
 		attach_options.push_back("TYPE duckdb");
 	}
-	if (metadata_type.empty() || metadata_type == "duckdb") {
-		// this is duckdb, we always do latest storage
+	bool user_set_storage_version =
+	    options.metadata_parameters.find("storage_version") != options.metadata_parameters.end();
+	if ((metadata_type.empty() || metadata_type == "duckdb") && !user_set_storage_version) {
+		// this is duckdb, we do latest storage unless the user chose one
 		attach_options.push_back(StringUtil::Format("STORAGE_VERSION '%s'", "latest"));
 	}
 	// scope the underlying Postgres attach to the metadata schema - otherwise the postgres extension reflects
@@ -86,15 +88,6 @@ void DuckLakeInitializer::Initialize() {
 			transaction.GetSnapshot();
 		}
 		return;
-	}
-	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
-		// a type in another case would run the branch on the generic manager
-		auto &metadata_type = catalog.MetadataType();
-		auto manager_name = DuckLakeMetadataManager::BuiltInManagerName(metadata_type);
-		if (!manager_name.empty() && manager_name != metadata_type) {
-			catalog.ThrowUnsupportedOnBranch(StringUtil::Format("the metadata type \"%s\"", metadata_type),
-			                                 StringUtil::Format("spell it \"%s\"", manager_name));
-		}
 	}
 	// attach the metadata database
 	AttachMetadata(transaction);

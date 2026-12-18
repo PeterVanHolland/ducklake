@@ -21,6 +21,31 @@ SELECT COUNT(*) FROM ducklake.tbl
 ----
 1000
 
+# a storage version of the metadata database is passed on once, for the type in any case and without a type
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/ducklake_metadata_parameters_typed.db' AS typed (DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_TYPE 'DUCKDB', META_STORAGE_VERSION 'v1.2.0')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/ducklake_metadata_parameters_untyped.db' AS untyped (DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_STORAGE_VERSION 'v1.2.0')
+
+statement ok
+DETACH typed
+
+statement ok
+DETACH untyped
+
+statement ok
+ATTACH '{TEST_DIR}/ducklake_metadata_parameters_typed.db' AS typed_metadata (TYPE duckdb, READ_ONLY)
+
+statement ok
+ATTACH '{TEST_DIR}/ducklake_metadata_parameters_untyped.db' AS untyped_metadata (TYPE duckdb, READ_ONLY)
+
+query II
+SELECT database_name, tags['storage_version'] FROM duckdb_databases() WHERE database_name LIKE '%typed_metadata' ORDER BY 1
+----
+typed_metadata	v1.2.0+
+untyped_metadata	v1.2.0+
+
 statement error
 ATTACH 'ducklake:{DATA_PATH}/ducklake_metadata_parametersxx.db' AS s (DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_TYPE 'DUCKDBXX')
 ----

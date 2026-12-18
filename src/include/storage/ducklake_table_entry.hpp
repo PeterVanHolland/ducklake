@@ -142,6 +142,8 @@ public:
 	void SetTableOptions(map<string, string> options);
 	shared_ptr<DuckLakeTableStats> GetTableStats(ClientContext &context);
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction);
+	//! The statistics as stored, for the record count: their bounds are not compared with the files
+	shared_ptr<DuckLakeTableStats> GetStoredTableStats(DuckLakeTransaction &transaction);
 	idx_t GetNetDataFileRowCount(DuckLakeTransaction &transaction);
 	idx_t GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! The committed rows of the table at the snapshot of the transaction, invalid when not known

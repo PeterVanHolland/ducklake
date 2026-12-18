@@ -1,0 +1,236 @@
+# name: test/sql/stats/postgres_narrow_table_bounds_inlined.test
+# description: A READ COMMITTED transaction compares inlined rows with the table bounds in one statement of the server
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, dt DATE)
+
+statement ok
+INSERT INTO dl.t VALUES (1, '2020-01-01')
+
+statement ok
+INSERT INTO dl.t VALUES (2, '3000-01-01')
+
+statement ok
+INSERT INTO dl.t VALUES (3, '25000-01-01')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+CREATE TABLE dl.r (id INTEGER, dt DATE, s VARCHAR, "Mixed Case" BIGINT, ts TIMESTAMP, d DECIMAL(10,2), ok INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (1, '2020-01-01', 'a', 1, '2020-01-01 00:00:00', 1.50, 1)
+
+statement ok
+INSERT INTO dl.r VALUES (2, '3000-01-01', 'b', 2, '3000-01-01 00:00:00', 2.50, 2)
+
+statement ok
+INSERT INTO dl.r VALUES (3, '25000-01-01', 'z', 9, '25000-01-01 00:00:00', 10.25, 3)
+
+# two tables whose inlined tables another connection will drop
+statement ok
+CREATE TABLE dl.dp (i INTEGER)
+
+statement ok
+INSERT INTO dl.dp VALUES (1), (2)
+
+statement ok
+CREATE TABLE dl.dq (i INTEGER)
+
+statement ok
+INSERT INTO dl.dq VALUES (1), (2)
+
+# the upper bound that a release before 1.0 left for dt
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '3000-01-01'
+WHERE table_id = 1 AND column_id = 2
+
+# such upper bounds for five columns of r and a lower bound for id, and an upper bound that no row exceeds
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats
+SET max_value = CASE column_id WHEN 2 THEN '3000-01-01' WHEN 3 THEN 'b' WHEN 4 THEN '2'
+WHEN 5 THEN '3000-01-01 00:00:00' WHEN 6 THEN '2.50' ELSE '7' END
+WHERE table_id = 3 AND column_id > 1
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = '2' WHERE table_id = 3 AND column_id = 1
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query IIIIII
+SELECT (SELECT list(id) FROM dl.r WHERE dt > DATE '3000-01-01'), (SELECT list(id) FROM dl.r WHERE s > 'm'),
+(SELECT list(id) FROM dl.r WHERE "Mixed Case" > 5), (SELECT list(id) FROM dl.r WHERE ts > TIMESTAMP '3000-01-01'),
+(SELECT list(id) FROM dl.r WHERE d > 5), (SELECT list(id) FROM dl.r WHERE id < 2)
+----
+[3]	[3]	[3]	[3]	[3]	[1]
+
+query I
+SELECT stats(ok) FROM dl.r LIMIT 1
+----
+<REGEX>:.*'max': 7, 'min': 1.*
+
+# the pages of the inlined table are read by one statement of the server
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%postgres_query%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%COALESCE(MAX(%'
+----
+1	1
+
+# a flush can move the rows meanwhile, so the table is compared with its files without asking for the tables with files
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_id FROM%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH dl
+
+# a transaction of the default isolation level reads them from one state with the scanner
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT (SELECT list(id) FROM dl.r WHERE dt > DATE '3000-01-01'), (SELECT list(id) FROM dl.r WHERE s > 'm')
+----
+[3]	[3]
+
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%postgres_query%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%COALESCE(MAX(%'
+----
+1	0
+
+# its rows stay where they are, the list of the tables with files says that the table has none
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_id FROM%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1
+
+statement ok
+CALL disable_logging()
+
+# at this level a transaction reads neither the inlined table that a later commit dropped nor the file with its
+# rows: the bounds are not used, the filter is not folded
+statement ok con1
+BEGIN
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con2
+ALTER TABLE dl.dq ADD COLUMN j INTEGER
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'dq')
+
+query II con1
+EXPLAIN SELECT i FROM dl.dq WHERE i > 2
+----
+physical_plan	<REGEX>:.*Ducklake Scan.*
+
+statement ok con1
+ROLLBACK
+
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+DATA_INLINING_ROW_LIMIT 10)
+
+# a transaction reads another table first: its snapshot has no data file of t
+statement ok con1
+BEGIN
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# every statement sees the latest commit: the inlined rows of its snapshot are gone, they are in a file
+query II con1
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT max(dt) FROM dl.t)
+----
+[3]	25000-01-01
+
+statement ok con1
+COMMIT
+
+# another attachment flushes the rows of a table and drops its inlined table, which this attachment still names
+# for its transaction. The bounds are compared with the file, a filter beyond them needs no read of the table
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS w
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc', META_ISOLATION_LEVEL 'READ COMMITTED',
+DATA_INLINING_ROW_LIMIT 10, METADATA_CATALOG 'narrow_inlined_writer')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con2
+ALTER TABLE w.dp ADD COLUMN j INTEGER
+
+statement ok con2
+CALL ducklake_flush_inlined_data('w', table_name => 'dp')
+
+query I con1
+SELECT i FROM dl.dp WHERE i > 2
+----
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con1
+COMMIT

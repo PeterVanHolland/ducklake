@@ -1,0 +1,80 @@
+# name: test/sql/rest/rest_narrow_table_bounds_inlined.test
+# description: A REST server does not send table bounds that an inlined row exceeds
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER, dt DATE)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, '2020-01-01')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (2, '3000-01-01')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (3, '25000-01-01')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (4, '2021-01-01')
+
+# the upper bound that a release before 1.0 left, it ordered the dates as text
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET max_value = '3000-01-01' WHERE column_id = 2
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+# the statistics of a request for an older snapshot are compared with the rows of that snapshot: the third insert
+# is the one that exceeds the bound
+query II
+SELECT r.status, c.value->>'max_value'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=3&include_stats=true', '') r,
+json_each(r.response, '$.stats[0].column_stats') c
+WHERE c.value->>'column_id' = '2'
+----
+200	3000-01-01
+
+query II
+SELECT r.status, c.value->>'max_value'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=4&include_stats=true', '') r,
+json_each(r.response, '$.stats[0].column_stats') c
+WHERE c.value->>'column_id' = '2'
+----
+200	NULL
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE dt > DATE '3000-01-01'
+----
+[3]
+
+query I
+SELECT max(dt) FROM dl.t
+----
+25000-01-01
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

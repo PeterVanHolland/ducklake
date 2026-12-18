@@ -437,14 +437,14 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
+	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 	if (!read_info.CanUseGlobalStats()) {
-		auto stats = read_info.table.GetTableStats(context);
+		auto stats = read_info.table.GetStoredTableStats(transaction);
 		if (!stats || stats->record_count_unknown) {
 			return nullptr;
 		}
 		return make_uniq<NodeStatistics>(stats->record_count);
 	}
-	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 	auto record_count = read_info.table.GetRecordCount(transaction);
 	if (!record_count.IsValid()) {
 		return nullptr;

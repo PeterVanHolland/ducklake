@@ -79,6 +79,26 @@ SELECT COUNT(*) FROM duckdb_schemas() WHERE database_name='pgmeta2' AND schema_n
 statement ok
 DETACH lake2
 
+# META_SCHEMA takes a list of schemas, as the attach of a Postgres database does
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_list
+(DATA_PATH '{DATA_PATH}/scoped_files', METADATA_SCHEMA 'scoped_meta_1064', METADATA_CATALOG 'pgmeta_list',
+ META_SCHEMA ['scoped_meta_1064', 'junk_1064'])
+
+query I
+SELECT * FROM lake_list.tbl
+----
+42
+
+query I
+SELECT count(*) FROM duckdb_schemas()
+WHERE database_name = 'pgmeta_list' AND schema_name IN ('scoped_meta_1064', 'junk_1064')
+----
+2
+
+statement ok
+DETACH lake_list
+
 # an explicit META_SCHEMA passthrough keeps working
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake3 (DATA_PATH '{DATA_PATH}/scoped_files', METADATA_SCHEMA 'scoped_meta_1064', METADATA_CATALOG 'pgmeta3', META_SCHEMA 'scoped_meta_1064')

@@ -1,0 +1,30 @@
+# name: test/sql/attach/attach_meta_type_case.test
+# description: Two attaches of one DuckLake that spell the type of its DuckDB metadata catalog in another case share it
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/meta_type_case_shared.db' AS lower_case
+(DATA_PATH '{TEST_DIR}/meta_type_case_shared_files', METADATA_CATALOG 'meta_type_case_shared', META_TYPE 'duckdb')
+
+statement ok
+CREATE TABLE lower_case.t AS SELECT 42 AS i
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/meta_type_case_shared.db' AS mixed_case
+(METADATA_CATALOG 'meta_type_case_shared', META_TYPE 'DuckDB')
+
+query I
+SELECT i FROM mixed_case.t
+----
+42
+
+# another type on the same metadata catalog is still refused
+statement error
+ATTACH 'ducklake:{TEST_DIR}/meta_type_case_shared.db' AS other_type
+(METADATA_CATALOG 'meta_type_case_shared', META_TYPE 'SQLite')
+----
+is already used by database "lower_case"

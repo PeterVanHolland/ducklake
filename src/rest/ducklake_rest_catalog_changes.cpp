@@ -222,9 +222,25 @@ unique_ptr<RESTAlteration> DuckLakeRESTCatalogChanges::WriteAlter(ClientContext 
 	throw NotImplementedException("DuckLake REST catalogs do not support ALTER type %s", EnumUtil::ToString(info.type));
 }
 
+//! The removal and the rename of a field need the column and the field below it in the path
+static void VerifyFieldPath(const RESTAlteration &alteration) {
+	optional_ptr<const vector<string>> column_path;
+	auto name = "remove_field";
+	if (alteration.type == RESTAlterationType::REMOVE_FIELD) {
+		column_path = alteration.Cast<RESTRemoveField>().column_path;
+	} else if (alteration.type == RESTAlterationType::RENAME_FIELD) {
+		column_path = alteration.Cast<RESTRenameField>().column_path;
+		name = "rename_field";
+	}
+	if (column_path && column_path->size() < 2) {
+		throw InvalidInputException("%s requires the column and the field in column_path", name);
+	}
+}
+
 unique_ptr<AlterInfo> DuckLakeRESTCatalogChanges::ReadAlter(ClientContext &context, const RESTAlteration &alteration,
                                                             const AlterEntryData &entry) {
 	auto parser = Parser::GetBuiltinParser();
+	VerifyFieldPath(alteration);
 	switch (alteration.type) {
 	case RESTAlterationType::RENAME_TABLE:
 		return make_uniq<RenameTableInfo>(entry, Identifier(alteration.Cast<RESTRenameTable>().new_name));

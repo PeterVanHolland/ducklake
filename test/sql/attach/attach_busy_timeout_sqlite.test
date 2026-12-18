@@ -1,0 +1,109 @@
+# name: test/sql/attach/attach_busy_timeout_sqlite.test
+# description: BUSY_TIMEOUT is the busy timeout of a SQLite catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}/attach_busy_timeout_sqlite
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}',
+METADATA_CATALOG 'meta', BUSY_TIMEOUT 1234)
+
+query I
+FROM sqlite_query('meta', 'PRAGMA busy_timeout')
+----
+1234
+
+statement ok
+DETACH lake
+
+# the default
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}',
+METADATA_CATALOG 'meta')
+
+query I
+FROM sqlite_query('meta', 'PRAGMA busy_timeout')
+----
+5000
+
+statement ok
+DETACH lake
+
+# an option of the metadata database itself takes precedence
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}',
+METADATA_CATALOG 'meta', BUSY_TIMEOUT 1234, META_BUSY_TIMEOUT 77)
+
+query I
+FROM sqlite_query('meta', 'PRAGMA busy_timeout')
+----
+77
+
+statement ok
+DETACH lake
+
+# no wait
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}',
+METADATA_CATALOG 'meta', BUSY_TIMEOUT 0)
+
+query I
+FROM sqlite_query('meta', 'PRAGMA busy_timeout')
+----
+0
+
+statement ok
+DETACH lake
+
+# the type as an option and in another spelling
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}', METADATA_CATALOG 'meta',
+META_TYPE 'SQLITE', BUSY_TIMEOUT 99)
+
+query I
+FROM sqlite_query('meta', 'PRAGMA busy_timeout')
+----
+99
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}', METADATA_CATALOG 'meta',
+META_TYPE 'sqlite_scanner', BUSY_TIMEOUT 98)
+
+query I
+FROM sqlite_query('meta', 'PRAGMA busy_timeout')
+----
+98
+
+statement ok
+DETACH lake
+
+# the SQLite scanner refuses a wait above the range of an integer
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_busy_timeout.sqlite' AS lake (DATA_PATH '{DATA_PATH}',
+METADATA_CATALOG 'meta', BUSY_TIMEOUT 3000000000)
+----
+busy_timeout out of range
+
+# another catalog has no busy timeout and lists the value as it was given
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_busy_timeout.db' AS lake (DATA_PATH '{DATA_PATH}_duckdb',
+METADATA_CATALOG 'meta', BUSY_TIMEOUT 3000000000)
+
+query I
+SELECT options['busy_timeout'] FROM duckdb_databases() WHERE database_name = 'lake'
+----
+3000000000
+
+query I
+SELECT map_contains(options, 'busy_timeout') FROM duckdb_databases() WHERE database_name = 'meta'
+----
+false

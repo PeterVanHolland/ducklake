@@ -1,0 +1,92 @@
+# name: test/sql/remove_orphans/orphans_file_search_path.test
+# description: The orphan cleanup of a relative data path lists the working directory, not the file search path
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# the test directory as a path relative to the working directory, with a separator at its end
+statement ok
+SET VARIABLE relative_test_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END || '/'
+
+# the part of that path below the directories that it climbs to
+statement ok
+SET VARIABLE below = regexp_replace(getvariable('relative_test_dir'), '^(\.\./)*', '')
+
+# a search directory with as many levels as the path climbs
+statement ok
+SET VARIABLE search_dir = '{TEST_DIR}/search' || repeat('/level', (len(getvariable('relative_test_dir')) - len(getvariable('below'))) // 3)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('relative_test_dir') || 'orphans_search_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+# another DuckLake keeps its files where the same relative path leads from the search directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/orphans_search_other.db' AS other (DATA_PATH '{TEST_DIR}/search/' || getvariable('below') || 'orphans_search_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE other.u AS SELECT range AS id FROM range(1000)
+
+# a writer creates the search directory itself
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/orphans_search_levels.db' AS levels (DATA_PATH getvariable('search_dir') || '/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE levels.l AS SELECT 1 AS id
+
+# an orphan of the first DuckLake
+statement ok
+COPY (SELECT 1 AS id) TO '{TEST_DIR}/orphans_search_files/main/t/orphan.parquet'
+
+statement ok
+SET VARIABLE orphan_name = (SELECT path FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true))
+
+statement ok
+SET GLOBAL file_search_path = getvariable('search_dir')
+
+# the listing is the one without a search path: the orphan, not the files of the other DuckLake
+query II
+SELECT count(*), count(*) FILTER (WHERE path = getvariable('orphan_name')) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1	1
+
+# the search path is only left out for the listing: a later statement of the transaction adds the file found there
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+1
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', getvariable('relative_test_dir') || 'orphans_search_files/main/u/*.parquet', hive_partitioning => false)
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+statement ok
+RESET GLOBAL file_search_path
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/orphans_search_files/main/t/orphan.parquet')
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM lake.t), (SELECT sum(id) FROM lake.t), (SELECT sum(id) FROM other.u)
+----
+1100	504450	499500

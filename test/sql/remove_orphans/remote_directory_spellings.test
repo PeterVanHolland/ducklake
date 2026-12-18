@@ -1,0 +1,82 @@
+# name: test/sql/remove_orphans/remote_directory_spellings.test
+# description: ducklake_delete_orphaned_files compares the directories of remote files as they are spelled
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH s3://mybucket
+
+statement ok
+DROP SECRET IF EXISTS __default_s3;
+
+statement ok
+SET s3_region='us-east-1';
+
+statement ok
+SET s3_access_key_id='admin';
+
+statement ok
+SET s3_secret_access_key='password';
+
+statement ok
+SET s3_endpoint='127.0.0.1:9000';
+
+statement ok
+SET s3_url_style='path';
+
+statement ok
+SET s3_use_ssl=false;
+
+# a question mark is part of the object key
+statement ok
+SET s3_enable_deprecated_url_parameters=false;
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/remote_directory_spellings/',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(i INTEGER);
+
+# clear objects left in the table directory by an interrupted run
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true);
+
+# a file in a directory with a question mark in its name is not in the data path itself
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/remote_directory_spellings/foreign?name/inside/file.parquet';
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true);
+----
+0
+
+# a stored path with a dot component names the directory that the writers leave the dot out of
+statement ok
+UPDATE meta.ducklake_schema SET path = 'main/./'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/remote_directory_spellings/',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/remote_directory_spellings/main/t/orphan.parquet';
+
+query I
+SELECT regexp_replace(path, '^.*remote_directory_spellings/', '') FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true);
+----
+main/t/orphan.parquet
+
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true);

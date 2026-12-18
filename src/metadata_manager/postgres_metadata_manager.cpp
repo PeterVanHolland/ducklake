@@ -583,9 +583,18 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	return PostgresQuery(remote_query);
 }
 
-bool PostgresMetadataManager::MaterializeStatsCTEs() const {
+bool PostgresMetadataManager::MaterializeStatsCTEs(idx_t cte_count) const {
 	// Postgres misplans several inlined stats joins and rescans the stats for every surviving file
-	return true;
+	if (cte_count > 1) {
+		return true;
+	}
+	// without planner statistics it does the same with one, below the join of the files with their events
+	return WritesFileVisibilityEvents();
+}
+
+bool PostgresMetadataManager::FullJoinsDeleteFiles() const {
+	// a full join cannot be the nested loop that Postgres picks with estimates of a few rows
+	return WritesFileVisibilityEvents();
 }
 
 string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,

@@ -74,6 +74,32 @@ public:
 	string GetName() const override;
 };
 
+//! Refuses a VARCHAR that is not valid UTF-8, also inside a nested value or a VARIANT, before it is stored
+class DuckLakeVerifyStrings : public PhysicalOperator {
+public:
+	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::EXTENSION;
+
+public:
+	DuckLakeVerifyStrings(PhysicalPlan &physical_plan, PhysicalOperator &child, Identifier table_name,
+	                      vector<pair<idx_t, Identifier>> columns);
+
+	Identifier table_name;
+	//! The index and name of every column to check
+	vector<pair<idx_t, Identifier>> columns;
+
+public:
+	//! Adds the check to a plan that produces the physical columns of the table, if a column can hold a VARCHAR
+	static PhysicalOperator &Plan(PhysicalPlanGenerator &planner, const ColumnList &columns,
+	                              const Identifier &table_name, PhysicalOperator &plan);
+
+	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
+	                           GlobalOperatorState &gstate, OperatorState &state) const override;
+	bool ParallelOperator() const override {
+		return true;
+	}
+	string GetName() const override;
+};
+
 struct DuckLakeInsertPipeline {
 	reference<PhysicalOperator> root;
 	optional_ptr<DuckLakeInlineData> inline_data;

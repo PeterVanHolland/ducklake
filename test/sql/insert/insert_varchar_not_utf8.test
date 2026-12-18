@@ -1,0 +1,207 @@
+# name: test/sql/insert/insert_varchar_not_utf8.test
+# description: A VARCHAR that is not valid UTF-8 is refused by a write, with data files and with inlined rows
+# group: [insert]
+
+require ducklake
+
+require parquet
+
+# the database file of the strings has this vector size, and a verification of every vector stops at its scan
+require exact_vector_size 2048
+
+require no_vector_verification
+
+statement ok
+SET debug_verification_mode = 'none'
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a DuckDB database whose tables hold the bytes 6D FF as a VARCHAR, a scan returns them as they are stored
+unzip data/varchar_not_utf8.db.gz {TEST_DIR}/varchar_not_utf8.db
+
+statement ok
+ATTACH '{TEST_DIR}/varchar_not_utf8.db' AS fx (READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/insert_varchar_not_utf8')
+
+query ITT
+SELECT k, hex(s), hex(l[-1]) FROM fx.src ORDER BY k
+----
+0	C3A9	C3A9
+1	6161	6161
+2	6DFF	6DFF
+3	7A7A	7A7A
+
+# with data files and with inlined rows
+foreach limit 0 10
+
+statement ok
+CREATE TABLE ducklake.t (k INTEGER, s VARCHAR) WITH (data_inlining_row_limit = {limit})
+
+# the message names the value, the table and the column
+statement error
+INSERT INTO ducklake.t SELECT k, s FROM fx.src
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+# and the start of a long value
+statement error
+INSERT INTO ducklake.t SELECT k, s FROM fx.src_long WHERE k < 2
+----
+<REGEX>:.*detected in the value "\\xFFa{63}\.\.\." of t\.s.*
+
+# a string whose last byte is the one that is not valid
+statement error
+INSERT INTO ducklake.t SELECT k, s FROM fx.src_long WHERE k <> 1
+----
+Invalid unicode (byte sequence mismatch) detected in the value "aaaaaaaaaaaaa\xFF" of t.s
+
+statement error
+MERGE INTO ducklake.t USING fx.src ON t.k = src.k WHEN NOT MATCHED THEN INSERT VALUES (src.k, src.s)
+----
+Invalid unicode
+
+statement error
+CREATE TABLE ducklake.c WITH (data_inlining_row_limit = {limit}) AS SELECT k, s FROM fx.src
+----
+Invalid unicode
+
+# a string of a dictionary, and one that an aggregate hands over as a constant
+statement error
+INSERT INTO ducklake.t SELECT k, s FROM fx.src_dict
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+statement error
+INSERT INTO ducklake.t SELECT 2, first(s) FROM fx.src WHERE k = 2
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 'aa'), (2, 'é'), (3, 'zz')
+
+statement error
+MERGE INTO ducklake.t USING fx.src ON t.k = src.k WHEN MATCHED THEN UPDATE SET s = src.s
+----
+Invalid unicode
+
+statement error
+UPDATE ducklake.t SET s = (SELECT s FROM fx.src WHERE k = 2) WHERE k = 2
+----
+Invalid unicode
+
+# inside a nested value and a VARIANT
+statement ok
+CREATE TABLE ducklake.n (k INTEGER, st STRUCT(s VARCHAR), l VARCHAR[], m MAP(INTEGER, VARCHAR), ls STRUCT(s VARCHAR)[], v VARIANT) WITH (data_inlining_row_limit = {limit})
+
+statement error
+INSERT INTO ducklake.n (k, st) SELECT k, {'s': s} FROM fx.src
+----
+Invalid unicode
+
+statement error
+INSERT INTO ducklake.n (k, l) SELECT k, l FROM fx.src
+----
+Invalid unicode
+
+statement error
+INSERT INTO ducklake.n (k, m) SELECT k, MAP {k: s} FROM fx.src
+----
+Invalid unicode
+
+statement error
+INSERT INTO ducklake.n (k, ls) SELECT k, [{'s': 'x'}, {'s': s}] FROM fx.src
+----
+Invalid unicode
+
+statement error
+INSERT INTO ducklake.n (k, v) SELECT k, s::VARIANT FROM fx.src
+----
+Invalid unicode
+
+statement error
+INSERT INTO ducklake.n (k, v) SELECT k, {'a': [s]}::VARIANT FROM fx.src
+----
+Invalid unicode
+
+# a key of a VARIANT, also one that is left over from an object and that no value uses
+statement error
+INSERT INTO ducklake.n (k, v) SELECT 99, variant_group_object(s, 'ok'::VARIANT) FROM fx.src
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of n.v
+
+statement error
+INSERT INTO ducklake.n (k, v) SELECT 98, variant_extract(variant_group_object(s, 'ok'::VARIANT), 'aa') FROM fx.src
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of n.v
+
+query I
+SELECT count(*) FROM ducklake.n
+----
+0
+
+# a value that is not written does not raise the error: a row that a filter removes, an entry of a dictionary that no
+# row uses, a field of a VARIANT next to the one that is taken, a key that a normalization drops
+statement ok
+INSERT INTO ducklake.t SELECT k + 10, s FROM fx.src WHERE k <> 2
+
+statement ok
+INSERT INTO ducklake.t SELECT k + 10000, s FROM fx.src_dict WHERE k <> 1
+
+statement ok
+INSERT INTO ducklake.n (k, l) SELECT k, l FROM fx.src WHERE k <> 2
+
+statement ok
+INSERT INTO ducklake.n (k, v) SELECT k + 10, variant_extract(variant_normalize({'keep': 'ok', 'discard': s}::VARIANT), 'keep') FROM fx.src
+
+statement ok
+INSERT INTO ducklake.n (k, v) SELECT 14, variant_normalize(variant_extract(variant_group_object(s, 'ok'::VARIANT), 'aa')) FROM fx.src
+
+# text that is valid is stored as before
+statement ok
+INSERT INTO ducklake.n SELECT 20 + i, {'s': 'é'}, ['é', 'x'], MAP {1: 'é'}, [{'s': 'é'}], {'a': ['é']}::VARIANT FROM range(2) r(i)
+
+query IT
+SELECT k, s FROM ducklake.t WHERE k < 10000 ORDER BY k
+----
+1	aa
+2	é
+3	zz
+10	é
+11	aa
+13	zz
+
+query II
+SELECT count(*), count(DISTINCT s) FROM ducklake.t WHERE k >= 10000
+----
+4095	3
+
+query ITTTTT
+SELECT * FROM ducklake.n ORDER BY k
+----
+0	NULL	[é]	NULL	NULL	NULL
+1	NULL	[aa]	NULL	NULL	NULL
+3	NULL	[zz]	NULL	NULL	NULL
+10	NULL	NULL	NULL	NULL	ok
+11	NULL	NULL	NULL	NULL	ok
+12	NULL	NULL	NULL	NULL	ok
+13	NULL	NULL	NULL	NULL	ok
+14	NULL	NULL	NULL	NULL	ok
+20	{'s': é}	[é, x]	{1=é}	[{'s': é}]	{'a': [é]}
+21	{'s': é}	[é, x]	{1=é}	[{'s': é}]	{'a': [é]}
+
+statement ok
+DROP TABLE ducklake.t
+
+statement ok
+DROP TABLE ducklake.n
+
+endloop

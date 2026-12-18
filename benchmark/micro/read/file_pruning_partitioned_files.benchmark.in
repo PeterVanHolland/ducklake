@@ -1,0 +1,20 @@
+# name: ${FILE_PATH}
+# description: A filter on the partition column of a table of 3600 files lists 12 of them
+# group: [read]
+
+name ${title}
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/partitioned_files.benchmark.in
+
+# One file list query with the statistics of one column
+run
+SELECT count(*) FROM lake.p WHERE k = 5;
+
+result I
+12

@@ -1,0 +1,16 @@
+# name: test/sql/rest/rest_serve_path_disabled_file_system.test
+# description: The path form of ducklake_rest_serve opens no lake on a file system that the session has disabled
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+statement error
+SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files/''')
+----
+File system LocalFileSystem has been disabled by configuration

@@ -35,6 +35,10 @@ SELECT count(*) > 0 FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%
 ----
 true
 
+# dev forks from main behind the insert
+statement ok
+CALL ducklake_create_branch('by_option', 'dev')
+
 statement ok
 DETACH by_option
 
@@ -51,3 +55,37 @@ statement error
 INSERT INTO by_option.t VALUES (2)
 ----
 read-only
+
+statement ok
+DETACH by_option
+
+# an attach at dev runs on the Quack metadata manager for the type in both spellings
+foreach type QUACK quack
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+ATTACH 'ducklake:' || replace('{DUCKLAKE_CONNECTION}', 'quack:', '') AS at_dev (META_TYPE '{type}', BRANCH 'dev')
+
+query I
+SELECT i FROM at_dev.t
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'at_dev' AND query LIKE '%quack_query_by_name(%'
+----
+true
+
+statement ok
+DETACH at_dev
+
+endloop

@@ -58,6 +58,8 @@ public:
 	static string ParseQuotedValue(const string &input, idx_t &pos);
 	static string ToQuotedList(const vector<Identifier> &input, char list_separator = ',');
 	static vector<string> ParseQuotedList(const string &input, char list_separator = ',');
+	//! Parses a text that has to hold a single expression
+	static unique_ptr<ParsedExpression> ParseExpression(const string &text);
 	static string StatsToString(const string &text);
 	//! Strips the quotes of a SQL string literal, returns the input if it is not one
 	static string UnquoteSQLString(const string &str);

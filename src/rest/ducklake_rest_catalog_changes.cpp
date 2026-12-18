@@ -14,7 +14,7 @@ static unique_ptr<ParsedExpression> ReadExpression(const string &expression) {
 	if (expression.empty()) {
 		return nullptr;
 	}
-	return Parser::GetBuiltinParser().ParseSingleExpression(expression);
+	return DuckLakeUtil::ParseExpression(expression);
 }
 
 RESTColumnDefinition DuckLakeRESTCatalogChanges::WriteColumn(const ColumnDefinition &column, bool not_null,
@@ -62,7 +62,7 @@ ColumnDefinition DuckLakeRESTCatalogChanges::ReadColumn(ClientContext &context, 
 	auto type = column.column_type;
 	ColumnDefinition result(Identifier(column.column_name), std::move(type));
 	if (!column.default_value.empty()) {
-		result.SetDefaultValue(Parser::GetBuiltinParser().ParseSingleExpression(column.default_value));
+		result.SetDefaultValue(DuckLakeUtil::ParseExpression(column.default_value));
 	}
 	if (column.comment.has_value) {
 		result.SetComment(Value(column.comment.value));
@@ -276,23 +276,25 @@ unique_ptr<AlterInfo> DuckLakeRESTCatalogChanges::ReadAlter(ClientContext &conte
 	case RESTAlterationType::SET_PARTITIONED_BY: {
 		vector<unique_ptr<ParsedExpression>> keys;
 		for (auto &key : alteration.Cast<RESTSetPartitionedBy>().partitioned_by) {
-			keys.push_back(parser.ParseSingleExpression(key));
+			keys.push_back(DuckLakeUtil::ParseExpression(key));
 		}
 		return make_uniq<SetPartitionedByInfo>(entry, std::move(keys));
 	}
 	case RESTAlterationType::SET_SORTED_BY: {
 		vector<OrderByNode> orders;
 		for (auto &key : alteration.Cast<RESTSetSortedBy>().sorted_by) {
-			for (auto &order : parser.ParseOrderList(key)) {
-				orders.push_back(std::move(order));
+			auto key_orders = parser.ParseOrderList(key);
+			if (key_orders.size() != 1) {
+				throw ParserException("Expected a single sort key");
 			}
+			orders.push_back(std::move(key_orders[0]));
 		}
 		return make_uniq<SetSortedByInfo>(entry, std::move(orders));
 	}
 	case RESTAlterationType::SET_OPTIONS: {
 		case_insensitive_map_t<unique_ptr<ParsedExpression>> options;
 		for (auto &option : alteration.Cast<RESTSetOptions>().options) {
-			options[option.first] = parser.ParseSingleExpression(option.second);
+			options[option.first] = DuckLakeUtil::ParseExpression(option.second);
 		}
 		return make_uniq<SetTableOptionsInfo>(entry, std::move(options));
 	}

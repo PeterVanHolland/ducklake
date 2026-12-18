@@ -55,9 +55,9 @@ SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibi
 200	402	805
 400	802	804
 
-# the snapshot after the first delete stays, it reads the versions the two later deletes ended
+# the snapshots of the two later deletes stay, they read the versions they ended
 statement ok
-SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_id < 803)
+SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_id < 804)
 
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
@@ -71,20 +71,19 @@ SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibi
 400	802	804
 
 query I
-SELECT i FROM dl.t AT (VERSION => 803) WHERE i IN (0, 199, 200, 400) ORDER BY i
+SELECT i FROM dl.t AT (VERSION => 804) WHERE i IN (0, 199, 200, 400) ORDER BY i
 ----
 199
 200
-400
 
 query III
 SELECT count(*), min(i), max(i) FROM dl.t
 ----
 397	1	399
 
-# once no snapshot reads the three versions, they go with their ends
+# once no snapshot reads the three versions, they go with their ends, the first expiry wrote a snapshot behind 805
 statement ok
-SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_id < 805)
+SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots() WHERE snapshot_id <= 805)
 
 statement ok
 CALL ducklake_expire_snapshots('dl', versions => getvariable('expired'))
@@ -116,6 +115,10 @@ DELETE FROM dl.u WHERE i = 1
 
 statement ok
 DELETE FROM dl.t WHERE i = 1
+
+# a head behind the two deletes, which read the versions they ended
+statement ok
+CREATE SCHEMA dl.later
 
 statement ok
 SET VARIABLE expired = (SELECT list(snapshot_id ORDER BY snapshot_id) FROM dl.snapshots()

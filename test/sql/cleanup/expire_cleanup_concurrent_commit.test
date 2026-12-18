@@ -73,7 +73,12 @@ RESET ducklake_max_retry_count
 
 # the retry removes the cleaned up files from the schedule again
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion
+----
+1
 
 statement ok a
 BEGIN

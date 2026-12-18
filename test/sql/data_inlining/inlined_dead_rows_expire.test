@@ -28,6 +28,10 @@ SELECT COUNT(*) FROM ducklake_meta.ducklake_inlined_data_1_1
 ----
 3
 
+# an expiry keeps the newest snapshot, and a delete reads the rows it ended in its change feed
+statement ok
+CREATE SCHEMA ducklake.later
+
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 
@@ -58,6 +62,9 @@ INSERT INTO ducklake.t1 VALUES (5)
 
 statement ok
 DELETE FROM ducklake.t1 WHERE i=5
+
+statement ok
+DROP SCHEMA ducklake.later
 
 statement ok
 CALL ducklake_expire_snapshots('ducklake', older_than => now())

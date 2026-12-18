@@ -19,7 +19,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
-# the snapshots 2, 4 and 6 each read a file no other snapshot reads, the head 8 reads the fourth file
+# the snapshots 2, 4 and 6 each scan a file no other snapshot scans, the head 8 scans the fourth file
 statement ok
 INSERT INTO dl.t VALUES (1)
 
@@ -89,7 +89,7 @@ SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
 0
 
-# the mirror, a creation is open while the expiry of its snapshot commits and a cleanup deletes the file
+# the mirror, a creation is open while the expiry of the snapshots 4 and 5 commits and a cleanup deletes the file
 statement ok con1
 BEGIN
 
@@ -97,9 +97,9 @@ statement ok con1
 CALL ducklake_create_branch('dl', 'dev', version => 4)
 
 query I
-SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4])
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', versions => [4, 5])
 ----
-[4]
+[4, 5]
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -115,7 +115,7 @@ query II
 SELECT (SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dl')),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl'))
 ----
-[main, held]	[0, 1, 2, 5, 6, 7, 8, 9, 10, 11]
+[main, held]	[0, 1, 2, 6, 7, 8, 9, 10, 11]
 
 # an open expiry by time answers every snapshot but the head and the one the branch continues from
 statement ok con1
@@ -124,7 +124,7 @@ BEGIN
 query I con1
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', older_than => now())
 ----
-[0, 1, 5, 6, 7, 8, 9, 10]
+[0, 1, 6, 7, 8, 9, 10]
 
 statement ok con2
 CALL ducklake_create_branch('dl', 'by_time', version => 6)
@@ -141,7 +141,7 @@ SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('dl')
 query I
 SELECT changes FROM ducklake_snapshots('dl') WHERE snapshot_id = 13
 ----
-{snapshots_expired=[0, 1, 5, 7, 8, 9, 10, 11]}
+{snapshots_expired=[0, 1, 7, 8, 9, 10, 11]}
 
 # no file a branch reads is scheduled, the files of the snapshots 2 and 6 and of the head stay on disk
 query I

@@ -1,5 +1,5 @@
 # name: test/sql/compaction/expire_snapshots_file_ranges.test
-# description: Expiring snapshots removes exactly the files whose range no remaining snapshot lies in
+# description: Expiring snapshots removes exactly the files with no remaining snapshot from their begin to their end
 # group: [compaction]
 
 require ducklake
@@ -67,8 +67,17 @@ SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
 ----
 4
 
+# snapshot 4 dropped the file and reads it in its change feed
 statement ok
 CALL ducklake_expire_snapshots('ducklake', versions => [3])
+
+query I
+SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
+----
+4
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [4])
 
 query I
 SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
@@ -84,8 +93,18 @@ SELECT (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file), (
 ----
 3	1
 
+# so does snapshot 7, which dropped the file
 statement ok
 CALL ducklake_expire_snapshots('ducklake', versions => [6])
+
+query II
+SELECT (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file),
+    (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_delete_file)
+----
+3	1
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [7])
 
 query II
 SELECT (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file), (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_delete_file)

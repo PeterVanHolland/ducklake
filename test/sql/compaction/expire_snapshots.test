@@ -57,7 +57,16 @@ query I
 FROM ducklake.test AT (VERSION => 3)
 ----
 
-# the data file is no longer required (since only snapshot 2 references it) -> we can delete it now
+# the data file is still required, snapshot 3 deleted its rows and reads them in its change feed
+query I
+SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true);
+----
+0
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', dry_run => false, versions => [3])
+
+# both snapshots that need the file are expired
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true, cleanup_all => true);
 ----
@@ -78,7 +87,6 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('ducklake', older_than => NOW(
 ----
 0
 1
-3
 
 # all traces of the table are gone
 foreach tbl ducklake_table ducklake_column ducklake_table_stats ducklake_table_column_stats

@@ -68,8 +68,12 @@ true
 statement ok
 DELETE FROM dl.t
 
+# a snapshot behind the delete, which reads the file it ended in its change feed
+statement ok
+CREATE SCHEMA dl.later
+
 statement ok rest_db:rest_server_con
-CALL ducklake_expire_snapshots('rest_lake', versions => [1])
+CALL ducklake_expire_snapshots('rest_lake', versions => [1, 2])
 
 statement ok rest_db:rest_server_con
 CALL ducklake_cleanup_old_files('rest_lake', cleanup_all => true)

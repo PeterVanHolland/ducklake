@@ -410,6 +410,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			if (migrating) {
 				transaction.MarkCatalogMigrated();
 			}
+			auto stored_version = catalog_version;
 			if (catalog_version == DuckLakeVersion::V0_1) {
 				metadata_manager.MigrateV01();
 				catalog_version = DuckLakeVersion::V0_2;
@@ -444,11 +445,11 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				catalog_version = DuckLakeVersion::V1_1;
 			}
 			if (catalog_version == DuckLakeVersion::V1_1 && catalog_version < target_version) {
-				metadata_manager.MigrateV11(false);
+				metadata_manager.MigrateV11(false, stored_version);
 				catalog_version = DuckLakeVersion::V2_0_DEV1;
 			}
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && !missing_step.empty()) {
-				metadata_manager.MigrateV11(true);
+				metadata_manager.MigrateV11(true, stored_version);
 			}
 			migrating = false;
 			if (catalog_version != target_version) {

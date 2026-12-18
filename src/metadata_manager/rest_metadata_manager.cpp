@@ -12,6 +12,7 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_types.hpp"
+#include "common/ducklake_util.hpp"
 #include "rest/ducklake_rest_catalog_changes.hpp"
 #include "rest/ducklake_rest_filters.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -313,8 +314,13 @@ static void AddPages(DuckLakeCatalog &catalog, const vector<string> &page_tokens
 		}
 	};
 	vector<std::thread> threads;
-	for (idx_t i = 1; i < MinValue<idx_t>(page_tokens.size(), MAX_PARALLEL_PAGES); i++) {
-		threads.emplace_back(fetch);
+	try {
+		for (idx_t i = 1; i < MinValue<idx_t>(page_tokens.size(), MAX_PARALLEL_PAGES); i++) {
+			DuckLakeUtil::CheckThreadStart(catalog.GetDatabase(), threads.size());
+			threads.emplace_back(fetch);
+		}
+	} catch (...) {
+		// a thread that cannot be started, as in a process at its thread limit: the threads that run fetch the pages
 	}
 	fetch();
 	for (auto &thread : threads) {

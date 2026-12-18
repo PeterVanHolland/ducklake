@@ -332,7 +332,22 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 		}
 	}
 	file_list.Cast<DuckLakeMultiFileList>().SetProjection(std::move(projection));
-	file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	// The name maps of the files too: the open tasks run on the async pool, which the metadata query of a remote
+	// catalog needs for its block reads, so a lookup that misses the cache in an open task holds up the pool it waits
+	// for once the files outnumber its threads.
+	set<idx_t> mapping_ids;
+	for (auto &file : files) {
+		if (file.mapping_id.IsValid()) {
+			mapping_ids.insert(file.mapping_id.index);
+		}
+	}
+	if (!mapping_ids.empty()) {
+		auto transaction = read_info.GetTransaction();
+		for (auto mapping_id : mapping_ids) {
+			transaction->GetMappingById(MappingIndex(mapping_id));
+		}
+	}
 
 	optional_idx deletion_scan_snapshot_col;
 	optional_idx deletion_scan_file_row_number_col;
@@ -763,12 +778,15 @@ static unique_ptr<Expression> RecoveredRowIdExpression(ClientContext &context, M
 MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExpression(
     ClientContext &context, MultiFileReaderData &reader_data, const vector<MultiFileColumnDefinition> &local_columns,
     const idx_t column_id, const LogicalType &type, MultiFileLocalIndex local_idx) {
+	// a file added with a name mapping holds new rows of the table, the lineage columns it may carry are not read
+	const auto &file_info = reader_data.file_to_be_opened.extended_info;
+	bool mapped = file_info && file_info->options.find("mapping_id") != file_info->options.end();
 	if (column_id == COLUMN_IDENTIFIER_ROW_ID) {
 		// row id column
 		// this is computed as row_id_start + file_row_number OR read from the file
 		// first check if the row id is explicitly defined in this file
 		auto stored_column = FindColumnByFieldId(local_columns, MultiFileReader::ROW_ID_FIELD_ID);
-		if (stored_column.IsValid()) {
+		if (!mapped && stored_column.IsValid()) {
 			auto recovered = RecoveredRowIdExpression(context, reader_data, local_columns[stored_column.GetIndex()],
 			                                          type, local_idx);
 			if (!recovered) {
@@ -808,7 +826,7 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// a data file embeds the insert snapshot of each row, a deletion scan reports the snapshot of its delete
 		bool scans_deleted_rows =
 		    read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS && reader_data.reader->deletion_filter;
-		if (!scans_deleted_rows &&
+		if (!scans_deleted_rows && !mapped &&
 		    FindColumnByFieldId(local_columns, MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID).IsValid()) {
 			return MultiFileReaderVirtualColumnBinding(*snapshot_id_column.get());
 		}

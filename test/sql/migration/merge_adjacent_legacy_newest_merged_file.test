@@ -1,0 +1,70 @@
+# name: test/sql/migration/merge_adjacent_legacy_newest_merged_file.test
+# description: Time travel after merging a data file that DuckDB 1.4 merged as the newest of the merged files
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, which merged the files of the last two inserts and left the larger first file alone
+unzip data/old_ducklake/merged_newest_files.db.gz {TEST_DIR}/merged_newest_files.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_newest_files.db' AS lake
+	(DATA_PATH '{TEST_DIR}/merged_newest_files', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the merge writes into the table directory, which an empty insert creates for copies of the data files
+statement ok
+INSERT INTO lake.t SELECT 0 WHERE false
+
+loop i 0 2
+
+statement ok
+SET VARIABLE data_file = (
+	SELECT file FROM glob('data/old_ducklake/merged_newest_files/main/t/*.parquet') ORDER BY file LIMIT 1 OFFSET {i}
+)
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('data_file')))
+TO ('{TEST_DIR}/merged_newest_files/main/t/' || parse_filename(getvariable('data_file'))) (FORMAT BLOB)
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+query II
+SELECT count(*), max(id) FROM lake.t AT (VERSION => 2)
+----
+300	299
+
+# the file that DuckDB 1.4.4 merged begins at snapshot 3 and holds a row of snapshot 4
+query II
+SELECT count(*), max(id) FROM lake.t AT (VERSION => 3)
+----
+301	300
+
+query II
+SELECT count(*), max(id) FROM lake.t AT (VERSION => 4)
+----
+302	301
+
+query II
+SELECT count(*), max(id) FROM lake.t
+----
+302	301
+
+query I
+SELECT id FROM ducklake_table_insertions('lake', 'main', 't', 3, 3)
+----
+300
+
+query I
+SELECT id FROM ducklake_table_insertions('lake', 'main', 't', 4, 4)
+----
+301

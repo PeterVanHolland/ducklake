@@ -1,0 +1,139 @@
+# name: test/sql/rest/rest_set_option_schema_id.test
+# description: The REST server refuses a set_option request for a schema id that is not a schema of its snapshot
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE SCHEMA dl.dropped
+
+statement ok
+CREATE SCHEMA dl.kept
+
+statement ok
+CREATE TABLE dl.kept.t(i INTEGER)
+
+statement ok
+DROP SCHEMA dl.dropped
+
+# the ids that the requests refer to
+query II rest_db:rest_server_con
+SELECT schema_name, schema_id FROM __ducklake_metadata_rest_lake.ducklake_schema ORDER BY schema_id
+----
+main	0
+dropped	1
+kept	2
+
+query II rest_db:rest_server_con
+SELECT table_name, table_id FROM __ducklake_metadata_rest_lake.ducklake_table
+----
+t	3
+
+# a schema that was dropped
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "value": "zstd", "schema_id": 1}}}]}')
+----
+404	Schema with id 1 does not exist
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "schema_id": 1}, "reset": true}}]}')
+----
+404	Schema with id 1 does not exist
+
+# the id of a table
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "value": "zstd", "schema_id": 3}}}]}')
+----
+404	Schema with id 3 does not exist
+
+# the id that the next entry gets
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "data_inlining_row_limit", "value": "0", "schema_id": 4}}}]}')
+----
+404	Schema with id 4 does not exist
+
+# a schema that the transaction creates has no id yet
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_schema": {"placeholder_id": -1, "schema_name": "created"}},
+  {"set_option": {"option": {"key": "parquet_compression", "value": "zstd", "schema_id": 9223372036854775808}}}
+]}')
+----
+404	Schema with id 9223372036854775808 does not exist
+
+# the refused requests changed nothing
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE scope IS NOT NULL
+----
+0
+
+query I
+SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'dl'
+----
+kept,main
+
+# the schema that gets the id of a refused request starts without the option
+statement ok
+CREATE SCHEMA dl.next
+
+query I rest_db:rest_server_con
+SELECT schema_id FROM __ducklake_metadata_rest_lake.ducklake_schema WHERE schema_name = 'next'
+----
+4
+
+query I
+SELECT count(*) FROM dl.options() WHERE scope = 'SCHEMA'
+----
+0
+
+# a schema of the snapshot takes an option and gives it up again
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "value": "zstd", "schema_id": 2}}}]}')
+----
+200
+
+query IIII
+SELECT option_name, value, scope, scope_entry FROM dl.options() WHERE scope = 'SCHEMA'
+----
+parquet_compression	zstd	SCHEMA	kept
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "parquet_compression", "schema_id": 2}, "reset": true}}]}')
+----
+200
+
+query I
+SELECT count(*) FROM dl.options() WHERE scope = 'SCHEMA'
+----
+0
+
+# the client sends a schema of the snapshot of its transaction
+statement ok
+CALL dl.set_option('target_file_size', '10MB', schema => 'kept')
+
+query IIII
+SELECT option_name, value, scope, scope_entry FROM dl.options() WHERE scope = 'SCHEMA'
+----
+target_file_size	10000000	SCHEMA	kept
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

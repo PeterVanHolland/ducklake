@@ -1,0 +1,117 @@
+# name: test/sql/rewrite_data_files/rewrite_data_files_renamed_table.test
+# description: A rewrite and a merge report a renamed table under the name it has now
+# group: [rewrite_data_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/rewrite_data_files_renamed_table', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE lake.a (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO lake.a SELECT range, range FROM range(100)
+
+statement ok
+DELETE FROM lake.a WHERE i < 10
+
+statement ok
+ALTER TABLE lake.a RENAME TO a2
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('lake', 'a2', delete_threshold => 0)
+----
+main	a2	1	1
+
+# the old name is taken by a new table
+statement ok
+DELETE FROM lake.a2 WHERE i < 20
+
+statement ok
+CREATE TABLE lake.a (k INTEGER)
+
+statement ok
+INSERT INTO lake.a SELECT range FROM range(50)
+
+statement ok
+DELETE FROM lake.a WHERE k < 5
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('lake', delete_threshold => 0) ORDER BY ALL
+----
+main	a	1	1
+main	a2	1	1
+
+query II
+SELECT (SELECT count(*) FROM lake.a), (SELECT count(*) FROM lake.a2)
+----
+45	80
+
+# a table that was renamed twice, with the delete under its second name
+statement ok
+CREATE TABLE lake.b (i INTEGER)
+
+statement ok
+INSERT INTO lake.b SELECT range FROM range(100)
+
+statement ok
+ALTER TABLE lake.b RENAME TO b1
+
+statement ok
+DELETE FROM lake.b1 WHERE i < 10
+
+statement ok
+ALTER TABLE lake.b1 RENAME TO b2
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('lake', 'b2', delete_threshold => 0)
+----
+main	b2	1	1
+
+# a merge of files that the latest schema does not fit
+statement ok
+CREATE TABLE lake.c (i INTEGER, j INTEGER)
+
+statement ok
+INSERT INTO lake.c SELECT range, range FROM range(100)
+
+statement ok
+INSERT INTO lake.c SELECT range, range FROM range(100, 200)
+
+statement ok
+ALTER TABLE lake.c RENAME TO c2
+
+statement ok
+ALTER TABLE lake.c2 DROP COLUMN j
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('lake', 'c2')
+----
+main	c2	2	1
+
+# a rename in the same transaction
+statement ok
+DELETE FROM lake.b2 WHERE i < 20
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.b2 RENAME TO b3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('lake', 'b3', delete_threshold => 0)
+----
+main	b3	1	1
+
+statement ok
+ROLLBACK

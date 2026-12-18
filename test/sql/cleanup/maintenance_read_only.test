@@ -43,7 +43,7 @@ CALL ducklake_expire_snapshots('dl', older_than => now(), dry_run => true)
 statement error
 EXECUTE remove_orphans
 ----
-transaction is launched in read-only mode
+Cannot write to database "dl" - transaction is launched in read-only mode
 
 statement ok
 ROLLBACK
@@ -63,7 +63,7 @@ BEGIN TRANSACTION READ ONLY
 statement error
 CHECKPOINT dl
 ----
-transaction is launched in read-only mode
+Cannot write to database "dl" - transaction is launched in read-only mode
 
 statement ok
 ROLLBACK

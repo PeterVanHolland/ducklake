@@ -586,6 +586,8 @@ struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
+	//! The other visible delete files of the data file, an older release could leave it with several
+	vector<DuckLakeFileData> other_delete_files;
 	optional_idx row_id_start;
 	optional_idx snapshot_id;
 	//! The branch of the add event the lineage reads the file through
@@ -629,12 +631,25 @@ struct DuckLakeEarlierDeleteFile {
 	idx_t snapshot_max;
 };
 
+//! A delete file with the snapshot that added it
+struct DuckLakeDeleteScanFile : public DuckLakeFileData {
+	DuckLakeDeleteScanFile(DuckLakeFileData file, idx_t snapshot_id)
+	    : DuckLakeFileData(std::move(file)), snapshot_id(snapshot_id) {
+	}
+
+	idx_t snapshot_id;
+};
+
 struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
 	DuckLakeFileData previous_delete_file;
 	//! The earlier files dating the rows an undated chosen file copied, read on a branch when it begins in the range
 	vector<DuckLakeEarlierDeleteFile> earlier_delete_files;
+	//! The other delete files of the data file with deletes of the range
+	vector<DuckLakeDeleteScanFile> other_delete_files;
+	//! The other delete files that were visible before the range or before the data file ended
+	vector<DuckLakeFileData> other_previous_delete_files;
 	idx_t row_count;
 	optional_idx row_id_start;
 	MappingIndex mapping_id;
@@ -735,6 +750,17 @@ struct DuckLakeCompactionFileEntry {
 	//! Whether this file has any inlined deletions (cheap flag; set for all compaction types).
 	bool has_inlined_deletions = false;
 	double delete_ratio = 0;
+
+	//! The number of rows that the live delete files of the file delete
+	idx_t LiveDeleteCount() const {
+		idx_t result = 0;
+		for (auto &delete_file : delete_files) {
+			if (!delete_file.end_snapshot.IsValid()) {
+				result += delete_file.row_count;
+			}
+		}
+		return result;
+	}
 };
 
 struct DuckLakeCompactionEntry {

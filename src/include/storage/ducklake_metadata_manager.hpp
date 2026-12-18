@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -474,6 +475,8 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
+	//! The statements after which a read on the connection gives up when it waits for a lock of the catalog
+	virtual vector<string> LockWaitBound(ClientContext &context);
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
@@ -485,7 +488,7 @@ public:
 	unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &&query);
 	unique_ptr<QueryResult> Query(string &&query);
 	//! Reads at the head of the catalog rather than in the view of the transaction
-	unique_ptr<QueryResult> QueryAtHead(string query);
+	unique_ptr<QueryResult> QueryAtHead(string query, bool bound_lock_wait = false);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
@@ -605,11 +608,12 @@ public:
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(const string &older_than);
-	//! The files in the data path that are not referenced by the metadata
-	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
-	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(const string &older_than, CleanupType type);
+	//! The files in the data path that are not referenced by the metadata. No statement starts to keep one of them
+	//! until the caller releases the lock
+	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
+	                                                                unique_lock<mutex> &removal_lock);
 	//! The paths of all files the metadata refers to
-	virtual vector<string> GetKnownFilePaths();
+	virtual vector<string> GetKnownFilePaths(bool bound_lock_wait = false);
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
 	//! The contents of a table of the metadata catalog

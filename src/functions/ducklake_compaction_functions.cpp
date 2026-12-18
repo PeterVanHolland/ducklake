@@ -845,6 +845,9 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		                            "open transaction: commit the changes first");
 	}
 	auto response = data.catalog.get().GetRESTClient().Compact(data.request);
+	if (!RESTIsNull(response.snapshot)) {
+		data.catalog.get().SetCommittedSnapshotId(response.snapshot.snapshot_id);
+	}
 	for (auto &result : response.results) {
 		vector<Value> row {Value(result.schema_name), Value(result.table_name)};
 		if (data.flush) {

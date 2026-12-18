@@ -50,6 +50,9 @@ operation Compact {
     output := {
         /// The compactions that were performed, per table.
         results: CompactionResultList = []
+
+        /// The snapshot that the compaction committed, absent if it changed nothing.
+        snapshot: Snapshot
     }
 }
 

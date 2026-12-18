@@ -580,6 +580,19 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSn
 	                             inlined_table_name.GetIdentifierName(), columns_to_read);
 }
 
+optional_idx RESTMetadataManager::GetRowCountEstimate(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	auto &client = GetClient();
+	if (!client.Supports("row_count_estimate")) {
+		// LCOV_EXCL_START
+		return optional_idx();
+		// LCOV_EXCL_STOP
+	}
+	RESTRowCountEstimateRequest request;
+	request.table_id = table.GetTableId().index;
+	request.snapshot = snapshot;
+	return client.RowCountEstimate(request).row_count;
+}
+
 optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	// the server counts the rows from its statistics

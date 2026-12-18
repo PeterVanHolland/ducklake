@@ -174,6 +174,8 @@ struct RESTListBranchesRequest;
 struct RESTListBranchesResponse;
 struct RESTListSnapshotsRequest;
 struct RESTListSnapshotsResponse;
+struct RESTRowCountEstimateRequest;
+struct RESTRowCountEstimateResponse;
 struct RESTSelectRequest;
 struct RESTSelectResponse;
 struct RESTTableChangesRequest;
@@ -328,6 +330,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTRowCountEstimateRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTRowCountEstimateResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesRequest &value);
@@ -508,6 +512,10 @@ template <>
 RESTListSnapshotsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTRowCountEstimateRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTRowCountEstimateResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTSelectRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -1168,6 +1176,16 @@ struct RESTListSnapshotsResponse {
 	string next_page_token;
 };
 
+struct RESTRowCountEstimateRequest : public RESTSnapshotReference {
+	//! The table.
+	idx_t table_id = 0;
+};
+
+struct RESTRowCountEstimateResponse {
+	//! The upper bound of the rows of the table at the snapshot.
+	optional_idx row_count;
+};
+
 struct RESTSelectRequest : public RESTSnapshotReference {
 	//! The table to scan.
 	idx_t table_id = 0;
@@ -1496,6 +1514,9 @@ struct DuckLakeRESTEndpoints {
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
+	//! Returns an upper bound on the row count of the table at a snapshot.
+	static RESTRowCountEstimateResponse RowCountEstimate(DuckLakeRESTRequest &request,
+	                                                     const RESTRowCountEstimateRequest &parameters);
 	//! Plans a scan of a table.
 	static RESTSelectResponse Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.
@@ -1606,6 +1627,8 @@ public:
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
+	//! Returns an upper bound on the row count of the table at a snapshot.
+	RESTRowCountEstimateResponse RowCountEstimate(const RESTRowCountEstimateRequest &request);
 	//! Plans a scan of a table.
 	RESTSelectResponse Select(const RESTSelectRequest &request);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.

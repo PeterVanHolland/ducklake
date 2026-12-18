@@ -1,0 +1,33 @@
+# name: test/sql/rest/rest_row_count_estimate_branch.test
+# description: The REST server of a catalog at a branch answers the row count estimate without a count
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id BIGINT)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range FROM range(100)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+query II
+SELECT status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/1/row-count-estimate', '{}')
+----
+200	{}
+
+# main counts
+query II
+SELECT status, response
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake/tables/1/row-count-estimate', '{}')
+----
+200	{"row_count":100}
+
+include test/template/rest_teardown.test_template

@@ -662,6 +662,17 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 	return result;
 }
 
+RESTRowCountEstimateResponse DuckLakeRESTEndpoints::RowCountEstimate(DuckLakeRESTRequest &request,
+                                                                     const RESTRowCountEstimateRequest &parameters) {
+	auto snapshot = request.GetSnapshot(parameters);
+	auto &table = GetTableEntry(request, snapshot, TableIndex(parameters.table_id));
+	RESTRowCountEstimateResponse result;
+	if (!request.catalog->OnBranch()) {
+		result.row_count = request.GetMetadataManager().GetRowCountEstimate(table, snapshot);
+	}
+	return result;
+}
+
 RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest &request,
                                                              const RESTListBranchesRequest &parameters) {
 	RESTListBranchesResponse result;

@@ -418,6 +418,35 @@ Response:
 | `snapshots` | list of [`SnapshotInfo`](#snapshotinfo) (default `[]`) | The snapshots, ordered by their ids. |
 | `next_page_token` | `string` (optional) | The token of the next page, absent on the last page. |
 
+### `row_count_estimate`
+
+Returns an upper bound on the row count of the table at a snapshot.
+
+The server reads it from the catalog and lists no files, so a client can ask it for the estimate of a plan. A data
+file that the snapshot sees in part counts with all its rows, and a delete file that holds later deletions is not
+subtracted. `row_count` is absent if the server cannot tell the bound, as for a catalog at a branch.
+
+`POST /v1/tables/{table_id}/row-count-estimate`
+
+Parameters in the URL (the other fields of the request are the JSON body):
+
+| Parameter | In | Type | Description |
+|-----------|----|------|-------------|
+| `table_id` | path | `uint64` | The table. |
+
+Request:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `snapshot` | [`Snapshot`](#snapshot) (optional) | The snapshot, as returned by `snapshots/latest` and `snapshots/at`. |
+| `snapshot_id` | `uint64` (optional) | The id of the snapshot. |
+
+Response:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `row_count` | `uint64` (optional) | The upper bound of the rows of the table at the snapshot. |
+
 ### `select`
 
 Plans a scan of a table.

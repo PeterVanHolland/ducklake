@@ -1941,6 +1941,40 @@ RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRowCountEstimateRequest &value) {
+	auto result = writer.CreateObject();
+	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshot>>(writer, result, "snapshot", value.snapshot,
+	                                                     !RESTIsNull(value.snapshot));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_id", value.snapshot_id,
+	                                   !RESTIsNull(value.snapshot_id));
+	result.Add("table_id", RESTWriteValue<RESTUInt64Codec>(writer, value.table_id));
+	return result;
+}
+
+template <>
+RESTRowCountEstimateRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "RowCountEstimateRequest");
+	RESTRowCountEstimateRequest result;
+	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
+	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("table_id"), result.table_id);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTRowCountEstimateResponse &value) {
+	auto result = writer.CreateObject();
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "row_count", value.row_count, !RESTIsNull(value.row_count));
+	return result;
+}
+
+template <>
+RESTRowCountEstimateResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "RowCountEstimateResponse");
+	RESTRowCountEstimateResponse result;
+	RESTReadOptional<RESTUInt64Codec>(in, "row_count", result.row_count);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSelectRequest &value) {
 	auto result = writer.CreateObject();
 	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshot>>(writer, result, "snapshot", value.snapshot,
@@ -2760,6 +2794,12 @@ static string ListSnapshotsEndpoint(DuckLakeRESTRequest &request, const string &
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string RowCountEstimateEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTRowCountEstimateRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::RowCountEstimate(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string SelectEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTSelectRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::Select(request, parameters);
@@ -2798,6 +2838,7 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	    {"get_snapshot_at", GetSnapshotAtEndpoint},
 	    {"list_branches", ListBranchesEndpoint},
 	    {"list_snapshots", ListSnapshotsEndpoint},
+	    {"row_count_estimate", RowCountEstimateEndpoint},
 	    {"select", SelectEndpoint},
 	    {"table_changes", TableChangesEndpoint},
 	    {"compact", CompactEndpoint},
@@ -2842,6 +2883,10 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"snapshot_ids", RESTParameterType::UINT_LIST, "snapshot_id"},
 	      {"page_size", RESTParameterType::UINT, "page_size"},
 	      {"page_token", RESTParameterType::STRING, "page_token"}}},
+	    {"row_count_estimate",
+	     "POST",
+	     "/v1/tables/{table_id}/row-count-estimate",
+	     {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"select", "POST", "/v1/tables/{table_id}/scan", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"table_changes", "POST", "/v1/tables/{table_id}/changes", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"compact", "POST", "/v1/compactions", {}},
@@ -2884,6 +2929,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	}
 	if (endpoint == "list_snapshots") {
 		DuckLakeRESTSerializer::Read<RESTListSnapshotsResponse>(document.Root());
+		return;
+	}
+	if (endpoint == "row_count_estimate") {
+		DuckLakeRESTSerializer::Read<RESTRowCountEstimateResponse>(document.Root());
 		return;
 	}
 	if (endpoint == "select") {
@@ -2969,6 +3018,16 @@ RESTListSnapshotsResponse DuckLakeRESTClientAPI::ListSnapshots(const RESTListSna
 	auto response = Call("list_snapshots", DuckLakeRESTSerializer::ToJSON(request), true, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTListSnapshotsResponse>(response);
+}
+
+RESTRowCountEstimateResponse DuckLakeRESTClientAPI::RowCountEstimate(const RESTRowCountEstimateRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("row_count_estimate", DuckLakeRESTSerializer::ToJSON(request), true, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<RESTRowCountEstimateResponse>(response);
 }
 
 RESTSelectResponse DuckLakeRESTClientAPI::Select(const RESTSelectRequest &request) {

@@ -785,6 +785,15 @@ static optional_idx GetIdentityPartitionKeyIndex(optional_ptr<DuckLakePartition>
 	return optional_idx();
 }
 
+static bool IsPartitionColumn(const DuckLakePartition &partition_data, FieldIndex field_index) {
+	for (auto &field : partition_data.fields) {
+		if (field.field_id == field_index) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapHiveColumn(ParquetFileMetadata &file_metadata,
                                                                       const DuckLakeFieldId &field_id,
                                                                       const string &hive_key, const Value &hive_value) {
@@ -1119,6 +1128,13 @@ DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file
 	const auto partition_data = table.GetPartitionData().get();
 	// RESET PARTITIONED BY leaves a spec without fields until its commit, files added after it are not partitioned
 	if (partition_data && !partition_data->fields.empty()) {
+		// only the hive keys of partition columns are partition values
+		auto &hive_values = file.hive_partition_values;
+		hive_values.erase(std::remove_if(hive_values.begin(), hive_values.end(),
+		                                 [&](const HivePartition &hive_value) {
+			                                 return !IsPartitionColumn(*partition_data, hive_value.field_index);
+		                                 }),
+		                  hive_values.end());
 		bool invalid_partition = false;
 		if (file.hive_partition_values.size() != partition_data->fields.size()) {
 			invalid_partition = true;

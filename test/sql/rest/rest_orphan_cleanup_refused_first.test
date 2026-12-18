@@ -1,0 +1,35 @@
+# name: test/sql/rest/rest_orphan_cleanup_refused_first.test
+# description: A REST client refuses the orphan cleanup before it lists its data path
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error
+CALL ducklake_delete_orphaned_files('dl', cleanup_all => true, dry_run => true)
+----
+DuckLake REST catalogs do not support deleting orphaned files
+
+# the refused call sent no statement
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

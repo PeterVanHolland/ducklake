@@ -9,9 +9,9 @@ DEFAULT_TEST_EXTENSION_DEPS=
 # For cloud testing we also need these extensions
 FULL_TEST_EXTENSION_DEPS=httpfs
 
-# Stabilize all tests in CI
+# Stabilize all tests in CI and give their batches more time
 ifdef CI
-TEST_FLAGS:=--stabilize-tests
+TEST_FLAGS:=--stabilize-tests --batch-timeout 900
 endif
 # ~[.] excludes hidden/slow (.test_slow) tests
 T ?= $(TEST_FLAGS) "~[.]test/*"

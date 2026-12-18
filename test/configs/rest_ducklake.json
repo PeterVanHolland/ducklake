@@ -361,6 +361,7 @@
         "test/sql/compaction/merge_adjacent_global_option.test",
         "test/sql/compaction/merge_adjacent_max_files.test",
         "test/sql/compaction/merge_adjacent_migrated_altered_table.test",
+        "test/sql/compaction/merge_adjacent_migrated_altered_table_latest_first.test",
         "test/sql/compaction/merge_adjacent_migrated_schema_versions.test",
         "test/sql/compaction/merge_adjacent_newer_than.test",
         "test/sql/compaction/merge_adjacent_options.test",

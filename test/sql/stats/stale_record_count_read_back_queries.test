@@ -1,0 +1,78 @@
+# name: test/sql/stats/stale_record_count_read_back_queries.test
+# description: Only a commit that drops more rows than the stored record count of its table reads the count back
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.current (i INTEGER)
+
+statement ok
+INSERT INTO lake.current SELECT range FROM range(20)
+
+statement ok
+CREATE TABLE lake.stale (i INTEGER)
+
+statement ok
+INSERT INTO lake.stale SELECT range FROM range(30)
+
+# a stored count of twenty records covers the file of the first table and not the file of the second
+statement ok
+UPDATE lake_meta.ducklake_table_stats SET record_count = 20
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the queries that count the records of the live data files of a table
+statement ok
+CREATE MACRO read_back_queries() AS (
+    SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE regexp_matches(query, '^\s*SELECT COALESCE\(SUM\(data\.record_count\), 0\)'))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+DELETE FROM lake.current
+----
+20
+
+query I
+SELECT read_back_queries()
+----
+0
+
+query I
+DELETE FROM lake.stale
+----
+30
+
+query I
+SELECT read_back_queries()
+----
+1
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT table_name, record_count
+FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_id)
+ORDER BY ALL
+----
+current	0
+stale	0

@@ -424,6 +424,12 @@ RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapsho
 	return std::move(SelectFiles(table, snapshot, filter_info, projection, false).files);
 }
 
+optional_idx RESTMetadataManager::GetPrunedRecordCount(DuckLakeTableEntry &, DuckLakeSnapshot,
+                                                       const FilterPushdownInfo &) {
+	// the server lists the files of a scan, it has no request that counts them
+	return optional_idx();
+}
+
 vector<DuckLakeFileListExtendedEntry>
 RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                               const FilterPushdownInfo *filter_info,
@@ -578,6 +584,11 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSn
                                                                       const vector<string> &columns_to_read) {
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::DELETIONS, start_snapshot, end_snapshot,
 	                             inlined_table_name.GetIdentifierName(), columns_to_read);
+}
+
+optional_idx RESTMetadataManager::GetRowCountEstimate(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	// a count that the server cannot answer exactly comes back as a whole scan, too much for an estimate
+	return optional_idx();
 }
 
 optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {

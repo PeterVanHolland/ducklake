@@ -181,6 +181,16 @@ optional_ptr<const DuckLakeFieldId> DuckLakeTableEntry::GetFieldId(FieldIndex fi
 	return field_data->GetByFieldIndex(field_index);
 }
 
+optional_ptr<const DuckLakeFieldId> DuckLakeTableEntry::GetRootField(FieldIndex field_index) const {
+	for (auto &column : GetColumns().Physical()) {
+		auto &field = GetFieldId(column.Physical());
+		if (field.GetFieldIndex().index == field_index.index) {
+			return &field;
+		}
+	}
+	return nullptr;
+}
+
 const DuckLakeFieldId &DuckLakeTableEntry::GetFieldId(const vector<Identifier> &column_names,
                                                       optional_ptr<optional_idx> name_offset) const {
 	auto result = TryGetFieldId(column_names, name_offset);
@@ -287,11 +297,14 @@ unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &cont
 		// virtual columns (rowid, filename, file_row_number, ...) carry no column statistics
 		return nullptr;
 	}
+	return GetStatistics(context, field_data->GetByRootIndex(PhysicalIndex(column_id)));
+}
+
+unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &context, const DuckLakeFieldId &field_id) {
 	auto table_stats = GetTableStats(context);
 	if (!table_stats) {
 		return nullptr;
 	}
-	auto &field_id = field_data->GetByRootIndex(PhysicalIndex(column_id));
 	return GetColumnStats(field_id, *table_stats);
 }
 
@@ -462,10 +475,11 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
 	return result;
 }
 
-idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
+idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                                bool include_local_changes) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	idx_t total = 0;
-	for (auto &inlined_table : GetInlinedDataTables(transaction, snapshot)) {
+	for (auto &inlined_table : GetInlinedDataTables(transaction, snapshot, include_local_changes)) {
 		total += metadata_manager.GetNetInlinedRowCount(inlined_table.table_name, snapshot);
 	}
 	return total;

@@ -1,0 +1,310 @@
+# name: test/sql/time_travel/scan_estimate_older_snapshot_join.test
+# description: A statement with a join estimates the scan of an older snapshot of a grown table with its rows
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/scan_estimate_older_snapshot_join.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_older_snapshot_join',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.fact AS SELECT range AS id FROM range(1000)
+
+# version i holds i * 1000 rows
+loop i 1 9
+
+statement ok
+INSERT INTO lake.fact SELECT range + ${i} * 1000 FROM range(1000)
+
+endloop
+
+statement ok
+INSERT INTO lake.fact SELECT range + 9000 FROM range(191000)
+
+statement ok
+CREATE TABLE lake.mid AS SELECT range AS id, range % 7 AS x FROM range(20000)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# in a statement without a join the rows of the table now bound the version and nothing is counted
+query II
+EXPLAIN SELECT * FROM lake.fact AT (VERSION => 1)
+----
+physical_plan	<REGEX>:.*~200,000 rows.*
+
+query II
+EXPLAIN SELECT count(*), max(id) FROM lake.fact AT (VERSION => 1)
+----
+physical_plan	<REGEX>:.*~200,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+0
+
+# a join counts the rows of the version and builds on them
+query II
+EXPLAIN SELECT count(*), sum(m.x) FROM (SELECT * FROM lake.fact AT (VERSION => 1)) f JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<REGEX>:.*Table: lake\.main\.mid .*Table: lake\.main\.fact.*~1,000 rows.*
+
+query II
+EXPLAIN SELECT count(*), sum(m.x) FROM (SELECT * FROM lake.fact AT (VERSION => 1)) f JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<!REGEX>:.*~200,000 rows.*
+
+query II
+SELECT count(*), sum(m.x) FROM (SELECT * FROM lake.fact AT (VERSION => 1)) f JOIN lake.mid m ON f.id = m.id
+----
+1000	2997
+
+# the count is kept, also for a statement without a join
+query II
+EXPLAIN SELECT * FROM lake.fact AT (VERSION => 1)
+----
+physical_plan	<REGEX>:.*~1,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+1
+
+# two scans of a version in one join count once
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM lake.fact AT (VERSION => 2)) a
+JOIN (SELECT * FROM lake.fact AT (VERSION => 2)) b USING (id)
+----
+physical_plan	<REGEX>:.*~2,000 rows.*~2,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+2
+
+# a version in a subquery
+query II
+EXPLAIN SELECT count(*) FROM lake.mid WHERE id IN (SELECT id FROM lake.fact AT (VERSION => 3))
+----
+physical_plan	<REGEX>:.*~3,000 rows.*
+
+query I
+SELECT count(*) FROM lake.mid WHERE id IN (SELECT id FROM lake.fact AT (VERSION => 3))
+----
+3000
+
+# a version in a CTE that a join reads
+query II
+EXPLAIN WITH old AS MATERIALIZED (SELECT id FROM lake.fact AT (VERSION => 4))
+SELECT count(*) FROM old JOIN lake.mid USING (id)
+----
+physical_plan	<REGEX>:.*~4,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+4
+
+# a version below an aggregate that a join reads
+query II
+EXPLAIN SELECT count(*) FROM (SELECT id FROM lake.fact AT (VERSION => 6) GROUP BY id) f
+JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<REGEX>:.*Table: lake\.main\.fact.*~6,000 rows.*
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT id FROM lake.fact AT (VERSION => 6) GROUP BY id) f
+JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<!REGEX>:.*~200,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+5
+
+# a version in a CTE that is copied for each of its references
+query II
+EXPLAIN WITH old AS NOT MATERIALIZED (SELECT id FROM lake.fact AT (VERSION => 7))
+SELECT count(*) FROM old a JOIN old b USING (id)
+----
+physical_plan	<REGEX>:.*~7,000 rows.*~7,000 rows.*
+
+query II
+EXPLAIN WITH old AS NOT MATERIALIZED (SELECT id FROM lake.fact AT (VERSION => 7))
+SELECT count(*) FROM old a JOIN old b USING (id)
+----
+physical_plan	<!REGEX>:.*~200,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+6
+
+# a version in a subquery of the condition of an outer join
+query II
+EXPLAIN SELECT count(*) FROM lake.mid m LEFT JOIN lake.mid n
+ON m.id = n.id AND m.id IN (SELECT id FROM lake.fact AT (VERSION => 8))
+----
+physical_plan	<REGEX>:.*Table: lake\.main\.fact.*~8,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+7
+
+# and in a subquery that is an operand of such a subquery
+query II
+EXPLAIN SELECT count(*) FROM lake.mid m LEFT JOIN lake.mid n
+ON m.id = n.id AND (SELECT max(id) FROM lake.fact AT (VERSION => 9)) IN (SELECT id FROM lake.mid)
+----
+physical_plan	<REGEX>:.*Table: lake\.main\.fact.*~9,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+8
+
+# a version that holds every row of the table is counted as well
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM lake.fact AT (VERSION => 10)) f JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<REGEX>:.*~200,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+9
+
+# the scan of the newest snapshot needs no count
+query II
+EXPLAIN SELECT count(*) FROM lake.fact f JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<REGEX>:.*~200,000 rows.*
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'SUM(record_count)')
+----
+9
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rows that the transaction added are not part of the version
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.fact SELECT range + 200000 FROM range(50000)
+
+query II
+EXPLAIN SELECT count(*), sum(m.x) FROM (SELECT * FROM lake.fact AT (VERSION => 5)) f JOIN lake.mid m ON f.id = m.id
+----
+physical_plan	<REGEX>:.*Table: lake\.main\.mid .*Table: lake\.main\.fact.*~5,000 rows.*
+
+query II
+SELECT count(*), sum(m.x) FROM (SELECT * FROM lake.fact AT (VERSION => 5)) f JOIN lake.mid m ON f.id = m.id
+----
+5000	14995
+
+statement ok
+ROLLBACK
+
+# a version whose rows are inlined
+statement ok
+CREATE TABLE lake.inl (id BIGINT)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 100, table_name => 'inl')
+
+statement ok
+INSERT INTO lake.inl SELECT range FROM range(50)
+
+statement ok
+INSERT INTO lake.inl SELECT range + 50 FROM range(150000)
+
+query I
+SELECT max(snapshot_id) FROM lake.snapshots()
+----
+14
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM lake.inl AT (VERSION => 13)) i JOIN lake.mid m ON i.id = m.id
+----
+physical_plan	<REGEX>:.*~50 rows.*
+
+query I
+SELECT count(*) FROM (SELECT * FROM lake.inl AT (VERSION => 13)) i JOIN lake.mid m ON i.id = m.id
+----
+50
+
+# a rewrite and a merge leave the rows of the version in two files, the count stays below the rows the table got
+statement ok
+CREATE TABLE lake.r (id BIGINT)
+
+statement ok
+INSERT INTO lake.r SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO lake.r SELECT range + 1000 FROM range(10)
+
+statement ok
+SET VARIABLE small_version = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+DELETE FROM lake.r WHERE id < 500
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 'r', delete_threshold => 0.05)
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'r')
+
+query II
+EXPLAIN SELECT count(*) FROM (SELECT * FROM lake.r AT (VERSION => getvariable('small_version'))) r
+JOIN lake.mid m ON r.id = m.id
+----
+physical_plan	<REGEX>:.*~1,010 rows.*
+
+query I
+SELECT count(*) FROM (SELECT * FROM lake.r AT (VERSION => getvariable('small_version'))) r
+JOIN lake.mid m ON r.id = m.id
+----
+1010
+
+statement ok
+DETACH lake
+
+# a catalog that is pinned to the version
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/scan_estimate_older_snapshot_join',
+    SNAPSHOT_VERSION 1)
+
+statement ok
+CREATE TEMP TABLE mid AS SELECT range AS id, range % 7 AS x FROM range(20000)
+
+query II
+EXPLAIN SELECT count(*), sum(m.x) FROM lake.fact f JOIN mid m ON f.id = m.id
+----
+physical_plan	<REGEX>:.*main\.mid .*Table: lake\.main\.fact.*~1,000 rows.*
+
+query II
+SELECT count(*), sum(m.x) FROM lake.fact f JOIN mid m ON f.id = m.id
+----
+1000	2997
+
+# the stats of the pin do not stand for a version above it, another process can have written it since
+query II
+EXPLAIN SELECT * FROM lake.fact AT (VERSION => 2)
+----
+physical_plan	<REGEX>:.*~2,000 rows.*

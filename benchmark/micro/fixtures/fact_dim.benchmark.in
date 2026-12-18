@@ -1,8 +1,14 @@
 # name: benchmark/micro/fixtures/fact_dim.benchmark.in
-# description: Lake with a fact table of 50,000,000 rows and a dimension table of 100 rows
+# description: A fact table that grows from first_rows to 50,000,000 rows, emptied with empty_fact, and a table dim
 # group: [fixtures]
 
 argument lake fact_dim
+
+argument empty_fact false
+
+argument first_rows 50000000
+
+argument dim_rows 100
 
 cache_file ${lake}_ready.marker
 
@@ -10,8 +16,11 @@ load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 CALL lake.set_option('data_inlining_row_limit', 0);
-CREATE TABLE lake.fact AS SELECT i AS id, (i % 100)::INTEGER AS k, i % 1000 AS v FROM range(50000000) t(i);
-CREATE TABLE lake.dim AS SELECT i::INTEGER AS k, 'name' || i AS name FROM range(100) t(i);
+CREATE TABLE lake.fact AS SELECT i AS id, (i % 100)::INTEGER AS k, i % 1000 AS v FROM range(${first_rows}) t(i);
+INSERT INTO lake.fact SELECT i AS id, (i % 100)::INTEGER AS k, i % 1000 AS v
+FROM range(${first_rows}, 50000000) t(i);
+CREATE TABLE lake.dim AS SELECT i::INTEGER AS k, 'name' || i AS name FROM range(${dim_rows}) t(i);
+DELETE FROM lake.fact WHERE ${empty_fact};
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;
 COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))

@@ -326,6 +326,10 @@ public:
 	                                             optional_ptr<const vector<TableIndex>> load_tables = nullptr);
 	//! Returns an invalid index when a file is only partially visible to the snapshot
 	optional_idx GetTableNetRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
+	//! An estimate of the committed rows of a table at a snapshot, invalid when not known
+	//! Without count_rows the record count of the table can stand for the snapshot
+	optional_idx GetSnapshotRowCount(DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
+	                                 DuckLakeSnapshot snapshot, bool count_rows);
 	//! Returns zero when the table has no stats
 	idx_t GetTableRecordCount(DuckLakeTransaction &transaction, TableIndex table_id);
 
@@ -565,6 +569,7 @@ private:
 	string StatsCacheKey(idx_t next_file_id, TableIndex table_id) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
+	string SnapshotRowCountCacheKey(TableIndex table_id, idx_t snapshot_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A table stats entry this DuckLake put in the object cache, kept without its key as there is one per table

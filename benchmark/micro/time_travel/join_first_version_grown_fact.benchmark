@@ -1,0 +1,33 @@
+# name: benchmark/micro/time_travel/join_first_version_grown_fact.benchmark
+# description: Join the first version of a fact table, 100,000 of its 50,000,000 rows, with a table of 5,000,000 rows
+# group: [time_travel]
+
+name Join First Version Grown Fact
+group micro
+subgroup time_travel
+
+require ducklake
+
+require parquet
+
+argument lake fact_dim_grown
+
+argument first_rows 100000
+
+argument dim_rows 5000000
+
+argument work join_first_version_grown_fact_work
+
+include benchmark/micro/fixtures/fact_dim.benchmark.in
+
+# The scan of the first version has to be estimated with its rows, or the hash join builds on the 5,000,000 rows
+run
+SELECT count(*), sum(d.k) FROM (SELECT * FROM lake.fact AT (VERSION => 1)) f JOIN lake.dim d ON f.id = d.k;
+
+# Attaching again drops the kept count, so every run counts the version
+cleanup
+DETACH lake;
+@attach ${work} AS lake
+
+result II
+100000	4999950000

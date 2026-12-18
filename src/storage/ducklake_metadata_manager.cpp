@@ -3423,7 +3423,8 @@ LIMIT 1)",
 
 string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
                                                           bool file_events, const DuckLakeBranchChain &chain,
-                                                          bool require_exact, bool exclude_new_files) {
+                                                          bool require_exact, bool exclude_new_files,
+                                                          bool upper_bound) {
 	auto data_files = DataFileSource(file_events, chain, "{METADATA_CATALOG}", table_id.index);
 	auto delete_files = DeleteFileSource(file_events, chain, "{METADATA_CATALOG}", table_id.index);
 	// Compute sum(record_count) - sum(delete_count) - inlined_deletions in a single query.
@@ -3450,6 +3451,12 @@ COALESCE((SELECT COUNT(*) FROM {METADATA_CATALOG}.%s del
 		                                               inlined_deletion_table, data_files,
 		                                               InlinedDeletionView(file_events, chain, "del", "{SNAPSHOT_ID}"));
 	}
+	string dated_deletes;
+	if (upper_bound) {
+		// a delete file that can hold deletions of later snapshots is not subtracted
+		dated_deletes = "\n              AND (del.partial_max <= {SNAPSHOT_ID}"
+		                " OR (del.partial_max IS NULL AND data.partial_max IS NULL))";
+	}
 	string query = StringUtil::Format(R"(
 SELECT
   (SELECT %s FROM %s
@@ -3463,13 +3470,13 @@ SELECT
               AND {SNAPSHOT_ID} >= del.begin_snapshot
               AND ({SNAPSHOT_ID} < del.end_snapshot OR del.end_snapshot IS NULL)
               AND {SNAPSHOT_ID} >= data.begin_snapshot
-              AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))
+              AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)%s)
   -
   %s)",
 	                                  count_aggregate("record_count", "partial_max"), data_files,
 	                                  exclude_new_files ? "\n              AND data_file_id < {NEXT_FILE_ID}" : "",
 	                                  count_aggregate("del.delete_count", "del.partial_max"), delete_files, data_files,
-	                                  inlined_deletion_subquery);
+	                                  dated_deletes, inlined_deletion_subquery);
 	return StringUtil::Replace(query, "{TABLE_ID}", to_string(table_id.index));
 }
 
@@ -3518,6 +3525,21 @@ optional_idx DuckLakeMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, 
 		return optional_idx();
 	}
 	return file_count.GetIndex() + table.GetNetInlinedRowCount(transaction, snapshot);
+}
+
+optional_idx DuckLakeMetadataManager::GetRowCountEstimate(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
+	auto table_id = table.GetTableId();
+	// the inlined rows first, so that a flush between the two reads cannot hide its rows
+	auto row_count = table.GetNetInlinedRowCount(transaction, snapshot, false);
+	auto query = GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot, false),
+	                                       WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(),
+	                                       false, false, true);
+	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get the row count of a snapshot from DuckLake: ");
+	for (auto &row : *result) {
+		row_count += row.GetValue<idx_t>(0);
+	}
+	return row_count;
 }
 
 idx_t DuckLakeMetadataManager::GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot) {
@@ -5062,6 +5084,22 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	string query = GenerateCTESectionFromRequirements(filter_result.required_ctes, table_id, metadata_table_prefix);
 	// one join per column serves both the filter conditions and the runtime stats below
 	string stats_join_list = GenerateStatsJoinList(filter_result.required_ctes);
+	if (file_list_type == FileListType::PRUNED_COUNT) {
+		if (filter_result.where_conditions.empty()) {
+			return string();
+		}
+		// a file whose condition is not true is left out of the scan
+		return query + StringUtil::Format(R"(
+SELECT CAST(COALESCE(SUM(CASE WHEN %s THEN 0 ELSE data.record_count END), 0) AS BIGINT)
+FROM %s data
+%s
+WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
+  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
+		)",
+		                                  filter_result.where_conditions,
+		                                  DataFileSource(file_events, chain, metadata_table_prefix, table_id.index),
+		                                  stats_join_list, table_id.index);
+	}
 
 	string stats_select_list;
 	string order_by_clause;
@@ -5130,6 +5168,24 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_I
 		query += "\nAND " + filter_result.where_conditions;
 	}
 	return query + order_by_clause;
+}
+
+optional_idx DuckLakeMetadataManager::GetPrunedRecordCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                           const FilterPushdownInfo &filter_info) {
+	vector<idx_t> runtime_filter_stats_columns;
+	auto query = GenerateFileListQuery(table, snapshot, &filter_info, {}, runtime_filter_stats_columns,
+	                                   FileListType::PRUNED_COUNT);
+	if (query.empty()) {
+		return optional_idx();
+	}
+	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get the pruned record count from DuckLake: ");
+	for (auto &row : *result) {
+		return row.GetValue<idx_t>(0);
+	}
+	// LCOV_EXCL_START
+	return optional_idx();
+	// LCOV_EXCL_STOP
 }
 
 vector<DuckLakeFileListEntry>

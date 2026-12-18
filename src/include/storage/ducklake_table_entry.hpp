@@ -133,6 +133,8 @@ public:
 	                                                         optional_ptr<optional_idx> name_offset = nullptr);
 	//! Returns the field id of a column by a field index
 	optional_ptr<const DuckLakeFieldId> GetFieldId(FieldIndex field_index) const;
+	//! The top-level column with the field id, if there is one
+	optional_ptr<const DuckLakeFieldId> GetRootField(FieldIndex field_index) const;
 	void SetPartitionData(unique_ptr<DuckLakePartition> partition_data);
 	void SetSortData(unique_ptr<DuckLakeSort> sort_data);
 	//! CREATE TABLE WITH options, persisted at commit
@@ -143,7 +145,8 @@ public:
 	shared_ptr<DuckLakeTableStats> GetTableStats(ClientContext &context);
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction);
 	idx_t GetNetDataFileRowCount(DuckLakeTransaction &transaction);
-	idx_t GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	idx_t GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                            bool include_local_changes = true);
 	//! The committed rows of the table at the snapshot of the transaction, invalid when not known
 	optional_idx GetRecordCount(DuckLakeTransaction &transaction);
 
@@ -156,6 +159,7 @@ public:
 
 public:
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id) override;
+	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const DuckLakeFieldId &field_id);
 
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,

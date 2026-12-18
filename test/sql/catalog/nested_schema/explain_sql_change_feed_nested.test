@@ -1,0 +1,49 @@
+# name: test/sql/catalog/nested_schema/explain_sql_change_feed_nested.test
+# description: EXPLAIN (SQL) names the table of a change feed by the path of its nested schema
+# group: [nested_schema]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DUCKLAKE_VERSION '1.1',
+    DATA_PATH '{DATA_PATH}/explain_sql_change_feed_nested', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE SCHEMA dl.s."in.ner"
+
+statement ok
+CREATE TABLE dl.s."in.ner".t AS SELECT 7 AS x
+
+statement ok
+SET VARIABLE created = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+# a table of the same name in a schema named like the last part of the path
+statement ok
+CREATE SCHEMA dl."in.ner"
+
+statement ok
+CREATE TABLE dl."in.ner".t AS SELECT 8 AS x
+
+query II
+EXPLAIN (SQL) SELECT x
+FROM ducklake_table_insertions('dl', 's."in.ner"', 't', getvariable('created'), getvariable('created'))
+----
+sql	<REGEX>:(?s).*ducklake_table_insertions[(]\s*'dl',\s*'s."in.ner"',\s*'t',.*
+
+# the statement returns the rows of the SQL that EXPLAIN (SQL) gives for it
+statement ok
+SET debug_verify_statement = 'explain_sql_strict'
+
+query I
+SELECT x FROM ducklake_table_insertions('dl', 's."in.ner"', 't', getvariable('created'), getvariable('created'))
+----
+7

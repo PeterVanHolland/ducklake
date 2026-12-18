@@ -1,0 +1,141 @@
+# name: test/sql/table_changes/explain_sql_change_feed.test
+# description: EXPLAIN (SQL) renders the scan of a change feed as its function over the versions of the bounds
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/explain_sql_change_feed',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake."my t" (i INTEGER, st STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+INSERT INTO ducklake."my t" SELECT range, {'a': range, 'b': 'x' || range} FROM range(100)
+
+statement ok
+SET VARIABLE v1 = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+INSERT INTO ducklake."my t" SELECT range, {'a': range, 'b': 'x' || range} FROM range(100, 200)
+
+statement ok
+DELETE FROM ducklake."my t" WHERE i < 10
+
+statement ok
+UPDATE ducklake."my t" SET i = i + 1000 WHERE i >= 190
+
+statement ok
+CREATE SCHEMA ducklake.s
+
+statement ok
+CREATE TABLE ducklake.s.u AS SELECT 1 AS x
+
+# the SQL names the function, the table and the versions that the bounds were resolved to
+query II
+EXPLAIN (SQL) SELECT count(*), sum(i)
+FROM ducklake_table_insertions('ducklake', 'main', 'my t', getvariable('v1') + 1, getvariable('v1') + 1)
+----
+sql	<REGEX>:(?s).*FROM "system".main.ducklake_table_insertions[(]\s*'ducklake',\s*'main',\s*'my t',.*
+
+query II
+EXPLAIN (SQL) SELECT count(*), sum(i)
+FROM ducklake_table_deletions('ducklake', 'main', 'my t', getvariable('v1') + 2, getvariable('v1') + 2)
+----
+sql	<REGEX>:(?s).*FROM "system".main.ducklake_table_deletions[(]\s*'ducklake',\s*'main',\s*'my t',.*
+
+# the statements below return the rows of the SQL that EXPLAIN (SQL) gives for them
+statement ok
+SET debug_verify_statement = 'explain_sql_strict'
+
+query II
+SELECT count(*), sum(i)
+FROM ducklake_table_insertions('ducklake', 'main', 'my t', getvariable('v1') + 1, getvariable('v1') + 1)
+----
+100	14950
+
+query II
+SELECT count(*), sum(i)
+FROM ducklake_table_deletions('ducklake', 'main', 'my t', getvariable('v1') + 2, getvariable('v1') + 2)
+----
+10	45
+
+query TII
+SELECT change_type, count(*), sum(i)
+FROM ducklake.table_changes('my t', getvariable('v1') + 1, getvariable('v1') + 3)
+GROUP BY ALL ORDER BY ALL
+----
+delete	10	45
+insert	100	14950
+update_postimage	10	11945
+update_preimage	10	1945
+
+# the snapshot and the row id of the changes, a filter and a field of a struct
+query III
+SELECT snapshot_id - getvariable('v1'), count(*), min(rowid)
+FROM ducklake_table_insertions('ducklake', 'main', 'my t', getvariable('v1'), getvariable('v1') + 1)
+WHERE i % 2 = 0
+GROUP BY ALL ORDER BY ALL
+----
+0	50	0
+1	50	100
+
+query IT
+SELECT sum(st.a), min(st.b)
+FROM ducklake_table_insertions('ducklake', 'main', 'my t', getvariable('v1'), getvariable('v1'))
+----
+4950	x0
+
+# a table of another schema
+query I
+SELECT x FROM ducklake_table_insertions('ducklake', 's', 'u', getvariable('v1') + 5, getvariable('v1') + 5)
+----
+1
+
+# bounds given as timestamps
+query I
+SELECT count(*) FROM ducklake_table_insertions('ducklake', 'main', 'my t', TIMESTAMPTZ '2000-01-01', now())
+----
+210
+
+# bounds between two commits give an empty feed whose versions both exist
+statement ok
+SET VARIABLE between = (SELECT snapshot_time + INTERVAL 1 MICROSECOND FROM ducklake.snapshots()
+                        WHERE snapshot_id = getvariable('v1'))
+
+query I
+SELECT count(*)
+FROM ducklake_table_insertions('ducklake', 'main', 'my t', getvariable('between'), getvariable('between'))
+----
+0
+
+# a table macro of the same name on the search path is not taken for the function
+statement ok
+CREATE MACRO memory.main.ducklake_table_insertions(a, b, c, d, e) AS TABLE SELECT 42 AS i
+
+query II
+SELECT count(*), sum(i)
+FROM system.main.ducklake_table_insertions('ducklake', 'main', 'my t', getvariable('v1') + 1, getvariable('v1') + 1)
+----
+100	14950
+
+statement ok
+DROP MACRO TABLE memory.main.ducklake_table_insertions
+
+statement ok
+SET debug_verify_statement = 'none'
+
+# a feed that starts after the newest snapshot has no version to name
+statement error
+EXPLAIN (SQL) SELECT count(*) FROM ducklake_table_insertions('ducklake', 'main', 'my t', now(), now())
+----
+cannot render table function "ducklake_scan"

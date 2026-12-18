@@ -591,9 +591,10 @@ public:
 	static string GetInlinedTableNamesSql(TableIndex table_id, bool row_visibility, const DuckLakeBranchChain &chain);
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
-	//! The columns of each inlined data table at its schema version, in the lineage once the versions carry a branch
+	//! The columns of each inlined data table at its schema version in its lineage, top-level or all with parents
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
-	                                        const DuckLakeBranchChain &chain, bool schema_versions_branch);
+	                                        const DuckLakeBranchChain &chain, bool schema_versions_branch,
+	                                        bool with_fields = false);
 	//! The inserts of the given rows, in batches
 	static string InsertValuesSql(const string &table_name, const vector<string> &values);
 	//! The inserts of the given rows into the given table, in batches
@@ -1269,6 +1270,8 @@ public:
 	void MigrateRenamedFieldDefaults();
 	//! Clears the bounds that older versions may have stored in the type of a file or of an earlier column type
 	void MigrateRetypedBounds();
+	//! Rewrites the inlined STRUCT values that DuckLake 1.0 stored as SQL literals in text catalogs
+	void MigrateInlinedStructValues();
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}

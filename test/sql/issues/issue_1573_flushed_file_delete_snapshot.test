@@ -58,3 +58,38 @@ query II
 SELECT delete_count, partial_max FROM __ducklake_metadata_ducklake.ducklake_delete_file WHERE table_id = 2
 ----
 2	6
+
+# rows that are deleted while they are inlined get one delete file at the flush, which records the last deletion
+statement ok
+CREATE TABLE ducklake.t4 (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO ducklake.t4 VALUES (0, 0), (1, 1), (2, 2)
+
+statement ok
+UPDATE ducklake.t4 SET v = 1000 WHERE id = 0
+
+statement ok
+DELETE FROM ducklake.t4 WHERE id = 1
+
+statement ok
+INSERT INTO ducklake.t4 VALUES (3, 3)
+
+statement ok
+DELETE FROM ducklake.t4 WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 't4')
+
+query II
+SELECT delete_count, partial_max FROM __ducklake_metadata_ducklake.ducklake_delete_file WHERE table_id = 3
+----
+3	12
+
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM ducklake.t4 AT (VERSION => 9)),
+       (SELECT list(id ORDER BY id) FROM ducklake.t4 AT (VERSION => 10)),
+       (SELECT list(id ORDER BY id) FROM ducklake.t4 AT (VERSION => 11)),
+       (SELECT list(id ORDER BY id) FROM ducklake.t4)
+----
+[0, 1, 2]	[0, 2]	[0, 2, 3]	[0, 3]

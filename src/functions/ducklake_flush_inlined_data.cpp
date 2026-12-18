@@ -164,6 +164,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 				                                              std::move(deletes),
 				                                              DeleteFileSource::FLUSH};
 				auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
+				delete_file.max_snapshot = MaxSnapshotId(file_input.positions);
 				file.delete_files.push_back(std::move(delete_file));
 			}
 		}

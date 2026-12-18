@@ -1,0 +1,63 @@
+# name: test/sql/metadata/register_metadata_profile_column_type_values_sqlite.test
+# description: A SQLite profile with a column type that does not give back every value of its type does not use it
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# with autoloading, require does not load the extension, which registers the base profile when it loads
+statement ok
+LOAD sqlite_scanner
+
+# the column types of the base profile and an INTEGER column for DECIMAL, which would round 1.50 and 2.49 to 2.00
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER", "DECIMAL": "INTEGER"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_column_type_values_sqlite.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_values_sqlite', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, n DECIMAL(18,2))
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1.50), (2, 2.49)
+
+query IR
+SELECT id, n FROM dl.t ORDER BY id
+----
+1	1.50
+2	2.49
+
+# the text columns of the base profile are used as before
+statement ok
+CREATE TABLE dl.u (id INTEGER, d DOUBLE, f FLOAT)
+
+statement ok
+INSERT INTO dl.u VALUES (1, 0.1, 0.1), (2, 1.23456789012345, 'nan')
+
+query IRR
+SELECT id, d, f FROM dl.u ORDER BY id
+----
+1	0.1	0.1
+2	1.23456789012345	nan
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('dl') ORDER BY table_name
+----
+t	1
+u	0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query IRR
+SELECT id, d, f FROM dl.u ORDER BY id
+----
+1	0.1	0.1
+2	1.23456789012345	nan
+
+statement ok
+DETACH dl

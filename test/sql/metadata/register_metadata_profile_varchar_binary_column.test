@@ -1,0 +1,301 @@
+# name: test/sql/metadata/register_metadata_profile_varchar_binary_column.test
+# description: A profile that gives VARCHAR a binary column type stores strings as bytes, a column type that is neither text nor binary is refused
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require json
+
+# a binary column type for VARCHAR without VARCHAR in "types.natively_unsupported": a cast to the column and back
+# would change strings
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_binary_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_binary_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR, j JSON)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'plain', '{"k": "it''s"}'), (2, chr(92) || 'x41', '[1]'), (3, 'it''s', NULL), (4, 'back' || chr(92) || 'slash', '"q"'), (5, 'é', '"ü"')
+
+query TT
+SELECT typeof(s), typeof(j) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+BLOB	BLOB
+
+query ITIT
+SELECT id, s, len(s), j FROM dl.t ORDER BY id
+----
+1	plain	5	{"k": "it's"}
+2	\x41	4	[1]
+3	it's	4	NULL
+4	back\slash	10	"q"
+5	é	1	"ü"
+
+query I
+SELECT count(*) FROM dl.t WHERE s = 'it''s'
+----
+1
+
+statement ok
+DELETE FROM dl.t WHERE s = 'plain'
+
+statement ok
+UPDATE dl.t SET id = 12 WHERE s = chr(92) || 'x41'
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query ITIT
+SELECT id, s, len(s), j FROM dl.t ORDER BY id
+----
+3	it's	4	NULL
+4	back\slash	10	"q"
+5	é	1	"ü"
+12	\x41	4	[1]
+
+statement ok
+DETACH dl
+
+# the metadata database resolves the column type: other names of the type, spaces and quotes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": " bytea "}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_bytea_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_bytea_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "\"BLOB\""}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_quoted_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_quoted_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+
+statement ok
+DETACH dl
+
+# a text column type stays a text column
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "TEXT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_text_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_text_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41'), ('é')
+
+query T
+SELECT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+VARCHAR
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1
+
+statement ok
+DETACH dl
+
+# The name of a user type can be given to another type after the ATTACH: the columns get the type that was looked at
+statement ok
+ATTACH '{TEST_DIR}/profile_varchar_changed_type_column.db' AS user_type_db
+
+statement ok
+CREATE TYPE user_type_db.main.profile_text AS VARCHAR
+
+statement ok
+DETACH user_type_db
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "profile_text"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_changed_type_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_changed_type_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DROP TYPE __ducklake_metadata_dl.main.profile_text
+
+statement ok
+CREATE TYPE __ducklake_metadata_dl.main.profile_text AS BLOB
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41'), ('é')
+
+query T
+SELECT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+VARCHAR
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1
+
+statement ok
+DETACH dl
+
+# The names that are written are the names of DuckDB for the two types. A user type with such a name in the schema
+# of the metadata tables does not take their place
+statement ok
+ATTACH '{TEST_DIR}/profile_varchar_schema_type_column.db' AS user_type_db
+
+statement ok
+CREATE SCHEMA user_type_db.meta
+
+statement ok
+DETACH user_type_db
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "bytea"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_schema_type_column.db' AS dl (METADATA_SCHEMA 'meta', DATA_PATH '{TEST_DIR}/profile_varchar_schema_type_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TYPE __ducklake_metadata_dl.meta."BLOB" AS VARCHAR
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), ('é')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+it's	4
+é	1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+it's	4
+é	1
+
+statement ok
+DETACH dl
+
+# a column of another type would keep ' 42' as 42
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "INTEGER"}}}')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_integer_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_integer_column', DATA_INLINING_ROW_LIMIT 10)
+----
+"types.column_type_overrides" must name a text or a binary column type for VARCHAR
+
+# The type is looked up in the metadata database. A type of this connection is no type there: it could be created
+# there after the ATTACH without having been looked at
+statement ok
+CREATE TYPE profile_bytes AS BLOB
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"VARCHAR": "profile_bytes"}}}')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_unknown_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_unknown_column', DATA_INLINING_ROW_LIMIT 10)
+----
+which is no type of the metadata database
+
+# a type that the metadata database has
+statement ok
+ATTACH '{TEST_DIR}/profile_varchar_user_type_column.db' AS user_type_db
+
+statement ok
+CREATE TYPE user_type_db.main.profile_bytes AS BLOB
+
+statement ok
+DETACH user_type_db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_user_type_column.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_user_type_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41'), ('é')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1
+
+statement ok
+DETACH dl
+
+# with VARCHAR in "types.natively_unsupported" the profile is as it was
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_bytes_pair.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_bytes_pair', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41'), ('é')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1

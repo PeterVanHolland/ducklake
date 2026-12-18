@@ -226,7 +226,353 @@ string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, cons
 	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); })) {
 		return StringUtil::Format("column %s has type %s, which cannot be inlined", name, type);
 	}
+	auto unfit_column_type = GetUnfitColumnType(type);
+	if (!unfit_column_type.empty()) {
+		return StringUtil::Format("column %s has type %s, which the metadata profile creates as %s", name, type,
+		                          unfit_column_type);
+	}
 	return string();
+}
+
+void DuckLakeMetadataManager::VerifyInlinedColumnTypes(TableIndex table_id,
+                                                       optional_ptr<const DuckLakeTableInfo> new_inlined_table,
+                                                       const Identifier &inlined_table_name) {
+	bool has_unfit_types = !GetMetadataProfile().unfit_column_types.empty();
+	bool compares_columns = ComparesInlinedColumnTypes();
+	vector<DuckLakeColumnInfo> columns;
+	bool has_columns = false;
+	if (compares_columns) {
+		lock_guard<mutex> guard(inlined_column_types_lock);
+		compares_columns = !compared_inlined_tables.count(inlined_table_name);
+		auto kept = inlined_data_columns.find(table_id.index);
+		if (!new_inlined_table && kept != inlined_data_columns.end()) {
+			columns = kept->second;
+			has_columns = true;
+		}
+	}
+	if (!has_unfit_types && !compares_columns) {
+		return;
+	}
+	// rows that did not pass the obstacles of this metadata database, as the rows of a REST client
+	if (new_inlined_table) {
+		columns = new_inlined_table->columns;
+	} else if (!has_columns) {
+		auto table_entry = transaction.GetCatalog().GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+		if (!table_entry) {
+			return;
+		}
+		columns = table_entry->Cast<DuckLakeTableEntry>().GetTableColumns();
+	}
+	for (auto &col : columns) {
+		auto type = DuckLakeTypes::FromColumnInfo(col);
+		auto unfit_column_type = GetUnfitColumnType(type);
+		if (!unfit_column_type.empty()) {
+			throw InvalidInputException("Cannot inline a row with column %s of type %s, which the metadata profile "
+			                            "creates as %s",
+			                            col.name, type, unfit_column_type);
+		}
+	}
+	if (!compares_columns) {
+		return;
+	}
+	auto obstacle = GetInlinedTableObstacle(inlined_table_name, columns);
+	if (!obstacle.empty()) {
+		throw InvalidInputException("Cannot inline a row, because %s", obstacle);
+	}
+	lock_guard<mutex> guard(inlined_column_types_lock);
+	compared_inlined_tables.insert(inlined_table_name);
+}
+
+//! Whether two column types hold the same values: an alias and the order of the fields of a struct do not count
+static bool SameColumnType(const LogicalType &left, const LogicalType &right) {
+	if (left == right) {
+		return true;
+	}
+	if (left.id() != right.id()) {
+		return false;
+	}
+	switch (left.id()) {
+	case LogicalTypeId::DECIMAL:
+		return DecimalType::GetWidth(left) == DecimalType::GetWidth(right) &&
+		       DecimalType::GetScale(left) == DecimalType::GetScale(right);
+	case LogicalTypeId::LIST:
+		return SameColumnType(ListType::GetChildType(left), ListType::GetChildType(right));
+	case LogicalTypeId::MAP:
+		return SameColumnType(MapType::KeyType(left), MapType::KeyType(right)) &&
+		       SameColumnType(MapType::ValueType(left), MapType::ValueType(right));
+	case LogicalTypeId::STRUCT: {
+		auto &left_fields = StructType::GetChildTypes(left);
+		auto &right_fields = StructType::GetChildTypes(right);
+		if (left_fields.size() != right_fields.size()) {
+			return false;
+		}
+		for (auto &left_field : left_fields) {
+			bool found = false;
+			for (auto &right_field : right_fields) {
+				if (left_field.first == right_field.first) {
+					found = SameColumnType(left_field.second, right_field.second);
+					break;
+				}
+			}
+			if (!found) {
+				return false;
+			}
+		}
+		return true;
+	}
+	default:
+		return true;
+	}
+}
+
+bool DuckLakeMetadataManager::ComparesInlinedColumnTypes() const {
+	auto &metadata_type = transaction.GetCatalog().MetadataType();
+	// a Quack server serves a DuckDB database, which a direct attach can have written under a metadata profile
+	return IsDuckDBMetadataType(metadata_type) || !HasBuiltInManager(metadata_type);
+}
+
+shared_ptr<const identifier_map_t<LogicalType>>
+DuckLakeMetadataManager::GetInlinedColumnTypes(const Identifier &inlined_table_name) {
+	lock_guard<mutex> guard(inlined_column_types_lock);
+	auto entry = inlined_column_types.find(inlined_table_name);
+	if (entry != inlined_column_types.end()) {
+		return entry->second;
+	}
+	auto &catalog = transaction.GetCatalog();
+	auto table_info = transaction.GetConnection().TableInfo(catalog.MetadataDatabaseName(),
+	                                                        catalog.MetadataSchemaName(), inlined_table_name);
+	if (!table_info) {
+		return nullptr;
+	}
+	auto column_types = make_shared_ptr<identifier_map_t<LogicalType>>();
+	for (auto &col : table_info->columns) {
+		column_types->emplace(col.Name(), col.Type());
+	}
+	inlined_column_types[inlined_table_name] = column_types;
+	return column_types;
+}
+
+bool DuckLakeMetadataManager::IsCreatedColumnType(const LogicalType &column_type, const LogicalType &created_type) {
+	if (IsDuckDBMetadataType(transaction.GetCatalog().MetadataType())) {
+		return SameColumnType(column_type, created_type);
+	}
+	// other metadata databases report a type of their own: binary for no other type, a text for a type they do not
+	// know, and a number that holds every value
+	bool is_binary = column_type.id() == LogicalTypeId::BLOB;
+	if (is_binary != (created_type.id() == LogicalTypeId::BLOB)) {
+		return false;
+	}
+	return is_binary || column_type.id() == LogicalTypeId::VARCHAR ||
+	       DuckLakeMetadataProfile::ColumnTypeHoldsEveryValue(created_type.id(), column_type);
+}
+
+string DuckLakeMetadataManager::GetColumnMismatch(const DuckLakeColumnInfo &col, const LogicalType &column_type) {
+	auto created_type = DuckLakeTypes::FromColumnInfo(col);
+	auto type_name = GetColumnType(col);
+	if (type_name != created_type.ToString()) {
+		try {
+			created_type = TransformStringToLogicalType(type_name, *transaction.GetConnection().context);
+		} catch (std::exception &) {
+			// no column of this profile, which cannot create the table either
+			return StringUtil::Format("%s in the metadata database, which the metadata profile creates as \"%s\", "
+			                          "which is no type there",
+			                          column_type, type_name);
+		}
+	}
+	if (IsCreatedColumnType(column_type, created_type)) {
+		return string();
+	}
+	return StringUtil::Format("%s in the metadata database, which the metadata profile creates as %s", column_type,
+	                          created_type);
+}
+
+string DuckLakeMetadataManager::GetInlinedTableObstacle(const Identifier &inlined_table_name,
+                                                        const vector<DuckLakeColumnInfo> &columns) {
+	auto column_types = GetInlinedColumnTypes(inlined_table_name);
+	if (!column_types) {
+		return string();
+	}
+	for (auto &col : columns) {
+		auto entry = column_types->find(col.name);
+		if (entry == column_types->end()) {
+			continue;
+		}
+		auto mismatch = GetColumnMismatch(col, entry->second);
+		if (!mismatch.empty()) {
+			return StringUtil::Format("column %s of its inlined data table is %s", col.name, mismatch);
+		}
+	}
+	return string();
+}
+
+string DuckLakeMetadataManager::GetInlinedTableObstacle(DuckLakeTableEntry &table) {
+	auto &inlined_tables = table.GetInlinedDataTables();
+	if (inlined_tables.empty() || !ComparesInlinedColumnTypes() || table.GetsNewInlinedDataTable()) {
+		return string();
+	}
+	auto &catalog = transaction.GetCatalog();
+	auto last_change = catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change;
+	for (auto &inlined_table : inlined_tables) {
+		if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(inlined_table.schema_version, last_change)) {
+			continue;
+		}
+		{
+			lock_guard<mutex> guard(inlined_column_types_lock);
+			if (compared_inlined_tables.count(inlined_table.table_name)) {
+				continue;
+			}
+		}
+		auto obstacle = GetInlinedTableObstacle(inlined_table.table_name, table.GetTableColumns());
+		if (!obstacle.empty()) {
+			return obstacle;
+		}
+		lock_guard<mutex> guard(inlined_column_types_lock);
+		compared_inlined_tables.insert(inlined_table.table_name);
+	}
+	return string();
+}
+
+//! A column of the type without a name or a field id, as it is registered for a table
+static DuckLakeColumnInfo ColumnOfType(const LogicalType &type) {
+	DuckLakeColumnInfo column;
+	column.type = DuckLakeTypes::ToString(type);
+	if (DuckLakeTypes::IsNested(type)) {
+		for (auto &child : LogicalType::GetNamedChildTypes(type)) {
+			auto child_column = ColumnOfType(child.second);
+			child_column.name = child.first;
+			column.children.push_back(std::move(child_column));
+		}
+	}
+	return column;
+}
+
+//! Whether the cast that reads the column as the type can make other values of its values without an error: bytes
+//! become a text with escapes, a value that is no VARIANT becomes a VARIANT that holds it, also inside a column of
+//! another kind, and the bytes of a VARIANT are decoded from a VARIANT that holds bytes
+static bool CastChangesValues(const LogicalType &column_type, const LogicalType &type, bool variant_as_bytes) {
+	switch (type.id()) {
+	case LogicalTypeId::VARIANT:
+		return (column_type.id() == LogicalTypeId::VARIANT) == variant_as_bytes;
+	case LogicalTypeId::VARCHAR:
+		return column_type.id() == LogicalTypeId::BLOB || column_type.id() == LogicalTypeId::VARIANT;
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP: {
+		if (column_type.id() != type.id()) {
+			return TypeVisitor::Contains(type, LogicalTypeId::VARIANT);
+		}
+		for (auto &child : LogicalType::GetNamedChildTypes(type)) {
+			for (auto &column_child : LogicalType::GetNamedChildTypes(column_type)) {
+				if (column_child.first == child.first &&
+				    CastChangesValues(column_child.second, child.second, variant_as_bytes)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	default:
+		return false;
+	}
+}
+
+void DuckLakeMetadataManager::KeepInlinedTableColumns(DuckLakeTableEntry &table) {
+	if (!ComparesInlinedColumnTypes()) {
+		return;
+	}
+	lock_guard<mutex> guard(inlined_column_types_lock);
+	if (!inlined_data_columns.count(table.GetTableId().index)) {
+		inlined_data_columns[table.GetTableId().index] = table.GetTableColumns();
+	}
+}
+
+void DuckLakeMetadataManager::VerifyInlinedColumnRead(const Identifier &inlined_table_name,
+                                                      const Identifier &column_name, const LogicalType &type,
+                                                      InlinedColumnReader reader) {
+	if (!ComparesInlinedColumnTypes()) {
+		return;
+	}
+	// the branches of CastColumnToTarget
+	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
+	bool type_overridden = GetMetadataProfile().column_type_overrides.count(storage_type.id());
+	bool reads_as_is = !type_overridden && IsDuckDBMetadataType(transaction.GetCatalog().MetadataType());
+	bool is_scalar_as_is = reads_as_is && !DuckLakeTypes::IsNested(type);
+	bool is_string = type.id() == LogicalTypeId::VARCHAR;
+	bool is_checked_later = is_scalar_as_is && reader == InlinedColumnReader::REFUSES_OTHER_TYPES;
+	if (is_checked_later || (!is_string && !TypeVisitor::Contains(type, LogicalTypeId::VARIANT))) {
+		// a cast of another type fails or keeps the values
+		return;
+	}
+	auto column_types = GetInlinedColumnTypes(inlined_table_name);
+	if (!column_types) {
+		return;
+	}
+	auto entry = column_types->find(column_name);
+	if (entry == column_types->end()) {
+		return;
+	}
+	auto &column_type = entry->second;
+	// strings that are stored as bytes are decoded: the bytes come out of a BLOB and of a VARIANT that holds them
+	bool decodes = is_string && !is_scalar_as_is && !TypeIsNativelySupported(type);
+	bool variant_as_bytes = !reads_as_is && storage_type != type;
+	bool changes_values;
+	if (decodes) {
+		changes_values = column_type.id() != LogicalTypeId::BLOB && column_type.id() != LogicalTypeId::VARIANT;
+	} else {
+		changes_values = CastChangesValues(column_type, type, variant_as_bytes);
+	}
+	if (!changes_values) {
+		return;
+	}
+	auto mismatch = GetColumnMismatch(ColumnOfType(type), column_type);
+	if (!mismatch.empty()) {
+		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: column %s is %s",
+		                            inlined_table_name, column_name, mismatch);
+	}
+}
+
+string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined_table_name,
+                                                       const Identifier &column_name, const LogicalType &type) {
+	VerifyInlinedColumnRead(inlined_table_name, column_name, type, InlinedColumnReader::CASTS);
+	auto column = SQLQuotedIdentifier::ToString(column_name);
+	auto read = CastColumnToTarget(column, type);
+	if (read != column || !ComparesInlinedColumnTypes()) {
+		return read;
+	}
+	auto column_types = GetInlinedColumnTypes(inlined_table_name);
+	if (!column_types) {
+		return read;
+	}
+	auto entry = column_types->find(column_name);
+	if (entry == column_types->end()) {
+		return read;
+	}
+	return InlinedColumnForBounds(inlined_table_name, column_name, entry->second, type);
+}
+
+string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined_table_name,
+                                                       const Identifier &column_name, const LogicalType &column_type,
+                                                       const LogicalType &type) {
+	auto column = SQLQuotedIdentifier::ToString(column_name);
+	if (SameColumnType(column_type, type)) {
+		return column;
+	}
+	// a string that is read from bytes gets escape codes
+	if (type.id() == LogicalTypeId::VARCHAR && CastChangesValues(column_type, type, false)) {
+		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: column %s is %s in the "
+		                            "metadata database, which the metadata profile creates as %s",
+		                            inlined_table_name, column_name, column_type, type);
+	}
+	// the smallest text is not the smallest number
+	return "CAST(" + column + " AS " + type.ToString() + ")";
+}
+
+string DuckLakeMetadataManager::GetUnfitColumnType(const LogicalType &type) {
+	// the profile gives a column type to the type that is stored
+	auto storage_type = TypeIsNativelySupported(type) ? type : DuckLakeUtil::GetInlinedStorageType(*this, type);
+	auto &unfit_column_types = GetMetadataProfile().unfit_column_types;
+	auto unfit = unfit_column_types.find(storage_type.id());
+	return unfit == unfit_column_types.end() ? string() : unfit->second;
 }
 
 bool DuckLakeMetadataManager::CanInlineColumn(const Identifier &name, const LogicalType &type) {
@@ -6365,6 +6711,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 	bool has_casts = false;
 	for (auto &col : table.GetColumns().Physical()) {
 		auto name = SQLIdentifier::ToString(col.Name());
+		VerifyInlinedColumnRead(inlined_table_name, col.Name(), col.Type());
 		auto typed_column = CastColumnToTarget(name, col.Type());
 		if (typed_column != name) {
 			has_casts = true;
@@ -7017,6 +7364,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 		}
 
 		bool needs_encoding = false;
+		VerifyInlinedColumnTypes(entry.table_id, new_inlined_table, inlined_table_name);
 		for (auto &type : entry.data->data->Types()) {
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}
@@ -7182,6 +7530,12 @@ string DuckLakeMetadataManager::WriteNewInlinedFileDeletesSqlBatch(
 }
 
 void DuckLakeMetadataManager::ClearInlinedTableCaches() {
+	{
+		// the retry of a commit compares the inlined data tables that it finds again
+		lock_guard<mutex> guard(inlined_column_types_lock);
+		inlined_column_types.clear();
+		compared_inlined_tables.clear();
+	}
 	insert_inlined_table_name_cache.clear();
 	delete_inlined_table_cache.clear();
 	committed_inlined_deletion_tables.reset();

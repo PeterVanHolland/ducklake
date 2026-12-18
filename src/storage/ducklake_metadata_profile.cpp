@@ -1,7 +1,9 @@
 #include "storage/ducklake_metadata_profile.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/function/cast_rules.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
@@ -24,6 +26,164 @@ optional_ptr<const DuckLakeCommitErrorRule> DuckLakeMetadataProfile::FindCommitE
 const DuckLakeMetadataProfile &DuckLakeMetadataProfile::Default() {
 	static const DuckLakeMetadataProfile DEFAULT_PROFILE;
 	return DEFAULT_PROFILE;
+}
+
+//! Whether a profile entry is for a nested type, by its type id: not every type id makes a type
+static bool IsNestedTypeId(LogicalTypeId type) {
+	switch (type) {
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+	case LogicalTypeId::ARRAY:
+	case LogicalTypeId::UNION:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! Whether the type has parameters, which the type id of a profile entry does not name
+static bool HasTypeParameters(const LogicalType &type) {
+	auto info_type = type.GetTypeInfo().type;
+	return info_type != LogicalTypeInfoType::INVALID_TYPE_INFO && info_type != LogicalTypeInfoType::GENERIC_TYPE_INFO;
+}
+
+//! The number of decimal digits that hold every value of an integer type or of BOOLEAN, 0 for other types and above
+//! 38 digits
+static idx_t IntegerDigits(LogicalTypeId type) {
+	switch (type) {
+	case LogicalTypeId::BOOLEAN:
+		return 1;
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::UTINYINT:
+		return 3;
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::USMALLINT:
+		return 5;
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::UINTEGER:
+		return 10;
+	case LogicalTypeId::BIGINT:
+		return 19;
+	case LogicalTypeId::UBIGINT:
+		return 20;
+	default:
+		return 0;
+	}
+}
+
+bool DuckLakeMetadataProfile::ColumnTypeHoldsEveryValue(LogicalTypeId type, const LogicalType &column_type) {
+	auto digits = IntegerDigits(type);
+	switch (column_type.id()) {
+	case LogicalTypeId::VARCHAR:
+		// a text has no types of the values of a VARIANT, and a time zone offset only in minutes
+		return type != LogicalTypeId::VARIANT && type != LogicalTypeId::TIMESTAMP_TZ &&
+		       type != LogicalTypeId::TIMESTAMP_TZ_NS;
+	case LogicalTypeId::DECIMAL:
+		return digits && DecimalType::GetWidth(column_type) - DecimalType::GetScale(column_type) >= digits;
+	case LogicalTypeId::DOUBLE:
+		// 53 bits hold an integer exactly
+		return type == LogicalTypeId::DOUBLE || type == LogicalTypeId::FLOAT || (digits && digits <= 10);
+	case LogicalTypeId::FLOAT:
+		// 24 bits hold an integer exactly
+		return type == LogicalTypeId::FLOAT || (digits && digits <= 5);
+	case LogicalTypeId::BIGNUM:
+		// the smallest value of a 128 bit integer type does not come back from a BIGNUM
+		return type == LogicalTypeId::BIGNUM || digits >= 3;
+	default:
+		break;
+	}
+	if (column_type.id() == type) {
+		return type == LogicalTypeId::VARIANT || !HasTypeParameters(column_type);
+	}
+	if (!column_type.IsIntegral()) {
+		return false;
+	}
+	if (type == LogicalTypeId::BOOLEAN) {
+		return true;
+	}
+	bool is_integer = digits >= 3 || type == LogicalTypeId::HUGEINT || type == LogicalTypeId::UHUGEINT;
+	// between integer types DuckDB casts implicitly where every value fits, the alias of a column type does not count
+	return is_integer && CastRules::ImplicitCast(LogicalType(type), LogicalType(column_type.id())) >= 0;
+}
+
+//! The name of the resolved type without an alias, which can be given to another type later. Empty for a type with
+//! parameters other than those of a DECIMAL
+static string ResolvedTypeName(const LogicalType &column_type) {
+	if (column_type.id() == LogicalTypeId::DECIMAL) {
+		return LogicalType::DECIMAL(DecimalType::GetWidth(column_type), DecimalType::GetScale(column_type)).ToString();
+	}
+	bool has_fixed_parameters =
+	    column_type.id() == LogicalTypeId::VARIANT || column_type.id() == LogicalTypeId::VARCHAR;
+	if (has_fixed_parameters || !HasTypeParameters(column_type)) {
+		return LogicalType(column_type.id()).ToString();
+	}
+	return string();
+}
+
+shared_ptr<const DuckLakeMetadataProfile>
+DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profile, ClientContext &metadata_context) {
+	if (!profile || profile->column_type_overrides.empty()) {
+		return profile;
+	}
+	auto resolved = make_shared_ptr<DuckLakeMetadataProfile>(*profile);
+	for (auto &entry : profile->column_type_overrides) {
+		auto type = entry.first;
+		bool is_text_type = type == LogicalTypeId::VARCHAR;
+		if (is_text_type && profile->natively_unsupported_types.count(type)) {
+			// strings are stored as bytes
+			continue;
+		}
+		auto column_type_name = "\"" + entry.second + "\"";
+		if (IsNestedTypeId(type)) {
+			if (!profile->natively_unsupported_types.count(type)) {
+				resolved->unfit_column_types[type] =
+				    column_type_name + ", but a nested type has no column type of its own";
+			}
+			continue;
+		}
+		LogicalType column_type;
+		try {
+			column_type = TransformStringToLogicalType(entry.second, metadata_context);
+		} catch (std::exception &ex) {
+			// a type that is created there later would be used without having been looked at
+			ErrorData error(ex);
+			if (is_text_type) {
+				throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is no type "
+				                            "of the metadata database: %s",
+				                            entry.second, error.RawMessage());
+			}
+			resolved->unfit_column_types[type] = column_type_name + ", which is no type of the metadata database";
+			continue;
+		}
+		if (type == LogicalTypeId::SQLNULL) {
+			// every type holds NULL, also one that gets its name from the profile again
+			auto type_name = ResolvedTypeName(column_type);
+			if (!type_name.empty()) {
+				resolved->column_type_overrides[type] = type_name;
+			}
+			continue;
+		}
+		bool is_binary = is_text_type && column_type.id() == LogicalTypeId::BLOB;
+		if (is_text_type && !is_binary && column_type.id() != LogicalTypeId::VARCHAR) {
+			throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is %s in the "
+			                            "metadata database: \"types.column_type_overrides\" must name a text or a "
+			                            "binary column type for VARCHAR",
+			                            entry.second, column_type.ToString());
+		}
+		if (!is_text_type && !ColumnTypeHoldsEveryValue(type, column_type)) {
+			resolved->unfit_column_types[type] =
+			    column_type_name + ", a column type that does not hold every " + EnumUtil::ToString(type) + " value";
+			continue;
+		}
+		// the columns get the type that was looked at
+		resolved->column_type_overrides[type] = ResolvedTypeName(column_type);
+		if (is_binary) {
+			// a cast to a binary column and back changes strings
+			resolved->natively_unsupported_types.insert(type);
+		}
+	}
+	return std::move(resolved);
 }
 
 namespace {

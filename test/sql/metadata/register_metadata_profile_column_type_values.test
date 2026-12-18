@@ -1,0 +1,435 @@
+# name: test/sql/metadata/register_metadata_profile_column_type_values.test
+# description: A column type of a metadata profile that does not give back every value of its type is not used
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+# the profile of the issue: 42 as a BOOLEAN is 1 and 0.1 as a FLOAT is another number, so the rows go to a file
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "BOOLEAN", "DOUBLE": "FLOAT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_narrow.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_narrow', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, d DOUBLE)
+
+statement ok
+INSERT INTO dl.t VALUES (42, 0.1), (7, 1.23456789012345)
+
+query IR
+SELECT i, d FROM dl.t ORDER BY i
+----
+7	1.23456789012345
+42	0.1
+
+query I
+SELECT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "i" has type INTEGER, which the metadata profile creates as "BOOLEAN", a column type that does not hold every INTEGER value
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an UPDATE and a CREATE TABLE AS keep their values too
+statement ok
+UPDATE dl.t SET i = 43, d = 0.3 WHERE i = 42
+
+statement ok
+CREATE TABLE dl.copied AS SELECT i + 1 AS i, d FROM dl.t
+
+query IR
+SELECT i, d FROM dl.copied ORDER BY i
+----
+8	1.23456789012345
+44	0.3
+
+# rows that are inserted before their column becomes an INTEGER in the same transaction
+statement ok
+CREATE TABLE dl.altered (i SMALLINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.altered VALUES (42)
+
+statement error
+ALTER TABLE dl.altered ALTER i TYPE INTEGER
+----
+ALTER on a table with transaction-local inlined data is not supported when column "i" has type INTEGER, which the metadata profile creates as "BOOLEAN"
+
+statement ok
+ROLLBACK
+
+# the column type of DOUBLE alone
+statement ok
+CREATE TABLE dl.only_double (d DOUBLE)
+
+statement ok
+INSERT INTO dl.only_double VALUES (0.1)
+
+query I
+SELECT count(*) FROM dl.only_double WHERE d = 0.1
+----
+1
+
+# a table without such a column is inlined
+statement ok
+CREATE TABLE dl.plain (b BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO dl.plain VALUES (9007199254740993, 'a')
+
+query II
+SELECT table_name, file_count > 0 FROM ducklake_table_info('dl') ORDER BY table_name
+----
+altered	false
+copied	true
+only_double	true
+plain	false
+t	true
+
+statement ok
+DETACH dl
+
+# Other column types that would change a value or cannot take or give back every value, one for each column of the
+# table. The smallest HUGEINT does not come back from a BIGNUM
+foreach override "TIMESTAMP":"DATE" "DECIMAL":"INTEGER" "DECIMAL":"DECIMAL(18,3)" "BIGINT":"DOUBLE" "BIGINT":"INTEGER" "UBIGINT":"BIGINT" "DATE":"TIMESTAMP" "BOOLEAN":"BLOB" "UUID":"no_such_type" "VARIANT":"VARCHAR" "STRUCT":"VARCHAR" "LIST":"VARIANT[]" "INTEGER":"FLOAT" "BIGINT":"DECIMAL(18,0)" "HUGEINT":"BIGNUM"
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {{override}}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_others.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_others', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE OR REPLACE TABLE dl.t (ts TIMESTAMP, n DECIMAL(18,3), b BIGINT, u UBIGINT, day DATE, flag BOOLEAN, id UUID, v VARIANT, s STRUCT(k INTEGER, t VARCHAR), l UTINYINT[], tz TIMESTAMPTZ, i INTEGER, h HUGEINT)
+
+statement ok
+INSERT INTO dl.t VALUES (TIMESTAMP '2026-12-13 01:02:03', 1.5, 9007199254740993, 18446744073709551615, DATE '2026-12-13', true, '00000000-0000-0000-0000-000000000001', 42::INTEGER::VARIANT, {'k': 1, 't': 'c,d'}, [255], TIMESTAMPTZ '1800-01-01 00:00:00+00', 16777217, 1)
+
+query TRIITTTTTTIII
+SELECT ts, n, b, u, day, flag, id, variant_typeof(v), s, l, epoch_us(tz), i, h FROM dl.t
+----
+2026-12-13 01:02:03	1.500	9007199254740993	18446744073709551615	2026-12-13	true	00000000-0000-0000-0000-000000000001	INT32	{'k': 1, 't': 'c,d'}	[255]	-5364662400000000	16777217	1
+
+query I
+SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'
+----
+1
+
+statement ok
+DETACH dl
+
+endloop
+
+# what the warning says for a nested type and for a name that is no type
+query I
+SELECT DISTINCT regexp_extract(message, 'because .*') FROM duckdb_logs WHERE message LIKE '%STRUCT%nested%' OR message LIKE '%no_such_type%' ORDER BY 1
+----
+because column "id" has type UUID, which the metadata profile creates as "no_such_type", which is no type of the metadata database
+because column "s" has type STRUCT(k INTEGER, t VARCHAR), which the metadata profile creates as "VARCHAR", but a nested type has no column type of its own
+
+# the text of a time with a time zone is written in the time zone of the session, with an offset in minutes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "VARCHAR", "TIMESTAMPTZ_NS": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_others.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_others', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.zoned (tz TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.zoned VALUES (TIMESTAMPTZ '1800-01-01 00:00:00+00')
+
+query II
+SELECT epoch_us(tz), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 'zoned') FROM dl.zoned
+----
+-5364662400000000	1
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMPTZ_NS": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_ns.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_ns', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.zoned_ns (tz TIMESTAMPTZ_NS)
+
+statement ok
+INSERT INTO dl.zoned_ns VALUES ('1800-01-01 00:00:00.123456789+00')
+
+query I
+SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 'zoned_ns'
+----
+1
+
+statement ok
+DETACH dl
+
+# a column type for a type that DuckLake has no columns of changes nothing
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"ENUM": "ENUM(''a'')", "LEGACY_AGGREGATE_STATE": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_others.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_others', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DETACH dl
+
+# a struct with a VARIANT member cannot be written to a file by DuckDB: the INSERT fails where the member lost its type
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"STRUCT": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_others.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_others', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.member (s STRUCT(v VARIANT))
+
+statement error
+INSERT INTO dl.member VALUES ({'v': 42::INTEGER::VARIANT})
+----
+ColumnWriter of type 'VARIANT' requires a transform
+
+statement ok
+DETACH dl
+
+# a VARIANT that is stored as bytes gets the column type of BLOB: an INTEGER column cannot take the bytes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "INTEGER"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_others.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_others', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.bytes (v VARIANT)
+
+statement ok
+INSERT INTO dl.bytes VALUES (42::INTEGER::VARIANT)
+
+query TI
+SELECT variant_typeof(v), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 'bytes') FROM dl.bytes
+----
+INT32	1
+
+statement ok
+DETACH dl
+
+# a nested type that is stored as text has no column of its own type, a column type for it changes nothing
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT"], "column_type_overrides": {"STRUCT": "VARCHAR", "VARIANT": "VARIANT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_others.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_others', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.text_struct (s STRUCT(k INTEGER, t VARCHAR), v VARIANT)
+
+statement ok
+INSERT INTO dl.text_struct VALUES ({'k': 1, 't': 'c,d'}, 42::INTEGER::VARIANT)
+
+query TTI
+SELECT s, variant_typeof(v), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 'text_struct') FROM dl.text_struct
+----
+{'k': 1, 't': 'c,d'}	INT32	0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the type itself, a wider number type and text give back every value: these columns are inlined
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"BOOLEAN": "TINYINT", "INTEGER": "BIGINT", "UINTEGER": "BIGINT", "UBIGINT": "HUGEINT", "FLOAT": "DOUBLE", "DOUBLE": "VARCHAR", "DECIMAL": "VARCHAR", "DATE": "TEXT", "TIMESTAMP": "TIMESTAMP", "NULL": "INTEGER", "SMALLINT": "FLOAT", "USMALLINT": "DOUBLE", "TINYINT": "DECIMAL(3,0)", "BIGINT": "DECIMAL(38,10)", "UUID": "JSON"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_kept.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_kept', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, flag BOOLEAN, u UINTEGER, b UBIGINT, f FLOAT, d DOUBLE, n DECIMAL(18,3), day DATE, ts TIMESTAMP, sm SMALLINT, us USMALLINT, ti TINYINT, big BIGINT, uid UUID)
+
+statement ok
+INSERT INTO dl.t VALUES (-2147483648, true, 4294967295, 18446744073709551615, 0.1, 0.1, 1.5, DATE '2026-12-13', TIMESTAMP '2026-12-13 01:02:03.456789', -32768, 65535, -128, -9223372036854775808, '00000000-0000-0000-0000-000000000001'), (2147483647, false, 0, 9007199254740993, 'nan', 1.23456789012345, -2.499, 'infinity', NULL, 32767, 0, 127, 9223372036854775807, NULL)
+
+query TTTTTTTTTTTTTT
+SELECT typeof(id), typeof(flag), typeof(u), typeof(b), typeof(f), typeof(d), typeof(n), typeof(day), typeof(ts), typeof(sm), typeof(us), typeof(ti), typeof(big), typeof(uid) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+BIGINT	TINYINT	BIGINT	HUGEINT	DOUBLE	VARCHAR	VARCHAR	VARCHAR	TIMESTAMP	FLOAT	DOUBLE	DECIMAL(3,0)	DECIMAL(38,10)	VARCHAR
+
+query ITIIRRRTTIIIIT
+SELECT * FROM dl.t ORDER BY id
+----
+-2147483648	true	4294967295	18446744073709551615	0.1	0.1	1.500	2026-12-13	2026-12-13 01:02:03.456789	-32768	65535	-128	-9223372036854775808	00000000-0000-0000-0000-000000000001
+2147483647	false	0	9007199254740993	nan	1.23456789012345	-2.499	infinity	NULL	32767	0	127	9223372036854775807	NULL
+
+query I
+SELECT count(*) FROM dl.t WHERE d = 0.1 AND f = 0.1::FLOAT AND b = 18446744073709551615 AND flag
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query ITIIRRRTTIIIIT
+SELECT * FROM dl.t ORDER BY id
+----
+-2147483648	true	4294967295	18446744073709551615	0.1	0.1	1.500	2026-12-13	2026-12-13 01:02:03.456789	-32768	65535	-128	-9223372036854775808	00000000-0000-0000-0000-000000000001
+2147483647	false	0	9007199254740993	nan	1.23456789012345	-2.499	infinity	NULL	32767	0	127	9223372036854775807	NULL
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+0
+
+statement ok
+DETACH dl
+
+# BOOLEAN as a number with one digit, an integer of 64 bits as a BIGNUM
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"BOOLEAN": "DECIMAL(1,0)", "BIGINT": "BIGNUM", "UBIGINT": "BIGNUM"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_numbers.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_numbers', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (flag BOOLEAN, big BIGINT, ubig UBIGINT)
+
+statement ok
+INSERT INTO dl.t VALUES (true, -9223372036854775808, 18446744073709551615), (false, 9223372036854775807, 0)
+
+query TTTT
+SELECT typeof(flag), list(flag ORDER BY flag), typeof(big), typeof(ubig) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 GROUP BY ALL
+----
+DECIMAL(1,0)	[0, 1]	BIGNUM	BIGNUM
+
+query TII
+SELECT flag, big, ubig FROM dl.t ORDER BY big
+----
+true	-9223372036854775808	18446744073709551615
+false	9223372036854775807	0
+
+statement ok
+DETACH dl
+
+# The name of a user type can be given to another type after the ATTACH: the columns get the type that was looked at
+statement ok
+ATTACH '{TEST_DIR}/profile_column_type_user_type.db' AS user_type_db
+
+statement ok
+CREATE TYPE user_type_db.main.profile_wide AS BIGINT
+
+statement ok
+DETACH user_type_db
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "profile_wide"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_user_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_user_type', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DROP TYPE __ducklake_metadata_dl.main.profile_wide
+
+statement ok
+CREATE TYPE __ducklake_metadata_dl.main.profile_wide AS BOOLEAN
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+query TI
+SELECT typeof(i), i FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+BIGINT	42
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+# the same for the column type of NULL, which every type holds
+statement ok
+ATTACH '{TEST_DIR}/profile_column_type_null_type.db' AS user_type_db
+
+statement ok
+CREATE TYPE user_type_db.main.profile_null AS INTEGER
+
+statement ok
+DETACH user_type_db
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"NULL": "profile_null"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_null_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_null_type', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+DROP TYPE __ducklake_metadata_dl.main.profile_null
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, n "NULL")
+
+statement ok
+INSERT INTO dl.t VALUES (1, NULL)
+
+query TII
+SELECT typeof(n), id, n FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+INTEGER	1	NULL
+
+query II
+SELECT id, n FROM dl.t
+----
+1	NULL
+
+statement ok
+DETACH dl
+
+# a column type of NULL with other parameters keeps the text of the profile: an ENUM without values has no other name
+statement ok
+ATTACH '{TEST_DIR}/profile_column_type_null_enum.db' AS user_type_db
+
+statement ok
+CREATE TYPE user_type_db.main.profile_empty AS ENUM()
+
+statement ok
+DETACH user_type_db
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"NULL": "profile_empty"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_null_enum.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_null_enum', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, n "NULL")
+
+statement ok
+INSERT INTO dl.t VALUES (1, NULL)
+
+query II
+SELECT id, n FROM dl.t
+----
+1	NULL
+
+statement ok
+DETACH dl

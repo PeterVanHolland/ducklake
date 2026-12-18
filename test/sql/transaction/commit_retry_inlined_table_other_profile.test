@@ -1,0 +1,77 @@
+# name: test/sql/transaction/commit_retry_inlined_table_other_profile.test
+# description: A commit that retries does not write to the inlined data table that another metadata profile created
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+SET immediate_transaction_mode=true
+
+# two DuckLakes on one metadata database: the second one stores strings as bytes
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_retry_other_profile.db' AS text_lake (DATA_PATH '{TEST_DIR}/commit_retry_other_profile', METADATA_CATALOG 'commit_retry_other_profile_metadata', DATA_INLINING_ROW_LIMIT 0)
+
+# a table without an inlined data table, which the first commit with inlined rows creates
+statement ok
+CREATE TABLE text_lake.t (id INTEGER, s VARCHAR)
+
+statement ok
+CALL text_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/commit_retry_other_profile.db' AS bytes_lake (DATA_PATH '{TEST_DIR}/commit_retry_other_profile', METADATA_CATALOG 'commit_retry_other_profile_metadata')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO text_lake.t VALUES (2, 'a\x41b')
+
+# the other DuckLake creates the inlined data table of the table first, with a binary column
+statement ok con2
+INSERT INTO bytes_lake.t VALUES (1, 'seed')
+
+# the retry finds a table with the name that its first attempt gave to its own inlined data table
+statement error con1
+COMMIT
+----
+Cannot inline a row, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+query ITI
+SELECT id, s, len(s) FROM bytes_lake.t ORDER BY id
+----
+1	seed	4
+
+statement ok
+DETACH bytes_lake
+
+# a retry compares again: the binary column that the table got by hand after the INSERT was planned
+statement ok
+CREATE TABLE text_lake.changed (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO text_lake.changed VALUES (1, 'seed')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO text_lake.changed VALUES (2, 'a\x41b')
+
+statement ok con2
+ALTER TABLE commit_retry_other_profile_metadata.ducklake_inlined_data_2_3 ALTER COLUMN s TYPE BLOB USING encode(s)
+
+statement error con1
+COMMIT
+----
+Cannot inline a row, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+query IT
+SELECT id, decode(s) FROM commit_retry_other_profile_metadata.ducklake_inlined_data_2_3
+----
+1	seed

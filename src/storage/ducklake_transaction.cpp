@@ -1977,8 +1977,9 @@ void DuckLakeTransaction::RunCommitLoop(DuckLakeSnapshot transaction_snapshot,
 		}
 		return schema;
 	};
-	context.cast_inlined_column = [&](const string &column, const LogicalType &type) {
-		return metadata_manager->CastColumnToTarget(column, type);
+	context.cast_inlined_column = [&](const Identifier &inlined_table_name, const Identifier &column_name,
+	                                  const LogicalType &type) {
+		return metadata_manager->InlinedColumnForBounds(inlined_table_name, column_name, type);
 	};
 	context.get_inlined_table_names = [&](TableIndex table_id) {
 		vector<Identifier> names;

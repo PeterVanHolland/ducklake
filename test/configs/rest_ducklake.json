@@ -54,6 +54,7 @@
         "test/sql/general/ducklake_metadata_logging_context.test",
         "test/sql/transaction/commit_skips_catalog_load.test",
         "test/sql/transaction/commit_retry_skips_catalog_load.test",
+        "test/sql/transaction/commit_retry_inlined_table_skips_catalog_load.test",
         "test/sql/branches/branchless_skips_guards.test",
         "test/sql/branches/branchless_registration_texts.test",
         "test/sql/transaction/commit_table_paths_from_catalog.test",

@@ -37,6 +37,7 @@ benchmark/micro/write/merge_into_upsert.benchmark
 benchmark/micro/write/merge_into_insert_one_update.benchmark
 benchmark/micro/write/merge_transaction_local_rows.benchmark
 benchmark/micro/write/update_transaction_local_rows.benchmark
+benchmark/micro/write/wide_table_inlined_commits.benchmark
 benchmark/micro/write/delete_fanout_commits.benchmark
 benchmark/micro/write/sorted_insert.benchmark
 benchmark/micro/write/sorted_ctas.benchmark

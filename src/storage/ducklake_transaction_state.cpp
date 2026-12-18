@@ -2428,8 +2428,7 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 		string select_list = "COUNT(*)";
 		for (auto &source : sources) {
 			auto &source_type = source.get().column_type;
-			auto col_expr =
-			    context.cast_inlined_column(SQLQuotedIdentifier::ToString(source.get().column_name), source_type);
+			auto col_expr = context.cast_inlined_column(inlined_table_name, source.get().column_name, source_type);
 			bool is_float = source_type.IsFloating();
 			string nan_expr =
 			    is_float ? StringUtil::Format("COALESCE(BOOL_OR(isnan(%s)), false)", col_expr) : string("false");

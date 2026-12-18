@@ -71,6 +71,8 @@ public:
 	}
 	//! Whether the transaction changed the type of a column of this table
 	bool ChangedColumnType();
+	//! Whether the transaction changed the table in a way that gives it a new inlined data table at the commit
+	bool GetsNewInlinedDataTable();
 	//! Whether this transaction added the field with ADD COLUMN
 	bool AddedColumn(FieldIndex field_index);
 	optional_ptr<DuckLakePartition> GetPartitionData() {

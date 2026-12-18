@@ -712,6 +712,10 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		}
 		return schema;
 	};
+	ctx.cast_inlined_column = [this](const Identifier &inlined_table_name, const Identifier &column_name,
+	                                 const LogicalType &type) {
+		return InlinedColumnForBounds(inlined_table_name, column_name, type);
+	};
 	ctx.get_inlined_table_names = [this](TableIndex table_id) {
 		return LookupInlinedTableNames(table_id);
 	};
@@ -747,6 +751,22 @@ bool DuckLakeServerSideCommit::InlinedFileDeletionTableExists(TableIndex table_i
 	auto database_name = DatabaseManager::GetDefaultDatabase(*fresh_conn.context);
 	auto table_name = DuckLakeMetadataManager::InlinedFileDeletionTableName(table_id);
 	return fresh_conn.TableInfo(database_name, metadata_schema_name, table_name) != nullptr;
+}
+
+string DuckLakeServerSideCommit::InlinedColumnForBounds(const Identifier &inlined_table_name,
+                                                        const Identifier &column_name, const LogicalType &type) {
+	// a direct attach can have created the column under a metadata profile, the server has none
+	auto database_name = DatabaseManager::GetDefaultDatabase(*fresh_conn.context);
+	auto table_info = fresh_conn.TableInfo(database_name, metadata_schema_name, inlined_table_name);
+	if (table_info) {
+		for (auto &col : table_info->columns) {
+			if (col.Name() == column_name) {
+				return DuckLakeMetadataManager::InlinedColumnForBounds(inlined_table_name, column_name, col.Type(),
+				                                                       type);
+			}
+		}
+	}
+	return SQLQuotedIdentifier::ToString(column_name);
 }
 
 string DuckLakeServerSideCommit::SubstitutePlaceholders(string sql, const DuckLakeSnapshot &snapshot) const {

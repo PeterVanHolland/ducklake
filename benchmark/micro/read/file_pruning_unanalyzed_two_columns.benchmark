@@ -1,0 +1,22 @@
+# name: benchmark/micro/read/file_pruning_unanalyzed_two_columns.benchmark
+# description: A filter on two columns of a table of 3600 files lists 6 of them, the catalog has no planner statistics
+# group: [read]
+
+name File Pruning Unanalyzed Two Columns
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument statistics 0
+
+include benchmark/micro/fixtures/partitioned_files.benchmark.in
+
+# One file list query with the statistics of two columns
+run
+SELECT count(*) FROM lake.p WHERE k = 5 AND id >= 6000000;
+
+result I
+6

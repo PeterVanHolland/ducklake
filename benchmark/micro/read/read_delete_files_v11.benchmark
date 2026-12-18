@@ -1,0 +1,7 @@
+# name: benchmark/micro/read/read_delete_files_v11.benchmark
+# description: The read of a table whose files each have a delete file, on a catalog at the 1.1 layout
+# group: [read]
+
+template benchmark/micro/read/read_delete_files.benchmark.in
+title=Read Delete Files v1.1
+layout=v11

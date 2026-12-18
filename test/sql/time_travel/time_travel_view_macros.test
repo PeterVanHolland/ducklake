@@ -1,0 +1,157 @@
+# name: test/sql/time_travel/time_travel_view_macros.test
+# description: A view that is read AT a version or a timestamp calls the macros of that point in time
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/time_travel_view_macros_files')
+
+statement ok
+CREATE TABLE ducklake.t(id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1), (2), (3)
+
+statement ok
+CREATE MACRO ducklake.m(x) AS x + 1
+
+statement ok
+CREATE MACRO ducklake.outer_m(x) AS ducklake.m(x) * 10
+
+statement ok
+CREATE MACRO ducklake.gone(x) AS x * 2
+
+statement ok
+CREATE MACRO ducklake.tm(a) AS TABLE SELECT id + a AS id FROM ducklake.t
+
+statement ok
+CREATE VIEW ducklake.v AS SELECT id, ducklake.m(id) AS w, ducklake.outer_m(id) AS o, abs(-id) AS a FROM ducklake.t
+
+statement ok
+CREATE VIEW ducklake.v_gone AS SELECT id, ducklake.gone(id) AS w FROM ducklake.t
+
+statement ok
+CREATE VIEW ducklake.v_table_macro AS SELECT sum(id) AS s FROM ducklake.tm(10)
+
+# a macro with the name of a built-in function, called with its schema from the body of another macro
+statement ok
+CREATE MACRO ducklake.lower(x) AS x + 1000
+
+statement ok
+CREATE MACRO ducklake.calls_lower(x) AS ducklake.main.lower(x)
+
+statement ok
+CREATE VIEW ducklake.v_nested AS SELECT id, ducklake.calls_lower(id) AS w FROM ducklake.t
+
+statement ok
+SET VARIABLE then_version = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+SET VARIABLE then_time = (SELECT max(snapshot_time) FROM ducklake.snapshots())
+
+query IIII
+SELECT * FROM ducklake.v ORDER BY id
+----
+1	2	20	1
+2	3	30	2
+3	4	40	3
+
+statement ok
+CREATE OR REPLACE MACRO ducklake.m(x) AS x + 100
+
+statement ok
+DROP MACRO ducklake.gone
+
+statement ok
+DROP MACRO ducklake.lower
+
+statement ok
+CREATE OR REPLACE MACRO ducklake.tm(a) AS TABLE SELECT id + a + 1000 AS id FROM ducklake.t
+
+statement ok
+INSERT INTO ducklake.t VALUES (4)
+
+query IIII
+SELECT * FROM ducklake.v ORDER BY id
+----
+1	101	1010	1
+2	102	1020	2
+3	103	1030	3
+4	104	1040	4
+
+# the rows and the macros of the earlier snapshot
+query IIII
+SELECT * FROM ducklake.v AT (VERSION => getvariable('then_version')) ORDER BY id
+----
+1	2	20	1
+2	3	30	2
+3	4	40	3
+
+query IIII
+SELECT * FROM ducklake.v AT (TIMESTAMP => getvariable('then_time')) ORDER BY id
+----
+1	2	20	1
+2	3	30	2
+3	4	40	3
+
+# a macro that was dropped since
+query II
+SELECT * FROM ducklake.v_gone AT (VERSION => getvariable('then_version')) ORDER BY id
+----
+1	2
+2	4
+3	6
+
+statement error
+SELECT * FROM ducklake.v_gone
+----
+gone does not exist
+
+query II
+SELECT * FROM ducklake.v_nested AT (VERSION => getvariable('then_version')) ORDER BY id
+----
+1	1001
+2	1002
+3	1003
+
+query I
+SELECT * FROM ducklake.v_table_macro AT (VERSION => getvariable('then_version'))
+----
+36
+
+query I
+SELECT * FROM ducklake.v_table_macro
+----
+4050
+
+# a macro that the transaction replaced is not the one of the earlier snapshot either
+statement ok
+BEGIN
+
+statement ok
+CREATE OR REPLACE MACRO ducklake.m(x) AS x + 5000
+
+query II
+SELECT id, w FROM ducklake.v AT (VERSION => getvariable('then_version')) ORDER BY id
+----
+1	2
+2	3
+3	4
+
+query II
+SELECT id, w FROM ducklake.v ORDER BY id
+----
+1	5001
+2	5002
+3	5003
+4	5004
+
+statement ok
+ROLLBACK

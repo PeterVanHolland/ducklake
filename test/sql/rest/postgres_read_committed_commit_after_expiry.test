@@ -1,0 +1,131 @@
+# name: test/sql/rest/postgres_read_committed_commit_after_expiry.test
+# description: A REST transaction on Postgres at READ COMMITTED whose snapshot expired commits but cannot read
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require icu
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok server_con
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS served (
+	DATA_PATH '{DATA_PATH}/rest_commit_after_expiry', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
+
+set variable rest_server <variable:server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(40)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok con1
+BEGIN
+
+# the commit of this delete reads the delete files of the table on the server
+statement ok con1
+DELETE FROM dl.t WHERE i = 0
+
+statement ok server_con
+INSERT INTO served.other VALUES (1)
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dl.t
+----
+39
+
+# the commit of a constraint scans the table on the server
+statement ok
+CREATE TABLE dl.empty (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.empty ALTER COLUMN i SET NOT NULL
+
+statement ok server_con
+INSERT INTO served.other VALUES (2)
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement ok con1
+COMMIT
+
+statement error
+INSERT INTO dl.empty VALUES (NULL)
+----
+NOT NULL constraint failed
+
+# a commit that conflicts with what the server committed meanwhile is still refused
+statement ok
+CREATE TABLE dl.nulls (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.nulls ALTER COLUMN i SET NOT NULL
+
+statement ok server_con
+INSERT INTO served.nulls VALUES (NULL)
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement error con1
+COMMIT
+----
+attempting to set not null on table
+
+# a read of the transaction after the expiry of its snapshot fails on the server
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM dl.t
+----
+780
+
+statement ok server_con
+UPDATE served.t SET i = i + 1
+
+statement ok server_con
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+statement error con1
+SELECT sum(i) FROM dl.t
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok
+DETACH dl
+
+statement ok server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

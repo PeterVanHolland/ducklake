@@ -906,6 +906,7 @@ void DuckLakeTransaction::UndoConfigOptions() {
 }
 
 void DuckLakeTransaction::Commit() {
+	SetAppliesCommit();
 	if (connection) {
 		GetConnection();
 	}
@@ -1663,6 +1664,14 @@ void DuckLakeTransaction::SetFilesOwnedByClient() {
 
 bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
+}
+
+void DuckLakeTransaction::SetAppliesCommit() {
+	applies_commit = true;
+}
+
+bool DuckLakeTransaction::AppliesCommit() const {
+	return applies_commit;
 }
 
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {

@@ -1,0 +1,404 @@
+# name: test/sql/time_travel/postgres_expired_snapshot_reader_read_committed.test
+# description: A reader at READ COMMITTED on Postgres whose snapshot another connection expires gets an error
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/expired_snapshot_reader_read_committed', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(40)
+
+statement ok
+UPDATE lake.t SET i = i + 1
+
+statement ok
+CREATE TABLE lake.inlined (i INTEGER)
+
+statement ok
+INSERT INTO lake.inlined VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE lake.copy (i INTEGER)
+
+# a version that the transaction read before another connection expired it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM lake.t AT (VERSION => 1)
+----
+780
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+statement error con1
+SELECT sum(i) FROM lake.t AT (VERSION => 1)
+----
+Snapshot 1 of the DuckLake catalog has been expired by another connection
+
+# the error aborts the transaction
+statement error con1
+SELECT sum(i) FROM lake.t
+----
+Current transaction is aborted
+
+statement ok con1
+ROLLBACK
+
+# the snapshot of the transaction itself, in a scan of files
+statement ok con1
+BEGIN
+
+query II con1
+SELECT count(*), sum(i) FROM lake.t
+----
+40	820
+
+statement ok con2
+UPDATE lake.t SET i = i + 1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+SELECT count(*), sum(i) FROM lake.t
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query II con1
+SELECT count(*), sum(i) FROM lake.t
+----
+40	860
+
+# inlined rows, read by an INSERT
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM lake.inlined
+----
+6
+
+statement ok con2
+DELETE FROM lake.inlined WHERE i < 3
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+INSERT INTO lake.copy SELECT i FROM lake.inlined
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM lake.copy
+----
+0
+
+# the count that the catalog answers and keeps for the snapshot
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+40
+
+statement ok con2
+DELETE FROM lake.t
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+SELECT count(*) FROM lake.t
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# the same count, read for the first time after the expiry
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok con2
+DELETE FROM lake.inlined
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+SELECT count(*) FROM lake.inlined
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a change feed whose range another connection expired
+statement ok con2
+INSERT INTO lake.inlined VALUES (4), (5)
+
+statement ok con1
+SET VARIABLE feed_version = (SELECT id FROM ducklake_current_snapshot('lake'))
+
+statement ok con2
+DELETE FROM lake.inlined WHERE i = 4
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*)
+FROM ducklake_table_insertions('lake', 'main', 'inlined', getvariable('feed_version'), getvariable('feed_version'))
+----
+2
+
+statement ok con2
+INSERT INTO lake.copy VALUES (0)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+SELECT count(*)
+FROM ducklake_table_insertions('lake', 'main', 'inlined', getvariable('feed_version'), getvariable('feed_version'))
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a change feed whose first snapshot alone expired, and one that starts after the newest snapshot
+statement ok con1
+SET VARIABLE feed_start = (SELECT id FROM ducklake_current_snapshot('lake'))
+
+statement ok con2
+INSERT INTO lake.inlined VALUES (6)
+
+statement ok con1
+SET VARIABLE feed_end = (SELECT id FROM ducklake_current_snapshot('lake'))
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*)
+FROM ducklake_table_insertions('lake', 'main', 'inlined', getvariable('feed_start'), getvariable('feed_end'))
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error con1
+SELECT count(*)
+FROM ducklake_table_insertions('lake', 'main', 'inlined', getvariable('feed_start'), getvariable('feed_end'))
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a change feed that starts after the newest snapshot has no first snapshot to look up
+query I
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 'inlined', now(), now())
+----
+0
+
+# a transaction that only writes after the expiry of its snapshot commits
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.copy
+----
+1
+
+statement ok con2
+INSERT INTO lake.copy VALUES (1)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok con1
+INSERT INTO lake.inlined VALUES (7)
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT sum(i) FROM lake.inlined), (SELECT count(*) FROM lake.copy)
+----
+18	2
+
+# a transaction that deleted a whole file before the expiry of its snapshot commits as well
+statement ok
+CREATE TABLE lake.files AS SELECT range AS i FROM range(20)
+
+statement ok
+INSERT INTO lake.files SELECT range FROM range(100, 120)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.files WHERE i < 100
+
+statement ok con2
+INSERT INTO lake.copy VALUES (2)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM lake.files
+----
+20
+
+# a scan looks its snapshot up after the file list, after it found no table of inlined deletions and after the
+# inlined rows, a catalog at the default isolation level has no such lookup
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS repeatable (
+	DATA_PATH '{DATA_PATH}/expired_snapshot_reader_default', METADATA_SCHEMA 'metadata_s1', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE repeatable.t AS SELECT range AS i FROM range(40)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT (SELECT sum(i) FROM repeatable.t), (SELECT sum(i) FROM lake.inlined)
+----
+780	18
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%metadata_s1%'), count(*) FILTER (WHERE query NOT LIKE '%metadata_s1%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
+----
+0	3
+
+# a table with two inlined data tables lists them before it reads them, which is one more lookup
+statement ok
+CREATE TABLE lake.altered (i INTEGER)
+
+statement ok
+INSERT INTO lake.altered VALUES (1)
+
+statement ok
+ALTER TABLE lake.altered ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO lake.altered VALUES (2, 2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT sum(i) FROM lake.altered
+----
+3
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_snapshot WHERE snapshot_id IN%'
+----
+5
+
+# a second attach keeps its catalog when the first one drops a table and expires, so that a scan, a flush and an ALTER
+# of the dropped table get as far as the rows of the table, which went with the snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader (META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+statement ok scan_con
+BEGIN
+
+statement ok scan_con
+SELECT count(*) FROM reader.copy
+
+statement ok flush_con
+BEGIN
+
+statement ok flush_con
+SELECT count(*) FROM reader.copy
+
+statement ok alter_con
+BEGIN
+
+statement ok alter_con
+SELECT count(*) FROM reader.copy
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement error scan_con
+SELECT sum(i) FROM reader.dropped
+----
+has been expired by another connection
+
+statement error flush_con
+CALL ducklake_flush_inlined_data('reader', table_name => 'dropped')
+----
+has been expired by another connection
+
+# the ALTER finds no row of the column id counter, whose error names the dropped table
+statement error alter_con
+ALTER TABLE reader.dropped ADD COLUMN j INTEGER
+----
+The column id counter holds no row for the table with index
+
+statement ok scan_con
+ROLLBACK
+
+statement ok flush_con
+ROLLBACK
+
+statement ok alter_con
+ROLLBACK

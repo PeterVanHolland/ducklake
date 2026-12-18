@@ -1,0 +1,344 @@
+# name: test/sql/compaction/compaction_type_change_conflict.test
+# description: A merge or a rewrite conflicts with a concurrent change of a column type of its table
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/compaction_type_change_conflict', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN x FLOAT DEFAULT 0.1
+
+# a merge of the two files without x is open while another connection changes the type of x
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+2	1
+
+statement ok con2
+ALTER TABLE ducklake.t ALTER x TYPE DOUBLE
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*compact table.*changed the type of a column.*
+
+# values are compared as text, the test runner takes two DOUBLE values within one percent as equal
+query IT
+SELECT id, x::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	0.1
+2	0.1
+
+# a merge that starts after the type change commits
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+2	1
+
+statement ok
+INSERT INTO ducklake.t VALUES (3, 0.5)
+
+statement ok
+INSERT INTO ducklake.t VALUES (4, 0.5)
+
+# changes that leave the types of the columns alone commit next to an open merge, also after a type change
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.t ADD COLUMN y INTEGER DEFAULT 5
+
+statement ok con2
+ALTER TABLE ducklake.t RENAME COLUMN x TO z
+
+statement ok con1
+COMMIT
+
+query ITI
+SELECT id, z::VARCHAR, y FROM ducklake.t ORDER BY id
+----
+1	0.1	5
+2	0.1	5
+3	0.5	5
+4	0.5	5
+
+# two files that store INTEGER below a FLOAT snapshot, the merge writes their values as FLOAT
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.merged (v INTEGER)
+
+statement ok
+INSERT INTO ducklake.merged VALUES (16777217)
+
+statement ok
+INSERT INTO ducklake.merged VALUES (16777219)
+
+statement ok
+ALTER TABLE ducklake.merged ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'merged')
+----
+2	1
+
+statement ok con2
+ALTER TABLE ducklake.merged ALTER v TYPE DOUBLE
+
+query I con2
+SELECT v::BIGINT FROM ducklake.merged ORDER BY ALL
+----
+16777217
+16777219
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*compact table.*changed the type of a column.*
+
+query I
+SELECT v::BIGINT FROM ducklake.merged ORDER BY ALL
+----
+16777217
+16777219
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'merged')
+----
+2
+
+# the same two files with a deleted row each, the rewrite writes their values as FLOAT
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.rewritten (v INTEGER)
+
+statement ok
+INSERT INTO ducklake.rewritten VALUES (16777217), (5)
+
+statement ok
+INSERT INTO ducklake.rewritten VALUES (16777219), (6)
+
+statement ok
+ALTER TABLE ducklake.rewritten ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM ducklake.rewritten WHERE v < 10
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_rewrite_data_files('ducklake', 'rewritten', delete_threshold => 0)
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.rewritten ALTER v TYPE DOUBLE
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*compact table.*changed the type of a column.*
+
+query I
+SELECT v::BIGINT FROM ducklake.rewritten ORDER BY ALL
+----
+16777217
+16777219
+
+# a rewrite commits next to an added column and a rename, also when it starts at the snapshot of a type change
+statement ok
+CREATE TABLE ducklake.kept (v INTEGER)
+
+statement ok
+INSERT INTO ducklake.kept VALUES (1), (5)
+
+statement ok
+DELETE FROM ducklake.kept WHERE v = 5
+
+statement ok
+ALTER TABLE ducklake.kept ALTER v TYPE BIGINT
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 'kept', delete_threshold => 0)
+----
+1	1
+
+statement ok con2
+ALTER TABLE ducklake.kept ADD COLUMN w INTEGER DEFAULT 7
+
+statement ok con2
+ALTER TABLE ducklake.kept RENAME COLUMN v TO u
+
+statement ok con1
+COMMIT
+
+query II
+SELECT u, w FROM ducklake.kept
+----
+1	7
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'kept') WHERE delete_file IS NOT NULL
+----
+0
+
+# the type of a struct field
+statement ok
+CREATE TABLE ducklake.nested (s STRUCT(a INTEGER, b INTEGER))
+
+statement ok
+INSERT INTO ducklake.nested VALUES ({'a': 1, 'b': 2})
+
+statement ok
+INSERT INTO ducklake.nested VALUES ({'a': 3, 'b': 4})
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 'nested')
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.nested ALTER s TYPE STRUCT(a BIGINT, b INTEGER)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*compact table.*changed the type of a column.*
+
+# a new struct field changes no type
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 'nested')
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.nested ALTER s TYPE STRUCT(a BIGINT, b INTEGER, c INTEGER)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT s FROM ducklake.nested ORDER BY ALL
+----
+{'a': 1, 'b': 2, 'c': NULL}
+{'a': 3, 'b': 4, 'c': NULL}
+
+# a type change in another table than the merged one, which gets a column
+statement ok
+CREATE TABLE ducklake.plain (v INTEGER)
+
+statement ok
+INSERT INTO ducklake.plain VALUES (1)
+
+statement ok
+INSERT INTO ducklake.plain VALUES (2)
+
+statement ok
+CREATE TABLE ducklake.other (v INTEGER)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 'plain')
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.other ALTER v TYPE BIGINT
+
+statement ok con2
+ALTER TABLE ducklake.plain ADD COLUMN w INTEGER
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'plain')
+----
+1
+
+# the snapshot of the type change is expired before the merge commits
+statement ok
+CREATE TABLE ducklake.expired (v INTEGER)
+
+statement ok
+INSERT INTO ducklake.expired VALUES (1)
+
+statement ok
+INSERT INTO ducklake.expired VALUES (2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 'expired')
+----
+1
+
+statement ok con2
+ALTER TABLE ducklake.expired ALTER v TYPE BIGINT
+
+statement ok con2
+INSERT INTO ducklake.other VALUES (1)
+
+statement ok con2
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*compact table.*changed the type of a column.*
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'expired')
+----
+2

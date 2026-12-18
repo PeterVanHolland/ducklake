@@ -1,0 +1,97 @@
+# name: test/sql/quack/rest_over_quack_committed_snapshot.test
+# description: A REST server on a lake with a Quack catalog answers the snapshot of a commit that only changes data
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require json
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct (DATA_PATH '{TEST_DIR}/rest_over_quack_committed_snapshot_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# a commit that changes the catalog
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+query I
+SELECT (SELECT id FROM dl.last_committed_snapshot()) = (SELECT id FROM dl.current_snapshot())
+----
+true
+
+# inlined rows
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+query I
+SELECT (SELECT id FROM dl.last_committed_snapshot()) = (SELECT id FROM dl.current_snapshot())
+----
+true
+
+# a data file
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 140)
+
+query I
+SELECT (SELECT id FROM dl.last_committed_snapshot()) = (SELECT id FROM dl.current_snapshot())
+----
+true
+
+# an inlined deletion and a rewrite of rows
+statement ok
+DELETE FROM dl.t WHERE i = 1
+
+query I
+SELECT (SELECT id FROM dl.last_committed_snapshot()) = (SELECT id FROM dl.current_snapshot())
+----
+true
+
+statement ok
+UPDATE dl.t SET i = i + 1000 WHERE i >= 130
+
+query I
+SELECT (SELECT id FROM dl.last_committed_snapshot()) = (SELECT id FROM dl.current_snapshot())
+----
+true
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+
+# a raw commit request that deletes the second inlined row
+statement ok
+SET VARIABLE answer = (SELECT response FROM ducklake_rest_request(getvariable('rest_uri'), 'POST',
+    '/v1/transactions/commit',
+    '{"requests": [{"delete_data": {"table_id": ' || getvariable('table_id') || ', "inlined_row_ids": [1]}}]}'))
+
+# the answer is the row of the new snapshot in the catalog
+query IIII
+SELECT (getvariable('answer')->>'$.snapshot.snapshot_id')::BIGINT = snapshot_id,
+    (getvariable('answer')->>'$.snapshot.schema_version')::BIGINT = schema_version,
+    (getvariable('answer')->>'$.snapshot.next_catalog_id')::BIGINT = next_catalog_id,
+    (getvariable('answer')->>'$.snapshot.next_file_id')::BIGINT = next_file_id
+FROM meta.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+----
+true	true	true	true
+
+query II
+SELECT count(*), max(i) FROM direct.t
+----
+40	1139
+
+statement ok
+DETACH dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))

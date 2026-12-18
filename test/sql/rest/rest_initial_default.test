@@ -71,12 +71,54 @@ SELECT initial_default FROM __ducklake_metadata_rest_lake.ducklake_column WHERE 
 ----
 2024-01-01 08:00:00+00
 
+# a time zone literal gives a VARIANT column of a new table no initial default, an added one the client's text
+statement ok
+CREATE TABLE dl.v(i INTEGER, v VARIANT DEFAULT TIMESTAMPTZ '2024-01-01 00:00:00')
+
+query I rest_db:rest_server_con
+SELECT initial_default IS NULL FROM __ducklake_metadata_rest_lake.ducklake_column WHERE column_name = 'v'
+----
+true
+
+statement ok
+INSERT INTO dl.v (i) VALUES (1)
+
+statement ok
+ALTER TABLE dl.v ADD COLUMN w VARIANT DEFAULT TIMESTAMPTZ '2024-01-01 00:00:00'
+
+query I rest_db:rest_server_con
+SELECT initial_default FROM __ducklake_metadata_rest_lake.ducklake_column WHERE column_name = 'w'
+----
+2024-01-01 08:00:00+00
+
+query III
+SELECT v::TIMESTAMPTZ = TIMESTAMPTZ '2024-01-01 08:00:00+00', variant_typeof(w), w::VARCHAR FROM dl.v
+----
+true	VARCHAR	2024-01-01 08:00:00+00
+
 # the definition of a column that exists is not evaluated
 statement ok
 ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS i DATE DEFAULT 'not-a-date'
 
 statement ok
 ALTER TABLE dl.t ADD COLUMN IF NOT EXISTS c TIMESTAMPTZ DEFAULT '2024-01-01 00:00:00'
+
+# the alter refuses a struct field default that is no literal, behind its checks of the field
+statement error
+ALTER TABLE dl.s ADD COLUMN st.g INTEGER DEFAULT 1 + 1
+----
+We cannot add a struct field with a non-literal default value
+
+statement error
+ALTER TABLE dl.s ADD COLUMN st.a INTEGER DEFAULT 1 + 1
+----
+field "a" already exists in column "st"
+
+# a nested type refuses a default before the default is read
+statement error
+ALTER TABLE dl.s ADD COLUMN st.l INTEGER[] DEFAULT CAST(1 AS DECIMAL(0, 0))
+----
+Default value for LIST type not supported
 
 # a request without the initial default of a literal that depends on the time zone is rejected
 statement ok
@@ -117,3 +159,9 @@ query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": ' || getvariable('r_id') || ', "alter": {"add_column": {"column": {"column_name": "n", "column_type": {"id": "timestamptz"}, "default": "CAST(NULL AS TIMESTAMPTZ)"}}}}}]}')
 ----
 200
+
+# a default of a VARIANT column that cannot be bound is refused before the name of the new table is checked
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "r", "columns": [{"column_name": "v", "column_type": {"id": "variant"}, "default": "CAST(1 AS DECIMAL(0, 0))"}]}}]}')
+----
+400	DECIMAL type width must be between 1 and 38

@@ -5,6 +5,7 @@
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "common/ducklake_types.hpp"
 #include "common/ducklake_util.hpp"
 #include "storage/ducklake_field_data.hpp"
 
@@ -37,10 +38,16 @@ RESTColumnDefinition DuckLakeRESTCatalogChanges::WriteColumn(const ColumnDefinit
 
 Value DuckLakeRESTCatalogChanges::GetInitialDefault(ClientContext &context, const ColumnDefinition &column) {
 	idx_t column_id = 0;
-	return DuckLakeFieldId::FieldIdFromColumn(column, column_id, context)->GetColumnData().initial_default;
+	Value literal;
+	// a literal default of a column or field added to existing rows keeps its text, other defaults keep their checks
+	bool add_column =
+	    !DuckLakeTypes::IsNested(column.Type()) &&
+	    (!column.HasDefaultValue() || DuckLakeUtil::TryGetLiteralValue(column.DefaultValue(), literal, context));
+	return DuckLakeFieldId::FieldIdFromColumn(column, column_id, context, add_column)->GetColumnData().initial_default;
 }
 
-Value DuckLakeRESTCatalogChanges::ReadInitialDefault(ClientContext &context, const RESTColumnDefinition &column) {
+Value DuckLakeRESTCatalogChanges::ReadInitialDefault(ClientContext &context, const RESTColumnDefinition &column,
+                                                     bool add_column) {
 	if (column.initial_default.has_value) {
 		return Value(column.initial_default.value).DefaultCastAs(column.column_type);
 	}
@@ -48,7 +55,9 @@ Value DuckLakeRESTCatalogChanges::ReadInitialDefault(ClientContext &context, con
 		auto expression = ReadExpression(column.default_value);
 		Value literal;
 		// the session casts a literal to or from a time zone type, a NULL is the same in every zone
+		// a VARIANT column of a new table keeps only a string as initial default, which no time zone changes
 		if (DuckLakeUtil::TryGetLiteralValue(*expression, literal, context) && !literal.IsNull() &&
+		    (add_column || column.column_type.id() != LogicalTypeId::VARIANT) &&
 		    (DuckLakeUtil::DependsOnTimeZone(column.column_type) || DuckLakeUtil::DependsOnTimeZone(literal.type()))) {
 			throw InvalidInputException("The default of column \"%s\" depends on the time zone, send the "
 			                            "initial_default of the column as well",

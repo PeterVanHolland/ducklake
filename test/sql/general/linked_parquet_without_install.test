@@ -1,0 +1,38 @@
+# name: test/sql/general/linked_parquet_without_install.test
+# description: DuckLake loads a parquet that is linked into the binary without an install
+# group: [general]
+
+# DuckLake is loaded below, under the settings of this test
+
+statement ok
+SET autoload_known_extensions = true
+
+statement ok
+SET autoinstall_known_extensions = true
+
+# a repository without parquet and an empty directory
+statement ok
+SET autoinstall_extension_repository = '{TEST_DIR}/empty_repository'
+
+statement ok
+SET extension_directories = ['{TEST_DIR}/empty_extensions']
+
+statement ok
+LOAD ducklake
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'parquet'
+----
+true
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS FROM range(3) t(i)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+3

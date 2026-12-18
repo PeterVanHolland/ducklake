@@ -135,9 +135,9 @@ names a version.
 
 ### Commit scheduling
 
-The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications.
+The requests of `commit_transaction` and `group_commit_transaction` for the same attached catalog wait in one queue within the server process and run one at a time. The queue is shared across URL prefixes and listeners that serve that catalog. The metadata transaction of a commit starts when it is its turn, so it sees earlier publications. Under a prefix that is served at `main`, the server compares the DuckLake under the name of the catalog at the turn of a commit with the one that was attached when the commit came in, by the type, the path and the schema of the metadata catalog as their `ATTACH` gave them. A commit that came in for another DuckLake publishes nothing and fails with a `404`, unless the catalog is attached at a branch then, which fails every request with a `501` (see [Branches](#branches)).
 
-The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
+The commit at the front of the queue runs next. A `commit_transaction` runs alone and publishes a snapshot of its own. A `group_commit_transaction` that only appends rows or files runs together with the other such requests in the queue, also those behind requests that cannot join: they are published as one snapshot. A group has at most 256 requests. Its requests came in through the same listener and prefix, which was served at the same [branch](#branches) with the same DuckLake attached under its name when each came in, and ask for the same response format (Arrow or JSON). Requests that differ in one of these wait for a group of their own. The responses of a group return the same snapshot, which has the commit information of the first of its requests. Conflicts of a group are checked against the oldest snapshot that one of its transactions started from. If the group cannot commit, its commits run one by one.
 
 A commit that was published is never run again. If the server fails after the publication, for example while it builds the response, the request fails with an IO error that says that the transaction was committed.
 
@@ -189,7 +189,8 @@ the published object and the ordinary data and delete files of the scan are reta
   `page_tokens`, the token of every other page. A request with a `page_token` returns that page, and has no other
   members besides the table: the request is either the request for the files, or a page token. A client can request the
   pages in parallel and in any order. The server keeps the pages of a scan for a few minutes: after that (or on another
-  server) the request fails with a `404`, and a client plans the scan again.
+  server, or while the prefix or the name of the catalog belongs to another DuckLake at the branch that the prefix is
+  served at) the request fails with a `404`, and a client plans the scan again.
 
 ### Types
 

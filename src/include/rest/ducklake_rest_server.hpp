@@ -34,6 +34,23 @@ class DuckLakeMetadataManager;
 class DuckLakeRESTServer;
 struct DuckLakeSnapshot;
 
+//! The metadata catalog of a DuckLake as its ATTACH names it, which tells it from another DuckLake under its name
+struct DuckLakeRESTCatalogIdentity {
+	DuckLakeRESTCatalogIdentity() = default;
+	explicit DuckLakeRESTCatalogIdentity(const DuckLakeCatalog &catalog);
+
+	//! Whether a commit or a plan is bound to it, the members are empty if no DuckLake had the name then
+	bool bound = false;
+	string metadata_type;
+	string metadata_path;
+	string metadata_schema;
+
+	bool operator==(const DuckLakeRESTCatalogIdentity &other) const;
+	bool operator!=(const DuckLakeRESTCatalogIdentity &other) const {
+		return !(*this == other);
+	}
+};
+
 //! What a request has besides its JSON document
 struct DuckLakeRESTRequestContext {
 	//! The server and the prefix of the catalog that the request is for
@@ -41,6 +58,8 @@ struct DuckLakeRESTRequestContext {
 	string prefix;
 	//! The branch the catalog was served at under the prefix when the request arrived, 0 for main
 	idx_t branch_id = 0;
+	//! The DuckLake that had the name of the catalog when a commit came in, unbound for every other request
+	DuckLakeRESTCatalogIdentity accepted_for;
 	//! The directory this catalog publishes inline rows to, empty if disabled
 	string inlined_data_path;
 	//! Whether the lists of the response are Arrow IPC streams in a multipart response, rather than JSON
@@ -104,7 +123,8 @@ struct DuckLakeRESTCommitGroup {
 //! The state of a single REST request, which runs in its own transaction on the served catalog
 class DuckLakeRESTRequest : public DuckLakeRESTRequestContext {
 public:
-	//! Throws if the catalog is a REST client at a branch or is attached at another branch than the one it is served at
+	//! Throws if the catalog is a REST client at a branch, is attached at another branch than the one it is served
+	//! at, or is another DuckLake than the one that had its name when a commit came in
 	DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
 	                    DuckLakeRESTRequestContext request_context = DuckLakeRESTRequestContext());
 
@@ -128,6 +148,8 @@ struct DuckLakeRESTPlan {
 	//! The catalog and the table of the scan
 	string prefix;
 	idx_t table_id = 0;
+	//! The DuckLake of the scan, another one that has the prefix or the name gets no page of it
+	DuckLakeRESTCatalogIdentity lake;
 	//! The number of entries of a page
 	idx_t page_size = 1;
 	//! The column mappings that the client of the scan has

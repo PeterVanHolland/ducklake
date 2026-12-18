@@ -36,6 +36,27 @@ static void RefuseServedBranch(Catalog &catalog) {
 	}
 }
 
+DuckLakeRESTCatalogIdentity::DuckLakeRESTCatalogIdentity(const DuckLakeCatalog &catalog)
+    : bound(true), metadata_type(catalog.MetadataType()), metadata_path(catalog.MetadataPath()),
+      metadata_schema(catalog.MetadataSchemaName().GetIdentifierName()) {
+}
+
+bool DuckLakeRESTCatalogIdentity::operator==(const DuckLakeRESTCatalogIdentity &other) const {
+	return bound == other.bound && metadata_type == other.metadata_type && metadata_path == other.metadata_path &&
+	       metadata_schema == other.metadata_schema;
+}
+
+//! The identity of the DuckLake that is attached under the name, of no DuckLake if none is
+static DuckLakeRESTCatalogIdentity AttachedIdentity(DatabaseInstance &db, const string &catalog_name) {
+	auto database = DatabaseManager::Get(db).GetDatabase(Identifier(catalog_name));
+	if (!database || database->GetCatalog().GetCatalogType() != "ducklake") {
+		DuckLakeRESTCatalogIdentity none;
+		none.bound = true;
+		return none;
+	}
+	return DuckLakeRESTCatalogIdentity(database->GetCatalog().Cast<DuckLakeCatalog>());
+}
+
 //! The number of commits that share a snapshot at most
 static constexpr idx_t MAX_COMMIT_GROUP = 256;
 //! How long a test holds its commits back at most, so that a hold that is never met fails the test instead of
@@ -44,7 +65,7 @@ static constexpr int64_t MAX_COMMIT_HOLD_SECONDS = 60;
 
 bool DuckLakeRESTPendingCommit::CanShareSnapshotWith(const DuckLakeRESTPendingCommit &other) const {
 	return shares_snapshot && other.shares_snapshot && server == other.server && prefix == other.prefix &&
-	       branch_id == other.branch_id && accepts_arrow == other.accepts_arrow;
+	       branch_id == other.branch_id && accepted_for == other.accepted_for && accepts_arrow == other.accepts_arrow;
 }
 
 vector<reference<DuckLakeRESTPendingCommit>> DuckLakeRESTCommitQueue::TakeNext() {
@@ -143,6 +164,10 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 		                              "at: attach it as it was served, or serve the other branch under a prefix of "
 		                              "its own",
 		                              catalog->GetName().GetIdentifierName());
+	}
+	// a commit at a branch is refused where it starts
+	if (accepted_for.bound && !catalog->OnBranch() && accepted_for != DuckLakeRESTCatalogIdentity(*catalog)) {
+		throw CatalogException("Another DuckLake is attached as \"%s\" than when the commit came in", catalog_name);
 	}
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
 	GetMetadataManager();
@@ -357,6 +382,7 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		if (group_commit || route.endpoint == "commit_transaction") {
 			// the commit runs after the queued ones, so that its metadata transaction sees what they published
 			DuckLakeRESTPendingCommit commit(std::move(context));
+			commit.accepted_for = AttachedIdentity(*served.db, served.catalog_name);
 			commit.endpoint = entry->second;
 			commit.shares_snapshot = group_commit && DuckLakeRESTCommitGroup::IsAppendOnly(request_json);
 			commit.request_json = std::move(request_json);

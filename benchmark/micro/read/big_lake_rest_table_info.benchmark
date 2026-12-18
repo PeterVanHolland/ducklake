@@ -1,0 +1,29 @@
+# name: benchmark/micro/read/big_lake_rest_table_info.benchmark
+# description: List the sizes of the 2110 tables of a lake through a REST attachment of it
+# group: [read]
+
+name Big Lake REST Table Info
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work big_lake_rest_table_info_work
+
+include benchmark/micro/fixtures/big_lake.benchmark.in
+
+# The listing is the first SELECT, so it is the answer of the run
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+SELECT count(*) AS tables, sum(file_count) AS files, sum(file_size_bytes) AS bytes FROM ducklake_table_info('rest');
+DETACH rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+# The sizes through REST are those of the direct attachment
+result_query III
+SELECT tables, files, bytes = (SELECT sum(file_size_bytes) FROM ducklake_table_info('lake')) FROM __answer
+----
+2110	2030	true

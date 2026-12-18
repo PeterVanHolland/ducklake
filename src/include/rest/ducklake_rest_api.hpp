@@ -174,6 +174,8 @@ struct RESTListBranchesRequest;
 struct RESTListBranchesResponse;
 struct RESTListSnapshotsRequest;
 struct RESTListSnapshotsResponse;
+struct RESTListTableSizesRequest;
+struct RESTListTableSizesResponse;
 struct RESTSelectRequest;
 struct RESTSelectResponse;
 struct RESTTableChangesRequest;
@@ -316,6 +318,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSortInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeTableInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeTableSetting &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeTableSizeInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeTag &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeViewColumnTag &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeViewInfo &value);
@@ -328,6 +331,8 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListBranchesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTListSnapshotsResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListTableSizesRequest &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTListTableSizesResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTSelectResponse &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTTableChangesRequest &value);
@@ -485,6 +490,8 @@ DuckLakeTableInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeTableSetting DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
+DuckLakeTableSizeInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
 DuckLakeTag DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeViewColumnTag DuckLakeRESTSerializer::Read(RESTJsonIn in);
@@ -508,6 +515,10 @@ template <>
 RESTListSnapshotsRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTListTableSizesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTListTableSizesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTSelectRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -1168,6 +1179,13 @@ struct RESTListSnapshotsResponse {
 	string next_page_token;
 };
 
+struct RESTListTableSizesRequest : public RESTSnapshotReference {};
+
+struct RESTListTableSizesResponse {
+	//! The tables of the snapshot.
+	vector<DuckLakeTableSizeInfo> tables;
+};
+
 struct RESTSelectRequest : public RESTSnapshotReference {
 	//! The table to scan.
 	idx_t table_id = 0;
@@ -1496,6 +1514,9 @@ struct DuckLakeRESTEndpoints {
 	//! Returns the snapshots, optionally filtered.
 	static RESTListSnapshotsResponse ListSnapshots(DuckLakeRESTRequest &request,
 	                                               const RESTListSnapshotsRequest &parameters);
+	//! Returns the sizes of the tables of a snapshot.
+	static RESTListTableSizesResponse ListTableSizes(DuckLakeRESTRequest &request,
+	                                                 const RESTListTableSizesRequest &parameters);
 	//! Plans a scan of a table.
 	static RESTSelectResponse Select(DuckLakeRESTRequest &request, const RESTSelectRequest &parameters);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.
@@ -1606,6 +1627,8 @@ public:
 	RESTListBranchesResponse ListBranches(const RESTListBranchesRequest &request);
 	//! Returns the snapshots, optionally filtered.
 	RESTListSnapshotsResponse ListSnapshots(const RESTListSnapshotsRequest &request);
+	//! Returns the sizes of the tables of a snapshot.
+	RESTListTableSizesResponse ListTableSizes(const RESTListTableSizesRequest &request);
 	//! Plans a scan of a table.
 	RESTSelectResponse Select(const RESTSelectRequest &request);
 	//! Returns the files that hold the changes of a table between two snapshots, for change data feeds.

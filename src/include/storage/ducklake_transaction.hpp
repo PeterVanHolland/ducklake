@@ -54,6 +54,13 @@ class DuckLakeTransactionState;
 class DuckLakeInternalConnectionState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
+
+public:
+	void TransactionBegin(MetaTransaction &transaction, ClientContext &context) override;
+
+public:
+	//! The database that every transaction of the connection finds under the name of the metadata database
+	shared_ptr<AttachedDatabase> metadata_database;
 };
 
 //! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
@@ -234,6 +241,8 @@ public:
 	Connection &GetConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
+	//! Binds the metadata connection and the catalog to the metadata database that the connection attached
+	void BindMetadataDatabase(const unique_lock<mutex> &metadata_database_lock);
 
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
@@ -478,6 +487,8 @@ private:
 	void FlushChanges();
 	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
+	//! Closes the metadata connections, and their metadata database when that is detached and no longer used
+	void ResetConnection();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog

@@ -428,12 +428,21 @@ shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransac
 	return dl_catalog.GetTableStats(transaction, GetTableId());
 }
 
+shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetStoredTableStats(DuckLakeTransaction &transaction) {
+	if (!CanUseGlobalStats(transaction)) {
+		return nullptr;
+	}
+	auto &dl_catalog = catalog.Cast<DuckLakeCatalog>();
+	return dl_catalog.GetStoredTableStats(transaction, transaction.GetSnapshot(), GetTableId());
+}
+
 optional_idx DuckLakeTableEntry::GetRecordCount(DuckLakeTransaction &transaction) {
 	if (DuckLakeTransaction::IsTransactionLocal(GetTableId().index)) {
 		return 0;
 	}
 	// uncommitted rows and changes of the table entry invalidate the bounds of the stats, not the record count
-	auto stats = catalog.Cast<DuckLakeCatalog>().GetTableStats(transaction, GetTableId());
+	auto &dl_catalog = catalog.Cast<DuckLakeCatalog>();
+	auto stats = dl_catalog.GetStoredTableStats(transaction, transaction.GetSnapshot(), GetTableId());
 	if (!stats) {
 		// a table without data has no stats
 		return 0;

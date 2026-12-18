@@ -287,6 +287,10 @@ unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &cont
 		// virtual columns (rowid, filename, file_row_number, ...) carry no column statistics
 		return nullptr;
 	}
+	if (catalog.Cast<DuckLakeCatalog>().CatalogSnapshot()) {
+		// the table statistics describe the newest snapshot only
+		return nullptr;
+	}
 	auto table_stats = GetTableStats(context);
 	if (!table_stats) {
 		return nullptr;

@@ -302,6 +302,14 @@ static string ReadPathOrParent(const QueryResultRow &row, idx_t col, const strin
 	return DuckLakeMetadataManager::FromRelativePath(ReadPath(row, col), parent_path, separator);
 }
 
+//! A count or a size of a file that DuckLake needs, which another writer or an edit of the metadata can leave NULL
+static idx_t RequiredFileStat(const QueryResultRow &row, idx_t col_idx, DataFileIndex file_id, const char *column) {
+	if (row.IsNull(col_idx)) {
+		throw InvalidInputException("File %d has no %s in the DuckLake metadata", file_id.index, column);
+	}
+	return row.GetValue<idx_t>(col_idx);
+}
+
 string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string>> &fields, const string &order) {
 	// DuckDB syntax: LIST({'key1': val1, 'key2': val2, ...})
 	auto fields_part = StringUtil::Join(fields, fields.size(), ", ", [](const pair<string, string> &entry) {
@@ -1778,7 +1786,7 @@ vector<DuckLakeMergedDeleteFile> DuckLakeMetadataManager::ReadMergedDeleteFiles(
 		if (!row.IsNull(11)) {
 			file.format = DeleteFileFormatFromString(row.GetValue<string>(11));
 		}
-		file.file_size_bytes = row.GetValue<idx_t>(12);
+		file.file_size_bytes = RequiredFileStat(row, 12, file.delete_file_id, "file_size_bytes");
 		if (!row.IsNull(13)) {
 			file.footer_size = row.GetValue<idx_t>(13);
 		}
@@ -1900,7 +1908,7 @@ vector<DuckLakeMergedDataFile> DuckLakeMetadataManager::ReadMergedDatedDataFiles
 		file.path = row.GetValue<string>(2);
 		file.path_is_relative = row.GetValue<bool>(3);
 		file.begin_snapshot = row.GetValue<idx_t>(4);
-		file.file_size_bytes = row.GetValue<idx_t>(5);
+		file.file_size_bytes = RequiredFileStat(row, 5, file.data_file_id, "file_size_bytes");
 		if (!row.IsNull(6)) {
 			file.footer_size = row.GetValue<idx_t>(6);
 		}
@@ -3430,7 +3438,9 @@ string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, c
 	// Delete files are only counted if their corresponding data file is still visible.
 	// (When a data file's end_snapshot is set — e.g. TRUNCATE — associated deletes don't count.)
 	auto count_aggregate = [&](const string &count_column, const string &partial_max_column) {
-		auto count = StringUtil::Format("COALESCE(SUM(%s), 0)", count_column);
+		// a file without a count, which another writer or an edit of the metadata can leave, makes the sum unknown
+		auto count = StringUtil::Format("CASE WHEN COUNT(*) = COUNT(%s) THEN COALESCE(SUM(%s), 0) END", count_column,
+		                                count_column);
 		if (require_exact) {
 			// Partially visible files cannot supply an exact count for this snapshot.
 			return StringUtil::Format("CASE WHEN MAX(%s) > {SNAPSHOT_ID} THEN NULL ELSE %s END", partial_max_column,
@@ -3473,16 +3483,17 @@ SELECT
 	return StringUtil::Replace(query, "{TABLE_ID}", to_string(table_id.index));
 }
 
-idx_t DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot) {
+optional_idx DuckLakeMetadataManager::GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot) {
 	auto query =
 	    GetNetDataFileRowCountSql(table_id, GetInlinedDeletionTableName(table_id, snapshot),
 	                              WritesFileVisibilityEvents(), transaction.GetCatalog().AttachedChain(), false, true);
 	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get the net data file row count from DuckLake: ");
 	for (auto &row : *result) {
-		return row.GetValue<idx_t>(0);
+		return OptIdx(row, 0);
 	}
 	// LCOV_EXCL_START
-	return 0;
+	return optional_idx();
 	// LCOV_EXCL_STOP
 }
 
@@ -4167,21 +4178,28 @@ void DuckLakeMetadataManager::FillMissingTableSizes(vector<DuckLakeGlobalStatsIn
 	if (table_ids.empty()) {
 		return;
 	}
+	// a file without a size leaves the size of the table unknown
 	auto result = executor(StringUtil::Format(R"(
-SELECT table_id, SUM(file_size_bytes)
+SELECT table_id, CASE WHEN COUNT(*) = COUNT(file_size_bytes) THEN SUM(file_size_bytes) END
 FROM %s
 WHERE end_snapshot IS NULL AND table_id IN (%s)
 GROUP BY table_id;)",
 	                                          data_files, GenerateIDList(table_ids)));
 	result->ThrowIfError("Failed to get the table sizes from DuckLake: ");
-	map<TableIndex, idx_t> table_sizes;
+	map<TableIndex, optional_idx> table_sizes;
 	for (auto &row : *result) {
-		table_sizes.emplace(TableIndex(row.GetValue<idx_t>(0)), row.GetValue<idx_t>(1));
+		table_sizes.emplace(TableIndex(row.GetValue<idx_t>(0)), OptIdx(row, 1));
 	}
 	for (auto &entry : stats) {
+		if (!entry.missing_table_size) {
+			continue;
+		}
+		// a table without live files has the size 0
 		auto table_size = table_sizes.find(entry.table_id);
-		if (entry.missing_table_size && table_size != table_sizes.end()) {
-			entry.table_size_bytes = table_size->second;
+		auto live_size = table_size == table_sizes.end() ? optional_idx(0) : table_size->second;
+		if (live_size.IsValid()) {
+			entry.table_size_bytes = live_size.GetIndex();
+			entry.missing_table_size = false;
 		}
 	}
 }
@@ -4263,6 +4281,10 @@ DuckLakeFileData DuckLakeMetadataManager::ReadFile(DuckLakeTableEntry &table, co
 	}
 	data.path = FromRelativePath(ReadPath(row, col_idx), table.DataPath());
 	col_idx += 2;
+	if (row.IsNull(col_idx)) {
+		throw InvalidInputException("File \"%s\" of table %s has no file_size_bytes in the DuckLake metadata",
+		                            data.path, table.name);
+	}
 	data.file_size_bytes = row.GetValue<idx_t>(col_idx++);
 	data.footer_size = OptIdx(row, col_idx++);
 	if (is_encrypted) {
@@ -5551,7 +5573,7 @@ FROM main_results
 		entry.file_id = DataFileIndex(file_id);
 		entry.file = ReadDataFile(table, row, col_idx, IsEncrypted());
 		entry.row_id_start = OptIdx(row, col_idx++);
-		entry.row_count = row.GetValue<idx_t>(col_idx++);
+		entry.row_count = RequiredFileStat(row, col_idx++, entry.file_id, "record_count");
 		entry.mapping_id = ReadMappingId(row, col_idx);
 		entry.insert_snapshot = OptIdx(row, col_idx++);
 		entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
@@ -5731,7 +5753,7 @@ DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, Duc
 		if (!row.IsNull(1)) {
 			file_entry.delete_file_id = DataFileIndex(row.GetValue<idx_t>(1));
 		}
-		file_entry.row_count = row.GetValue<idx_t>(2);
+		file_entry.row_count = RequiredFileStat(row, 2, file_entry.file_id, "record_count");
 		idx_t col_idx = 3;
 		file_entry.file = ReadDataFile(table, row, col_idx, IsEncrypted());
 		file_entry.row_id_start = OptIdx(row, col_idx++);
@@ -5937,7 +5959,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		DuckLakeCompactionFileEntry new_entry;
 		// parse the data file
 		new_entry.file.id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
-		new_entry.file.row_count = row.GetValue<idx_t>(col_idx++);
+		new_entry.file.row_count = RequiredFileStat(row, col_idx++, new_entry.file.id, "record_count");
 		new_entry.file.row_id_start = OptIdx(row, col_idx++);
 		new_entry.file.begin_snapshot = row.GetValue<idx_t>(col_idx++);
 		new_entry.file.end_snapshot = OptIdx(row, col_idx++);
@@ -5966,7 +5988,7 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 		DuckLakeCompactionDeleteFileData delete_file;
 		delete_file.id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
 		delete_file.delete_file_id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
-		delete_file.row_count = row.GetValue<idx_t>(col_idx++);
+		delete_file.row_count = RequiredFileStat(row, col_idx++, delete_file.delete_file_id, "delete_count");
 		delete_file.begin_snapshot = row.GetValue<idx_t>(col_idx++);
 		delete_file.end_snapshot = OptIdx(row, col_idx++);
 		delete_file.max_snapshot = OptIdx(row, col_idx++);
@@ -9442,9 +9464,9 @@ string DuckLakeMetadataManager::GuardedFirstRowCounterSql(TableIndex table_id, i
 
 //! The one shape of a new stats row, with the count and the size of main and the row counter every lineage shares
 static string InsertTableStatsRowSql(TableIndex table_id, const string &record_count, const string &next_row_id,
-                                     idx_t table_size_bytes) {
-	return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %s, %d);",
-	                          table_id.index, record_count, next_row_id, table_size_bytes);
+                                     const string &table_size) {
+	return StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_table_stats VALUES (%d, %s, %s, %s);",
+	                          table_id.index, record_count, next_row_id, table_size);
 }
 
 string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo &stats) {
@@ -9457,7 +9479,7 @@ string DuckLakeMetadataManager::MoveRowCounterSql(const DuckLakeGlobalStatsInfo 
 	if (!stats.stats_row_exists) {
 		// a table without a stats row holds no data on main and the guard keeps that true, so the zero count is exact
 		return InsertTableStatsRowSql(stats.table_id, "0", GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id),
-		                              0);
+		                              "0");
 	}
 	return StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_stats SET next_row_id=%s WHERE table_id=%d;",
 	                          GuardedRowCounterSql(stats.table_id, stats.row_id_base.GetIndex(), stats.next_row_id),
@@ -9468,13 +9490,14 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
                                                           bool write_stats_exactness, bool guard_row_counter) {
 	string batch_query;
 	auto record_count = stats.record_count_unknown ? string("NULL") : to_string(stats.record_count);
+	auto table_size = stats.missing_table_size ? string("NULL") : to_string(stats.table_size_bytes);
 
 	// without the guard the stats entry of the commit says whether the table has a stats row
 	bool insert_stats_row = guard_row_counter ? !stats.stats_row_exists : !stats.initialized;
 	if (insert_stats_row) {
 		auto next_row_id = guard_row_counter ? GuardedFirstRowCounterSql(stats.table_id, stats.next_row_id)
 		                                     : to_string(stats.next_row_id);
-		batch_query += InsertTableStatsRowSql(stats.table_id, record_count, next_row_id, stats.table_size_bytes);
+		batch_query += InsertTableStatsRowSql(stats.table_id, record_count, next_row_id, table_size);
 	} else {
 		// with the guard a statement that numbered no row leaves the row counter to the commits that number rows
 		string next_row_id;
@@ -9485,8 +9508,8 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 			              GuardedRowCounterSql(stats.table_id, stats.row_id_base.GetIndex(), stats.next_row_id);
 		}
 		batch_query += StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_table_stats SET record_count=%s, "
-		                                  "file_size_bytes=%d%s WHERE table_id=%d;",
-		                                  record_count, stats.table_size_bytes, next_row_id, stats.table_id.index);
+		                                  "file_size_bytes=%s%s WHERE table_id=%d;",
+		                                  record_count, table_size, next_row_id, stats.table_id.index);
 	}
 	if (!stats.initialized) {
 		batch_query += InsertTableColumnStatsSql(stats, write_stats_exactness);
@@ -9546,17 +9569,18 @@ string DuckLakeMetadataManager::RefreshTableSizesSql(const set<TableIndex> &tabl
 		auto data_files = DataFileSource(file_events, "{METADATA_CATALOG}", table_id.index);
 		string record_count;
 		if (record_count_tables.find(table_id) != record_count_tables.end()) {
-			// an unknown count stays unknown
+			// an unknown count stays unknown, and a file without a count makes the count unknown
 			record_count = StringUtil::Format(R"(, record_count = CASE WHEN record_count IS NULL THEN NULL ELSE (
-	SELECT COALESCE(SUM(data.record_count), 0)
+	SELECT CASE WHEN COUNT(*) = COUNT(data.record_count) THEN COALESCE(SUM(data.record_count), 0) END
 	FROM %s data
 	WHERE data.table_id = %d AND data.end_snapshot IS NULL
 ) END)",
 			                                  data_files, table_id.index);
 		}
+		// a file without a size makes the size unknown
 		batch_query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_table_stats SET file_size_bytes = (
-	SELECT COALESCE(SUM(data.file_size_bytes), 0)
+	SELECT CASE WHEN COUNT(*) = COUNT(data.file_size_bytes) THEN COALESCE(SUM(data.file_size_bytes), 0) END
 	FROM %s data
 	WHERE data.table_id = %d AND data.end_snapshot IS NULL
 )%s WHERE table_id = %d;)",

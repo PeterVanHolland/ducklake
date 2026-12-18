@@ -78,7 +78,7 @@ INSERT INTO ducklake.t VALUES (2)
 The sort keys of table t use database
 
 statement ok
-CREATE MACRO next_id(i) AS list_transform([i], lambda id: nextval('seq'))
+CREATE MACRO ducklake.next_id(i) AS list_transform([i], lambda id: nextval('seq'))
 
 statement ok
 ALTER TABLE ducklake.t SET SORTED BY (next_id(id))

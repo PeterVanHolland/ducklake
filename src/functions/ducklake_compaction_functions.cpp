@@ -302,6 +302,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	const idx_t latest_schema_version = snapshot.schema_version;
 	// how the fields of a schema version read in the latest schema
 	struct SchemaVersionChanges {
+		optional_ptr<DuckLakeTableEntry> table;
 		bool fields_preserved = false;
 		bool timestamps_retyped = false;
 	};
@@ -311,6 +312,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (entry == version_changes.end()) {
 			SchemaVersionChanges changes;
 			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+			changes.table = version_table;
 			if (version_table) {
 				auto &field_ids = version_table->GetFieldData().GetFieldIds();
 				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
@@ -341,6 +343,26 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 
 	// iterate over the files and split into separate compaction groups
 	compaction_map_t<vector<idx_t>> candidates;
+	// a field that a file holds without the time zone of its schema version is converted in the session time zone
+	auto converts_time_zone = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		if (candidate.zoneless_fields.empty()) {
+			return false;
+		}
+		auto version_table = get_version_changes(candidate.schema_version).table;
+		if (!version_table) {
+			// LCOV_EXCL_START
+			return false;
+			// LCOV_EXCL_STOP
+		}
+		auto &version_fields = version_table->GetFieldData();
+		for (auto &field_index : candidate.zoneless_fields) {
+			auto field = version_fields.GetByFieldIndex(field_index);
+			if (field && CastUsesSessionTimeZone(field->Type(), candidate.file.mapping_id.IsValid())) {
+				return true;
+			}
+		}
+		return false;
+	};
 	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
 		auto &candidate = files[file_idx];
 		if (candidate.file.data.file_size_bytes >= target_file_size && type != CompactionType::REWRITE_DELETES) {
@@ -355,6 +377,9 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			continue;
 		}
 		if (files_compacted_in_transaction.count(candidate.file.id)) {
+			continue;
+		}
+		if (converts_time_zone(candidate)) {
 			continue;
 		}
 		// only added files have a name mapping

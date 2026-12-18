@@ -1,0 +1,45 @@
+# name: benchmark/micro/write/rest_delete_commits.benchmark
+# description: Three DELETEs through a REST server that each name 500 small files of the lake, with inlined deletes, with delete files and with the files dropped
+# group: [write]
+
+name REST Delete Commits
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work rest_delete_commits_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+# 500 files lose one row to inlined deletes, then a tenth of their rows to delete files, and the other 500 are dropped
+run
+SELECT count(*) AS rows_before FROM lake.frag;
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+CALL rest.set_option('data_inlining_row_limit', 10, table_name => 'frag');
+DELETE FROM rest.frag WHERE id < 1024000 AND id % 2048 = 7;
+DELETE FROM rest.frag WHERE id < 1024000 AND id % 10 = 0;
+DELETE FROM rest.frag WHERE id >= 1024000;
+
+# The restore_cleanup block after the server of the run is stopped
+cleanup
+DETACH DATABASE IF EXISTS rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+# A missed reset leaves fewer rows before the run
+result_query III
+SELECT rows_before, (SELECT count(*) FROM lake.frag),
+(SELECT file_count FROM ducklake_table_info('lake') WHERE table_name = 'frag')
+FROM __answer
+----
+2048000	921100	500

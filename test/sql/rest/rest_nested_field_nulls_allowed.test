@@ -1,0 +1,36 @@
+# name: test/sql/rest/rest_nested_field_nulls_allowed.test
+# description: nested fields that a REST client adds, renames or retypes are stored as fields that allow NULL
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+CREATE TABLE lake.t (id INTEGER NOT NULL, s STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.c STRUCT(x INTEGER)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.a TO a2
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN s TYPE STRUCT(a2 BIGINT, b VARCHAR, c STRUCT(x INTEGER))
+
+query I rest_db:rest_server_con
+SELECT column_name FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE NOT nulls_allowed ORDER BY column_id, begin_snapshot
+----
+id
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_column WHERE parent_column IS NOT NULL
+----
+6
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

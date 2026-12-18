@@ -5,6 +5,7 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "functions/ducklake_table_functions.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -9690,16 +9691,20 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query) {
+unique_ptr<QueryResult> DuckLakeMetadataManager::QueryAtHead(string query, bool bound_lock_wait) {
 	if (CommitsEachStatement()) {
 		// such a catalog reads its head with every statement
 		return Query(query);
 	}
 	SubstituteCatalogPlaceholders(query);
-	return transaction.ExecuteRawAtHead(std::move(query));
+	return transaction.ExecuteRawAtHead(std::move(query), bound_lock_wait);
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
+vector<string> DuckLakeMetadataManager::LockWaitBound(ClientContext &context) {
+	return {};
+}
+
+vector<string> DuckLakeMetadataManager::GetKnownFilePaths(bool bound_lock_wait) {
 	auto query = GetKnownFilesForCleanupQuery();
 	vector<string> result;
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
@@ -9716,7 +9721,7 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths() {
 		read_view = true;
 	} else if (!transaction.CreatedCatalog()) {
 		// the head names what other transactions committed
-		auto head_files_res = QueryAtHead(query);
+		auto head_files_res = QueryAtHead(query, bound_lock_wait);
 		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
 		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
 		if (!locked_out) {
@@ -9752,7 +9757,8 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string 
 	return result;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than,
+                                                                                 unique_lock<mutex> &removal_lock) {
 	string filter;
 	if (!older_than.empty()) {
 		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
@@ -9772,9 +9778,11 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 		auto path_end = query_start == string::npos ? normalized.size() : query_start;
 		return normalized.substr(path_start, path_end - path_start);
 	};
-	// files of the open transactions of every DuckLake, collected before the listing and again behind it
+	// files of running statements, then of the open transactions of every DuckLake, before the listing and behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
+	auto &db = transaction.GetCatalog().GetDatabase();
 	vector<string> written_files;
+	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	transaction_manager.GetWrittenFiles(written_files);
 
 	auto query = StringUtil::Format(R"(SELECT filename
@@ -9785,10 +9793,14 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	// no statement starts to keep an existing file from here on
+	removal_lock = DuckLakePendingFiles::LockRemoval(db);
+	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	transaction_manager.GetWrittenFiles(written_files);
 	// a head read here includes writers that committed before the second collection
 	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths()) {
+	// a statement that waits for the removal lock can hold a lock of the catalog, so this read gives up on one
+	for (auto &path : GetKnownFilePaths(true)) {
 		known_files.insert(canonical_path(path));
 	}
 	for (auto &path : written_files) {
@@ -9806,17 +9818,6 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 		result.push_back(std::move(info));
 	}
 	return result;
-}
-
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(const string &older_than, CleanupType type) {
-	switch (type) {
-	case CleanupType::OLD_FILES:
-		return GetOldFilesForCleanup(older_than);
-	case CleanupType::ORPHANED_FILES:
-		return GetOrphanFilesForCleanup(older_than);
-	default:
-		throw InternalException("CleanupType in DuckLakeMetadataManager::GetFilesForCleanup is not valid");
-	}
 }
 
 void DuckLakeMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) {

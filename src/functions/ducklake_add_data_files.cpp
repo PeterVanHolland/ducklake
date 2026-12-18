@@ -2,6 +2,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "common/ducklake_util.hpp"
 #include "common/parquet_file_scanner.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
@@ -143,11 +144,24 @@ public:
 				}
 			}
 		}
+		auto &data_path = transaction.GetCatalog().DataPath();
+		if (!data_path.empty()) {
+			auto &fs = FileSystem::GetFileSystem(context);
+			canonical_data_path = fs.CanonicalizePath(data_path);
+			auto path_separator = fs.PathSeparator(data_path);
+			if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
+				canonical_data_path += path_separator;
+			}
+		}
 	}
 
 	vector<DuckLakeDataFile> AddFiles(const vector<string> &globs);
 
 private:
+	//! Keeps the files of a glob out of the orphan cleanup before they are read
+	void KeepFiles(const string &glob);
+	//! The path that the catalog stores for a canonical path
+	string GetPersistedPath(const string &canonical_filepath);
 	void ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &result);
 	DuckLakeDataFile AddFileToTable(ParquetFileMetadata &file);
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
@@ -185,6 +199,10 @@ private:
 	map<string, string> hive_partitions;
 	bool hive_partitioning;
 	unordered_set<string> processed_files;
+	//! The files of a glob that are kept out of the orphan cleanup, with their canonical paths
+	unordered_map<string, string> kept_files;
+	//! The canonical data path with a separator at its end, empty without a data path
+	string canonical_data_path;
 	unordered_set<idx_t> skipped_fields;
 	//! The types bound from the DuckDB type strings of the files
 	unordered_map<string, LogicalType> bound_types;
@@ -266,7 +284,9 @@ FROM parquet_full_metadata(%s)
 
 		// Use canonicalize path to detect duplicate files
 		auto &fs = FileSystem::GetFileSystem(context);
-		auto canonical_filepath = fs.CanonicalizePath(filepath);
+		auto kept_file = kept_files.find(filepath);
+		bool kept = kept_file != kept_files.end();
+		auto canonical_filepath = kept ? kept_file->second : fs.CanonicalizePath(filepath);
 
 		// Check if we've already processed this file (can happen with overlapping globs)
 		if (processed_files.count(canonical_filepath)) {
@@ -275,19 +295,12 @@ FROM parquet_full_metadata(%s)
 		}
 		processed_files.insert(canonical_filepath);
 
-		// Keep paths inside the DuckLake data directory in the configured path namespace. Canonicalization can rewrite
-		// a symlinked prefix (for example /tmp to /private/tmp), while orphan cleanup scans the configured data path.
-		// The canonical path remains the deduplication key, but the rebased path is persisted.
-		auto persisted_filepath = canonical_filepath;
-		auto &data_path = transaction.GetCatalog().DataPath();
-		if (!data_path.empty()) {
-			auto canonical_data_path = fs.CanonicalizePath(data_path);
-			auto path_separator = fs.PathSeparator(data_path);
-			if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
-				canonical_data_path += path_separator;
-			}
-			if (StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
-				persisted_filepath = data_path + canonical_filepath.substr(canonical_data_path.size());
+		auto persisted_filepath = GetPersistedPath(canonical_filepath);
+		if (!kept) {
+			// the file appeared after the files of the glob were kept
+			DuckLakePendingFiles::KeepExisting(context, {persisted_filepath});
+			if (!fs.FileExists(filepath)) {
+				throw IOException("File \"%s\" was removed while it was added", filepath);
 			}
 		}
 
@@ -1130,11 +1143,43 @@ DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file
 	return result;
 }
 
+string DuckLakeFileProcessor::GetPersistedPath(const string &canonical_filepath) {
+	// Keep paths inside the DuckLake data directory in the configured path namespace. Canonicalization can rewrite
+	// a symlinked prefix (for example /tmp to /private/tmp), while orphan cleanup scans the configured data path.
+	// The canonical path remains the deduplication key, but the rebased path is persisted.
+	if (!canonical_data_path.empty() && StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
+		return transaction.GetCatalog().DataPath() + canonical_filepath.substr(canonical_data_path.size());
+	}
+	return canonical_filepath;
+}
+
+void DuckLakeFileProcessor::KeepFiles(const string &glob) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	kept_files.clear();
+	vector<OpenFileInfo> files;
+	try {
+		// the files that parquet_full_metadata finds
+		files = fs.GlobFiles(glob, FileGlobInput(FileGlobOptions::FALLBACK_GLOB, "parquet"));
+	} catch (IOException &) {
+		// the read reports what cannot be listed
+		return;
+	}
+	vector<string> file_paths;
+	file_paths.reserve(files.size());
+	for (auto &file : files) {
+		auto canonical_filepath = fs.CanonicalizePath(file.path);
+		file_paths.push_back(GetPersistedPath(canonical_filepath));
+		kept_files.emplace(file.path, std::move(canonical_filepath));
+	}
+	DuckLakePendingFiles::KeepExisting(context, file_paths);
+}
+
 vector<DuckLakeDataFile> DuckLakeFileProcessor::AddFiles(const vector<string> &globs) {
 	// Process files directly to DuckLakeDataFile format to minimize peak memory usage
 	// Each file's intermediate metadata is discarded immediately after processing
 	vector<DuckLakeDataFile> written_files;
 	for (auto &glob : globs) {
+		KeepFiles(glob);
 		ReadParquetFullMetadata(glob, written_files);
 	}
 	return written_files;

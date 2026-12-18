@@ -262,3 +262,69 @@ query II
 SELECT * FROM lake.g ORDER BY id
 ----
 3	30
+
+# a statement that deletes every row of a flushed file and of a file of its transaction drops the second only
+statement ok
+CREATE TABLE lake.h (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO lake.h VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+SET VARIABLE h_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'h')
+
+statement ok
+INSERT INTO lake.h SELECT range, range FROM range(1000, 2000)
+
+query I
+DELETE FROM lake.h
+----
+1003
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM lake.h
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'h')
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 'h', 0, getvariable('h_version'))
+----
+3
+
+# ducklake_remove_data_files refuses a flushed file of its transaction
+statement ok
+CREATE TABLE lake.i (id BIGINT, v INTEGER)
+
+statement ok
+INSERT INTO lake.i VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'i')
+
+statement ok
+SET VARIABLE flushed_file = (SELECT any_value(filename) FROM lake.i)
+
+statement error
+CALL ducklake_remove_data_files('lake', 'i', getvariable('flushed_file'))
+----
+it holds rows flushed from earlier snapshots
+
+statement ok
+ROLLBACK

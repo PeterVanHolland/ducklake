@@ -47,6 +47,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	}
 	// the local files are listed once, so a path removed by this call is not a data file of the table anymore
 	set<string> removed_paths;
+	vector<string> dropped_local_files;
 	for (auto &input_path : bind_data.paths) {
 		auto path = normalize(input_path);
 		bool found = false;
@@ -72,10 +73,11 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		if (!removed && local_entry != local_by_path.end()) {
 			auto &file = local_files[local_entry->second];
 			removed_paths.insert(path);
-			if (!transaction.TryDropTransactionLocalFile(table_id, file.file_name)) {
+			if (file.max_partial_file_snapshot.IsValid()) {
 				throw InvalidInputException("Cannot remove file \"%s\" - it holds rows flushed from earlier snapshots",
 				                            input_path);
 			}
+			dropped_local_files.push_back(file.file_name);
 			found = true;
 		}
 		if (!found) {
@@ -83,6 +85,9 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 			                            "the data files of a table",
 			                            input_path, table.name);
 		}
+	}
+	if (!dropped_local_files.empty()) {
+		transaction.DropTransactionLocalFiles(table_id, dropped_local_files);
 	}
 }
 

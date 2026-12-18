@@ -1,0 +1,56 @@
+# name: ${FILE_PATH}
+# description: Delete all rows of the files that the same transaction registered with ducklake_add_data_files
+# group: [write]
+
+argument lake delete_own_added_files_${files}
+
+argument work ${lake}_work
+
+name ${title}
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+cache_file ${lake}_ready.marker
+
+# One file of one row per partition, outside the data path of the lake
+load
+COPY (SELECT i::INTEGER AS k, i AS v FROM range(${files}) t(i)) TO '${BENCHMARK_DIR}/${lake}_source'
+(FORMAT PARQUET, PARTITION_BY (k), WRITE_PARTITION_COLUMNS true, OVERWRITE);
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CREATE TABLE lake.t (k INTEGER, v BIGINT);
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+# The DELETE leaves no row in any file of the transaction, so every file is dropped again
+# One thread keeps the time of ducklake_add_data_files steady
+run
+SET threads = 1;
+BEGIN;
+CALL ducklake_add_data_files('lake', 't', '${BENCHMARK_DIR}/${lake}_source/**/*.parquet');
+DELETE FROM lake.t;
+COMMIT;
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# A DELETE that misses a file leaves its row and its entry in the file list
+result_query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('lake', 't')) FROM lake.t
+----
+0	0

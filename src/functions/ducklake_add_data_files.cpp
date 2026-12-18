@@ -70,6 +70,8 @@ struct ParquetColumn {
 	string path;
 	//! A root group that the Parquet reader reads as VARIANT
 	bool is_variant = false;
+	//! Set when the field mapping is made for the key of a map and the columns below it
+	bool map_key = false;
 	vector<DuckLakeColumnStats> column_stats;
 
 	vector<unique_ptr<ParquetColumn>> child_columns;
@@ -624,6 +626,20 @@ void DuckLakeParquetTypeChecker::CheckMatchingType() {
 		if (!CheckTypes(AcceptedSourceTypes(type))) {
 			Fail();
 		}
+		if (column.map_key && LogicalType::TypeIsTimestamp(type)) {
+			// the reader takes the unit of the logical type first and widens milliseconds to microseconds
+			bool millis = StringUtil::StartsWith(column.logical_type, "TimestampType")
+			                  ? StringUtil::Contains(column.logical_type, "MILLIS=MilliSeconds")
+			                  : column.converted_type == "TIMESTAMP_MILLIS";
+			auto stored_type =
+			    millis && source_type.id() == LogicalTypeId::TIMESTAMP ? LogicalType::TIMESTAMP_MS : source_type;
+			if (!BoundCastExpression::CastIsInvertible(stored_type, type)) {
+				failures.push_back(StringUtil::Format(
+				    "A map key of type %s cannot hold keys of type %s, different keys could become equal", type,
+				    stored_type));
+				Fail();
+			}
+		}
 		break;
 	}
 }
@@ -700,6 +716,9 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 		auto &field_children = field_id.Children();
 		switch (field_id.Type().id()) {
 		case LogicalTypeId::STRUCT:
+			for (auto &child : column.child_columns) {
+				child->map_key = column.map_key;
+			}
 			map_entry->child_entries =
 			    MapColumns(file_metadata, column.child_columns, field_id.Children(), prefix, repeated);
 			break;
@@ -710,6 +729,7 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 				CollapseRepeatedGroup(element);
 			}
 			element->duckdb_type = ListType::GetChildType(column.duckdb_type);
+			element->map_key = column.map_key;
 			map_entry->child_entries.push_back(MapColumn(file_metadata, *element, *field_children[0], prefix, true));
 			break;
 		}
@@ -720,6 +740,9 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 			    field_children[0]->Name() == key_value[1]->name) {
 				key_value[0]->name = field_children[0]->Name();
 				key_value[1]->name = field_children[1]->Name();
+			}
+			for (idx_t child_idx = 0; child_idx < key_value.size(); child_idx++) {
+				key_value[child_idx]->map_key = child_idx == 0 || column.map_key;
 			}
 			map_entry->child_entries = MapColumns(file_metadata, key_value, field_id.Children(), prefix, true);
 			break;

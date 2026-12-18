@@ -1,0 +1,222 @@
+# name: test/sql/add_files/add_files_map_key_timestamp_unit.test
+# description: A file whose map keys have a finer timestamp unit than the column is refused, two keys could become equal
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/add_files_map_key_timestamp_unit')
+
+statement ok
+SET TimeZone = 'UTC'
+
+# nanosecond keys for a microsecond key
+statement ok
+COPY (SELECT 1 AS id, map([TIMESTAMP_NS '2020-01-01 00:00:00.000000001',
+                           TIMESTAMP_NS '2020-01-01 00:00:00.000000002'], ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_ns.parquet'
+
+statement ok
+CREATE TABLE lake.a (id INTEGER, c MAP(TIMESTAMP, VARCHAR))
+
+statement ok
+INSERT INTO lake.a VALUES (0, MAP {TIMESTAMP '2019-01-01': 'x'})
+
+statement error
+CALL ducklake_add_data_files('lake', 'a', '{DATA_PATH}/map_key_unit_ns.parquet')
+----
+<REGEX>:.*Failed to map column "c.key".*A map key of type TIMESTAMP cannot hold keys of type TIMESTAMP_NS,.*
+
+query ITT
+SELECT id, map_keys(c)[1], map_values(c)[1] FROM lake.a ORDER BY id
+----
+0	2019-01-01 00:00:00	x
+
+# the same with a time zone
+statement ok
+COPY (SELECT 1 AS id, map(['2020-01-01 00:00:00.000000001+00'::TIMESTAMPTZ_NS,
+                           '2020-01-01 00:00:00.000000002+00'::TIMESTAMPTZ_NS], ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_tz_ns.parquet'
+
+statement ok
+CREATE TABLE lake.tz (id INTEGER, c MAP(TIMESTAMPTZ, VARCHAR))
+
+statement error
+CALL ducklake_add_data_files('lake', 'tz', '{DATA_PATH}/map_key_unit_tz_ns.parquet')
+----
+<REGEX>:.*Failed to map column "c.key".*A map key of type TIMESTAMP WITH TIME ZONE cannot hold keys of type.*
+
+# microsecond keys for a millisecond key
+statement ok
+COPY (SELECT 1 AS id, map([TIMESTAMP '2020-01-01 00:00:00.000001', TIMESTAMP '2020-01-01 00:00:00.000002'],
+                          ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_us.parquet'
+
+statement ok
+CREATE TABLE lake.ms (id INTEGER, c MAP(TIMESTAMP_MS, VARCHAR))
+
+statement error
+CALL ducklake_add_data_files('lake', 'ms', '{DATA_PATH}/map_key_unit_us.parquet')
+----
+<REGEX>:.*Failed to map column "c.key".*A map key of type TIMESTAMP_MS cannot hold keys of type TIMESTAMP,.*
+
+# millisecond keys, which the reader reads as microseconds, for a millisecond key
+statement ok
+COPY (SELECT 2 AS id, map([TIMESTAMP_MS '2020-01-01 00:00:00.001', TIMESTAMP_MS '2020-01-01 00:00:00.002'],
+                          ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_ms.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'ms', '{DATA_PATH}/map_key_unit_ms.parquet')
+
+query TT
+SELECT map_keys(c)[1], map_keys(c)[2] FROM lake.ms
+----
+2020-01-01 00:00:00.001	2020-01-01 00:00:00.002
+
+# a field of a struct key and an element of a list key
+statement ok
+COPY (SELECT 1 AS id, map([{'t': TIMESTAMP_NS '2020-01-01 00:00:00.000000001'},
+                           {'t': TIMESTAMP_NS '2020-01-01 00:00:00.000000002'}], ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_struct.parquet'
+
+statement ok
+CREATE TABLE lake.s (id INTEGER, c MAP(STRUCT(t TIMESTAMP), VARCHAR))
+
+statement error
+CALL ducklake_add_data_files('lake', 's', '{DATA_PATH}/map_key_unit_struct.parquet')
+----
+<REGEX>:.*Failed to map column "c.key.t".*A map key of type TIMESTAMP cannot hold keys of type TIMESTAMP_NS,.*
+
+statement ok
+COPY (SELECT 1 AS id, map([[TIMESTAMP_NS '2020-01-01 00:00:00.000000001'],
+                           [TIMESTAMP_NS '2020-01-01 00:00:00.000000002']], ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_list.parquet'
+
+statement ok
+CREATE TABLE lake.l (id INTEGER, c MAP(TIMESTAMP[], VARCHAR))
+
+statement error
+CALL ducklake_add_data_files('lake', 'l', '{DATA_PATH}/map_key_unit_list.parquet')
+----
+<REGEX>:.*Failed to map column "c.key.*A map key of type TIMESTAMP cannot hold keys of type TIMESTAMP_NS,.*
+
+# the key of a map in the value of a map
+statement ok
+COPY (SELECT 1 AS id, map(['k'], [map([TIMESTAMP_NS '2020-01-01 00:00:00.000000001',
+                                       TIMESTAMP_NS '2020-01-01 00:00:00.000000002'], ['a', 'b'])]) AS c)
+TO '{DATA_PATH}/map_key_unit_nested.parquet'
+
+statement ok
+CREATE TABLE lake.n (id INTEGER, c MAP(VARCHAR, MAP(TIMESTAMP, VARCHAR)))
+
+statement error
+CALL ducklake_add_data_files('lake', 'n', '{DATA_PATH}/map_key_unit_nested.parquet')
+----
+<REGEX>:.*Failed to map column "c.value.key".*A map key of type TIMESTAMP cannot hold keys of type TIMESTAMP_NS,.*
+
+# the value of a map that is a key
+statement ok
+COPY (SELECT 1 AS id, map([map(['k'], [TIMESTAMP_NS '2020-01-01 00:00:00.000000001']),
+                           map(['k'], [TIMESTAMP_NS '2020-01-01 00:00:00.000000002'])], ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_map_key.parquet'
+
+statement ok
+CREATE TABLE lake.mk (id INTEGER, c MAP(MAP(VARCHAR, TIMESTAMP), VARCHAR))
+
+statement error
+CALL ducklake_add_data_files('lake', 'mk', '{DATA_PATH}/map_key_unit_map_key.parquet')
+----
+<REGEX>:.*Failed to map column "c.key.value".*A map key of type TIMESTAMP cannot hold keys of type TIMESTAMP_NS,.*
+
+# nanosecond keys for a nanosecond key
+statement ok
+CREATE TABLE lake.ns (id INTEGER, c MAP(TIMESTAMP_NS, VARCHAR))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'ns', '{DATA_PATH}/map_key_unit_ns.parquet')
+
+query TT
+SELECT map_keys(c)[1], map_keys(c)[2] FROM lake.ns
+----
+2020-01-01 00:00:00.000000001	2020-01-01 00:00:00.000000002
+
+# microsecond keys and a coarser unit for a microsecond key
+statement ok
+CALL ducklake_add_data_files('lake', 'a', '{DATA_PATH}/map_key_unit_us.parquet')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'a', '{DATA_PATH}/map_key_unit_ms.parquet')
+
+query ITT
+SELECT id, map_keys(c)[1], map_keys(c)[2] FROM lake.a ORDER BY id
+----
+0	2019-01-01 00:00:00	NULL
+1	2020-01-01 00:00:00.000001	2020-01-01 00:00:00.000002
+2	2020-01-01 00:00:00.001	2020-01-01 00:00:00.002
+
+# a finer unit in the value of a map loses digits as in a plain column
+statement ok
+COPY (SELECT 1 AS id, map(['a', 'b'], [TIMESTAMP_NS '2020-01-01 00:00:00.000000001',
+                                       TIMESTAMP_NS '2020-01-01 00:00:00.000000002']) AS c)
+TO '{DATA_PATH}/map_value_unit_ns.parquet'
+
+statement ok
+CREATE TABLE lake.v (id INTEGER, c MAP(VARCHAR, TIMESTAMP))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'v', '{DATA_PATH}/map_value_unit_ns.parquet')
+
+query TT
+SELECT map_values(c)[1], map_values(c)[2] FROM lake.v
+----
+2020-01-01 00:00:00	2020-01-01 00:00:00
+
+# a key of another type takes the file types of its column
+statement ok
+COPY (SELECT 1 AS id, map([1.5::FLOAT, 2.5::FLOAT], ['a', 'b']) AS c) TO '{DATA_PATH}/map_key_unit_float.parquet'
+
+statement ok
+CREATE TABLE lake.f (id INTEGER, c MAP(DOUBLE, VARCHAR))
+
+statement ok
+CALL ducklake_add_data_files('lake', 'f', '{DATA_PATH}/map_key_unit_float.parquet')
+
+query RR
+SELECT map_keys(c)[1], map_keys(c)[2] FROM lake.f
+----
+1.5	2.5
+
+# a file holds seconds as microseconds, which a TIMESTAMP_S key cannot tell from finer keys
+statement ok
+COPY (SELECT 1 AS id, map([TIMESTAMP_S '2020-01-01 00:00:01', TIMESTAMP_S '2020-01-01 00:00:02'], ['a', 'b']) AS c)
+TO '{DATA_PATH}/map_key_unit_s.parquet'
+
+statement ok
+CREATE TABLE lake.sec (id INTEGER, c MAP(TIMESTAMP_S, VARCHAR))
+
+statement error
+CALL ducklake_add_data_files('lake', 'sec', '{DATA_PATH}/map_key_unit_s.parquet')
+----
+<REGEX>:.*Failed to map column "c.key".*A map key of type TIMESTAMP_S cannot hold keys of type TIMESTAMP,.*
+
+statement error
+CALL ducklake_add_data_files('lake', 'sec', '{DATA_PATH}/map_key_unit_ms.parquet')
+----
+<REGEX>:.*Failed to map column "c.key".*A map key of type TIMESTAMP_S cannot hold keys of type TIMESTAMP_MS,.*
+
+statement ok
+INSERT INTO lake.sec VALUES (1, map([TIMESTAMP_S '2020-01-01 00:00:01', TIMESTAMP_S '2020-01-01 00:00:02'], ['a', 'b']))
+
+query TT
+SELECT map_keys(c)[1], map_keys(c)[2] FROM lake.sec
+----
+2020-01-01 00:00:01	2020-01-01 00:00:02

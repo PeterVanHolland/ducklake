@@ -1,0 +1,29 @@
+# name: benchmark/micro/time_travel/join_emptied_fact_at_version.benchmark
+# description: Join the version of an emptied fact table that holds its 50,000,000 rows with a table of 100 rows
+# group: [time_travel]
+
+name Join Emptied Fact At Version
+group micro
+subgroup time_travel
+
+require ducklake
+
+require parquet
+
+argument lake fact_dim_emptied
+
+argument empty_fact true
+
+argument work join_emptied_fact_at_version_work
+
+include benchmark/micro/fixtures/fact_dim.benchmark.in
+
+# The scan of the old version has to be estimated with its rows, or the hash join builds on its 50,000,000 rows
+run
+SET VARIABLE full_version = (SELECT max(snapshot_id) - 1 FROM lake.snapshots());
+SELECT d.name, count(*), sum(f.v) FROM (SELECT * FROM lake.fact AT (VERSION => getvariable('full_version'))) f
+JOIN lake.dim d ON f.k = d.k GROUP BY 1 ORDER BY 1 LIMIT 2;
+
+result III
+name0	500000	225000000
+name1	500000	225500000

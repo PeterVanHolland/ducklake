@@ -1,0 +1,79 @@
+# name: test/sql/quack/server_default_collation_tags.test
+# description: a comment of a 1.1 catalog ends only the tag it replaces on a Quack server with a default collation
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/server_default_collation_tags', DUCKLAKE_VERSION '1.1')
+
+# the names differ in case only, and DuckDB folds only ASCII letters in identifiers
+statement ok
+CREATE VIEW lake.v AS SELECT 1 AS "ö", 2 AS "Ö"
+
+statement ok
+COMMENT ON COLUMN lake.v."ö" IS 'small'
+
+# tags of a table and a column that another writer stored under a key that differs from comment in case only
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+INSERT INTO ducklake_tag SELECT table_id, begin_snapshot, NULL, ''COMMENT'', ''of a table''
+FROM ducklake_table WHERE table_name = ''t'';
+INSERT INTO ducklake_column_tag SELECT table_id, column_id, begin_snapshot, NULL, ''COMMENT'', ''of a column''
+FROM ducklake_column WHERE column_name = ''i''')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'SET GLOBAL default_collation = ''nocase''')
+
+statement ok
+COMMENT ON COLUMN lake.v."Ö" IS 'big'
+
+# a comment still replaces the one of its own column
+statement ok
+COMMENT ON COLUMN lake.v."Ö" IS 'bigger'
+
+statement ok
+COMMENT ON TABLE lake.t IS 'a table'
+
+statement ok
+COMMENT ON COLUMN lake.t.i IS 'a column'
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_collation')
+
+query TT
+SELECT column_name, comment FROM duckdb_columns()
+WHERE database_name = 'lake' AND table_name = 'v' ORDER BY column_index
+----
+ö	small
+Ö	bigger
+
+query I
+CALL quack_query_by_name('__ducklake_metadata_lake',
+'SELECT count(*) FROM ducklake_tag WHERE key = ''COMMENT'' AND end_snapshot IS NULL')
+----
+1
+
+query I
+CALL quack_query_by_name('__ducklake_metadata_lake',
+'SELECT count(*) FROM ducklake_column_tag WHERE key = ''COMMENT'' AND end_snapshot IS NULL')
+----
+1
+
+query TT
+SELECT comment, (SELECT comment FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 't')
+FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't'
+----
+a table	a column

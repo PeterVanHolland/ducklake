@@ -42,6 +42,8 @@ static DuckLakeFunctionInfo &BindChangesScan(ClientContext &context, TableFuncti
 	names.assign(output_names.begin() + 2, output_names.end());
 	return_types = function_info.column_types;
 	function_info.scan_type = scan_type;
+	// the rows of a change feed are not the rows of the table
+	function_info.reports_table = false;
 	if (scan_type == DuckLakeScanType::SCAN_DELETIONS) {
 		// Per-row deletion snapshots are populated after the file reader applies pushed filters.
 		input.table_function.filter_pushdown = false;

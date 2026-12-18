@@ -22,6 +22,7 @@
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -412,14 +413,25 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	}
 	RegisterCatalog(*context);
 	DuckLakeInitializer initializer(*context, *this, options);
-	try {
-		initializer.Initialize();
-	} catch (...) {
+	auto release_name = [&]() {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);
 		if (meta_transaction.GetReferencedDatabase(GetAttached().GetName()).get() == &GetAttached()) {
 			meta_transaction.DetachDatabase(GetAttached());
 		}
+	};
+	try {
+		initializer.Initialize();
+	} catch (std::exception &ex) {
+		release_name();
+		ErrorData error(ex);
+		auto message = DuckLakeSecret::MaskValues(options, error.RawMessage());
+		if (message == error.RawMessage()) {
+			throw;
+		}
+		throw Exception(error.ExtraInfo(), error.Type(), message);
+	} catch (...) {
+		release_name();
 		throw;
 	}
 	db.tags["data_path"] = DataPath();

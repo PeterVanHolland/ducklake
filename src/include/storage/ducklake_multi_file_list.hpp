@@ -120,6 +120,9 @@ private:
 	unique_ptr<DuckLakeFilterNode> BuildFilterTree(ClientContext &context, MultiFilePushdownInfo &info,
 	                                               const Expression &expr, FilterTreeState &state) const;
 
+	//! The rows of the committed files that the filters rule out, without the filters DuckDB rates itself
+	idx_t GetPrunedRecordCount(ClientContext &context, idx_t cardinality) const;
+
 private:
 	mutable mutex file_lock;
 	DuckLakeFunctionInfo &read_info;
@@ -141,6 +144,8 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
+	//! The rows of the committed files that the filters rule out, read once for the estimate of the scan
+	mutable optional_idx pruned_record_count;
 };
 
 } // namespace duckdb

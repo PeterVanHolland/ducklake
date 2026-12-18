@@ -562,6 +562,17 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+string PostgresMetadataManager::InlinedRowSource(const Identifier &inlined_table_name) const {
+	auto &catalog = transaction.GetCatalog();
+	if (!ShowsConcurrentCommits() || !catalog.SupportsRowVisibility()) {
+		return DuckLakeMetadataManager::InlinedRowSource(inlined_table_name);
+	}
+	// the rows and their ends are two tables, the server joins them so that both come from one snapshot
+	auto remote_query = InlinedRowsFullJoin(inlined_table_name);
+	SubstituteCatalogPlaceholders(remote_query, SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()));
+	return "(" + PostgresQuery(remote_query) + ")";
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery() const {
 	// the chain head query is standard SQL, so the server runs it
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery();

@@ -1421,8 +1421,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		}
 	}
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
-	// the orphan cleanup of the server did not know the files of a client until here, kept after the transaction
-	// took them they stay kept until it ends
+	// the orphan cleanup of the server keeps the files of the client from here on
 	DuckLakePendingFiles::KeepWritten(context, file_paths);
 }
 

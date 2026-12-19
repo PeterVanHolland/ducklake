@@ -51,8 +51,7 @@ CALL lake.set_option('parquet_row_group_size', 2048, table_name => 't')
 statement ok
 CALL lake.set_option('target_file_size', '16KB', table_name => 't')
 
-# the INSERT reports when five chunks of its rows are in files and goes on for two seconds, the window for the cleanup
-# the writer commits when the cleaner that it saw at work is done, a commit next to a cleanup call is another matter
+# the INSERT leaves two seconds for the cleanup, the writer commits once a cleaner that it saw at work is done
 concurrentloop threadid 0 2
 
 onlyif threadid=0

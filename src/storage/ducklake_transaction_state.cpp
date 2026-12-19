@@ -4879,6 +4879,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			// a counter another commit moved is a conflict of the alter, which no retry resolves
 			CheckColumnCounters(context);
+			context.verify_commit_targets();
 			can_retry = true;
 			if (i > 0) {
 				// the rollback of the failed attempt also undid what the transaction wrote before its commit

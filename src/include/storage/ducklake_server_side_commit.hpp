@@ -50,6 +50,10 @@ private:
 	void ReadStagedDataFiles();
 	//! Read staged inlined data rows, row ids, and column stats.
 	void ReadStagedInlinedData();
+	//! Refuses staged rows for an inlined data table whose columns are not the columns of the table
+	void VerifyInlinedColumnTypes();
+	//! The columns of tables in the view of a snapshot, with their names and parents when asked for
+	unique_ptr<QueryResult> ScanColumns(const string &table_ids, const DuckLakeSnapshot &snapshot, bool with_names);
 	//! Read staged inlined row deletes grouped by table.
 	void ReadStagedInlinedDeletes();
 	//! Read staged inlined file-level deletes grouped by table.
@@ -108,6 +112,8 @@ private:
 	DuckLakeSnapshot transaction_snapshot;
 	TransactionChangeInformation transaction_changes;
 	map<pair<TableIndex, FieldIndex>, LogicalType> column_types;
+	//! The columns of the tables with staged inlined rows, each with the column it is nested in
+	map<TableIndex, vector<pair<DuckLakeColumnInfo, optional_idx>>> staged_column_rows;
 	map<TableIndex, shared_ptr<DuckLakeTableStats>> existing_table_stats;
 	//! The tables the commit writes, whose stats are read together
 	vector<TableIndex> commit_tables;

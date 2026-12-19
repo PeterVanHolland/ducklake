@@ -18,8 +18,7 @@ CREATE TABLE deleted (path VARCHAR)
 statement ok
 CREATE TABLE gates (seen BIGINT)
 
-# waits for a message in the log: for about 30 seconds, and for about ten minutes once the second message shows that
-# the other connection is at work, after that the wait fails
+# waits for a log message of the other connection, longer once that connection is at work
 statement ok
 CREATE MACRO wait_for(msg, at_work := NULL) AS TABLE
 WITH RECURSIVE gate(done, busy, i, z) AS (
@@ -51,10 +50,7 @@ INSERT INTO lake.t VALUES (-1)
 statement ok
 COPY (SELECT range AS k FROM range(100)) TO '{DATA_PATH}/orphan_cleanup_add_data_files/planned.parquet'
 
-# the cleanup call is planned first and removes files only when the other connection has added the file in a
-# transaction that is still open. The two gates insert into a table: DuckDB runs such a CTE to its end before the
-# rest of the statement. A runner that starts the two connections one after the other cannot overlap them: the
-# call then gives up instead of removing the file
+# the cleanup is planned first and removes files once the other connection has added its file
 concurrentloop threadid 0 2
 
 onlyif threadid=0
@@ -169,8 +165,7 @@ SELECT count(*), sum(k) FROM lake.t
 ----
 201	19899
 
-# the statement keeps the files of each path before it reads them: the second one is no Parquet file and the
-# statement fails, and until its transaction ends a cleanup of another connection leaves both files
+# a failed statement keeps the files of both paths out of the cleanup until its transaction ends
 statement ok
 COPY (SELECT range AS k FROM range(10)) TO '{DATA_PATH}/orphan_cleanup_add_data_files/kept.parquet'
 
@@ -209,9 +204,7 @@ SELECT count(*) FROM glob(['{DATA_PATH}/orphan_cleanup_add_data_files/kept.parqu
 ----
 0
 
-# 300 files are added next to ten cleanup calls of another connection, which start a moment after the statement.
-# The test cannot force the overlap: a call that comes before the statement keeps its files removes them, and the
-# statement adds what is left or finds no file. No file of the table may be gone afterwards
+# 300 files are added beside ten cleanup calls, no file of the table may be gone afterwards
 statement ok
 CREATE TABLE lake.many (k BIGINT, p BIGINT)
 
@@ -289,7 +282,7 @@ SELECT count(*) FROM ducklake_list_files('lake', 'many') WHERE data_file IN (SEL
 ----
 0
 
-# the rows of a file are p, p + 300 and p + 600, and p is in the path: the sum needs the values of the files
+# the rows of a file are p, p + 300 and p + 600, so the sum needs the values of the files
 query I
 SELECT COALESCE(sum(k - p), 0) = 900 * (SELECT count(*) FROM ducklake_list_files('lake', 'many')) FROM lake.many
 ----

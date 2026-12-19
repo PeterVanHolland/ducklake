@@ -2959,6 +2959,7 @@ void DuckLakeTransaction::ForgetDroppedTable(TableIndex table_id) {
 		flushed_tables.erase(std::remove_if(flushed_tables.begin(), flushed_tables.end(), is_flush_of_table),
 		                     flushed_tables.end());
 	}
+	lock_guard<mutex> guard(name_map_lock);
 	vector<MappingIndex> table_name_maps;
 	for (auto &entry : new_name_maps.name_maps) {
 		if (entry.second->table_id == table_id) {

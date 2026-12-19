@@ -1,5 +1,5 @@
 # name: test/sql/metadata/register_metadata_profile_varchar_binary_column.test
-# description: A profile that gives VARCHAR a binary column type stores strings as bytes, a column type that is neither text nor binary is refused
+# description: A profile that gives VARCHAR a binary column type stores strings as bytes
 # group: [metadata]
 
 require ducklake

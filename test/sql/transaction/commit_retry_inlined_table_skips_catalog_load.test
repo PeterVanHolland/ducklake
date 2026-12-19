@@ -1,5 +1,5 @@
 # name: test/sql/transaction/commit_retry_inlined_table_skips_catalog_load.test
-# description: A commit with rows for an inlined data table that exists does not load the catalog of the latest snapshot for a retry
+# description: A retried commit with inlined rows for an existing table does not load the latest catalog
 # group: [transaction]
 
 require ducklake

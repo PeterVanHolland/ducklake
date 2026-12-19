@@ -165,10 +165,19 @@ void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tra
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
-	if (result->HasError() && DuckLakeTransactionState::CommitMayHaveBeenPublished(result->GetErrorObject())) {
-		// LCOV_EXCL_START: the server did not answer, or its checkpoint failed after it committed
-		flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
-		// LCOV_EXCL_STOP
+	if (result->HasError()) {
+		auto &error = result->GetErrorObject();
+		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
+			// the server did not answer, or its checkpoint failed after it committed
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		} else if (!DuckLakeTransactionState::IsCommitRejection(error)) {
+			// a commit that was sent and that the commit function did not reject may have been published
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			// an internal error keeps its type and its text
+			if (error.Type() != ExceptionType::INTERNAL) {
+				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
+			}
+		}
 	}
 	if (result->HasError() && CommitLoopGaveUp(result->GetErrorObject())) {
 		// the server may not reach the files under the paths of this client

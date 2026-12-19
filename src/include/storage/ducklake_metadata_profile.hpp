@@ -55,9 +55,7 @@ struct DuckLakeMetadataProfile {
 
 	//! The profile of a metadata database that has none registered
 	static const DuckLakeMetadataProfile &Default();
-	//! The profile as it holds in a metadata database, whose connection resolves the column type of strings: in a
-	//! binary column they are stored as bytes, a column type that is neither text nor binary there is refused, and
-	//! the name in the profile is replaced by the type that it stands for there
+	//! The profile with the column type of strings as the metadata database resolves it
 	static shared_ptr<const DuckLakeMetadataProfile> Resolve(shared_ptr<const DuckLakeMetadataProfile> profile,
 	                                                         ClientContext &metadata_context);
 };

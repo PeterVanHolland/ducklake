@@ -40,7 +40,7 @@ DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profi
 	try {
 		column_type = TransformStringToLogicalType(entry->second, metadata_context);
 	} catch (std::exception &ex) {
-		// a type that is created there later would be used without having been looked at
+		// the column type is no type of the metadata database
 		ErrorData error(ex);
 		throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is no type of "
 		                            "the metadata database: %s",
@@ -54,7 +54,7 @@ DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profi
 		                            entry->second, column_type.ToString());
 	}
 	auto resolved = make_shared_ptr<DuckLakeMetadataProfile>(*profile);
-	// the columns get the type that was looked at: the name of a user type can be given to another type later
+	// the columns get the type that was looked at
 	resolved->column_type_overrides[LogicalTypeId::VARCHAR] = LogicalType(column_type.id()).ToString();
 	if (is_binary) {
 		// a cast to a binary column and back changes strings

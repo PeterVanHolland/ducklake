@@ -64,14 +64,16 @@ static DuckLakeServerSideCommitResult RunCommit(ClientContext &context, const Du
 		ErrorData error(ex);
 		auto outcome = commit ? commit->GetCommitOutcome() : DuckLakeCommitOutcome::NOT_PUBLISHED;
 		// a commit that is or can be published fails with an IO error, which a client does not take for a rejection
-		if (outcome == DuckLakeCommitOutcome::PUBLISHED) {
-			error = ErrorAfterPublication(error);
-		} else if (outcome == DuckLakeCommitOutcome::PUBLICATION_UNKNOWN) {
-			error = ErrorOfUnknownPublication(error);
+		if (outcome != DuckLakeCommitOutcome::NOT_PUBLISHED) {
+			error = ErrorOfCommitOutcome(outcome, error);
 		} else if (error.Type() == ExceptionType::INTERNAL) {
 			// an internal error would invalidate the server database, which hosts the catalogs of other clients too
 			auto message = "Server-side ducklake_commit failed with an internal error: " + error.RawMessage();
 			error = ErrorData(Exception(error.ExtraInfo(), ExceptionType::TRANSACTION, message));
+		} else if (!DuckLakeTransactionState::IsCommitRejection(error)) {
+			// a client takes an error without the start of a rejection for a commit of unknown publication
+			auto message = "Server-side ducklake_commit failed: " + error.RawMessage();
+			error = ErrorData(Exception(error.ExtraInfo(), error.Type(), message));
 		}
 		if (registry) {
 			registry->SetError(key, error);

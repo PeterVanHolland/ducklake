@@ -3434,8 +3434,7 @@ LIMIT 1)",
 			snapshot = range_end;
 		}
 	}
-	// only rows that are already committed are cached, a schema version written by this transaction can still be
-	// rolled back, and the fallback above is not stable either
+	// a schema version written by this transaction can still be rolled back, only committed rows are cached
 	if (!transaction.ChangesMade()) {
 		catalog.CacheSchemaVersionSnapshot(table_id, schema_version, snapshot);
 	}

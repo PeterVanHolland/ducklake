@@ -565,8 +565,7 @@ public:
 	                                                                  DuckLakeSnapshot snapshot,
 	                                                                  DuckLakeFileSizeOptions options);
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
-	//! The snapshot a schema version of a table is read at, with an invalid schema version when it is unknown,
-	//! on a branch through the version rows of main alone
+	//! The snapshot a schema version of a table is read at, on a branch through the version rows of main alone
 	virtual DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	//! The snapshots that ended columns of the table, in order
 	vector<idx_t> GetColumnEndSnapshots(TableIndex table_id);

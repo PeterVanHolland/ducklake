@@ -1,0 +1,234 @@
+# name: test/sql/add_files/add_files_hive_key_letter_case.test
+# description: A hive key of an added file names a column in any letter case, as it does for the reader of the file
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/lake', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# a file below V=7 for the column v
+statement ok
+COPY (SELECT range AS k, 7 AS "V" FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_upper'
+(FORMAT 'parquet', PARTITION_BY ("V"))
+
+query II
+SELECT count(*), min(v) FROM read_parquet('{DATA_PATH}/{BASE_TEST_NAME}_upper/V=7/*.parquet')
+----
+5	7
+
+statement ok
+CREATE TABLE dl.plain (k BIGINT, v BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'plain', '{DATA_PATH}/{BASE_TEST_NAME}_upper/V=7/*.parquet',
+    hive_partitioning => true)
+
+query IIII
+SELECT count(*), count(v), min(v), max(v) FROM dl.plain
+----
+5	5	7	7
+
+query I
+SELECT count(*) FROM dl.plain WHERE v = 7
+----
+5
+
+# the option for missing columns does not hide the key
+statement ok
+CREATE TABLE dl.missing (k BIGINT, v BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'missing', '{DATA_PATH}/{BASE_TEST_NAME}_upper/V=7/*.parquet',
+    allow_missing => true, hive_partitioning => true)
+
+query II
+SELECT count(*), count(v) FROM dl.missing WHERE v = 7
+----
+5	5
+
+# a table partitioned by the column takes the value of the key
+statement ok
+CREATE TABLE dl.part (k BIGINT, v BIGINT)
+
+statement ok
+ALTER TABLE dl.part SET PARTITIONED BY (v)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'part', '{DATA_PATH}/{BASE_TEST_NAME}_upper/V=7/*.parquet',
+    hive_partitioning => true)
+
+query III
+SELECT count(*), min(v), max(v) FROM dl.part WHERE v = 7
+----
+5	7	7
+
+query I
+SELECT partition_value FROM meta.ducklake_file_partition_value
+WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+----
+7
+
+# a column in upper case and a key in lower case
+statement ok
+COPY (SELECT range AS k, 7 AS v FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_lower'
+(FORMAT 'parquet', PARTITION_BY (v))
+
+statement ok
+CREATE TABLE dl.upper (k BIGINT, "V" BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'upper', '{DATA_PATH}/{BASE_TEST_NAME}_lower/v=7/*.parquet',
+    hive_partitioning => true)
+
+query II
+SELECT count(*), min("V") FROM dl.upper
+----
+5	7
+
+# the value of the key replaces the column of the file
+statement ok
+COPY (SELECT range AS k, 100 AS v FROM range(2))
+TO '{DATA_PATH}/{BASE_TEST_NAME}_upper/V=7/with_column.parquet' (FORMAT 'parquet')
+
+statement ok
+CREATE TABLE dl.in_file (k BIGINT, v BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'in_file', '{DATA_PATH}/{BASE_TEST_NAME}_upper/V=7/with_column.parquet',
+    hive_partitioning => true)
+
+query II
+SELECT count(*), min(v) FROM dl.in_file
+----
+2	7
+
+# the key of a partition transform
+statement ok
+COPY (SELECT DATE '2021-03-03' AS dt, 20 AS k, 2021 AS "YEAR") TO '{DATA_PATH}/{BASE_TEST_NAME}_year'
+(FORMAT 'parquet', PARTITION_BY ("YEAR"))
+
+statement ok
+CREATE TABLE dl.by_year (dt DATE, k BIGINT)
+
+statement ok
+ALTER TABLE dl.by_year SET PARTITIONED BY (year(dt))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'by_year', '{DATA_PATH}/{BASE_TEST_NAME}_year/YEAR=2021/*.parquet',
+    hive_partitioning => true)
+
+query I
+SELECT partition_value FROM meta.ducklake_file_partition_value
+WHERE data_file_id = (SELECT max(data_file_id) FROM meta.ducklake_data_file)
+----
+2021
+
+query II
+SELECT dt, k FROM dl.by_year WHERE year(dt) = 2021
+----
+2021-03-03	20
+
+# the files of one call spell the key in different cases
+statement ok
+COPY (SELECT range AS k, 8 AS v FROM range(3)) TO '{DATA_PATH}/{BASE_TEST_NAME}_mixed'
+(FORMAT 'parquet', PARTITION_BY (v))
+
+statement ok
+COPY (SELECT range AS k, 9 AS "V" FROM range(4)) TO '{DATA_PATH}/{BASE_TEST_NAME}_mixed'
+(FORMAT 'parquet', PARTITION_BY ("V"), OVERWRITE_OR_IGNORE)
+
+statement ok
+CREATE TABLE dl.mixed (k BIGINT, v BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'mixed', '{DATA_PATH}/{BASE_TEST_NAME}_mixed/*/*.parquet',
+    hive_partitioning => true)
+
+query III
+SELECT v, count(*), sum(k) FROM dl.mixed GROUP BY v ORDER BY v
+----
+8	3	3
+9	4	6
+
+# an exact key wins and two keys in other cases are refused
+statement ok
+COPY (SELECT 0 AS k, 1 AS vv) TO '{DATA_PATH}/{BASE_TEST_NAME}_both' (FORMAT 'parquet', PARTITION_BY (vv))
+
+statement ok
+COPY (SELECT range AS k, 2 AS "VV" FROM range(5)) TO '{DATA_PATH}/{BASE_TEST_NAME}_both/vv=1'
+(FORMAT 'parquet', PARTITION_BY ("VV"), OVERWRITE_OR_IGNORE)
+
+statement ok
+CREATE TABLE dl.exact (k BIGINT, vv BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'exact', '{DATA_PATH}/{BASE_TEST_NAME}_both/vv=1/VV=2/*.parquet',
+    hive_partitioning => true)
+
+query II
+SELECT count(*), min(vv) FROM dl.exact
+----
+5	1
+
+statement ok
+CREATE TABLE dl.neither (k BIGINT, "Vv" BIGINT)
+
+statement error
+CALL ducklake_add_data_files('dl', 'neither', '{DATA_PATH}/{BASE_TEST_NAME}_both/vv=1/VV=2/*.parquet',
+    hive_partitioning => true)
+----
+both match "Vv"
+
+# a column named like the key of a transform in another case keeps its own value
+statement ok
+COPY (SELECT 0 AS k, 2021 AS year) TO '{DATA_PATH}/{BASE_TEST_NAME}_column' (FORMAT 'parquet', PARTITION_BY (year))
+
+statement ok
+COPY (SELECT DATE '2021-03-03' AS dt, 5 AS "YEAR")
+TO '{DATA_PATH}/{BASE_TEST_NAME}_column/year=2021/with_column.parquet' (FORMAT 'parquet')
+
+statement ok
+COPY (SELECT DATE '2021-04-04' AS dt)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_column/year=2021/without_column.parquet' (FORMAT 'parquet')
+
+statement ok
+CREATE TABLE dl.year_column (dt DATE, "YEAR" INTEGER)
+
+statement ok
+ALTER TABLE dl.year_column SET PARTITIONED BY (year(dt))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'year_column',
+    '{DATA_PATH}/{BASE_TEST_NAME}_column/year=2021/with_column.parquet', hive_partitioning => true)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'year_column',
+    '{DATA_PATH}/{BASE_TEST_NAME}_column/year=2021/without_column.parquet', allow_missing => true,
+    hive_partitioning => true)
+
+query II
+SELECT dt, "YEAR" FROM dl.year_column ORDER BY dt
+----
+2021-03-03	5
+2021-04-04	NULL
+
+# the files read the same after a new attach
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}/lake')
+
+query IIII
+SELECT (SELECT min(v) FROM dl.plain), (SELECT min("V") FROM dl.upper), (SELECT min(vv) FROM dl.exact),
+    (SELECT sum(v) FROM dl.mixed)
+----
+7	7	1	60

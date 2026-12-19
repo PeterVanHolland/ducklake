@@ -172,6 +172,8 @@ private:
 	                                               const string &hive_key, const Value &hive_value);
 	bool TryMapHiveColumn(ParquetFileMetadata &file_metadata, const string &prefix, const string &name,
 	                      const DuckLakeFieldId &field_id, vector<unique_ptr<DuckLakeNameMapEntry>> &column_maps);
+	//! The key of the path that matches a name in any letter case, else the name
+	const string &FindHiveKey(const ParquetFileMetadata &file, const string &name, bool is_partition_key) const;
 	void DetermineMapping(ParquetFileMetadata &file);
 	void MapPartitionColumns(ParquetFileMetadata &file);
 	void WrapRepeatedColumn(ParquetFileMetadata &file_metadata, ParquetColumn &column);
@@ -828,7 +830,8 @@ bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata,
 		return false;
 	}
 	auto identity_key = identity_hive_keys.find(field_id.GetFieldIndex().index);
-	auto &hive_key = identity_key == identity_hive_keys.end() ? name : identity_key->second;
+	const bool is_partition_key = identity_key != identity_hive_keys.end();
+	auto &hive_key = FindHiveKey(file_metadata, is_partition_key ? identity_key->second : name, is_partition_key);
 	auto hive_entry = hive_partitions.find(hive_key);
 	if (hive_entry == hive_partitions.end()) {
 		return false;
@@ -1064,7 +1067,7 @@ void DuckLakeFileProcessor::MapPartitionColumns(ParquetFileMetadata &file) {
 			continue;
 		}
 		auto field_id = field_data.GetByFieldIndex(partition_field.field_id);
-		auto &partition_key_name = partition_key_names[field_idx];
+		auto &partition_key_name = FindHiveKey(file, partition_key_names[field_idx], true);
 		auto hive_entry = hive_partitions.find(partition_key_name);
 		if (hive_entry == hive_partitions.end()) {
 			// key not found in the file path
@@ -1080,6 +1083,33 @@ void DuckLakeFileProcessor::MapPartitionColumns(ParquetFileMetadata &file) {
 		                                                       partition_field.transform,
 		                                                       optional_idx(partition_field.partition_key_index)});
 	}
+}
+
+const string &DuckLakeFileProcessor::FindHiveKey(const ParquetFileMetadata &file, const string &name,
+                                                 const bool is_partition_key) const {
+	if (hive_partitions.find(name) != hive_partitions.end()) {
+		return name;
+	}
+	if (!is_partition_key) {
+		// a key in another case that names a partition key belongs to that key
+		for (auto &partition_key_name : partition_key_names) {
+			if (StringUtil::CIEquals(partition_key_name, name)) {
+				return name;
+			}
+		}
+	}
+	optional_ptr<const string> result;
+	for (auto &entry : hive_partitions) {
+		if (!StringUtil::CIEquals(entry.first, name)) {
+			continue;
+		}
+		if (result) {
+			throw InvalidInputException("The hive keys \"%s\" and \"%s\" of file \"%s\" both match \"%s\"", *result,
+			                            entry.first, file.filepath, name);
+		}
+		result = entry.first;
+	}
+	return result ? *result : name;
 }
 
 void DuckLakeFileProcessor::DetermineMapping(ParquetFileMetadata &file) {

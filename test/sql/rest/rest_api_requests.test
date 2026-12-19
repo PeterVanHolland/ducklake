@@ -81,6 +81,21 @@ SELECT status, response->>'$.snapshot.snapshot_id' FROM ducklake_rest_request('{
 ----
 200	0
 
+# a lower bound after all visible snapshots returns the id of the newest visible snapshot plus one
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=2' ||
+     '&value=' || url_encode(now()::VARCHAR), '')
+----
+200	3
+
+query II
+SELECT status, response->>'$.snapshot.snapshot_id'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&value=' ||
+     url_encode(now()::VARCHAR), '')
+----
+200	5
+
 query II
 SELECT status, response->>'$.error.type' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=100000', '')
 ----

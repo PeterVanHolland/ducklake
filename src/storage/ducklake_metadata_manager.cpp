@@ -9013,8 +9013,13 @@ WHERE snapshot_id = (
 
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot(BoundAtClause &at_clause, SnapshotBound bound,
                                                                   idx_t newest_snapshot_id) {
+	bool starts_changes = bound == SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp";
+	if (starts_changes && newest_snapshot_id == DConstants::INVALID_INDEX) {
+		// a request without a newest snapshot looks up and steps from the one of its transaction
+		newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
+	}
 	auto snapshot = FindSnapshot(at_clause, bound, newest_snapshot_id, transaction.GetCatalog().AttachedChain());
-	if (!snapshot && bound == SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp") {
+	if (!snapshot && starts_changes) {
 		// nothing was committed since the timestamp, so changes from it start after the newest snapshot
 		BoundAtClause newest_clause(Identifier("version"), Value::UBIGINT(newest_snapshot_id));
 		snapshot = GetSnapshot(newest_clause, bound, newest_snapshot_id);

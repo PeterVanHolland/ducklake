@@ -46,7 +46,7 @@ bool DuckLakeCommitRegistry::GetAnswer(ClientContext &context, const commit_key_
 			context.BlockingInterruptCheck();
 		} catch (std::exception &ex) {
 			// the request that runs the commit goes on
-			ErrorOfUnknownPublication(ErrorData(ex)).Throw();
+			ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, ErrorData(ex)).Throw();
 		}
 	}
 	if (answer->error.HasError()) {

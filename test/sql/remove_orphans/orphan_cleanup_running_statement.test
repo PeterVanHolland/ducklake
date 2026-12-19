@@ -15,10 +15,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 CREATE TABLE deleted (path VARCHAR)
 
-# waits for a message in the log: for about 30 seconds, and for about ten minutes once the second message shows that
-# the other connection is at work, after that the wait fails and the writer does not commit
-# the test wants each statement to overlap the cleanup calls of the other connection and cannot force it: a runner
-# that starts the two connections one after the other waits the 30 seconds and checks the results without the overlap
+# waits for a log message of the other connection, longer once that connection is at work
 statement ok
 CREATE MACRO wait_for(msg, at_work := NULL) AS TABLE
 WITH RECURSIVE gate(done, busy, i, z) AS (

@@ -351,6 +351,7 @@
         "test/sql/compaction/compaction_schema_version_per_table.test",
         "test/sql/compaction/compaction_session_target_file_size.test",
         "test/sql/compaction/compaction_shared_schema_version_begin.test",
+        "test/sql/compaction/compaction_shared_schema_version_begin_snapshots.test",
         "test/sql/compaction/compaction_table_size_stats.test",
         "test/sql/compaction/expire_snapshots.test",
         "test/sql/compaction/expire_snapshots_drop_macro.test",

@@ -328,6 +328,13 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t q
 	return query_entries.emplace(schema_version, std::move(entry)).first->second;
 }
 
+void DuckLakeSchemaPinState::Keep(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	D_ASSERT(entry);
+	lock_guard<mutex> guard(lock);
+	auto *raw = entry.get();
+	pins.emplace(raw, std::move(entry));
+}
+
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
 	DuckLakeTransactionState::EnsureCommitInfoProvided(IsCommitInfoRequired(), commit_info);
 }
@@ -583,10 +590,13 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
-	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
-	auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
-	if (query_entry) {
-		return query_entry;
+	bool has_schema_version = snapshot.schema_version != DConstants::INVALID_INDEX;
+	if (has_schema_version) {
+		// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
+		auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
+		if (query_entry) {
+			return query_entry;
+		}
 	}
 	auto &cache = GetObjectCacheInstance();
 	auto key = SchemaCacheKey(snapshot);
@@ -597,6 +607,11 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		cached =
 		    cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set), GetNewUncommittedCatalogVersion());
 		TrackCacheEntry(key, cached);
+	}
+	if (!has_schema_version) {
+		// a set cached by its snapshot is not the set that a query reads for a schema version
+		transaction.KeepSchemaCacheEntry(cached);
+		return cached;
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }

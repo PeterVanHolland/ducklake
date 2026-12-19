@@ -32,6 +32,7 @@
     {
       "reason": "Inspects the SQL queries that are issued to the metadata catalog, which are issued by the REST server",
       "paths": [
+        "test/sql/add_files/add_files_conflict_reads.test",
         "test/sql/compaction/merge_adjacent_empty_tables.test",
         "test/sql/compaction/compaction_candidate_tables.test",
         "test/sql/compaction/merge_adjacent_inlined_deletion_lookup.test",
@@ -305,6 +306,7 @@
         "test/sql/add_files/add_files_allow_missing_stats.test",
         "test/sql/add_files/add_files_complex_nested_stats_mre.test",
         "test/sql/add_files/add_files_equivalent_path_duplicate.test",
+        "test/sql/add_files/add_files_existing_path.test",
         "test/sql/add_files/add_files_field_id_drop_readd.test",
         "test/sql/add_files/add_files_hive_identity_after_transform_collision.test",
         "test/sql/add_files/add_files_hive_many_columns.test",

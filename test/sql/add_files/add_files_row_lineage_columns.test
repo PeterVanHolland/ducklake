@@ -42,6 +42,10 @@ SELECT count(*) FROM parquet_schema(getvariable('f')) WHERE field_id = 214748354
 ----
 1
 
+# the transaction that removes the file adds its path again, a removed path is refused after the commit
+statement ok
+BEGIN
+
 statement ok
 CALL ducklake_remove_data_files('lake', 't', getvariable('f'))
 
@@ -49,13 +53,16 @@ CALL ducklake_remove_data_files('lake', 't', getvariable('f'))
 statement ok
 CALL ducklake_add_data_files('lake', 't', getvariable('f'), ignore_extra_columns => true)
 
+statement ok
+COMMIT
+
 query IIII
 SELECT i, j, rowid, snapshot_id FROM lake.t ORDER BY i
 ----
 1	1	0	2
 2	2	1	2
-3	13	6	6
-4	14	7	6
+3	13	6	5
+4	14	7	5
 
 statement ok
 DELETE FROM lake.t WHERE i = 3
@@ -108,8 +115,8 @@ COMMIT
 query IIII
 SELECT i, j, rowid, snapshot_id FROM lake.v ORDER BY i
 ----
-5	5	0	13
-100	101	1	14
+5	5	0	12
+100	101	1	13
 
 statement ok
 DELETE FROM lake.v WHERE i = 100
@@ -135,8 +142,8 @@ CALL ducklake_merge_adjacent_files('lake')
 query II
 SELECT i, snapshot_id FROM lake.w ORDER BY i
 ----
-1	17
-2	18
+1	16
+2	17
 
 statement ok
 SET VARIABLE h = (SELECT filename FROM lake.w WHERE i = 1)
@@ -147,16 +154,22 @@ SELECT count(*) FROM parquet_schema(getvariable('h')) WHERE field_id IN (2147483
 2
 
 statement ok
+BEGIN
+
+statement ok
 CALL ducklake_remove_data_files('lake', 'w', getvariable('h'))
 
 statement ok
 CALL ducklake_add_data_files('lake', 'w', getvariable('h'), ignore_extra_columns => true)
 
+statement ok
+COMMIT
+
 query III
 SELECT i, rowid, snapshot_id FROM lake.w ORDER BY i
 ----
-1	2	21
-2	3	21
+1	2	19
+2	3	19
 
 statement ok
 UPDATE lake.w SET i = i + 10
@@ -164,5 +177,5 @@ UPDATE lake.w SET i = i + 10
 query III
 SELECT i, rowid, snapshot_id FROM lake.w ORDER BY i
 ----
-11	2	22
-12	3	22
+11	2	20
+12	3	20

@@ -1,0 +1,108 @@
+# name: test/sql/view/view_schema_named_like_catalog.test
+# description: A view keeps a schema or a table that has the name of its catalog
+# group: [view]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/view_schema_named_like_catalog.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# a database with a schema that has the name under which the lake is attached further down
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+CREATE SCHEMA src.staging
+
+statement ok
+CREATE TABLE src.staging.items AS SELECT 5 AS j
+
+statement ok
+CREATE VIEW src.of_copied AS SELECT j FROM src.staging.items
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sales (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
+
+statement ok
+CREATE SCHEMA sales.sales
+
+statement ok
+CREATE TABLE sales.sales.orders AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE sales.main.orders AS SELECT 7 AS i
+
+statement ok
+CREATE MACRO sales.sales.bump(x) AS x + 1
+
+statement ok
+CREATE MACRO sales.main.bump(x) AS x + 100
+
+# the binder has turned sales.sales.orders into sales.orders, which is a table of the schema
+statement ok
+CREATE VIEW sales.of_schema WITH (DEFER_BINDING) AS SELECT i, sales.sales.bump(i) AS bumped FROM sales.sales.orders
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'sales' AND view_name = 'of_schema'
+----
+CREATE VIEW of_schema AS SELECT i, sales.bump(i) AS bumped FROM sales.orders;
+
+# the binder leaves the source of a pivot as it is, sales.orders is what is left of it
+statement ok
+CREATE VIEW sales.of_pivot AS PIVOT sales.sales.orders ON i IN (42) USING count(*)
+
+statement ok
+DETACH sales
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shop (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
+
+query III
+SELECT i, bumped, (SELECT "42" FROM shop.of_pivot) FROM shop.of_schema
+----
+42	43	1
+
+statement ok
+CREATE TABLE shop.shop AS SELECT 1 AS id, {'total': 10} AS info
+
+statement ok
+CREATE TABLE shop.customers AS SELECT 1 AS id, {'name': 'x'} AS info
+
+# the binder has turned shop.shop.info.total into shop.info.total, which is a column of the table
+statement ok
+CREATE VIEW shop.totals AS SELECT shop.shop.info.total AS total, customers.info.name AS name
+FROM shop.shop JOIN shop.customers USING (id)
+
+query II
+SELECT total, name FROM shop.totals
+----
+10	x
+
+statement ok
+DETACH shop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS staging (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
+
+# the view of a copied database is stored as it is, staging.items is a table of the copied schema
+statement ok
+COPY FROM DATABASE src TO staging
+
+statement ok
+DETACH staging
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
+
+query IIII
+SELECT i, bumped, total, name FROM other.of_schema, other.totals
+----
+42	43	10	x
+
+query I
+SELECT j FROM other.of_copied
+----
+5

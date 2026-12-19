@@ -147,7 +147,7 @@ DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profi
 		try {
 			column_type = TransformStringToLogicalType(entry.second, metadata_context);
 		} catch (std::exception &ex) {
-			// a type that is created there later would be used without having been looked at
+			// the column type is no type of the metadata database
 			ErrorData error(ex);
 			if (is_text_type) {
 				throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is no type "

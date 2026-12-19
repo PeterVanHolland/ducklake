@@ -351,8 +351,7 @@ public:
 	string GetInlinedTableObstacle(DuckLakeTableEntry &table);
 	//! Keeps the columns of a table that gets inlined rows for the comparison at the commit
 	void KeepInlinedTableColumns(const DuckLakeTableEntry &table);
-	//! Refuses a read that makes other values of the values of a column that the metadata profile creates with
-	//! another type: through a cast, or as it is for a reader that does not refuse the rows of another type
+	//! Refuses a read that would change the values of a column that the metadata profile creates with another type
 	void VerifyInlinedColumnRead(const Identifier &inlined_table_name, const Identifier &column_name,
 	                             const LogicalType &type,
 	                             InlinedColumnReader reader = InlinedColumnReader::REFUSES_OTHER_TYPES);
@@ -1502,8 +1501,7 @@ private:
 	identifier_map_t<shared_ptr<const identifier_map_t<LogicalType>>> inlined_column_types;
 	//! The inlined data tables that were compared with the metadata profile, until the retry of a commit
 	identifier_set_t compared_inlined_tables;
-	//! The columns of the tables that got inlined rows in this transaction, by table id: the commit compares the
-	//! inlined data table that it finds with them, also in a retry, without a lookup of the table
+	//! The columns of the tables that got inlined rows in this transaction, by table id
 	unordered_map<idx_t, vector<DuckLakeColumnInfo>> inlined_data_columns;
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt

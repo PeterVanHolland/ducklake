@@ -444,9 +444,7 @@ static DuckLakeColumnInfo ColumnOfType(const LogicalType &type) {
 	return column;
 }
 
-//! Whether the cast that reads the column as the type can make other values of its values without an error: bytes
-//! become a text with escapes, a value that is no VARIANT becomes a VARIANT that holds it, also inside a column of
-//! another kind, and the bytes of a VARIANT are decoded from a VARIANT that holds bytes
+//! Whether the cast that reads the column as the type can change its values without an error
 static bool CastChangesValues(const LogicalType &column_type, const LogicalType &type, bool variant_as_bytes) {
 	switch (type.id()) {
 	case LogicalTypeId::VARIANT:

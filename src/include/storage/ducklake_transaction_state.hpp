@@ -215,6 +215,9 @@ struct DuckLakeCommitContext {
 	//! Fails when the branch of the commit changed since it was attached
 	std::function<void()> verify_commit_chain = []() {
 	};
+	//! Fails when a table of the metadata catalog cannot take the rows of the commit, in the transaction of the attempt
+	std::function<void()> verify_commit_targets = []() {
+	};
 	//! Column names of the inlined data tables under this catalog version.
 	DuckLakeInlinedColNames InlinedColNames() const {
 		return DuckLakeInlinedColNames(SupportsV1_1Metadata(), SupportsRowVisibility());

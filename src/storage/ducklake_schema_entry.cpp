@@ -21,6 +21,7 @@
 #include "common/ducklake_util.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -240,39 +241,50 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateIndex(CatalogTransaction t
 	throw NotImplementedException("DuckLake does not support indexes");
 }
 
-//! The references of a pivot keep their catalog qualifier after binding, every other one is stripped
-static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_name);
+//! The binder strips the catalog of a view everywhere but inside a pivot and inside the query of a SHOW
+static void StripCatalogFromSkippedRefs(QueryNode &node, const Identifier &catalog_name);
 
-static void StripCatalogFromPivots(ParsedExpression &expr, const Identifier &catalog_name) {
-	RemotePushdownOptimizer::StripCatalogName(expr, catalog_name);
+static void StripCatalogFromSkippedRefs(ParsedExpression &expr, const Identifier &catalog_name) {
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		StripCatalogFromPivots(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, catalog_name);
+		StripCatalogFromSkippedRefs(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, catalog_name);
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](unique_ptr<ParsedExpression> &child) { StripCatalogFromPivots(*child, catalog_name); });
+	    expr, [&](unique_ptr<ParsedExpression> &child) { StripCatalogFromSkippedRefs(*child, catalog_name); });
 }
 
-static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_name) {
-	auto strip_expression = [&](unique_ptr<ParsedExpression> &expr) {
-		StripCatalogFromPivots(*expr, catalog_name);
+static void StripCatalogFromSkippedRefs(QueryNode &node, const Identifier &catalog_name) {
+	auto find_in_expression = [&](unique_ptr<ParsedExpression> &expr) {
+		StripCatalogFromSkippedRefs(*expr, catalog_name);
 	};
-	auto strip_ref = [&](TableRef &ref) {
-		RemotePushdownOptimizer::StripCatalogName(ref, catalog_name);
+	// stripping a skipped ref stops at the skipped refs inside of it, which are visited on their own
+	auto strip_skipped_ref = [&](TableRef &ref) {
+		if (ref.type == TableReferenceType::SHOW_REF) {
+			auto &show = ref.Cast<ShowRef>();
+			if (show.query) {
+				RemotePushdownOptimizer::StripCatalogName(*show.query, catalog_name);
+			}
+			return;
+		}
 		if (ref.type != TableReferenceType::PIVOT) {
 			return;
 		}
-		for (auto &pivot : ref.Cast<PivotRef>().pivots) {
+		auto &pivot_ref = ref.Cast<PivotRef>();
+		RemotePushdownOptimizer::StripCatalogName(*pivot_ref.source, catalog_name);
+		for (auto &aggregate : pivot_ref.aggregates) {
+			RemotePushdownOptimizer::StripCatalogName(*aggregate, catalog_name);
+		}
+		for (auto &pivot : pivot_ref.pivots) {
 			for (auto &expr : pivot.pivot_expressions) {
-				StripCatalogFromPivots(*expr, catalog_name);
+				RemotePushdownOptimizer::StripCatalogName(*expr, catalog_name);
 			}
 			for (auto &entry : pivot.entries) {
 				if (entry.expr) {
-					StripCatalogFromPivots(*entry.expr, catalog_name);
+					RemotePushdownOptimizer::StripCatalogName(*entry.expr, catalog_name);
 				}
 			}
 		}
 	};
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(node, strip_expression, strip_ref);
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(node, find_in_expression, strip_skipped_ref);
 }
 
 static bool HasSameSpelling(const vector<Identifier> &left, const vector<Identifier> &right) {
@@ -313,6 +325,7 @@ static bool IsIdenticalView(DuckLakeViewEntry &view, const CreateViewInfo &info,
 }
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateView(CatalogTransaction transaction, CreateViewInfo &info) {
+	StripCatalogFromSkippedRefs(*info.query->node, ParentCatalog().GetName());
 	return CreateViewExtended(transaction, info, string());
 }
 
@@ -321,7 +334,6 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransa
 	if (info.security_type == ViewSecurityType::SECURE_VIEW) {
 		throw NotImplementedException("DuckLake does not support secure views");
 	}
-	StripCatalogFromPivots(*info.query->node, ParentCatalog().GetName());
 	auto query_sql = info.query->ToString();
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto existing_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());

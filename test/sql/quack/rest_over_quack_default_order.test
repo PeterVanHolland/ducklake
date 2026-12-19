@@ -1,0 +1,48 @@
+# name: test/sql/quack/rest_over_quack_default_order.test
+# description: a REST scan lists the partition values of a file in key order on a Quack server with default_order DESC
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require json
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct (DATA_PATH '{TEST_DIR}/rest_over_quack_default_order',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+set variable rest_server <variable:rest_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.p (ts TIMESTAMP, v INTEGER, c VARCHAR)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (year(ts), c)
+
+statement ok
+INSERT INTO dl.p VALUES (TIMESTAMP '2020-05-01', 1, 'a'), (TIMESTAMP '2021-05-01', 2, 'b')
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL default_order = ''DESC''')
+
+query II
+SELECT list_transform(partition_values, lambda x: x.partition_key_index) AS keys,
+       list_transform(partition_values, lambda x: x.partition_value) AS values
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', part := 'files') ORDER BY values ASC
+----
+[0, 1]	[2020, a]
+[0, 1]	[2021, b]
+
+statement ok
+CALL quack_query_by_name('meta', 'RESET GLOBAL default_order')

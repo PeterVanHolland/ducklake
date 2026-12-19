@@ -1714,7 +1714,7 @@ DuckLakeBranchMerge DuckLakeMetadataManager::LoadBranchMerge(const DuckLakeBranc
 string DuckLakeMetadataManager::BranchChangesQuery(idx_t branch_id, idx_t after_snapshot, idx_t head) {
 	return StringUtil::Format("SELECT snapshot_id, changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes "
 	                          "WHERE branch_id = %llu AND snapshot_id > %llu AND snapshot_id <= %llu ORDER BY "
-	                          "snapshot_id;",
+	                          "snapshot_id ASC;",
 	                          branch_id, after_snapshot, head);
 }
 
@@ -1754,7 +1754,7 @@ LEFT JOIN (
                         AND their_end.is_delete = TRUE)
 ) theirs ON theirs.data_file_id = own_file.data_file_id
 WHERE own.branch_id = %llu AND own.is_delete = FALSE
-ORDER BY own.delete_file_id;)",
+ORDER BY own.delete_file_id ASC;)",
 	                          branch_id);
 }
 
@@ -1841,7 +1841,7 @@ string DuckLakeMetadataManager::MergedDataFilesQuery(idx_t branch_id) {
 SELECT event.table_id, event.data_file_id, event.is_delete
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 WHERE event.branch_id = %llu
-ORDER BY event.table_id, event.data_file_id;)",
+ORDER BY event.table_id ASC, event.data_file_id ASC;)",
 	                          branch_id);
 }
 
@@ -1859,7 +1859,7 @@ SELECT file.data_file_id, file.table_id, file.path, file.path_is_relative, event
 FROM {METADATA_CATALOG}.ducklake_file_visibility event
 JOIN {METADATA_CATALOG}.ducklake_data_file file ON file.data_file_id = event.data_file_id
 WHERE event.branch_id = %llu AND event.is_delete = FALSE AND file.partial_max IS NOT NULL
-ORDER BY file.data_file_id;)",
+ORDER BY file.data_file_id ASC;)",
 	                          branch_id);
 }
 
@@ -1888,7 +1888,7 @@ WHERE m.branch_id = %llu AND m.begin_snapshot > %llu AND p.default_value IS NOT 
 UNION ALL
 SELECT 'default of column', column_name, default_value FROM {METADATA_CATALOG}.ducklake_column
 WHERE branch_id = %llu AND begin_snapshot > %llu AND default_value_type = 'expression'
-ORDER BY 1, 2;)",
+ORDER BY 1 ASC, 2 ASC;)",
 	                          branch_id, after_snapshot, branch_id, after_snapshot, branch_id, after_snapshot,
 	                          branch_id, after_snapshot);
 }
@@ -2562,7 +2562,7 @@ vector<string> DuckLakeMetadataManager::ProbedInlinedDeletionTables() {
 	} else {
 		// LCOV_EXCL_START
 		// a catalog that lists no tables holds at most one deletion table per table id
-		auto result = Query("SELECT DISTINCT table_id FROM {METADATA_CATALOG}.ducklake_table ORDER BY table_id");
+		auto result = Query("SELECT DISTINCT table_id FROM {METADATA_CATALOG}.ducklake_table ORDER BY table_id ASC");
 		result->ThrowIfError("Failed to list the tables of DuckLake while probing the inlined deletion tables: ");
 		for (auto &row : *result) {
 			names.push_back(InlinedFileDeletionTableName(TableIndex(row.GetValue<idx_t>(0))).GetIdentifierName());
@@ -2586,7 +2586,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
 	auto payloads = Query("SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables "
-	                      "ORDER BY table_name");
+	                      "ORDER BY table_name ASC");
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
 	for (auto &row : *payloads) {
 		V2_0InlinedPayload payload;
@@ -7229,7 +7229,7 @@ JOIN {METADATA_CATALOG}.ducklake_file_partition_value value
   ON value.data_file_id = data.data_file_id AND value.table_id = data.table_id
 WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot
   AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)
-ORDER BY data.data_file_id, value.partition_key_index)",
+ORDER BY data.data_file_id ASC, value.partition_key_index ASC)",
 	                                DataFiles(table_id), table_id.index);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to read the partition values of the files from DuckLake: ");
@@ -9118,7 +9118,7 @@ SELECT (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE 
 	snapshot_time
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE snapshot_id > %llu%s
-ORDER BY snapshot_id
+ORDER BY snapshot_id ASC
 LIMIT 1;)",
 	                                       *newest_expired, lineage_condition, *newest_expired, lineage_condition));
 	bounds->ThrowIfError("Failed to query the snapshots around an expired snapshot of DuckLake: ");

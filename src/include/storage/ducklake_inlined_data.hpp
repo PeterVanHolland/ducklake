@@ -32,6 +32,9 @@ struct DuckLakeInlinedData {
 	int64_t GetOutputRowId(idx_t position) const;
 	//! Merge preserved row_ids from update inlining
 	void MergeRowIds(const DuckLakeInlinedData &new_data, idx_t new_data_count);
+	//! Cast the columns of a chunk of rows whose type differs from the given types
+	static void CastChunk(ClientContext &context, DataChunk &chunk, const vector<LogicalType> &types,
+	                      DataChunk &result);
 };
 
 //! The committed rows of an inlined table, read before the file list of a scan

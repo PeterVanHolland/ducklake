@@ -237,6 +237,8 @@ public:
 	virtual bool SupportsInlining(const LogicalType &type);
 	//! Check if the inlined data tables of this metadata backend can store the first column_count columns of the chunk
 	virtual bool CanInlineValues(DataChunk &chunk, idx_t column_count);
+	//! Check if the inlined data tables can store the rows in columns of the given types, cast to them or as they are
+	virtual bool CanInlineRowsAs(ColumnDataCollection &rows, const vector<LogicalType> &column_types, bool cast_rows);
 	//! Check if this metadata manager supports the DuckDB Appender API for fast inserts
 	//! Returns true for DuckDB and SQLite metadata, false for Postgres and Quack
 	virtual bool SupportsAppender() const {

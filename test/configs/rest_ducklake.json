@@ -878,7 +878,8 @@
         "test/sql/quack/branch_write_delete_fallback_date.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
-        "test/sql/data_inlining/postgres_inlined_row_width.test"
+        "test/sql/data_inlining/postgres_inlined_row_width.test",
+        "test/sql/data_inlining/postgres_inlined_row_width_alter.test"
       ]
     },
     {

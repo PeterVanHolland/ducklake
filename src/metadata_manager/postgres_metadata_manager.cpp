@@ -452,6 +452,10 @@ static void AddValueWidths(Vector &values, const LogicalType &type, idx_t count,
 	}
 }
 
+bool PostgresMetadataManager::StoredAsText(const LogicalType &type) {
+	return DuckLakeTypes::IsNested(type) || GetColumnTypeInternal(type) == "VARCHAR";
+}
+
 bool PostgresMetadataManager::WidthFromText(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::DECIMAL) {
 		return true;
@@ -462,8 +466,7 @@ bool PostgresMetadataManager::WidthFromText(const LogicalType &type) {
 	                                      TypeVisitor::Contains(type, LogicalTypeId::TIMESTAMP_TZ_NS))) {
 		return false;
 	}
-	// the tables hold a nested value and a value of a type that they map to VARCHAR as text
-	return DuckLakeTypes::IsNested(type) || GetColumnTypeInternal(type) == "VARCHAR";
+	return StoredAsText(type);
 }
 
 bool PostgresMetadataManager::InlinedRowsCanFitPage(DataChunk &chunk, idx_t column_count) {
@@ -525,6 +528,26 @@ bool PostgresMetadataManager::CanInlineValues(DataChunk &chunk, idx_t column_cou
 		}
 	}
 	return InlinedRowsCanFitPage(chunk, column_count);
+}
+
+bool PostgresMetadataManager::CanInlineRowsAs(ColumnDataCollection &rows, const vector<LogicalType> &column_types,
+                                              bool cast_rows) {
+	vector<LogicalType> stored_types;
+	for (idx_t col = 0; col < column_types.size(); col++) {
+		auto &type = rows.Types()[col];
+		// a text in the tables stays the text of the written value, any other value takes the type of its column
+		bool keeps_text = !cast_rows && StoredAsText(type) && StoredAsText(column_types[col]);
+		stored_types.push_back(keeps_text ? type : column_types[col]);
+	}
+	auto context = transaction.context.lock();
+	for (auto &chunk : rows.Chunks()) {
+		DataChunk stored;
+		DuckLakeInlinedData::CastChunk(*context, chunk, stored_types, stored);
+		if (!CanInlineValues(stored, stored_types.size())) {
+			return false;
+		}
+	}
+	return true;
 }
 
 string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_type) {

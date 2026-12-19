@@ -1,5 +1,7 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+
 #include <algorithm>
 #include <numeric>
 
@@ -14,6 +16,24 @@ idx_t DuckLakeInlinedData::Count() const {
 
 bool DuckLakeInlinedData::HasPreservedRowIds() const {
 	return !row_ids.empty();
+}
+
+void DuckLakeInlinedData::CastChunk(ClientContext &context, DataChunk &chunk, const vector<LogicalType> &types,
+                                    DataChunk &result) {
+	vector<bool> is_cast;
+	for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
+		is_cast.push_back(chunk.data[col_idx].GetType() != types[col_idx]);
+	}
+	// only a column that is cast needs a buffer of its own
+	result.Initialize(context, types, is_cast);
+	for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
+		if (is_cast[col_idx]) {
+			VectorOperations::Cast(context, chunk.data[col_idx], result.data[col_idx], chunk.size());
+		} else {
+			result.data[col_idx].Reference(chunk.data[col_idx]);
+		}
+	}
+	result.SetChildCardinality(chunk.size());
 }
 
 int64_t DuckLakeInlinedData::GetOutputRowId(idx_t position) const {

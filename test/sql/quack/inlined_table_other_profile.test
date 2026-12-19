@@ -1,5 +1,5 @@
 # name: test/sql/quack/inlined_table_other_profile.test
-# description: A Quack attachment writes rows to files when a metadata profile created the inlined data table
+# description: A Quack attachment does not inline rows into columns that a metadata profile created with another type
 # group: [quack]
 
 require ducklake

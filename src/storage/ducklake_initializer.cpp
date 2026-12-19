@@ -290,7 +290,8 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
-	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));
+	catalog.SetMetadataProfile(DuckLakeMetadataProfile::Resolve(
+	    DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type), *transaction.GetConnection().context));
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,
 	                                     catalog.MetadataProfile().reset_settings);

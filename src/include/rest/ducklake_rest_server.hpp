@@ -17,6 +17,7 @@
 #include "common/ducklake_commit_outcome.hpp"
 #include "rest/ducklake_rest_api.hpp"
 #include "rest/ducklake_rest_multipart.hpp"
+#include "storage/ducklake_commit_answers.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -72,6 +73,13 @@ struct DuckLakeRESTPendingCommit : public DuckLakeRESTRequestContext {
 	bool CanShareSnapshotWith(const DuckLakeRESTPendingCommit &other) const;
 };
 
+//! The answer of the server to a commit request
+struct DuckLakeRESTCommitAnswer {
+	int32_t status = 200;
+	string response;
+	string content_type;
+};
+
 //! Runs the commit requests of a catalog one at a time. The request that finds no commit running runs the queued
 //! commits itself, the others wait for their result. The commit at the front of the queue runs next, together with all
 //! queued commits that can share its snapshot
@@ -81,6 +89,9 @@ public:
 
 	//! With a hold, the commits only start to run once that many wait in the queue (for tests)
 	void Submit(DuckLakeRESTPendingCommit &commit, idx_t hold, const run_commits_t &run_commits);
+
+	//! By the commit id of the requests that have one
+	DuckLakeCommitAnswers<string, DuckLakeRESTCommitAnswer> answers;
 
 private:
 	vector<reference<DuckLakeRESTPendingCommit>> TakeNext();
@@ -225,6 +236,12 @@ private:
 	};
 	//! The catalog of a request, throws if there is none
 	ServedCatalog GetCatalog(optional_ptr<const string> prefix);
+	//! Answers a commit request, with the answer to its first copy if its id arrived before
+	DuckLakeRESTCommitAnswer AnswerCommit(const ServedCatalog &served, DuckLakeRESTRequestContext context,
+	                                      rest_endpoint_t endpoint, bool group_commit, string request_json);
+	//! Runs a commit request through the queue of its catalog
+	DuckLakeRESTCommitAnswer SubmitCommit(const ServedCatalog &served, DuckLakeRESTRequestContext context,
+	                                      rest_endpoint_t endpoint, bool group_commit, string request_json);
 	//! Runs an endpoint in a request of its own. A request that fails is rolled back and sets its commit outcome
 	static void RunRequest(const ServedCatalog &served, const DuckLakeRESTRequestContext &context,
 	                       const std::function<string(DuckLakeRESTRequest &)> &endpoint, string &response,

@@ -1,0 +1,115 @@
+# name: test/sql/functions/ducklake_commit_repeated_id.test
+# description: A staged commit that reaches ducklake_commit twice under one commit id is committed once
+# group: [functions]
+
+require ducklake
+
+load {TEST_DIR}/ducklake_commit_repeated_id_host.db
+
+# the metadata of a lake in the schema of the database, as on a server that runs staged commits
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/ducklake_commit_repeated_id.db' AS dl
+(DATA_PATH '{TEST_DIR}/ducklake_commit_repeated_id_files')
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+COPY FROM DATABASE __ducklake_metadata_dl TO ducklake_commit_repeated_id_host
+
+statement ok
+DETACH dl
+
+include test/template/staged_commit_tables.test_template
+
+statement ok
+CREATE MACRO stage_header() AS TABLE
+SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1
+
+statement ok
+INSERT INTO ducklake_staged_commit FROM stage_header()
+
+query III
+SELECT * FROM ducklake_commit('main', 1, commit_id => 'first')
+----
+2	1	false
+
+# the request reaches the server a second time, it gets the answer of the first and commits nothing
+query III
+SELECT * FROM ducklake_commit('main', 1, commit_id => 'first')
+----
+2	1	false
+
+# the schema of the commit in another spelling is the same schema
+query III
+SELECT * FROM ducklake_commit('MAIN', 1, commit_id => 'first')
+----
+2	1	false
+
+query I
+SELECT count(*) FROM ducklake_snapshot
+----
+3
+
+# another id is another commit
+statement ok
+TRUNCATE ducklake_staged_commit
+
+statement ok
+INSERT INTO ducklake_staged_commit FROM stage_header()
+
+query III
+SELECT * FROM ducklake_commit('main', 1, commit_id => 'second')
+----
+3	1	false
+
+# a commit that is rejected keeps its answer too, the server may have removed its files
+statement ok
+TRUNCATE ducklake_staged_commit
+
+statement error
+SELECT * FROM ducklake_commit('main', 1, commit_id => 'third')
+----
+no staged commit header
+
+statement ok
+INSERT INTO ducklake_staged_commit FROM stage_header()
+
+statement error
+SELECT * FROM ducklake_commit('main', 1, commit_id => 'third')
+----
+no staged commit header
+
+query III
+SELECT * FROM ducklake_commit('main', 1, commit_id => 'fourth')
+----
+4	1	false
+
+# a commit without an id commits every time
+statement ok
+TRUNCATE ducklake_staged_commit
+
+statement ok
+INSERT INTO ducklake_staged_commit FROM stage_header()
+
+query III
+SELECT * FROM ducklake_commit('main', 1)
+----
+5	1	false
+
+statement ok
+TRUNCATE ducklake_staged_commit
+
+statement ok
+INSERT INTO ducklake_staged_commit FROM stage_header()
+
+query III
+SELECT * FROM ducklake_commit('main', 1)
+----
+6	1	false
+
+query I
+SELECT count(*) FROM ducklake_snapshot
+----
+7

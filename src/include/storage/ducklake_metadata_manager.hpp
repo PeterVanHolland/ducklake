@@ -1363,6 +1363,10 @@ protected:
 	string GetInlinedTableQuery(const DuckLakeTableInfo &table, const Identifier &table_name);
 	bool CanInlineColumn(const Identifier &name, const LogicalType &type);
 	string GetInliningObstacle(const Identifier &name, const LogicalType &type);
+	//! What is wrong with the column type that the metadata profile gives to a column of the type, empty when it fits
+	string GetUnfitColumnType(const LogicalType &type);
+	//! Refuses inlined rows for a table that has a column with an unfit column type
+	void VerifyInlinedColumnTypes(TableIndex table_id, optional_ptr<const DuckLakeTableInfo> new_inlined_table);
 	string GetColumnType(const DuckLakeColumnInfo &col);
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery() const;

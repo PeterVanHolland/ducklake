@@ -226,7 +226,47 @@ string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, cons
 	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); })) {
 		return StringUtil::Format("column %s has type %s, which cannot be inlined", name, type);
 	}
+	auto unfit_column_type = GetUnfitColumnType(type);
+	if (!unfit_column_type.empty()) {
+		return StringUtil::Format("column %s has type %s, which the metadata profile creates as %s", name, type,
+		                          unfit_column_type);
+	}
 	return string();
+}
+
+void DuckLakeMetadataManager::VerifyInlinedColumnTypes(TableIndex table_id,
+                                                       optional_ptr<const DuckLakeTableInfo> new_inlined_table) {
+	if (GetMetadataProfile().unfit_column_types.empty()) {
+		return;
+	}
+	// rows that did not pass the obstacles of this metadata database, as the rows of a REST client
+	vector<DuckLakeColumnInfo> columns;
+	if (new_inlined_table) {
+		columns = new_inlined_table->columns;
+	} else {
+		auto table_entry = transaction.GetCatalog().GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+		if (!table_entry) {
+			return;
+		}
+		columns = table_entry->Cast<DuckLakeTableEntry>().GetTableColumns();
+	}
+	for (auto &col : columns) {
+		auto type = DuckLakeTypes::FromColumnInfo(col);
+		auto unfit_column_type = GetUnfitColumnType(type);
+		if (!unfit_column_type.empty()) {
+			throw InvalidInputException("Cannot inline a row with column %s of type %s, which the metadata profile "
+			                            "creates as %s",
+			                            col.name, type, unfit_column_type);
+		}
+	}
+}
+
+string DuckLakeMetadataManager::GetUnfitColumnType(const LogicalType &type) {
+	// the profile gives a column type to the type that is stored
+	auto storage_type = TypeIsNativelySupported(type) ? type : DuckLakeUtil::GetInlinedStorageType(*this, type);
+	auto &unfit_column_types = GetMetadataProfile().unfit_column_types;
+	auto unfit = unfit_column_types.find(storage_type.id());
+	return unfit == unfit_column_types.end() ? string() : unfit->second;
 }
 
 bool DuckLakeMetadataManager::CanInlineColumn(const Identifier &name, const LogicalType &type) {
@@ -7017,6 +7057,7 @@ string DuckLakeMetadataManager::WriteNewInlinedData(DuckLakeSnapshot &commit_sna
 		}
 
 		bool needs_encoding = false;
+		VerifyInlinedColumnTypes(entry.table_id, new_inlined_table);
 		for (auto &type : entry.data->data->Types()) {
 			needs_encoding |= DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
 		}

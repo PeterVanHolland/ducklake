@@ -36,26 +36,9 @@ RESTMetadataManager::~RESTMetadataManager() {
 
 //! The core refers to the inlined data of a table at a schema version by the name that the inlined data table has in a
 //! metadata database (users see it as the filename of the rows). The REST API only knows the table and the version.
-static const char *INLINED_TABLE_PREFIX = "ducklake_inlined_data_";
 
 static Identifier InlinedTableName(TableIndex table_id, idx_t schema_version) {
 	return DuckLakeMetadataManager::InlinedTableNameFor(table_id.index, schema_version);
-}
-
-struct RESTInlinedTableHandle {
-	TableIndex table_id;
-	idx_t schema_version;
-};
-
-static RESTInlinedTableHandle ParseInlinedTableName(const string &name) {
-	if (!StringUtil::StartsWith(name, INLINED_TABLE_PREFIX)) {
-		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", name);
-	}
-	auto parts = StringUtil::Split(name.substr(strlen(INLINED_TABLE_PREFIX)), '_');
-	if (parts.size() != 2) {
-		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", name);
-	}
-	return {TableIndex(std::stoull(parts[0])), std::stoull(parts[1])};
 }
 
 //! Entries created by the transaction are referred to by negative placeholder ids
@@ -64,6 +47,14 @@ static int64_t ToRequestId(idx_t id) {
 		return -NumericCast<int64_t>(id - DuckLakeConstants::TRANSACTION_LOCAL_ID_START + 1);
 	}
 	return NumericCast<int64_t>(id);
+}
+
+template <class T>
+static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
+	auto request = make_uniq<T>();
+	auto &result = *request;
+	requests.push_back(std::move(request));
+	return result;
 }
 
 DuckLakeRESTClient &RESTMetadataManager::GetClient() {
@@ -369,7 +360,7 @@ static void SetProjection(REQUEST &request, const PLAN &plan) {
 		return;
 	}
 	vector<RESTColumnIdentifier> columns;
-	for (auto &column : projection.columns) {
+	for (auto &column : projection.fields) {
 		columns.push_back(ToColumnIdentifier(column.first, column.second));
 	}
 	request.columns = RESTOptional<vector<RESTColumnIdentifier>>(std::move(columns));
@@ -378,14 +369,14 @@ static void SetProjection(REQUEST &request, const PLAN &plan) {
 RESTMetadataManager::InlinedRowsPlan
 RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
-	auto wanted = RESTInlinedProjection::From(projection);
+	auto wanted = RESTInlinedField::From(projection);
 	auto cached = inlined_rows_cache.FindResponse(key, wanted);
 	if (cached) {
 		return {false, wanted, std::move(cached)};
 	}
 	if (inlined_rows_cache.HasResponse(key)) {
 		// other scans of the table need other columns: get all of them, so that no scan has to ask again
-		wanted = RESTInlinedProjection();
+		wanted = RESTInlinedField();
 	}
 	return {true, wanted, nullptr};
 }
@@ -396,12 +387,16 @@ static bool HasNewerFile(const RESTInlinedRowsResponse &response, optional_idx m
 	       (!response.max_file_id.IsValid() || response.max_file_id.GetIndex() < max_file_id.GetIndex());
 }
 
-//! The largest data file id of a file list, a flush of the inlined rows writes a larger one
+//! The largest id of the listed data files that were written since the snapshot
 template <class T>
-static optional_idx MaxFileId(const vector<T> &files) {
+static optional_idx MaxFileId(const vector<T> &files, DuckLakeSnapshot snapshot) {
 	optional_idx result;
 	for (auto &file : files) {
-		if (file.file_id.IsValid() && (!result.IsValid() || file.file_id.index > result.GetIndex())) {
+		// a filter decides which older files are listed, a flush writes a file from the next file id on
+		if (!file.file_id.IsValid() || file.file_id.index < snapshot.next_file_id) {
+			continue;
+		}
+		if (!result.IsValid() || file.file_id.index > result.GetIndex()) {
 			result = file.file_id.index;
 		}
 	}
@@ -409,8 +404,8 @@ static optional_idx MaxFileId(const vector<T> &files) {
 }
 
 static optional_idx MaxFileId(const vector<DuckLakeFileListEntry> &insertions,
-                              const vector<DuckLakeDeleteScanEntry> &deletions) {
-	return insertions.empty() ? MaxFileId(deletions) : MaxFileId(insertions);
+                              const vector<DuckLakeDeleteScanEntry> &deletions, DuckLakeSnapshot snapshot) {
+	return insertions.empty() ? MaxFileId(deletions, snapshot) : MaxFileId(insertions, snapshot);
 }
 
 template <class REQUEST, class SEND>
@@ -429,20 +424,18 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::RequestInlinedRows(REQU
 			return plan.cached;
 		}
 		// a flush moved the cached rows into a file of this list, so the rows come with the files again
-		plan = InlinedRowsPlan {true, RESTInlinedProjection(), nullptr};
+		plan = InlinedRowsPlan {true, RESTInlinedField(), nullptr};
 	}
 }
 
-vector<DuckLakeFileListEntry> RESTMetadataManager::GetFilesForTable(
+RESTSelectResponse RESTMetadataManager::SelectFiles(
     DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
-    bool include_local_changes, optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, bool extended,
     optional_ptr<identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>>> inlined_rows) {
-	if (IsTransactionLocal(table.GetTableId())) {
-		return {};
-	}
 	RESTSelectRequest request;
 	request.snapshot = snapshot;
 	request.table_id = table.GetTableId().index;
+	request.extended = extended;
 	if (filter_info) {
 		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
 	}
@@ -461,14 +454,27 @@ vector<DuckLakeFileListEntry> RESTMetadataManager::GetFilesForTable(
 			        page_request.page_token = page_token;
 			        return GetClient().Select(page_request);
 		        },
-		        [&](RESTSelectResponse &page) { AppendEntries(response.files, page.files); });
+		        [&](RESTSelectResponse &page) {
+			        AppendEntries(response.files, page.files);
+			        AppendEntries(response.extended_files, page.extended_files);
+		        });
 		    inlined_data = std::move(response.inlined_data);
-		    return MaxFileId(response.files);
+		    return extended ? MaxFileId(response.extended_files, snapshot) : MaxFileId(response.files, snapshot);
 	    });
 	if (inlined_rows) {
 		(*inlined_rows)[InlinedTableName(table.GetTableId(), snapshot.schema_version)] = CommittedRows(*rows_response);
 	}
-	return std::move(response.files);
+	return response;
+}
+
+vector<DuckLakeFileListEntry> RESTMetadataManager::GetFilesForTable(
+    DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
+    bool include_local_changes, optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+    optional_ptr<identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>>> inlined_rows) {
+	if (IsTransactionLocal(table.GetTableId())) {
+		return {};
+	}
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, false, inlined_rows).files);
 }
 
 vector<DuckLakeFileListExtendedEntry>
@@ -476,32 +482,7 @@ RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLak
                                               const FilterPushdownInfo *filter_info,
                                               optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
-	RESTSelectRequest request;
-	request.snapshot = snapshot;
-	request.table_id = table.GetTableId().index;
-	request.extended = true;
-	if (filter_info) {
-		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
-	}
-	RESTInlinedRowsKey inlined_key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index};
-	RESTSelectResponse response;
-	RequestInlinedRows(
-	    request, inlined_key, PlanInlinedRows(inlined_key, projection), [&](unique_ptr<RESTInlinedRows> &inlined_data) {
-		    response = GetClient().Select(request);
-		    transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
-		    AddPages<RESTSelectResponse>(
-		        transaction.GetCatalog(), response.page_tokens,
-		        [&](const string &page_token) {
-			        RESTSelectRequest page_request;
-			        page_request.table_id = table.GetTableId().index;
-			        page_request.page_token = page_token;
-			        return GetClient().Select(page_request);
-		        },
-		        [&](RESTSelectResponse &page) { AppendEntries(response.extended_files, page.extended_files); });
-		    inlined_data = std::move(response.inlined_data);
-		    return MaxFileId(response.extended_files);
-	    });
-	return std::move(response.extended_files);
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, true).extended_files);
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ToQueryResult(RESTRowSet rows) {
@@ -524,7 +505,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		request.snapshot = snapshot;
 		request.table_id = key.table_id;
 		auto response = GetClient().Select(request);
-		max_file_id = MaxFileId(response.files);
+		max_file_id = MaxFileId(response.files, snapshot);
 		inlined_data = std::move(response.inlined_data);
 	} else {
 		// LCOV_EXCL_START
@@ -535,11 +516,11 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		request.snapshot = snapshot;
 		request.changes = key.kind == RESTInlinedRowsKind::INSERTIONS ? "insertions" : "deletions";
 		auto response = GetClient().TableChanges(request);
-		max_file_id = MaxFileId(response.insertions, response.deletions);
+		max_file_id = MaxFileId(response.insertions, response.deletions, snapshot);
 		inlined_data = std::move(response.inlined_data);
 		// LCOV_EXCL_STOP
 	}
-	return inlined_rows_cache.Add(key, RESTInlinedProjection(), std::move(inlined_data), max_file_id);
+	return inlined_rows_cache.Add(key, RESTInlinedField(), std::move(inlined_data), max_file_id);
 }
 
 shared_ptr<DuckLakeCommittedInlinedRows> RESTMetadataManager::CommittedRows(RESTInlinedRowsResponse &response) {
@@ -580,9 +561,13 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
                                                                    DuckLakeSnapshot snapshot,
                                                                    const string &inlined_table_name,
                                                                    const vector<string> &columns_to_read) {
-	auto handle = ParseInlinedTableName(inlined_table_name);
+	idx_t schema_version;
+	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version);
+	if (!table_id.IsValid()) {
+		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", inlined_table_name);
+	}
 	idx_t start_snapshot_id = kind == RESTInlinedRowsKind::SCAN ? 0 : start_snapshot.snapshot_id;
-	RESTInlinedRowsKey key {kind, start_snapshot_id, snapshot.snapshot_id, handle.table_id.index};
+	RESTInlinedRowsKey key {kind, start_snapshot_id, snapshot.snapshot_id, table_id.GetIndex()};
 	auto rows_ptr = inlined_rows_cache.Find(key, columns_to_read);
 	if (!rows_ptr) { // LCOV_EXCL_START
 		// the rows usually came along with the file list of the scan. Otherwise (or if they came with other
@@ -706,6 +691,21 @@ optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, Duck
 	return NumericCast<idx_t>(result.value.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>());
 }
 
+idx_t RESTMetadataManager::GetNextColumnId(TableIndex table_id) {
+	// the server sends the catalog of its head with the number each table has at that moment
+	RESTGetLatestSnapshotRequest request;
+	request.include_catalog = true;
+	auto response = GetClient().GetLatestSnapshot(request);
+	if (response.catalog) {
+		for (auto &table : response.catalog->tables) {
+			if (table.id == table_id && table.next_column_id.IsValid()) {
+				return table.next_column_id.GetIndex();
+			}
+		}
+	}
+	throw TransactionException(MissingColumnCounterRowText(table_id));
+}
+
 vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const DuckLakeTableEntry &table,
                                                                            DuckLakeSnapshot snapshot) {
 	auto table_id = table.GetTableId();
@@ -730,6 +730,7 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 }
 
 vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLakeSnapshotFilter &filter) {
+	// the chain restriction of the filter stays unsent, the server applies the lineage of its catalog
 	RESTListSnapshotsRequest request;
 	request.exclude_latest = filter.exclude_latest;
 	request.older_than = filter.older_than;
@@ -763,13 +764,17 @@ vector<DuckLakeSnapshotInfo> RESTMetadataManager::GetAllSnapshots(const DuckLake
 
 // LCOV_EXCL_START
 // the bind of the expiry refuses REST catalogs
-void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots) {
+void RESTMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
 	ThrowMaintenanceOnServer("expiring snapshots");
 }
 // LCOV_EXCL_STOP
 
 vector<DuckLakeSnapshotTagInfo> RESTMetadataManager::GetSnapshotTags(bool with_snapshot_time) {
 	throw NotImplementedException("DuckLake REST catalogs do not support snapshot tags");
+}
+
+vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
+	return GetClient().ListBranches(RESTListBranchesRequest()).branches;
 }
 
 vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(const string &older_than) {
@@ -798,14 +803,14 @@ static RESTOptionSetting GetOptionSetting(const DuckLakeConfigOption &option) {
 }
 
 idx_t RESTMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
-	auto &request = AddCommitRequest<RESTSetOptionRequest>();
+	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
 	request.option = GetOptionSetting(option);
 	// the server writes the option when the transaction commits
 	return 1;
 }
 
 bool RESTMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) {
-	auto &request = AddCommitRequest<RESTSetOptionRequest>();
+	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
 	request.option = GetOptionSetting(option);
 	request.reset = true;
 	return true;
@@ -888,7 +893,7 @@ RESTTableChangesResponse RESTMetadataManager::GetTableChanges(
 			        AppendEntries(response.deletions, page.deletions);
 		        });
 		    inlined_data = std::move(response.inlined_data);
-		    return MaxFileId(response.insertions, response.deletions);
+		    return MaxFileId(response.insertions, response.deletions, snapshot);
 	    });
 	if (inlined_rows) {
 		(*inlined_rows)[InlinedTableName(table.GetTableId(), snapshot.schema_version)] = CommittedRows(*rows_response);
@@ -924,7 +929,7 @@ void RESTMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 // Catalog Changes
 //===--------------------------------------------------------------------===//
 void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
-	auto &request = AddCommitRequest<RESTCreateSchemaRequest>();
+	auto &request = AddRequest<RESTCreateSchemaRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(schema.GetSchemaId().index);
 	created_oids[request.placeholder_id] = schema.oid;
 	auto parent = schema.ParentDuckLakeSchema();
@@ -938,7 +943,7 @@ void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
 
 void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const CreateTableInfo &info,
                                         const DuckLakeTableEntry &table) {
-	auto &request = AddCommitRequest<RESTCreateTableRequest>();
+	auto &request = AddRequest<RESTCreateTableRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(table.GetTableId().index);
 	created_oids[request.placeholder_id] = table.oid;
 	request.schema_id = ToRequestId(schema.GetSchemaId().index);
@@ -970,7 +975,7 @@ void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const Creat
 }
 
 void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
-	auto &request = AddCommitRequest<RESTCreateViewRequest>();
+	auto &request = AddRequest<RESTCreateViewRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(view.GetViewId().index);
 	created_oids[request.placeholder_id] = view.oid;
 	request.schema_id = ToRequestId(view.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId().index);
@@ -978,9 +983,7 @@ void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
 	request.view_uuid = view.GetViewUUID();
 	request.dialect = "duckdb";
 	request.sql = view.GetQuerySQL();
-	for (auto &alias : view.aliases) {
-		request.column_aliases.push_back(alias.GetIdentifierName());
-	}
+	request.column_aliases = IdentifiersToStrings(view.aliases);
 	if (!view.comment.IsNull()) {
 		request.comment = view.comment.ToString();
 	}
@@ -993,7 +996,7 @@ void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
 }
 
 void RESTMetadataManager::OnCreateMacro(MacroCatalogEntry &macro) {
-	auto &request = AddCommitRequest<RESTCreateMacroRequest>();
+	auto &request = AddRequest<RESTCreateMacroRequest>(catalog_requests);
 	// macros have no id before the commit: the placeholder id is a local id
 	auto placeholder_id = ToRequestId(transaction.GetLocalCatalogId());
 	local_macros[macro] = placeholder_id;
@@ -1050,7 +1053,7 @@ void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &inf
 		DuckLakeTypes::ToString(altered_type);
 		DuckLakeTypes::CheckSupportedType(altered_type, transaction.GetCatalog().GetDuckLakeVersion());
 	}
-	auto &request = AddCommitRequest<RESTAlterRequest>();
+	auto &request = AddRequest<RESTAlterRequest>(catalog_requests);
 	if (entry.type == CatalogType::TABLE_ENTRY) {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
 	} else {
@@ -1061,7 +1064,7 @@ void RESTMetadataManager::OnAlterEntry(CatalogEntry &entry, const AlterInfo &inf
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
-	auto &request = AddCommitRequest<RESTDropRequest>();
+	auto &request = AddRequest<RESTDropRequest>(catalog_requests);
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY:
 		request.entry_type = "schema";
@@ -1099,12 +1102,15 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 		return;
 	}
 	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto &last_request = *catalog_requests.back();
+	if (last_request.type == RESTAlterRequest::TYPE) {
+		last_request.Cast<RESTAlterRequest>().next_column_id = transaction.NumberedFrom(table);
+	}
 	auto partition_data = table.GetPartitionData();
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
 	// files written for the new partitioning refer to it by this id
-	auto &last_request = *catalog_requests.back();
 	if (last_request.type == RESTCreateTableRequest::TYPE) {
 		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
 	} else if (last_request.type == RESTAlterRequest::TYPE) {
@@ -1125,14 +1131,6 @@ void RESTMetadataManager::OnDropFile(TableIndex table_id, DataFileIndex data_fil
 //===--------------------------------------------------------------------===//
 // Commit
 //===--------------------------------------------------------------------===//
-template <class T>
-static T &AddRequest(vector<unique_ptr<RESTCommitRequest>> &requests) {
-	auto request = make_uniq<T>();
-	auto &result = *request;
-	requests.push_back(std::move(request));
-	return result;
-}
-
 void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transaction_changes,
                                      vector<unique_ptr<RESTCommitRequest>> &requests) {
 	auto &dropped_tables = transaction_changes.dropped_tables;
@@ -1242,10 +1240,30 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	auto &requests = request.requests;
 	// deletes go first, as the catalog changes of the transaction can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
+	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &catalog_request : catalog_requests) {
+		if (catalog_request->type == RESTAlterRequest::TYPE) {
+			auto &alter = catalog_request->Cast<RESTAlterRequest>();
+			if (alter.entry_id >= 0 &&
+			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+				// the alters of a table that the transaction drops name no number
+				alter.next_column_id = optional_idx();
+			}
+		}
 		requests.push_back(std::move(catalog_request));
 	}
 	catalog_requests.clear();
+	// drops go ahead of the creations, a new branch can take the name of a dropped one
+	for (auto &branch : flush_transaction.GetDroppedBranches()) {
+		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);
+		drop_branch.branch_name = branch.name;
+		drop_branch.branch_id = branch.branch_id;
+	}
+	for (auto &branch : flush_transaction.GetNewBranches()) {
+		auto &create_branch = AddRequest<RESTCreateBranchRequest>(requests);
+		create_branch.branch_name = branch.name;
+		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
+	}
 	// inserts go last, they are in the format of the tables at the end of the transaction
 	AddInserts(transaction_changes, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
@@ -1256,16 +1274,27 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 	request.retry->max_retry_count = retry_config.max_retry_count;
 	request.retry->retry_wait_ms = retry_config.retry_wait_ms;
 	request.retry->retry_backoff = retry_config.retry_backoff;
+	// a group commit lets the server publish the transaction in a snapshot that it shares with other transactions
+	bool group_commit = false;
+	auto context = transaction.context.lock();
+	if (context) {
+		context->TryGetCurrentSetting("ducklake_rest_group_commit", group_commit);
+	}
 	RESTCommitTransactionResponse response;
 	try {
-		response = GetClient().CommitTransaction(request);
+		response = group_commit ? GetClient().GroupCommitTransaction(request) : GetClient().CommitTransaction(request);
 	} catch (std::exception &ex) {
-		// the server rejected the commit, but after a failed request or response it might have committed
-		if (ErrorData(ex).Type() != ExceptionType::IO) {
+		if (ErrorData(ex).Type() == ExceptionType::IO) {
+			// after a failed request or response the server might have committed
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		} else {
+			// the server rejected the commit
 			flush_transaction.CleanupFiles();
 		}
 		throw;
 	}
+	// the server answered: the commit is published, also if applying its answer fails
+	flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
 	if (RESTIsNull(response.snapshot)) {
 		// nothing was written that creates a snapshot (e.g. only options were set)
 		flush_transaction.ApplyServerSideCommit(transaction_snapshot.schema_version);

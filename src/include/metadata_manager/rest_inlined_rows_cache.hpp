@@ -20,22 +20,15 @@ namespace duckdb {
 //! Which inlined rows a response holds: the rows of a scan, or the rows that were inserted or deleted in a range
 enum class RESTInlinedRowsKind : uint8_t { SCAN, INSERTIONS, DELETIONS };
 
-//! A column of inlined rows, or a field of a struct: all of it, or the fields of the struct that are read
+//! The inlined rows, a column of them or a field of a struct: all of it, or its columns or fields that are read
 struct RESTInlinedField {
+	//! The whole columns of a scan, or all columns without a projection
+	static RESTInlinedField From(optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
+
 	bool Covers(const RESTInlinedField &other) const;
 
 	bool all = true;
 	map<idx_t, RESTInlinedField> fields;
-};
-
-//! The columns of inlined rows: all columns, or the field ids of top-level columns
-struct RESTInlinedProjection {
-	static RESTInlinedProjection From(optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
-
-	bool Covers(const RESTInlinedProjection &other) const;
-
-	bool all = true;
-	map<idx_t, RESTInlinedField> columns;
 };
 
 //! The inlined rows of a table
@@ -47,9 +40,9 @@ struct RESTCachedInlinedRows {
 
 //! One response of the server: the inlined rows of the table, none if the table has no inlined rows
 struct RESTInlinedRowsResponse {
-	RESTInlinedProjection projection;
+	RESTInlinedField projection;
 	shared_ptr<RESTCachedInlinedRows> rows;
-	//! The largest data file id of the file list that came with the rows, a later flush writes a larger one
+	//! The largest id of the files written since the snapshot in the list that came with the rows
 	optional_idx max_file_id;
 	//! The rows in the form a scan reads, built once
 	mutex committed_lock;
@@ -78,9 +71,9 @@ public:
 	bool HasInlinedRows(idx_t snapshot_id, idx_t table_id, bool &has_inlined_rows) const;
 	//! The newest response that has the columns
 	shared_ptr<RESTInlinedRowsResponse> FindResponse(const RESTInlinedRowsKey &key,
-	                                                 const RESTInlinedProjection &projection) const;
+	                                                 const RESTInlinedField &projection) const;
 	//! Adds a response, which takes over the responses that have a subset of its columns or an older file list
-	shared_ptr<RESTInlinedRowsResponse> Add(const RESTInlinedRowsKey &key, const RESTInlinedProjection &projection,
+	shared_ptr<RESTInlinedRowsResponse> Add(const RESTInlinedRowsKey &key, const RESTInlinedField &projection,
 	                                        unique_ptr<RESTInlinedRows> inlined_data, optional_idx max_file_id);
 	//! The rows of a response that has the columns to read, which are column names that are optionally cast
 	shared_ptr<RESTCachedInlinedRows> Find(const RESTInlinedRowsKey &key, const vector<string> &columns_to_read) const;

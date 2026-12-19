@@ -5265,7 +5265,7 @@ bool DuckLakeMetadataManager::HasDataFile(const DuckLakeTableEntry &table, DuckL
 		for (auto &row : *result) {
 			auto file_path = ReadPath(row, 0);
 			// a committed file the transaction dropped can be registered again
-			if (IsDroppedFile(FromRelativePath(file_path, table.DataPath()), row.GetValue<idx_t>(2))) {
+			if (transaction.FileIsDropped(DataFileIndex(row.GetValue<idx_t>(2)))) {
 				continue;
 			}
 			if (DuckLakeUtil::CanonicalPathKey(fs, FromRelativePath(file_path, table.DataPath(), separator)) == key) {
@@ -5277,12 +5277,6 @@ bool DuckLakeMetadataManager::HasDataFile(const DuckLakeTableEntry &table, DuckL
 	auto scheduled = Query(GetScheduledFilesNamedSql({path}));
 	scheduled->ThrowIfError("Failed to look up a file scheduled for deletion in DuckLake: ");
 	return ReadCanonicalPaths(*scheduled, fs, transaction.GetCatalog().DataPath(), separator).count(key) > 0;
-}
-
-bool DuckLakeMetadataManager::IsDroppedFile(const string &path, idx_t data_file_id) const {
-	auto &dropped_files = transaction.GetDroppedFiles();
-	auto dropped = dropped_files.find(path);
-	return dropped != dropped_files.end() && dropped->second.index == data_file_id;
 }
 
 vector<DuckLakeFileListEntry>

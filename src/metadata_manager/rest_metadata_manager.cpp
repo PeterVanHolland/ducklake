@@ -436,7 +436,7 @@ bool RESTMetadataManager::HasDataFile(const DuckLakeTableEntry &table, DuckLakeS
 	auto has_path = [&](const vector<DuckLakeFileListEntry> &files) {
 		for (auto &file : files) {
 			// a committed file the transaction dropped can be registered again
-			if (IsDroppedFile(file.file.path, file.file_id.index)) {
+			if (transaction.FileIsDropped(file.file_id)) {
 				continue;
 			}
 			if (DuckLakeUtil::CanonicalPathKey(fs, file.file.path) == key) {

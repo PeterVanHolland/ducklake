@@ -1389,8 +1389,6 @@ protected:
 	//! Loads the paths of tables that are not in the current snapshot with a single query
 	void LoadTablePaths(const vector<TableIndex> &table_ids);
 	FileSystem &GetFileSystem();
-	//! Whether the transaction dropped the committed file with this path and id
-	bool IsDroppedFile(const string &path, idx_t data_file_id) const;
 
 private:
 	DuckLakeFileData ReadFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx, bool is_encrypted);

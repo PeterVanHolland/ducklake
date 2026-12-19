@@ -1,0 +1,202 @@
+# name: test/sql/transaction/failed_statement_files.test
+# description: A flush, merge or rewrite that fails for one table removes the files it wrote for the other tables
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/failed_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE flushed_first (i BIGINT, s VARCHAR)
+
+statement ok
+CREATE TABLE blocked (i BIGINT, s VARCHAR)
+
+statement ok
+ALTER TABLE blocked SET PARTITIONED BY (i)
+
+statement ok
+CREATE TABLE flushed_last (i BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO blocked VALUES (1, 'x')
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+# a file takes the place of the directory of partition 0, so its flush fails after the other tables are written
+statement ok
+COPY (SELECT 1 AS x) TO '{TEST_DIR}/failed_files/main/blocked/i=0' (FORMAT csv)
+
+statement ok
+INSERT INTO flushed_first SELECT range, 'a' FROM range(5)
+
+statement ok
+INSERT INTO blocked VALUES (0, 'y')
+
+statement ok
+INSERT INTO flushed_last SELECT range, 'b' FROM range(5)
+
+statement ok
+SET threads = 1
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake')
+----
+Failed to create directory
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+# the files that the transaction holds leave with its rollback
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO flushed_first SELECT range, 'c' FROM range(20)
+
+statement error
+CALL ducklake_flush_inlined_data('ducklake')
+----
+Failed to create directory
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+query III
+SELECT (SELECT count(*) FROM flushed_first), (SELECT count(*) FROM blocked), (SELECT count(*) FROM flushed_last)
+----
+5	2	5
+
+# a flush that succeeds keeps its files, also in a transaction
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'flushed_first')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'flushed_last')
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+query IIII
+SELECT (SELECT count(*) FROM flushed_first), (SELECT sum(i) FROM flushed_first),
+       (SELECT count(*) FROM flushed_last), (SELECT sum(i) FROM flushed_last)
+----
+5	10	5	10
+
+# a failed NOT NULL check of written rows leaves no file
+statement ok
+CREATE TABLE checked (i BIGINT NOT NULL)
+
+statement error
+INSERT INTO checked SELECT CASE WHEN range < 19 THEN range END FROM range(20)
+----
+NOT NULL constraint failed
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+# a merge and a rewrite of several tables fail in the sort of one of them
+foreach tbl compacted_first unsortable compacted_second compacted_last
+
+statement ok
+CREATE TABLE {tbl} (i BIGINT, s VARCHAR)
+
+statement ok
+INSERT INTO {tbl} SELECT range, 'x' FROM range(20)
+
+statement ok
+INSERT INTO {tbl} SELECT range, 'x' FROM range(20)
+
+endloop
+
+statement ok
+ALTER TABLE unsortable SET SORTED BY (CAST(s AS INTEGER))
+
+statement ok
+SET threads = 4
+
+# the tables are compacted concurrently, so the statement is repeated
+loop i 0 10
+
+statement error
+CALL ducklake_merge_adjacent_files('ducklake')
+----
+Could not convert string 'x' to INT32
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+foreach tbl compacted_first unsortable compacted_second compacted_last
+
+statement ok
+DELETE FROM {tbl} WHERE i < 15
+
+endloop
+
+loop i 0 10
+
+statement error
+CALL ducklake_rewrite_data_files('ducklake', delete_threshold => 0.5)
+----
+Could not convert string 'x' to INT32
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+# without the sort key both compactions succeed and keep their files
+statement ok
+ALTER TABLE unsortable RESET SORTED BY
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', delete_threshold => 0.5)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true, cleanup_all => true)
+----
+0
+
+foreach tbl compacted_first unsortable compacted_second compacted_last
+
+query II
+SELECT count(*), sum(i) FROM {tbl}
+----
+10	170
+
+endloop

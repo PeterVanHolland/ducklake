@@ -1,4 +1,5 @@
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/map.hpp"
@@ -84,6 +85,7 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 	}
 	CopyToPropagateStatsInput stats_input {context, *function_data, column_stats};
 	copy_fun.function.copy_to_propagate_statistics(stats_input);
+	DuckLakePendingFiles::Keep(context, delete_file_path);
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
 
 	// set up stats to get them from function
@@ -165,6 +167,7 @@ static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input,
 	}
 
 	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
+	DuckLakePendingFiles::Keep(input.context, delete_file_path);
 	auto result = DuckLakePuffinWriter::Write(input.fs, delete_file_path, input.data_file_path, blobs);
 
 	DuckLakeDeleteFile delete_file;
@@ -263,6 +266,7 @@ void DuckLakeDeleteFileWriter::SetCommitSnapshot(ClientContext &context, DuckLak
 	written_file.overwritten_delete_file = delete_file.overwritten_delete_file;
 	written_file.max_snapshot = commit_snapshot;
 	delete_file = std::move(written_file);
+	DuckLakePendingFiles::Release(context, {delete_file.file_name});
 }
 
 DuckLakeDeleteFile DuckLakeDeleteFileWriter::MoveSnapshots(ClientContext &context, DuckLakeTransaction &transaction,

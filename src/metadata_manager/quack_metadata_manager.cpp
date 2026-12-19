@@ -129,7 +129,7 @@ static bool HasNewInlinedFileDeletes(DuckLakeTransaction &transaction) {
 }
 
 void QuackMetadataManager::KeepInlinedTableColumns(DuckLakeTableEntry &table) {
-	// a commit staged for the server compares no columns: rows that skipped the planning (a REST client) end here
+	// refuses the rows that skipped the planning, as those of a REST client
 	// a REST server hands over the committed entry of a table that its transaction has altered
 	auto local_entry = transaction.GetLocalEntryById(table.GetTableId());
 	auto &current_table = local_entry ? local_entry->Cast<DuckLakeTableEntry>() : table;

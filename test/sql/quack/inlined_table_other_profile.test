@@ -1,5 +1,5 @@
 # name: test/sql/quack/inlined_table_other_profile.test
-# description: A Quack attachment writes rows to files instead of an inlined data table whose columns a direct attach has created under a metadata profile, and refuses the rows of a REST client for it: a string that went into a binary column was stored with its escape codes resolved
+# description: A Quack attachment writes rows to files when a metadata profile created the inlined data table
 # group: [quack]
 
 require ducklake

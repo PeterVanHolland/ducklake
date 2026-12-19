@@ -28,7 +28,7 @@ const DuckLakeMetadataProfile &DuckLakeMetadataProfile::Default() {
 	return DEFAULT_PROFILE;
 }
 
-//! Whether a profile entry is for a nested type, by its type id: not every type id makes a type
+//! Whether a profile entry is for a nested type
 static bool IsNestedTypeId(LogicalTypeId type) {
 	switch (type) {
 	case LogicalTypeId::STRUCT:

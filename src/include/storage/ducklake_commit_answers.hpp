@@ -54,12 +54,13 @@ public:
 				context->BlockingInterruptCheck();
 			} catch (std::exception &ex) {
 				// the request that runs the commit goes on
-				ErrorOfUnknownPublication(ErrorData(ex)).Throw();
+				ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, ErrorData(ex)).Throw();
 			}
 		}
 		// a copy that cannot get the answer must not take the commit for rejected
 		if (answer->lost) {
-			ErrorOfUnknownPublication(ErrorData(ExceptionType::OUT_OF_MEMORY, "the answer was not kept")).Throw();
+			ErrorData lost(ExceptionType::OUT_OF_MEMORY, "the answer was not kept");
+			ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, lost).Throw();
 		}
 		if (answer->error.HasError()) {
 			answer->error.Throw();
@@ -67,7 +68,7 @@ public:
 		try {
 			result = answer->result;
 		} catch (std::exception &ex) {
-			ErrorOfUnknownPublication(ErrorData(ex)).Throw();
+			ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, ErrorData(ex)).Throw();
 		}
 		return true;
 	}

@@ -1,0 +1,90 @@
+# name: test/sql/data_inlining/flush_inlined_deletes_concurrent.test
+# description: A flush of inlined deletions writes the delete files of several data files at the same time
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+# the delay of the local file system is not there on Windows
+require notwindows
+
+statement ok
+SET async_threads = 4
+
+# a lake of its own, the log of this database has to show the files that the flush writes
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files/',
+    METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 2000)
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, bucket INTEGER, payload VARCHAR)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (bucket)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 16, repeat('x', 50) FROM range(2000) r(i)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+16
+
+# the delete files that were written, and whether one was started while another one was being written
+statement ok
+CREATE MACRO delete_file_writes() AS TABLE
+    WITH spans AS (
+        SELECT path, min(timestamp) AS first_event, max(timestamp) FILTER (WHERE op = 'WRITE') AS last_write
+        FROM duckdb_logs_parsed('FileSystem') WHERE contains(path, '-delete.') GROUP BY ALL)
+    SELECT count(*) FILTER (WHERE last_write IS NOT NULL), (SELECT count(*) > 0 FROM spans a JOIN spans b
+        ON a.path <> b.path AND b.first_event > a.first_event AND b.first_event < a.last_write)
+    FROM spans
+
+statement ok
+CALL enable_logging('FileSystem', storage => 'memory')
+
+# one inlined deletion in every data file, first without delete files and then with one to read for each of them
+foreach first_id 0 16
+
+statement ok
+DELETE FROM lake.t WHERE id >= {first_id} AND id < {first_id} + 16
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# every operation on a file waits, so the files of a flush that works on one at a time cannot overlap
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms = 10
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms = 0
+
+query II
+FROM delete_file_writes()
+----
+16	true
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+1968	1998504
+
+query II
+SELECT count(*), sum(delete_count) FROM lake_meta.ducklake_delete_file
+----
+16	32
+
+statement ok
+RESET async_threads

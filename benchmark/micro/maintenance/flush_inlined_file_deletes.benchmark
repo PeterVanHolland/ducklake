@@ -1,0 +1,62 @@
+# name: benchmark/micro/maintenance/flush_inlined_file_deletes.benchmark
+# description: Flush one inlined deletion for each of 4000 data files that already have a delete file, with commit
+# group: [maintenance]
+
+name Flush Inlined File Deletes
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake inlined_file_deletes_v1
+
+argument work flush_file_deletes_work
+
+cache_file ${lake}_ready.marker
+
+# The first flush gives every data file a delete file, the second delete is inlined again
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 5000);
+CREATE TABLE lake.t (id BIGINT, bucket INTEGER, payload VARCHAR);
+ALTER TABLE lake.t SET PARTITIONED BY (bucket);
+INSERT INTO lake.t SELECT i, i % 4000, repeat('x', 50) FROM range(40000) r(i);
+DELETE FROM lake.t WHERE id < 4000;
+CALL ducklake_flush_inlined_data('lake');
+DELETE FROM lake.t WHERE id >= 4000 AND id < 8000;
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> 4000
+OR (SELECT count(*) || ' ' || sum(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file) <> '4000 4000'
+OR (SELECT count(*) FROM lake.t) <> 32000
+THEN error('unexpected inlined file deletes fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+SELECT count(*) AS flushed_tables FROM ducklake_flush_inlined_data('lake');
+
+# Every data file gets a new delete file with both deleted rows
+result_query III
+SELECT flushed_tables,
+(SELECT count(*) || ' ' || sum(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file),
+(SELECT count(*) FROM lake.t)
+FROM __answer
+----
+0	4000 8000	32000

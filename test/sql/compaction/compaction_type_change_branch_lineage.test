@@ -97,6 +97,10 @@ SELECT count(*) FROM ducklake_list_files('dev', 't')
 ----
 1
 
+# main changes the type of x of u at its snapshot 8, dev at its snapshot 8 keeps the FLOAT of its fork
+statement ok
+ALTER TABLE dl.u ALTER x TYPE DOUBLE
+
 # a merge of the branch is open while dev changes the type of x of u by hand
 statement ok con1
 BEGIN

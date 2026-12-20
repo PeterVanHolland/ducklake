@@ -380,6 +380,7 @@ void DuckLakeInitializer::TakeOverMetadataName(DuckLakeTransaction &transaction,
 	if (in_memory) {
 		// the detach dropped the DuckLake that was created under the temporary name
 		InitializeNewDuckLake(transaction, has_explicit_schema);
+		transaction.MarkCatalogCreated();
 	}
 }
 

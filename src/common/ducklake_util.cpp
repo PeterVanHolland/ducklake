@@ -34,8 +34,79 @@
 #include "duckdb/common/unordered_map.hpp"
 
 #include <cmath>
+#if defined(__linux__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace duckdb {
+
+#if defined(__linux__) || defined(__APPLE__)
+//! The addresses of the stack of a thread
+struct ThreadStack {
+	uintptr_t lowest = 0;
+	uintptr_t highest = 0;
+};
+
+//! Empty for the first thread, whose stack grows on demand, and when the platform does not tell it
+static ThreadStack GetThreadStack() {
+	ThreadStack result;
+#if defined(__linux__)
+	if (getpid() == static_cast<pid_t>(syscall(SYS_gettid))) {
+		return result;
+	}
+	pthread_attr_t attributes;
+	if (pthread_getattr_np(pthread_self(), &attributes) != 0) {
+		return result;
+	}
+	void *address = nullptr;
+	size_t size = 0;
+	if (pthread_attr_getstack(&attributes, &address, &size) == 0) {
+		result.lowest = reinterpret_cast<uintptr_t>(address);
+		result.highest = result.lowest + size;
+	}
+	pthread_attr_destroy(&attributes);
+#else
+	if (pthread_main_np() != 0) {
+		return result;
+	}
+	auto thread = pthread_self();
+	result.highest = reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(thread));
+	result.lowest = result.highest - pthread_get_stacksize_np(thread);
+#endif
+	return result;
+}
+#endif
+
+idx_t DuckLakeUtil::DebugPlanDepthBudget(DatabaseInstance &db) {
+	Value setting;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_plan_depth_budget"), setting);
+	if (setting.IsNull() || setting.GetValue<uint64_t>() == 0) {
+		return NumericLimits<idx_t>::Maximum();
+	}
+	return setting.GetValue<uint64_t>();
+}
+
+idx_t DuckLakeUtil::PlanDepthBudget(DatabaseInstance &db) {
+	auto debug_budget = DebugPlanDepthBudget(db);
+#if defined(__linux__) || defined(__APPLE__)
+	// measured on a release build: a stack of 48 KiB plans a file list query with one join, each further join 3 KiB
+	static constexpr idx_t BASE_STACK = 48 * 1024;
+	static constexpr idx_t STACK_PER_LEVEL = 4 * 1024;
+	static thread_local ThreadStack stack = GetThreadStack();
+	auto frame = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+	if (frame > stack.lowest && frame <= stack.highest) {
+		// a quarter of what is left of the stack stays free
+		auto usable = (frame - stack.lowest) / 4 * 3;
+		auto levels = usable <= BASE_STACK + STACK_PER_LEVEL ? 1 : (usable - BASE_STACK) / STACK_PER_LEVEL;
+		return MinValue<idx_t>(levels, debug_budget);
+	}
+#endif
+	return debug_budget;
+}
 
 string DuckLakeUtil::ParseQuotedValue(const string &input, idx_t &pos) {
 	if (pos >= input.size() || input[pos] != '"') {

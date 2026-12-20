@@ -1045,7 +1045,9 @@ public:
 	//! The statement that reads the newest snapshot a branch holds itself and the highest schema version it recorded
 	static string BranchHeadQuery(idx_t branch_id);
 	//! The statements that tell whether an inlined data table holds a row of the branch, one per group of tables
-	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id);
+	//! A statement asks as many tables as the budget of the thread that plans it allows, 200 at most
+	static vector<string> BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id,
+	                                               idx_t plan_depth_budget);
 	//! Whether an inlined data table of the catalog holds a row of the branch
 	bool BranchHoldsInlinedRows(idx_t branch_id);
 	//! The statement that counts the data files of a table that main reads at its head
@@ -1396,13 +1398,16 @@ protected:
 	void ReadFileCounts(const QueryResultRow &row, idx_t &col_idx, DuckLakeFileData &data);
 	string GetDataFileSelectList(const string &prefix);
 	string GetDeleteFileSelectList(const string &prefix);
+	//! How many joins the file list query can have, without a limit for a database that plans the query itself
+	virtual idx_t FileListJoinBudget() const;
 	//! Build an additional WHERE fragment that prunes files by bucket() partition value.
 	//! Returns "" when no foldable equality / IN-list predicate exists on a bucket-partitioned column.
 	//! The fragment uses only string equality against ducklake_file_partition_value, so it works against
 	//! any metadata backend (DuckDB / Postgres / SQLite). Bucket hashes are pre-computed in C++.
-	string BuildBucketPartitionPruningClause(
-	    DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
-	    const string &partition_value_table = "{METADATA_CATALOG}.ducklake_file_partition_value");
+	//! Adds max_subqueries subqueries at most, one per bucket-partitioned column, and counts them in subquery_count
+	string BuildBucketPartitionPruningClause(DuckLakeTableEntry &table, const FilterPushdownInfo &filter_info,
+	                                         const string &partition_value_table, idx_t max_subqueries,
+	                                         idx_t &subquery_count);
 	//! Emit the condition for a single-column filter, registering the stats its CTE must project
 	string GenerateColumnFilterCondition(const ColumnFilterInfo &column_filter, FilterSQLResult &result,
 	                                     bool &complete);
@@ -1410,7 +1415,8 @@ protected:
 	//! A node under a parent of the same conjunction type is spliced in without parens of its own.
 	string GenerateFilterTreeCondition(const DuckLakeFilterNode &node, FilterSQLResult &result,
 	                                   bool splice_into_parent = false);
-	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info);
+	//! The conditions join the statistics of max_stats_joins columns at most
+	virtual FilterSQLResult ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info, idx_t max_stats_joins);
 	string GenerateCTESectionFromRequirements(const map<idx_t, CTERequirement> &requirements, TableIndex table_id,
 	                                          const string &metadata_table_prefix);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself

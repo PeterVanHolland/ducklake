@@ -49,6 +49,7 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 
 protected:
+	idx_t FileListJoinBudget() const override;
 	string MetadataExistsQuery() const override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, the commit batch runs in a new server transaction

@@ -588,6 +588,11 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
+idx_t PostgresMetadataManager::FileListJoinBudget() const {
+	// Postgres plans the file list query
+	return DuckLakeUtil::DebugPlanDepthBudget(transaction.GetCatalog().GetDatabase());
+}
+
 string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,

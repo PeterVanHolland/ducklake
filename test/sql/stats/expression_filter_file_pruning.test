@@ -168,7 +168,10 @@ EXPLAIN ANALYZE SELECT count(*) FROM dl.wide WHERE least(COLUMNS(*), 1) = 0
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 
-# the file list query joins the statistics of the first 32 columns
+# the file list query joins the statistics of the first 32 columns, the first thread plans it whatever its stack
+statement ok
+SET threads = 1
+
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 

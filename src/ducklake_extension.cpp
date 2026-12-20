@@ -69,6 +69,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                          "sent, for tests of a commit whose publication is unknown",
 	                          LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, SetScope::GLOBAL);
 
+	config.AddExtensionOption("ducklake_debug_plan_depth_budget",
+	                          "DEBUG SETTING: the largest number of joins and subqueries of a metadata statement whose "
+	                          "size follows the stack of the thread that plans it, for tests of the statements a small "
+	                          "stack gets; 0 leaves the size to the stack",
+	                          LogicalType::UBIGINT, Value::UBIGINT(0), nullptr, SetScope::GLOBAL);
+
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
 	loader.RegisterFunction(DuckLakeRESTRequestFunction());

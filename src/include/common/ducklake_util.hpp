@@ -41,6 +41,11 @@ class DuckLakeUtil {
 public:
 	//! File systems allow at most 255 bytes in a file name
 	static constexpr idx_t MAX_FILE_NAME_LENGTH = 255;
+	//! How many joins or subqueries a statement can have that this thread plans from here: the planner recurses once
+	//! for each, and the stack of a scheduler thread can be as small as 128 KiB
+	static idx_t PlanDepthBudget(DatabaseInstance &db);
+	//! The budget that ducklake_debug_plan_depth_budget asks for, for a statement that another database plans
+	static idx_t DebugPlanDepthBudget(DatabaseInstance &db);
 
 	//! Whether a cast to or from the type reads an instant in the time zone of the session, also in a nested type
 	static bool DependsOnTimeZone(const LogicalType &type);

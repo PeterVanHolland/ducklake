@@ -1,0 +1,30 @@
+# name: test/sql/rest/rest_file_list_plan_depth_budget.test
+# description: The runtime filter columns of a scan request get file statistics as far as the budget of the server thread goes
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS c1, range AS c2, range AS c3, range AS c4, range AS c5, range AS c6, range AS c7, range AS c8 FROM range(10)
+
+# the debug setting gives the threads of the server the budget of a small stack
+statement ok rest_db:rest_server_con
+SET ducklake_debug_plan_depth_budget = 4
+
+query I
+SELECT len(column_min_max)
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"filters": {"runtime_filter_columns": [1, 2, 3, 4, 5, 6, 7, 8]}}', part := 'files')
+----
+4
+
+# an order term takes one join, and its column keeps the statistics
+query I
+SELECT list_sort([x.column_id FOR x IN column_min_max])::VARCHAR
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"filters": {"order_by": [{"function": "max", "column_id": 8, "sort_order": "DESC"}], "runtime_filter_columns": [1, 2, 3, 4, 5, 6, 7, 8]}}', part := 'files')
+----
+[1, 2, 3, 8]

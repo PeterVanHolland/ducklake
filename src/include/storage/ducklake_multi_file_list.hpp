@@ -61,6 +61,7 @@ public:
 	const DuckLakeDeleteScanEntry &GetDeleteScanEntry(idx_t file_idx);
 	static DuckLakeFileData GetDeleteData(const DuckLakeDataFile &file);
 	static DuckLakeFileData GetDeleteData(const DuckLakeDeleteFile &delete_file);
+	static DuckLakeFileListEntry GetLocalFileEntry(const DuckLakeDataFile &file, idx_t row_id_start);
 
 protected:
 	//! Get the i-th expanded file

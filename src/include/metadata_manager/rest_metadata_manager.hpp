@@ -138,7 +138,11 @@ private:
 	                               const FilterPushdownInfo *filter_info,
 	                               optional_ptr<const vector<DuckLakeProjectedColumn>> projection, bool extended);
 	void AddDeletes(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
-	void AddInserts(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
+	void AddInserts(const TransactionChangeInformation &changes, DuckLakeSnapshot transaction_snapshot,
+	                vector<unique_ptr<RESTCommitRequest>> &requests);
+	//! Declares that the files this client wrote hold no NULL in the NOT NULL columns without counted NULL values
+	void DeclareNoNullValues(TableIndex table_id, DuckLakeSnapshot transaction_snapshot,
+	                         vector<DuckLakeDataFile> &files);
 	RESTTableChangesResponse GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
 	                                         DuckLakeSnapshot snapshot, const string &changes,
 	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection);

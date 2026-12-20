@@ -323,8 +323,8 @@ static set<TableIndex> GetRetypedAfterSnapshot(const set<TableIndex> &ids, const
 	if (ids.empty()) {
 		return result;
 	}
-	auto query_result = context.conflict_query_executor(
-	    DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(ids, context.SupportsRowVisibility()));
+	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(
+	    ids, context.SupportsRowVisibility(), context.commit_chain));
 	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get changed column types for "
 	                           "conflict resolution:");
 	for (auto &row : *query_result) {

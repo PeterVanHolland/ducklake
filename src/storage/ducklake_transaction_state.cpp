@@ -4066,7 +4066,7 @@ void DuckLakeTransactionState::FindFloatColumnsWidenedByOthers(DuckLakeCommitSta
 	auto query_result = GetColumnVersions(column_pairs, commit_state, context);
 	auto double_type = DuckLakeTypes::ToString(LogicalType::DOUBLE);
 	for (auto &row : *query_result) {
-		bool live = context.supports_row_visibility ? row.GetValue<bool>(3) : row.IsNull(3);
+		bool live = context.SupportsRowVisibility() ? row.GetValue<bool>(3) : row.IsNull(3);
 		if (live && row.GetValue<string>(2) == double_type) {
 			auto table_id = TableIndex(row.GetValue<idx_t>(0));
 			commit_state.float_columns_widened_by_others[table_id].insert(FieldIndex(row.GetValue<idx_t>(1)));

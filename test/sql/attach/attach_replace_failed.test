@@ -353,3 +353,21 @@ query I
 SELECT count(*) FROM duckdb_databases() WHERE database_name LIKE 'meta%'
 ----
 0
+
+# an orphan cleanup in the transaction that created metadata in memory as a replacement reads its own catalog
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_failed_a.db' AS lake
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH OR REPLACE 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/attach_replace_failed_memory_cleanup/')
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+statement ok
+COMMIT

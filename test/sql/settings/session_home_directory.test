@@ -143,9 +143,29 @@ statement ok
 CREATE SCHEMA second.loaded
 
 statement ok
+CREATE TABLE second.loaded.t AS SELECT range AS i FROM range(100)
+
+statement ok
 COMMIT
 
 query TT
 SELECT path, path_is_relative FROM __ducklake_metadata_second.ducklake_schema WHERE schema_name = 'loaded'
 ----
 loaded/	true
+
+# a table of that schema is read after the commit and after a new attach
+query I
+SELECT sum(i) FROM second.loaded.t
+----
+4950
+
+statement ok
+DETACH second
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/session_home_directory_second.db' AS second
+
+query I
+SELECT sum(i) FROM second.loaded.t
+----
+4950

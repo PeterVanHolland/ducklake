@@ -1,0 +1,463 @@
+# name: test/sql/rest/rest_insert_files_null_count.test
+# description: insert_files refuses a file whose statistics hold no null count for a NOT NULL column
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER NOT NULL, j INTEGER)
+
+statement ok
+CREATE TABLE dl.g (g GEOMETRY NOT NULL)
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+include test/template/rest_commit_macros.test_template
+
+# two files of one row, with a NULL in i and without one
+statement ok
+COPY (SELECT NULL::INTEGER AS i, 1 AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_null_i.parquet' (FIELD_IDS {i: 1, j: 2})
+
+statement ok
+COPY (SELECT 2 AS i, NULL::INTEGER AS j) TO '{TEST_DIR}/{BASE_TEST_NAME}_valid.parquet' (FIELD_IDS {i: 1, j: 2})
+
+statement ok
+SET VARIABLE null_i = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_null_i.parquet'))
+
+statement ok
+SET VARIABLE valid = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_valid.parquet'))
+
+# statistics of a column, without a null count when nulls is NULL
+statement ok
+CREATE MACRO column_stats(column_id, nulls) AS json_merge_patch(json_object('column_id', column_id, 'type',
+    json_object('id', 'int32'), 'value_count', 1), json_object('null_count', nulls))
+
+statement ok
+CREATE MACRO data_file(name, stats, delete_counts := []) AS json_merge_patch(getvariable(name),
+    json_object('column_stats', stats, 'delete_files', list_transform(delete_counts,
+    lambda c: json_object('path', '{TEST_DIR}/no_delete_file', 'delete_count', c, 'file_size_bytes', 0))))
+
+# no statistics at all
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('null_i')])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.i
+
+# statistics of the column without a null count
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('null_i', [column_stats(1, NULL), column_stats(2, 0)])])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.i
+
+# statistics of the other column only, in the second file of a request
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('valid', [column_stats(1, 0), column_stats(2, 1)]),
+    data_file('null_i', [column_stats(2, 0)])])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.i
+
+# the relay refuses the file itself
+query I
+SELECT commit('{relay_server}', [insert_files([getvariable('null_i')])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.i
+
+# a GEOMETRY column needs its count as well
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('null_i')], table_id := 2)])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column g.g
+
+# a file without a live row needs no count, a scan reads the last delete file of a file
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('null_i', [], delete_counts := [1, 0])])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.i
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_null_i.parquet' AS file_path, 0::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet'
+
+statement ok
+SET VARIABLE delete_file = (SELECT json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_delete.parquet'))
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_i'),
+    json_object('delete_files', [getvariable('delete_file')]))])])
+----
+200
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+# the constraint is set in the transaction
+query I
+SELECT commit('{rest_server}', [alter_column('set_not_null', 'j'),
+    insert_files([data_file('null_i', [column_stats(1, 0)])])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.j
+
+# a file with the count of its NOT NULL column, also through the relay
+query I
+SELECT commit('{relay_server}', [insert_files([data_file('valid', [column_stats(1, 0)])])])
+----
+200
+
+# the constraint is dropped in the transaction
+query I
+SELECT commit('{rest_server}', [alter_column('drop_not_null', 'i'), insert_files([getvariable('null_i')])])
+----
+200
+
+query II
+SELECT i, j FROM dl.t ORDER BY ALL
+----
+2	NULL
+NULL	1
+
+# file statistics count no NULL values of a nested column or an INTERVAL, a client checks the values
+statement ok
+CREATE TABLE dl.n (s STRUCT(a INTEGER) NOT NULL, d INTERVAL NOT NULL)
+
+statement ok
+INSERT INTO dl.n VALUES ({'a': 1}, INTERVAL 1 DAY)
+
+statement error
+INSERT INTO dl.n VALUES (NULL, INTERVAL 1 DAY)
+----
+NOT NULL constraint failed: n.s
+
+query I
+SELECT count(*) FROM dl.n
+----
+1
+
+# a client counts the NOT NULL column that it reads in an added file whose footer has no null count
+statement ok
+CREATE TABLE dl.a (http_status_code INTEGER NOT NULL, backlink_count INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a',
+    'data/parquet/no_null_count/backlink_count=1/http_status_code=__HIVE_DEFAULT_PARTITION__/no_null_count.parquet',
+    hive_partitioning => false)
+
+query II
+SELECT count(http_status_code), count(backlink_count) FROM dl.a
+----
+200	0
+
+query II rest_db:rest_server_con
+SELECT column_name, null_count
+FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+JOIN __ducklake_metadata_rest_lake.ducklake_column USING (table_id, column_id)
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'a')
+ORDER BY ALL
+----
+backlink_count	NULL
+http_status_code	0
+
+# SET NOT NULL after adding the file and deleting rows of it
+statement ok
+CREATE TABLE dl.b (http_status_code INTEGER, backlink_count INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 'b',
+    'data/parquet/no_null_count/backlink_count=1/http_status_code=__HIVE_DEFAULT_PARTITION__/no_null_count.parquet',
+    hive_partitioning => false)
+
+statement ok
+DELETE FROM dl.b WHERE http_status_code = 500
+
+statement ok
+ALTER TABLE dl.b ALTER http_status_code SET NOT NULL
+
+statement ok
+COMMIT
+
+query I
+SELECT count(http_status_code) FROM dl.b
+----
+150
+
+# an added file that lacks NOT NULL columns reads their defaults
+statement ok
+CREATE TABLE dl.m (id INTEGER)
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN c INTEGER DEFAULT 5 NOT NULL
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN g GEOMETRY DEFAULT 'POINT(1 2)'::GEOMETRY NOT NULL
+
+statement ok
+COPY (SELECT 1 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_id_only.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'm', '{TEST_DIR}/{BASE_TEST_NAME}_id_only.parquet', allow_missing => true)
+
+query III
+SELECT id, c, g::VARCHAR FROM dl.m
+----
+1	5	POINT (1 2)
+
+# the name map of a file names the columns that the file holds
+statement ok
+SET VARIABLE id_only = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_id_only.parquet'))
+
+statement ok
+CREATE MACRO mapped_file(names, table_id := 6) AS json_object('insert_files', json_object('table_id', table_id,
+    'name_maps',
+    [json_object('mapping_id', 1, 'columns', list_transform(names,
+    lambda n, i: json_object('column_id', i, 'source_name', n, 'target_field_id', i)))],
+    'files', [json_merge_patch(getvariable('id_only'), json_object('mapping_id', 1))]))
+
+query I
+SELECT commit('{rest_server}', [mapped_file(['id', 'c'])])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column m.c
+
+query I
+SELECT commit('{rest_server}', [mapped_file(['id'])])
+----
+200
+
+query III
+SELECT id, c, g::VARCHAR FROM dl.m
+----
+1	5	POINT (1 2)
+1	5	POINT (1 2)
+
+# without a name map nothing shows which columns a file lacks
+query I
+SELECT commit('{rest_server}', [insert_files([data_file('id_only', [column_stats(2, 0)])], table_id := 6)])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column m.g
+
+# a relay counts what it reads for SET NOT NULL after inserting the file
+statement ok
+CREATE TABLE dl.r (i INTEGER, j INTEGER)
+
+query I
+SELECT commit('{relay_server}', [insert_files([getvariable('null_i')], table_id := 7),
+    alter_column('set_not_null', 'j', entry_id := 7)])
+----
+200
+
+query III rest_db:rest_server_con
+SELECT column_id, null_count, value_count
+FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+WHERE table_id = 7
+----
+2	0	1
+
+# a column added in the transaction needs its count as well
+statement ok
+CREATE MACRO add_column(column_name, type_id, default_value) AS json_object('alter', json_object('entry_id', 7,
+    'alter', json_object('add_column', json_object('column', json_object('column_name', column_name, 'column_type',
+    json_object('id', type_id), 'default', default_value)))))
+
+query I
+SELECT commit('{rest_server}', [add_column('c', 'int32', '5'), alter_column('set_not_null', 'c', entry_id := 7),
+    insert_files([data_file('null_i', [column_stats(2, 0)])], table_id := 7)])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column r.c
+
+query I
+SELECT commit('{rest_server}', [add_column('g', 'geometry', '''POINT(1 2)''::GEOMETRY'),
+    alter_column('set_not_null', 'g', entry_id := 7),
+    insert_files([data_file('null_i', [column_stats(2, 0)])], table_id := 7)])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column r.g
+
+# a client counts what it reads for a NOT NULL column added after inserting the file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.r VALUES (3, 4), (5, 6)
+
+statement ok
+DELETE FROM dl.r WHERE i = 5
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN c INTEGER DEFAULT 5 NOT NULL
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN g GEOMETRY DEFAULT 'POINT(1 2)'::GEOMETRY NOT NULL
+
+statement ok
+COMMIT
+
+# the extent of a file that lacks the GEOMETRY column is unknown
+query IIII
+SELECT i, j, c, st_astext(g) FROM dl.r WHERE st_intersects_extent(g, 'POINT(1 2)'::GEOMETRY) ORDER BY ALL
+----
+3	4	5	POINT (1 2)
+NULL	1	5	POINT (1 2)
+
+# a column without a default reads NULL in a file whose name map does not name it
+query I
+SELECT commit('{rest_server}', [mapped_file(['i'], table_id := 7)])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column r.j
+
+# a relay gives a GEOMETRY column that it has read an unknown extent
+statement ok
+CREATE TABLE dl.s (i INTEGER, g GEOMETRY)
+
+statement ok
+COPY (SELECT 1 AS i, 'POINT(1 2)'::GEOMETRY AS g) TO '{TEST_DIR}/{BASE_TEST_NAME}_geometry.parquet'
+    (FIELD_IDS {i: 1, g: 2})
+
+statement ok
+SET VARIABLE geometry = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_geometry.parquet'))
+
+query I
+SELECT commit('{relay_server}', [insert_files([getvariable('geometry')], table_id := 8),
+    alter_column('set_not_null', 'g', entry_id := 8)])
+----
+200
+
+query II
+SELECT i, st_astext(g) FROM dl.s WHERE st_intersects_extent(g, 'POINT(1 2)'::GEOMETRY)
+----
+1	POINT (1 2)
+
+statement error
+INSERT INTO dl.s VALUES (2, NULL)
+----
+NOT NULL constraint failed: s.g
+
+# a relay counts the rows that a delete file leaves
+statement ok
+CREATE TABLE dl.d (i INTEGER, j INTEGER)
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL, 1), (2, 2)) v(i, j)) TO '{TEST_DIR}/{BASE_TEST_NAME}_two.parquet'
+    (FIELD_IDS {i: 1, j: 2})
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_two.parquet' AS file_path, 0::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_two_delete.parquet'
+
+statement ok
+SET VARIABLE two = (SELECT json_object('path', f.filename, 'record_count', 2, 'file_size_bytes', f.size,
+    'delete_files', [json_object('path', d.filename, 'delete_count', 1, 'file_size_bytes', d.size)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two.parquet') f,
+    read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two_delete.parquet') d)
+
+query I
+SELECT commit('{relay_server}', [insert_files([getvariable('two')], table_id := 9),
+    alter_column('set_not_null', 'i', entry_id := 9)])
+----
+200
+
+query II
+SELECT i, j FROM dl.d
+----
+2	2
+
+# a table created in the transaction
+query I
+SELECT commit('{rest_server}', [json_object('create_table', json_object('placeholder_id', -1, 'schema_id', 0,
+    'table_name', 'w', 'columns', [json_object('column_name', 'c', 'column_type', json_object('id', 'int32'),
+    'default', '5', 'not_null', true)])), insert_files([getvariable('null_i')], table_id := -1)])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column w.c
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.y (id INTEGER)
+
+statement ok
+INSERT INTO dl.y VALUES (1)
+
+statement ok
+ALTER TABLE dl.y ADD COLUMN g GEOMETRY DEFAULT 'LINESTRING(0 0, 1 2)'::GEOMETRY NOT NULL
+
+statement ok
+COMMIT
+
+# the table statistics keep the default in their extent and types when other rows follow
+statement ok
+INSERT INTO dl.y VALUES (2, 'POINT(100 100)'::GEOMETRY)
+
+query II
+SELECT id, st_astext(g) FROM dl.y WHERE st_intersects_extent(g, 'POINT(1 2)'::GEOMETRY)
+----
+1	LINESTRING (0 0, 1 2)
+
+query I rest_db:rest_server_con
+SELECT extra_stats LIKE '%"linestring"%'
+FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats
+WHERE column_id = 2
+AND table_id = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'y')
+----
+true
+
+# SET NOT NULL adds no statistics for a nested column or an INTERVAL
+statement ok
+CREATE TABLE dl.u (s STRUCT(a INTEGER), d INTERVAL)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.u VALUES ({'a': 1}, INTERVAL 1 DAY)
+
+statement ok
+ALTER TABLE dl.u ALTER s SET NOT NULL
+
+statement ok
+ALTER TABLE dl.u ALTER d SET NOT NULL
+
+statement ok
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT DISTINCT column_name
+FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+JOIN __ducklake_metadata_rest_lake.ducklake_column USING (table_id, column_id)
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'u')
+ORDER BY ALL
+----
+a
+d
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

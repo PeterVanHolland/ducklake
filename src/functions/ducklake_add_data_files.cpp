@@ -129,12 +129,7 @@ public:
 	      ignore_extra_columns(bind_data.ignore_extra_columns), hive_partitioning(bind_data.hive_partitioning),
 	      skipped_fields(bind_data.table.GetSkippedStatsFields()) {
 		// the constraint is only enforced for the root columns, like it is for an insert
-		auto not_null_fields = table.GetNotNullFields();
-		for (auto &field_id : table.GetFieldData().GetFieldIds()) {
-			if (not_null_fields.count(field_id->Name())) {
-				not_null_columns.emplace(field_id->GetFieldIndex().index, field_id->Name());
-			}
-		}
+		not_null_columns = table.GetNotNullFieldsByIndex();
 		auto partition_data = table.GetPartitionData();
 		if (partition_data) {
 			partition_key_names = DuckLakePartitionUtils::GetPartitionKeyNames(*partition_data, table.GetFieldData());
@@ -153,7 +148,7 @@ private:
 	void ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &result);
 	DuckLakeDataFile AddFileToTable(ParquetFileMetadata &file);
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
-	void CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
+	bool CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
 	                        FieldIndex field_index) const;
 	unique_ptr<DuckLakeNameMapEntry> MapColumn(ParquetFileMetadata &file_metadata, ParquetColumn &column,
 	                                           const DuckLakeFieldId &field_id, string prefix, bool repeated);
@@ -859,8 +854,9 @@ void DuckLakeFileProcessor::MapColumnStats(ParquetFileMetadata &file_metadata, D
 			for (idx_t i = 1; i < stats_list.size(); i++) {
 				aggregated.MergeStats(stats_list[i]);
 			}
-			if (!aggregated.has_null_count) {
-				CheckNotNullValues(file_metadata, column, field_index);
+			if (!aggregated.has_null_count && CheckNotNullValues(file_metadata, column, field_index)) {
+				aggregated.has_null_count = true;
+				aggregated.null_count = 0;
 			}
 			result.column_stats.emplace(field_index, std::move(aggregated));
 		}
@@ -894,21 +890,14 @@ void DuckLakeFileProcessor::MapColumnStats(ParquetFileMetadata &file_metadata, D
 }
 
 void DuckLakeFileProcessor::CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const {
-	if (!stats.has_null_count || stats.null_count == 0) {
-		return;
-	}
-	auto column_name = not_null_columns.find(field_index.index);
-	if (column_name == not_null_columns.end()) {
-		return;
-	}
-	table.ThrowNotNullViolation(column_name->second);
+	table.CheckNotNullStats(not_null_columns, field_index, stats);
 }
 
-void DuckLakeFileProcessor::CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
+bool DuckLakeFileProcessor::CheckNotNullValues(const ParquetFileMetadata &file_metadata, const ParquetColumn &column,
                                                FieldIndex field_index) const {
 	auto column_name = not_null_columns.find(field_index.index);
 	if (column_name == not_null_columns.end()) {
-		return;
+		return false;
 	}
 	// without a null count in the footer the column itself is read
 	DuckLakeFileData file;
@@ -926,6 +915,7 @@ void DuckLakeFileProcessor::CheckNotNullValues(const ParquetFileMetadata &file_m
 			table.ThrowNotNullViolation(column_name->second);
 		}
 	}
+	return true;
 }
 
 DuckLakeColumnStats DuckLakeFileProcessor::ConstantColumnStats(const ParquetFileMetadata &file_metadata,

@@ -53,7 +53,7 @@ SELECT path FROM ducklake_delete_orphaned_files('second_lake', dry_run => true, 
 statement ok con2
 CALL ducklake_delete_orphaned_files('second_lake', cleanup_all => true)
 
-# a checkpoint of the second lake that takes orphans of any age keeps them too
+# a checkpoint of the second lake with a short delete_older_than keeps them too
 statement ok con2
 CALL second_lake.set_option('delete_older_than', '1 millisecond')
 

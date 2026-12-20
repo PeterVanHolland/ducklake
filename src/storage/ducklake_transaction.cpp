@@ -25,6 +25,7 @@
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_geo_stats.hpp"
 #include "storage/ducklake_macro_entry.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
@@ -167,6 +168,33 @@ vector<DuckLakeDataFile> LocalTableChanges::GetTransactionLocalFiles(TableIndex 
 		return vector<DuckLakeDataFile>();
 	}
 	return table_changes->new_data_files;
+}
+
+void LocalTableChanges::SetNoNullValues(TableIndex table_id, FieldIndex field_index, const LogicalType &type) {
+	lock_guard<mutex> guard(lock);
+	auto table_changes = Find(table_id);
+	if (!table_changes || !FileStatsShowNulls(type)) {
+		return;
+	}
+	DuckLakeColumnStats unknown_stats(type);
+	if (unknown_stats.extra_stats && unknown_stats.extra_stats->GetStatsType() == DuckLakeExtraStatsType::GEOMETRY) {
+		auto &geo_stats = unknown_stats.extra_stats->Cast<DuckLakeColumnGeoStats>();
+		geo_stats.SetUnknownExtent();
+		geo_stats.SetUnknownTypes();
+	}
+	for (auto &file : table_changes->new_data_files) {
+		// no snapshot holds newly inserted rows that the transaction deleted again
+		auto &stats = file.column_stats.emplace(field_index, unknown_stats).first->second;
+		if (stats.has_null_count) {
+			continue;
+		}
+		stats.has_null_count = true;
+		stats.null_count = 0;
+		if (!stats.has_num_values) {
+			stats.has_num_values = true;
+			stats.num_values = file.row_count;
+		}
+	}
 }
 
 shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedData(ClientContext &context,
@@ -3165,6 +3193,10 @@ void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFi
 		return;
 	}
 	state->local_changes.AppendFiles(table_id, std::move(files));
+}
+
+void DuckLakeTransaction::SetNoNullValues(TableIndex table_id, FieldIndex field_index, const LogicalType &type) {
+	state->local_changes.SetNoNullValues(table_id, field_index, type);
 }
 
 void DuckLakeTransaction::AppendInlinedData(TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data) {

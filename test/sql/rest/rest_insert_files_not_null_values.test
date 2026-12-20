@@ -1,0 +1,605 @@
+# name: test/sql/rest/rest_insert_files_not_null_values.test
+# description: insert_files reads a NOT NULL column of a file whose request does not show that its rows hold no NULL
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+include test/template/rest_commit_macros.test_template
+
+# file statistics count no NULL values of a nested column, a VARIANT or an INTERVAL
+statement ok
+CREATE TABLE dl.struct_t (c STRUCT(a INTEGER) NOT NULL)
+
+statement ok
+CREATE TABLE dl.list_t (c INTEGER[] NOT NULL)
+
+statement ok
+CREATE TABLE dl.map_t (c MAP(INTEGER, INTEGER) NOT NULL)
+
+statement ok
+CREATE TABLE dl.variant_t (c VARIANT NOT NULL)
+
+statement ok
+CREATE TABLE dl.interval_t (c INTERVAL NOT NULL)
+
+# they count those of this column, and deleted rows may account for them
+statement ok
+CREATE TABLE dl.integer_t (c INTEGER NOT NULL)
+
+statement ok
+CREATE MACRO table_id(kind) AS list_position(['struct', 'list', 'map', 'variant', 'interval', 'integer'], kind)
+
+# files of a NULL row and a row with a value
+statement ok
+COPY (SELECT * FROM (VALUES (NULL), ({'a': 1})) v(c)) TO '{TEST_DIR}/{BASE_TEST_NAME}_struct.parquet'
+    (FIELD_IDS {c: {__duckdb_field_id: 1, a: 2}})
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL), ([1])) v(c)) TO '{TEST_DIR}/{BASE_TEST_NAME}_list.parquet'
+    (FIELD_IDS {c: {__duckdb_field_id: 1, element: 2}})
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL), (MAP {1: 2})) v(c)) TO '{TEST_DIR}/{BASE_TEST_NAME}_map.parquet'
+    (FIELD_IDS {c: {__duckdb_field_id: 1, key: 2, value: 3}})
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL), (1::VARIANT)) v(c)) TO '{TEST_DIR}/{BASE_TEST_NAME}_variant.parquet'
+    (FIELD_IDS {c: 1})
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL), (INTERVAL 1 DAY)) v(c)) TO '{TEST_DIR}/{BASE_TEST_NAME}_interval.parquet'
+    (FIELD_IDS {c: 1})
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL), (1)) v(c)) TO '{TEST_DIR}/{BASE_TEST_NAME}_integer.parquet' (FIELD_IDS {c: 1})
+
+foreach kind struct list map variant interval integer
+
+statement ok
+SET VARIABLE {kind}_file = (SELECT json_object('path', filename, 'record_count', 2, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_{kind}.parquet'))
+
+# a delete file for each of the two rows
+foreach pos 0 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_{kind}.parquet' AS file_path, {pos}::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{kind}_delete_{pos}.parquet'
+
+statement ok
+SET VARIABLE {kind}_delete_{pos} = (SELECT json_object('delete_files', [json_object('path', filename,
+    'delete_count', 1, 'file_size_bytes', size)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_{kind}_delete_{pos}.parquet'))
+
+endloop
+
+endloop
+
+statement ok
+SET VARIABLE integer_file = json_merge_patch(getvariable('integer_file'), json_object('column_stats', [json_object(
+    'column_id', 1, 'type', json_object('id', 'int32'), 'null_count', 1, 'value_count', 2)]))
+
+foreach kind struct list map variant interval integer
+
+query I
+SELECT replace(commit('{rest_server}', [insert_files([getvariable('{kind}_file')], table_id := table_id('{kind}'))]),
+    '{kind}_t', 't')
+----
+400 Constraint NOT NULL constraint failed: t.c
+
+# the delete file removes the row with the value
+query I
+SELECT replace(commit('{rest_server}', [insert_files([json_merge_patch(getvariable('{kind}_file'),
+    getvariable('{kind}_delete_1'))], table_id := table_id('{kind}'))]),
+    '{kind}_t', 't')
+----
+400 Constraint NOT NULL constraint failed: t.c
+
+# the second file of a request
+query I
+SELECT replace(commit('{rest_server}', [insert_files([json_merge_patch(getvariable('{kind}_file'),
+    getvariable('{kind}_delete_0')), getvariable('{kind}_file')], table_id := table_id('{kind}'))]),
+    '{kind}_t', 't')
+----
+400 Constraint NOT NULL constraint failed: t.c
+
+# the relay reads the file itself
+query I
+SELECT replace(commit('{relay_server}', [insert_files([json_merge_patch(getvariable('{kind}_file'),
+    getvariable('{kind}_delete_1'))], table_id := table_id('{kind}'))]),
+    '{kind}_t', 't')
+----
+400 Constraint NOT NULL constraint failed: t.c
+
+query I
+SELECT count(*) FROM dl.{kind}_t
+----
+0
+
+# the delete file removes the NULL row
+query I
+SELECT replace(commit('{rest_server}', [insert_files([json_merge_patch(getvariable('{kind}_file'),
+    getvariable('{kind}_delete_0'))], table_id := table_id('{kind}'))]),
+    '{kind}_t', 't')
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.{kind}_t
+----
+1	1
+
+endloop
+
+# a NULL inside a value is no NULL of the column
+statement ok
+INSERT INTO dl.struct_t VALUES ({'a': NULL})
+
+statement ok
+INSERT INTO dl.list_t VALUES ([NULL]), ([])
+
+query II
+SELECT (SELECT count(*) FROM dl.struct_t), (SELECT count(*) FROM dl.list_t)
+----
+2	3
+
+# the server reads an added file through its name map
+statement ok
+COPY (SELECT 1 AS x, {'a': 7} AS c) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'struct_t', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet',
+    ignore_extra_columns => true)
+
+query I
+SELECT count(c) FROM dl.struct_t
+----
+3
+
+# two NOT NULL columns of one file, the first with a null count
+statement ok
+CREATE TABLE dl.two_t (i INTEGER NOT NULL, s STRUCT(a INTEGER) NOT NULL)
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL, {'a': 1}), (2, NULL)) v(i, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_two.parquet'
+    (FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, a: 3}})
+
+statement ok
+SET VARIABLE two_file = (SELECT json_object('path', filename, 'record_count', 2, 'file_size_bytes', size,
+    'column_stats', [json_object('column_id', 1, 'type', json_object('id', 'int32'), 'null_count', 1,
+    'value_count', 2)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two.parquet'))
+
+foreach pos 0 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_two.parquet' AS file_path, {pos}::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_two_delete_{pos}.parquet'
+
+statement ok
+SET VARIABLE two_delete_{pos} = (SELECT json_object('delete_files', [json_object('path', filename,
+    'delete_count', 1, 'file_size_bytes', size)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two_delete_{pos}.parquet'))
+
+endloop
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('two_file'),
+    getvariable('two_delete_0'))], table_id := 7)])
+----
+400 Constraint NOT NULL constraint failed: two_t.s
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('two_file'),
+    getvariable('two_delete_1'))], table_id := 7)])
+----
+400 Constraint NOT NULL constraint failed: two_t.i
+
+# two files of a request whose statistics leave different columns open
+statement ok
+COPY (SELECT * FROM (VALUES (NULL, {'a': 1}), (3, {'a': 2})) v(i, s)) TO '{TEST_DIR}/{BASE_TEST_NAME}_two_valid.parquet'
+    (FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, a: 3}})
+
+statement ok
+COPY (SELECT 5 AS i, NULL::STRUCT(a INTEGER) AS s) TO '{TEST_DIR}/{BASE_TEST_NAME}_two_null_s.parquet'
+    (FIELD_IDS {i: 1, s: {__duckdb_field_id: 2, a: 3}})
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_two_valid.parquet' AS file_path, 0::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_two_valid_delete.parquet'
+
+statement ok
+SET VARIABLE two_valid_file = (SELECT json_object('path', f.filename, 'record_count', 2, 'file_size_bytes', f.size,
+    'column_stats', [json_object('column_id', 1, 'type', json_object('id', 'int32'), 'null_count', 1,
+    'value_count', 2)], 'delete_files', [json_object('path', d.filename, 'delete_count', 1, 'file_size_bytes',
+    d.size)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two_valid.parquet') f,
+    read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two_valid_delete.parquet') d)
+
+statement ok
+SET VARIABLE two_null_s_file = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size,
+    'column_stats', [json_object('column_id', 1, 'type', json_object('id', 'int32'), 'null_count', 0,
+    'value_count', 1)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_two_null_s.parquet'))
+
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('two_valid_file'), getvariable('two_null_s_file')],
+    table_id := 7)])
+----
+400 Constraint NOT NULL constraint failed: two_t.s
+
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('two_valid_file')], table_id := 7)])
+----
+200
+
+query II
+SELECT i, s.a FROM dl.two_t
+----
+3	2
+
+# the constraint is set in the transaction, before the file and after it
+statement ok
+CREATE TABLE dl.set_t (c STRUCT(a INTEGER))
+
+query I
+SELECT commit('{rest_server}', [alter_column('set_not_null', 'c', entry_id := 8),
+    insert_files([getvariable('struct_file')], table_id := 8)])
+----
+400 Constraint NOT NULL constraint failed: set_t.c
+
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('struct_file')], table_id := 8),
+    alter_column('set_not_null', 'c', entry_id := 8)])
+    LIKE '%Cannot SET NOT NULL on column "c" - the column has NULL values'
+----
+true
+
+query I
+SELECT commit('{rest_server}', [alter_column('set_not_null', 'c', entry_id := 8),
+    insert_files([json_merge_patch(getvariable('struct_file'), getvariable('struct_delete_0'))], table_id := 8)])
+----
+200
+
+# the constraint is dropped in the transaction
+query I
+SELECT commit('{rest_server}', [alter_column('drop_not_null', 'c', entry_id := 8),
+    insert_files([getvariable('struct_file')], table_id := 8)])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.set_t
+----
+3	2
+
+# a table created in the transaction
+query I
+SELECT commit('{rest_server}', [json_object('create_table', json_object('placeholder_id', -1, 'schema_id', 0,
+    'table_name', 'created_t', 'columns', [json_object('column_name', 'c', 'column_type', json_object('id',
+    'interval'), 'not_null', true)])), insert_files([getvariable('interval_file')], table_id := -1)])
+----
+400 Constraint NOT NULL constraint failed: created_t.c
+
+query I
+SELECT commit('{rest_server}', [json_object('create_table', json_object('placeholder_id', -1, 'schema_id', 0,
+    'table_name', 'created_t', 'columns', [json_object('column_name', 'c', 'column_type', json_object('id',
+    'interval'), 'not_null', true)])), insert_files([json_merge_patch(getvariable('interval_file'),
+    getvariable('interval_delete_0'))], table_id := -1)])
+----
+200
+
+query I
+SELECT c FROM dl.created_t
+----
+1 day
+
+# a file that lacks the column reads its initial default
+statement ok
+CREATE TABLE dl.default_t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.default_t ADD COLUMN d INTERVAL DEFAULT '2 days'
+
+statement ok
+ALTER TABLE dl.default_t ALTER d SET NOT NULL
+
+statement ok
+ALTER TABLE dl.default_t ADD COLUMN e INTERVAL
+
+statement ok
+COPY (SELECT 5 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_default.parquet' (FIELD_IDS {i: 1})
+
+statement ok
+SET VARIABLE default_file = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_default.parquet'))
+
+query I
+SELECT commit('{rest_server}', [alter_column('set_not_null', 'e', entry_id := 10),
+    insert_files([getvariable('default_file')], table_id := 10)])
+----
+400 Constraint NOT NULL constraint failed: default_t.e
+
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('default_file')], table_id := 10)])
+----
+200
+
+query III
+SELECT i, d, e FROM dl.default_t
+----
+5	2 days	NULL
+
+# deletes count when readers of the first snapshot that the commit can get see them, by the snapshot ids of the rows of
+# a delete file and by its begin_snapshot
+statement ok
+CREATE TABLE dl.dated_t (c STRUCT(a INTEGER) NOT NULL)
+
+# files of one NULL row, the delete count of their delete files covers every row
+statement ok
+COPY (SELECT NULL::STRUCT(a INTEGER) AS c) TO '{TEST_DIR}/{BASE_TEST_NAME}_null_struct.parquet'
+    (FIELD_IDS {c: {__duckdb_field_id: 1, a: 2}})
+
+statement ok
+COPY (SELECT NULL::INTEGER AS c) TO '{TEST_DIR}/{BASE_TEST_NAME}_null_integer.parquet' (FIELD_IDS {c: 1})
+
+foreach kind struct integer
+
+statement ok
+SET VARIABLE null_{kind}_file = (SELECT json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_null_{kind}.parquet'))
+
+foreach ahead 2 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_null_{kind}.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_null_{kind}_delete_{ahead}.parquet'
+
+statement ok
+SET VARIABLE null_{kind}_dated_{ahead} = (SELECT json_object('delete_files', [json_object('path', filename,
+    'delete_count', 1, 'file_size_bytes', size)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_null_{kind}_delete_{ahead}.parquet'))
+
+statement ok
+SET VARIABLE null_{kind}_begin_{ahead} = (SELECT json_object('delete_files', [json_object('path', filename,
+    'delete_count', 1, 'file_size_bytes', size, 'begin_snapshot',
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl')))])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_null_{kind}_delete_{ahead}.parquet'))
+
+endloop
+
+endloop
+
+foreach ahead 2 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_struct.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_dated_delete_{ahead}.parquet'
+
+statement ok
+SET VARIABLE dated_delete_{ahead} = (SELECT json_object('delete_files', [json_object('path', filename,
+    'delete_count', 1, 'file_size_bytes', size)])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_dated_delete_{ahead}.parquet'))
+
+statement ok
+SET VARIABLE begin_delete_{ahead} = (SELECT json_object('delete_files', [json_object('path', filename,
+    'delete_count', 1, 'file_size_bytes', size, 'begin_snapshot',
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl')))])
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_struct_delete_0.parquet'))
+
+endloop
+
+foreach delete_file dated_delete_2 begin_delete_2
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('struct_file'),
+    getvariable('{delete_file}'))], table_id := 11)])
+----
+400 Constraint NOT NULL constraint failed: dated_t.c
+
+endloop
+
+foreach delete_file dated_2 begin_2
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_struct_file'),
+    getvariable('null_struct_{delete_file}'))], table_id := 11)])
+----
+400 Constraint NOT NULL constraint failed: dated_t.c
+
+endloop
+
+# a file without statistics, a delete file that starts later leaves it a row that needs a count
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_integer_file'),
+    getvariable('null_integer_dated_2'))], table_id := table_id('integer'))])
+----
+400 Constraint NOT NULL constraint failed: integer_t.c
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_integer_file'),
+    getvariable('null_integer_begin_2'))], table_id := table_id('integer'))])
+----
+400 Invalid Input The statistics of a file need a null_count for NOT NULL column integer_t.c
+
+# a request for the same path in front
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('struct_file'),
+    getvariable('struct_delete_0'))], table_id := 11), insert_files([json_merge_patch(getvariable('struct_file'),
+    getvariable('dated_delete_2'))], table_id := 11)])
+----
+400 Constraint NOT NULL constraint failed: dated_t.c
+
+# a row dated with the first snapshot that the commit can get and a delete file that starts with it
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('struct_file'),
+    getvariable('dated_delete_1')), json_merge_patch(getvariable('null_struct_file'),
+    getvariable('null_struct_begin_1'))], table_id := 11)])
+----
+200
+
+# the same dates and starts are in the past by now
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('struct_file'),
+    getvariable('begin_delete_1'))], table_id := 11)])
+----
+200
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_struct_file'),
+    getvariable('null_struct_dated_1'))], table_id := 11)])
+----
+200
+
+foreach delete_file dated_1 begin_1
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_integer_file'),
+    getvariable('null_integer_{delete_file}'))], table_id := table_id('integer'))])
+----
+200
+
+endloop
+
+query IIII
+SELECT (SELECT count(*) FROM dl.dated_t), (SELECT count(c) FROM dl.dated_t), (SELECT count(*) FROM dl.integer_t),
+    (SELECT count(c) FROM dl.integer_t)
+----
+2	2	1	1
+
+# a client vouches for the files that it wrote, so the server reads none of them and stores no count for the column
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS own_path (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_client_files/')
+
+statement ok
+CREATE TABLE own_path.own_t (c STRUCT(a INTEGER) NOT NULL, d INTERVAL NOT NULL, v VARIANT NOT NULL)
+
+statement ok
+INSERT INTO own_path.own_t VALUES ({'a': 9}, INTERVAL 9 DAY, 9::VARIANT)
+
+query III
+SELECT c.a, d, v::INTEGER FROM own_path.own_t
+----
+9	9 days	9
+
+query III rest_db:rest_server_con
+SELECT column_name, null_count, extra_stats IS NOT NULL
+FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats
+JOIN __ducklake_metadata_rest_lake.ducklake_column USING (table_id, column_id)
+WHERE table_id = 12 ORDER BY ALL
+----
+a	0	false
+d	NULL	false
+v	NULL	true
+
+statement ok
+DETACH own_path
+
+# a raw request can declare the count as well, a zero is taken as true and the file is not read
+statement ok
+CREATE MACRO interval_count(nulls) AS json_object('column_stats', [json_object('column_id', 1, 'type',
+    json_object('id', 'interval'), 'null_count', nulls, 'value_count', 2)])
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('interval_file'), interval_count(1))],
+    table_id := table_id('interval'))])
+----
+400 Constraint NOT NULL constraint failed: interval_t.c
+
+query I
+SELECT commit('{rest_server}', [json_object('create_table', json_object('placeholder_id', -1, 'schema_id', 0,
+    'table_name', 'vouched_t', 'columns', [json_object('column_name', 'c', 'column_type', json_object('id',
+    'interval'), 'not_null', true)])), insert_files([json_merge_patch(json_object('path',
+    '{TEST_DIR}/{BASE_TEST_NAME}_no_file.parquet', 'record_count', 2, 'file_size_bytes', 100), interval_count(0))],
+    table_id := -1)])
+----
+200
+
+# a relay passes a declared count on, so its server reads neither the file nor its delete file
+query I
+SELECT commit('{relay_server}', [json_object('create_table', json_object('placeholder_id', -1, 'schema_id', 0,
+    'table_name', 'relayed_t', 'columns', [json_object('column_name', 'c', 'column_type', json_object('id',
+    'interval'), 'not_null', true)])), insert_files([json_merge_patch(json_object('path',
+    '{TEST_DIR}/{BASE_TEST_NAME}_no_file.parquet', 'record_count', 2, 'file_size_bytes', 100, 'delete_files',
+    [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_no_delete_file.parquet', 'delete_count', 1,
+    'file_size_bytes', 100)]), interval_count(0))], table_id := -1)])
+----
+200
+
+# an added file is not vouched for
+statement ok
+COPY (SELECT NULL::STRUCT(a INTEGER) AS c) TO '{TEST_DIR}/{BASE_TEST_NAME}_added_null.parquet'
+
+statement error
+CALL ducklake_add_data_files('dl', 'struct_t', '{TEST_DIR}/{BASE_TEST_NAME}_added_null.parquet')
+----
+NOT NULL constraint failed: struct_t.c
+
+# a file of a client transaction with a delete file is read
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.struct_t VALUES ({'a': 21}), ({'a': 22})
+
+statement ok
+DELETE FROM dl.struct_t WHERE c.a = 21
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM dl.struct_t WHERE c.a IN (21, 22)
+----
+1
+
+# a file that cannot be read is refused
+query I
+SELECT regexp_extract(commit('{rest_server}', [insert_files([json_object('path',
+    '{TEST_DIR}/{BASE_TEST_NAME}_no_file.parquet', 'record_count', 1, 'file_size_bytes', 100)], table_id := 1)]),
+    '^\d+ IO Cannot open file')
+----
+500 IO Cannot open file
+
+# declared statistics are taken as true, the column with a null count of zero is not read
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('integer_file'), json_object(
+    'column_stats', [json_object('column_id', 1, 'type', json_object('id', 'int32'), 'null_count', 0,
+    'value_count', 2)]))], table_id := table_id('integer'))])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.integer_t
+----
+3	2
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -34,6 +34,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "functions/ducklake_compaction_functions.hpp"
+#include "storage/ducklake_multi_file_list.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_partition_data.hpp"
 
@@ -48,15 +49,43 @@ struct DuckLakeColumnScan {
 	unique_ptr<LocalTableFunctionState> local_state;
 	unique_ptr<ThreadContext> thread_context;
 	unique_ptr<ExecutionContext> execution_context;
+	vector<LogicalType> types;
 
+	//! Scans columns of the table, or of files that the transaction adds as of a snapshot
 	DuckLakeColumnScan(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
-	                   const ColumnDefinition &col) {
+	                   const vector<reference<const ColumnDefinition>> &columns,
+	                   optional_ptr<const vector<reference<const DuckLakeDataFile>>> files = nullptr,
+	                   idx_t snapshot_id = DConstants::INVALID_INDEX) {
 		function = DuckLakeFunctions::GetDuckLakeScanFunction(*context.db);
-		function.function_info = DuckLakeFunctionInfo::Create(table, transaction, transaction.GetSnapshot());
+		auto snapshot = transaction.GetSnapshot();
+		if (files) {
+			snapshot.snapshot_id = snapshot_id;
+		}
+		auto read_info = DuckLakeFunctionInfo::Create(table, transaction, snapshot);
+		// the deletes of the given files apply by their dates, whatever the transaction holds for their paths
+		read_info->include_local_changes = !files;
+		function.function_info = read_info;
 		bind_data = DuckLakeFunctions::BindDuckLakeScan(context, function);
+		if (files) {
+			vector<DuckLakeFileListEntry> files_to_scan;
+			idx_t row_id_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
+			for (auto &file : *files) {
+				auto file_entry = DuckLakeMultiFileList::GetLocalFileEntry(file.get(), row_id_start);
+				if (!file.get().GetDeleteFile(snapshot_id)) {
+					file_entry.delete_file = DuckLakeFileData();
+				}
+				files_to_scan.push_back(std::move(file_entry));
+				row_id_start += file.get().row_count;
+			}
+			bind_data->Cast<MultiFileBindData>().file_list =
+			    make_uniq<DuckLakeMultiFileList>(*read_info, std::move(files_to_scan));
+		}
 
 		vector<ColumnIndex> column_ids;
-		column_ids.emplace_back(col.Logical().index);
+		for (auto &col : columns) {
+			column_ids.emplace_back(col.get().Logical().index);
+			types.push_back(col.get().Type());
+		}
 		vector<idx_t> projection_ids;
 		TableFunctionInitInput init_input(bind_data.get(), column_ids, projection_ids, nullptr);
 
@@ -78,18 +107,26 @@ struct DuckLakeColumnScan {
 		}
 		return result != AsyncResultType::FINISHED && chunk.size() > 0;
 	}
+
+	optional_idx FindNullColumn(ClientContext &context) {
+		DataChunk chunk;
+		chunk.Initialize(context, types);
+		while (Scan(context, chunk)) {
+			for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+				if (VectorOperations::HasNull(chunk.data[col_idx])) {
+					return col_idx;
+				}
+			}
+		}
+		return optional_idx();
+	}
 };
 
 void VerifyNoNullValues(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
                         const ColumnDefinition &col) {
-	DuckLakeColumnScan scan(context, transaction, table, col);
-	DataChunk chunk;
-	chunk.Initialize(context, {col.Type()});
-
-	while (scan.Scan(context, chunk)) {
-		if (VectorOperations::HasNull(chunk.data[0])) {
-			throw CatalogException("Cannot SET NOT NULL on column %s - the column has NULL values", col.GetName());
-		}
+	DuckLakeColumnScan scan(context, transaction, table, {col});
+	if (scan.FindNullColumn(context).IsValid()) {
+		throw CatalogException("Cannot SET NOT NULL on column %s - the column has NULL values", col.GetName());
 	}
 }
 
@@ -280,6 +317,107 @@ identifier_set_t DuckLakeTableEntry::GetNotNullFields() const {
 		result.insert(col.Name());
 	}
 	return result;
+}
+
+unordered_map<idx_t, Identifier> DuckLakeTableEntry::GetNotNullFieldsByIndex() const {
+	unordered_map<idx_t, Identifier> result;
+	auto not_null_fields = GetNotNullFields();
+	for (auto &field_id : GetFieldData().GetFieldIds()) {
+		if (not_null_fields.count(field_id->Name())) {
+			result.emplace(field_id->GetFieldIndex().index, field_id->Name());
+		}
+	}
+	return result;
+}
+
+void DuckLakeTableEntry::CheckNotNullStats(const unordered_map<idx_t, Identifier> &not_null_fields,
+                                           FieldIndex field_index, const DuckLakeColumnStats &stats,
+                                           idx_t deleted_rows) const {
+	if (!stats.has_null_count || stats.null_count <= deleted_rows) {
+		return;
+	}
+	auto column_name = not_null_fields.find(field_index.index);
+	if (column_name == not_null_fields.end()) {
+		return;
+	}
+	ThrowNotNullViolation(column_name->second);
+}
+
+vector<FieldIndex>
+DuckLakeTableEntry::RequireNullCounts(const unordered_map<idx_t, Identifier> &not_null_fields,
+                                      const map<FieldIndex, DuckLakeColumnStats> &column_stats, bool has_live_rows,
+                                      const std::function<bool(FieldIndex)> &file_lacks_field) const {
+	vector<FieldIndex> unverified_fields;
+	for (auto &field_id : GetFieldData().GetFieldIds()) {
+		auto field_index = field_id->GetFieldIndex();
+		if (!not_null_fields.count(field_index.index)) {
+			continue;
+		}
+		bool stats_show_nulls = FileStatsShowNulls(field_id->Type());
+		auto stats = column_stats.find(field_index);
+		if (stats != column_stats.end() && stats->second.has_null_count) {
+			// a counted NULL has to be in a deleted row
+			if (stats->second.null_count > 0) {
+				unverified_fields.push_back(field_index);
+			}
+			continue;
+		}
+		// a file that lacks the column reads its default
+		if (!field_id->GetColumnData().initial_default.IsNull() && file_lacks_field(field_index)) {
+			continue;
+		}
+		if (stats_show_nulls && has_live_rows) {
+			throw InvalidInputException("The statistics of a file need a null_count for NOT NULL column %s.%s",
+			                            SQLIdentifier(name), SQLIdentifier(field_id->Name()));
+		}
+		unverified_fields.push_back(field_index);
+	}
+	return unverified_fields;
+}
+
+void DuckLakeTableEntry::DeclareNoNullValues(const unordered_map<idx_t, Identifier> &not_null_fields,
+                                             map<FieldIndex, DuckLakeColumnStats> &column_stats) const {
+	for (auto &field_id : GetFieldData().GetFieldIds()) {
+		auto field_index = field_id->GetFieldIndex();
+		if (!not_null_fields.count(field_index.index) || FileStatsShowNulls(field_id->Type())) {
+			continue;
+		}
+		auto &stats = column_stats.emplace(field_index, DuckLakeColumnStats(field_id->Type())).first->second;
+		stats.has_null_count = true;
+		stats.null_count = 0;
+	}
+}
+
+void DuckLakeTableEntry::DropDeclaredNullCounts(map<FieldIndex, DuckLakeColumnStats> &column_stats) const {
+	for (auto &field_id : GetFieldData().GetFieldIds()) {
+		auto &type = field_id->Type();
+		auto stats = column_stats.find(field_id->GetFieldIndex());
+		if (FileStatsShowNulls(type) || stats == column_stats.end()) {
+			continue;
+		}
+		if (type.id() == LogicalTypeId::VARIANT || type.id() == LogicalTypeId::INTERVAL) {
+			// the statistics of these columns stay, without the count
+			stats->second.has_null_count = false;
+			stats->second.null_count = 0;
+		} else {
+			column_stats.erase(stats);
+		}
+	}
+}
+
+void DuckLakeTableEntry::VerifyNotNullValues(ClientContext &context, DuckLakeTransaction &transaction,
+                                             const vector<FieldIndex> &fields,
+                                             const vector<reference<const DuckLakeDataFile>> &files,
+                                             idx_t snapshot_id) {
+	vector<reference<const ColumnDefinition>> scan_columns;
+	for (auto &field_index : fields) {
+		scan_columns.push_back(GetColumnByFieldId(field_index));
+	}
+	DuckLakeColumnScan scan(context, transaction, *this, scan_columns, &files, snapshot_id);
+	auto null_column = scan.FindNullColumn(context);
+	if (null_column.IsValid()) {
+		ThrowNotNullViolation(scan_columns[null_column.GetIndex()].get().Name());
+	}
 }
 
 unique_ptr<BaseStatistics> DuckLakeTableEntry::GetStatistics(ClientContext &context, column_t column_id) {
@@ -718,6 +856,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	}
 	if (!stats_show_no_nulls) {
 		VerifyNoNullValues(context, transaction, *this, col);
+		transaction.SetNoNullValues(GetTableId(), field_id.GetFieldIndex(), field_id.Type());
 	}
 
 	table_info.constraints.push_back(make_uniq<NotNullConstraint>(col.Logical()));

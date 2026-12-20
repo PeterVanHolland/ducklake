@@ -105,6 +105,17 @@ struct DuckLakeDataFile {
 	idx_t AddedRowCount() const {
 		return max_partial_file_snapshot.IsValid() ? 0 : row_count;
 	}
+	//! The delete file that a scan of the snapshot applies to the rows of the file, if any
+	optional_ptr<const DuckLakeDeleteFile> GetDeleteFile(idx_t snapshot_id) const {
+		if (delete_files.empty()) {
+			return nullptr;
+		}
+		auto &delete_file = delete_files.back();
+		if (delete_file.begin_snapshot.IsValid() && delete_file.begin_snapshot.GetIndex() > snapshot_id) {
+			return nullptr;
+		}
+		return delete_file;
+	}
 };
 
 } // namespace duckdb

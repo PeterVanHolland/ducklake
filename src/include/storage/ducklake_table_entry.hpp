@@ -149,6 +149,22 @@ public:
 
 	//! Gets the top-level not-null fields
 	identifier_set_t GetNotNullFields() const;
+	unordered_map<idx_t, Identifier> GetNotNullFieldsByIndex() const;
+	//! Throws if the statistics of one of these fields count more NULL values than rows are deleted
+	void CheckNotNullStats(const unordered_map<idx_t, Identifier> &not_null_fields, FieldIndex field_index,
+	                       const DuckLakeColumnStats &stats, idx_t deleted_rows = 0) const;
+	//! The NOT NULL columns to read, throws for a file with live rows that lacks a null count
+	vector<FieldIndex> RequireNullCounts(const unordered_map<idx_t, Identifier> &not_null_fields,
+	                                     const map<FieldIndex, DuckLakeColumnStats> &column_stats, bool has_live_rows,
+	                                     const std::function<bool(FieldIndex)> &file_lacks_field) const;
+	//! Declares a null count of zero for the NOT NULL columns without counted NULL values
+	void DeclareNoNullValues(const unordered_map<idx_t, Identifier> &not_null_fields,
+	                         map<FieldIndex, DuckLakeColumnStats> &column_stats) const;
+	//! Removes the declared null counts of such columns, the catalog stores none
+	void DropDeclaredNullCounts(map<FieldIndex, DuckLakeColumnStats> &column_stats) const;
+	//! Throws if a row of the files holds NULL in one of the columns at the snapshot
+	void VerifyNotNullValues(ClientContext &context, DuckLakeTransaction &transaction, const vector<FieldIndex> &fields,
+	                         const vector<reference<const DuckLakeDataFile>> &files, idx_t snapshot_id);
 	void ThrowNotNullViolation(const Identifier &column_name) const;
 
 	DuckLakeTableInfo GetTableInfo() const;

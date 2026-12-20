@@ -25,6 +25,7 @@
 #include "common/ducklake_version.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include <algorithm>
+#include "functions/ducklake_compaction_functions.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
@@ -858,6 +859,8 @@ private:
 	void RegisterPartition(DuckLakeTableEntry &table, optional_idx client_partition_id);
 	//! Files written for a partitioning that the transaction set refer to the partitioning of the client
 	void RemapPartition(DuckLakeTableEntry &table, DuckLakeDataFile &file);
+	//! Refuses files with a NULL row in a NOT NULL column, by their statistics or else by their values
+	void CheckFilesNotNull(const DuckLakeTableEntry &table, vector<DuckLakeDataFile> &files);
 
 	DuckLakeSchemaEntry &GetSchema(const vector<string> &schema_path);
 	//! The path of a schema of the request: the id of a committed schema, or the placeholder id of a created one
@@ -1398,6 +1401,56 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 	transaction.AppendInlinedData(table.GetTableId(), std::move(new_data));
 }
 
+void DuckLakeRESTCommit::CheckFilesNotNull(const DuckLakeTableEntry &table, vector<DuckLakeDataFile> &files) {
+	// the constraints that the transaction set or dropped are in its entry of the table
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(catalog, transaction, table);
+	auto not_null_fields = latest_table.GetNotNullFieldsByIndex();
+	if (not_null_fields.empty()) {
+		return;
+	}
+	// the first snapshot that the commit can get
+	auto commit_snapshot = transaction.GetSnapshot().snapshot_id + 1;
+	map<vector<FieldIndex>, vector<reference<const DuckLakeDataFile>>> unverified_files;
+	for (auto &file : files) {
+		// deleted rows may account for the NULL values
+		auto delete_file = file.GetDeleteFile(commit_snapshot);
+		idx_t deleted_rows = delete_file ? delete_file->delete_count : 0;
+		for (auto &entry : file.column_stats) {
+			latest_table.CheckNotNullStats(not_null_fields, entry.first, entry.second, deleted_rows);
+		}
+		shared_ptr<const DuckLakeNameMap> name_map;
+		// a count of zero is taken as true, the values of a column without it or with another count are read
+		auto unverified_fields = latest_table.RequireNullCounts(
+		    not_null_fields, file.column_stats, deleted_rows < file.row_count, [&](FieldIndex field_index) {
+			    if (!file.mapping_id.IsValid()) {
+				    return false;
+			    }
+			    if (!name_map) {
+				    name_map = transaction.GetMappingById(file.mapping_id);
+			    }
+			    for (auto &entry : name_map->column_maps) {
+				    if (entry->target_field_id.index == field_index.index) {
+					    return false;
+				    }
+			    }
+			    return true;
+		    });
+		if (!unverified_fields.empty()) {
+			unverified_files[std::move(unverified_fields)].push_back(file);
+		}
+	}
+	for (auto &entry : unverified_files) {
+		latest_table.VerifyNotNullValues(context, transaction, entry.first, entry.second, commit_snapshot);
+	}
+	if (catalog.IsREST()) {
+		// a relay passes the declared counts on to its server
+		return;
+	}
+	for (auto &file : files) {
+		latest_table.DropDeclaredNullCounts(file.column_stats);
+	}
+}
+
 void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	for (auto &mapping : parameters.name_maps) {
@@ -1409,6 +1462,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
 	}
+	CheckFilesNotNull(table, parameters.files);
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
 }
 

@@ -731,7 +731,10 @@ structure FilePartitionValue {
 }
 
 /// A Parquet file written by a client. The file includes the statistics of its columns, so the server does not need to
-/// read it.
+/// read it, except for a `NOT NULL` column. There the server takes a `null_count` of zero as true and reads the values
+/// behind any other count. A nested, `VARIANT` or `INTERVAL` column can declare a `null_count` for the column itself,
+/// which the server does not store, and is read without one. The server refuses a file with a `NULL` in a row that is
+/// not deleted, and a file with such rows that lacks the `null_count` of another `NOT NULL` column.
 @cppClass("DuckLakeDataFile")
 structure DataFile {
     /// The path of the file.

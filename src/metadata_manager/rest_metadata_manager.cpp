@@ -1090,7 +1090,27 @@ void RESTMetadataManager::AddDeletes(const TransactionChangeInformation &transac
 	}
 }
 
+void RESTMetadataManager::DeclareNoNullValues(TableIndex table_id, DuckLakeSnapshot transaction_snapshot,
+                                              vector<DuckLakeDataFile> &files) {
+	auto entry = transaction.GetLocalEntryById(table_id);
+	if (!entry && transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
+		entry = transaction.GetCatalog().GetEntryById(transaction, transaction_snapshot, table_id);
+	}
+	if (!entry) {
+		return;
+	}
+	auto &table = entry->Cast<DuckLakeTableEntry>();
+	auto not_null_fields = table.GetNotNullFieldsByIndex();
+	for (auto &file : files) {
+		// an added file was not written by this client, and a delete file can hold the row of a NULL
+		if (file.created_by_ducklake && file.delete_files.empty()) {
+			table.DeclareNoNullValues(not_null_fields, file.column_stats);
+		}
+	}
+}
+
 void RESTMetadataManager::AddInserts(const TransactionChangeInformation &transaction_changes,
+                                     DuckLakeSnapshot transaction_snapshot,
                                      vector<unique_ptr<RESTCommitRequest>> &requests) {
 	auto &dropped_tables = transaction_changes.dropped_tables;
 	for (auto &entry : transaction.GetLocalChanges().Changes()) {
@@ -1103,6 +1123,7 @@ void RESTMetadataManager::AddInserts(const TransactionChangeInformation &transac
 			auto &request = AddRequest<RESTInsertFilesRequest>(requests);
 			request.table_id = table_id;
 			request.files = changes.new_data_files;
+			DeclareNoNullValues(entry.first, transaction_snapshot, request.files);
 			for (auto &name_map_entry : transaction.GetNewNameMaps().name_maps) {
 				auto &name_map = *name_map_entry.second;
 				if (name_map.table_id != entry.first) {
@@ -1170,7 +1191,7 @@ void RESTMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_tran
 		create_branch.snapshot_id = branch.parent_branch_snapshot.GetIndex();
 	}
 	// inserts go last, they are in the format of the tables at the end of the transaction
-	AddInserts(transaction_changes, requests);
+	AddInserts(transaction_changes, transaction_snapshot, requests);
 	if (transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX) {
 		request.snapshot = transaction_snapshot;
 	}

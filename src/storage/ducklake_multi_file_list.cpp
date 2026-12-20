@@ -573,6 +573,15 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDataFile &fi
 	return GetDeleteData(file.delete_files.back());
 }
 
+DuckLakeFileListEntry DuckLakeMultiFileList::GetLocalFileEntry(const DuckLakeDataFile &file, idx_t row_id_start) {
+	DuckLakeFileListEntry file_entry;
+	file_entry.file = GetFileData(file);
+	file_entry.row_id_start = row_id_start;
+	file_entry.delete_file = GetDeleteData(file);
+	file_entry.mapping_id = file.mapping_id;
+	return file_entry;
+}
+
 DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &delete_file) {
 	DuckLakeFileData result;
 	result.path = delete_file.file_name;
@@ -768,13 +777,8 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	}
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 	for (auto &file : transaction_local_files) {
-		DuckLakeFileListEntry file_entry;
-		file_entry.file = GetFileData(file);
-		file_entry.row_id_start = transaction_row_start;
-		file_entry.delete_file = GetDeleteData(file);
-		file_entry.mapping_id = file.mapping_id;
+		files.push_back(GetLocalFileEntry(file, transaction_row_start));
 		transaction_row_start += file.row_count;
-		files.emplace_back(std::move(file_entry));
 	}
 	for (auto &table : inlined_data_tables) {
 		auto file_entry = InlinedDataEntry(table);

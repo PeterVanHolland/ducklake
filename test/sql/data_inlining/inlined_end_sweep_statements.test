@@ -45,6 +45,14 @@ WHERE query LIKE '%SELECT DISTINCT e.table_id%ducklake_inlined_data_visibility A
 ----
 1
 
+# the payload of the first table alone is asked for versions to delete
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1% AS r%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_% AS r WHERE%'
+----
+1	1
+
 # the one sweep names the first table and probes its payload for the version of each end
 query II
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%WHERE e.table_id IN (1) AND%FROM%ducklake_inlined_data_1_1%')

@@ -365,7 +365,9 @@ bool DuckLakeInitializer::ReplacesMetadataDatabase() {
 	}
 	bool is_duckdb = attach_options.db_type.empty() || StringUtil::CIEquals(attach_options.db_type, "duckdb");
 	if (is_duckdb && !path.empty() && path != IN_MEMORY_PATH) {
-		path = FileSystem::GetFileSystem(context).CanonicalizePath(path);
+		// the metadata connection makes the path canonical with the global settings, which a new connection has
+		Connection attach_connection(*context.db);
+		path = FileSystem::GetFileSystem(*attach_connection.context).CanonicalizePath(path);
 	}
 	return attached->GetCatalog().HasConflictingAttachOptions(path, attach_options);
 }

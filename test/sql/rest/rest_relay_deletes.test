@@ -1,0 +1,123 @@
+# name: test/sql/rest/rest_relay_deletes.test
+# description: A server whose lake is attached through REST passes deletes on to the server of the lake
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.files AS SELECT range AS i FROM range(1000)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.inlined(a INTEGER, b VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.inlined VALUES (1, 'one'), (2, 'two'), (3, 'three'), (4, 'four')
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{relay_server}' AS dl
+
+# a delete that writes a delete file
+statement ok
+DELETE FROM dl.files WHERE i < 50
+
+query II
+SELECT count(*), min(i) FROM dl.files
+----
+950	50
+
+query II rest_db:rest_server_con
+SELECT count(*), count(delete_file) FROM ducklake_list_files('rest_lake', 'files')
+----
+1	1
+
+# the first server replaces the delete file that the data file has
+statement ok
+DELETE FROM dl.files WHERE i < 100
+
+query II
+SELECT count(*), min(i) FROM dl.files
+----
+900	100
+
+query II rest_db:rest_server_con
+SELECT count(*), count(delete_file) FROM ducklake_list_files('rest_lake', 'files')
+----
+1	1
+
+query II rest_db:rest_server_con
+SELECT count(*), min(i) FROM rest_lake.files
+----
+900	100
+
+# inlined rows, named by their row ids in a request and found by a delete and an update of the client
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 2, "inlined_row_ids": [1]}}]}')
+----
+200
+
+query II
+SELECT * FROM dl.inlined ORDER BY a
+----
+1	one
+3	three
+4	four
+
+statement ok
+DELETE FROM dl.inlined WHERE a = 1
+
+statement ok
+UPDATE dl.inlined SET b = 'changed' WHERE a = 3
+
+query II
+SELECT * FROM dl.inlined ORDER BY a
+----
+3	changed
+4	four
+
+query II rest_db:rest_server_con
+SELECT * FROM rest_lake.inlined ORDER BY a
+----
+3	changed
+4	four
+
+# the row ids of a table that the request creates name no inlined rows, as on the first server
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [
+  {"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "created",
+                    "columns": [{"column_name": "i", "column_type": {"id": "int32"}}]}},
+  {"delete_data": {"table_id": -1, "inlined_row_ids": [0]}}
+]}')
+----
+200
+
+query I
+SELECT count(*) FROM dl.created
+----
+0
+
+statement ok
+DETACH dl
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

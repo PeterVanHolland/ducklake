@@ -495,7 +495,7 @@ public:
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
-	//! Reads the table at the begin of the schema version, or at the given snapshot of that schema version
+	//! The table as of the schema version, read at the given snapshot of that schema version if there is one
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
 	                                                         idx_t schema_version,
 	                                                         optional_idx begin_snapshot = optional_idx());

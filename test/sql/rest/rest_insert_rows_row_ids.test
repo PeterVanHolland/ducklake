@@ -213,6 +213,23 @@ FROM commit_stream(deletes(1, '[6]') || ', ' || inserts(1, '[6]'), 1, getvariabl
 ----
 409	TransactionContext	Transaction conflict - attempting to delete from table with index "1" - but another transaction has flushed or deleted its inlined rows
 
+# that row id in a commit that deletes nothing
+query ITT
+FROM commit_stream(inserts(1, '[6]'), 0, getvariable('seconds'))
+----
+400	Invalid Input	insert_rows has the row id 6, but the transaction deletes no row with it from the table "t"
+
+# nothing was stored
+query IT
+SELECT rowid, ts FROM dl.t ORDER BY rowid
+----
+0	2026-01-01 01:02:03
+1	2026-01-01 01:02:03
+2	2026-01-01 01:02:03
+3	2026-01-01 01:02:03
+4	2026-01-01 01:02:03
+5	2026-01-01 01:02:03
+
 # three rows of a data file with the row ids 0 to 2 and an inlined row with the row id 3
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')

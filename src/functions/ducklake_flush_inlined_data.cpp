@@ -324,6 +324,10 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 		// Initialize file info on first encounter
 		if (file_info.file_path.empty()) {
 			file_info.file_path = deletion.data_file_path;
+		}
+		// of several delete files the one with the highest path is replaced, the one the file lists keep
+		if (deletion.delete_file_id.IsValid() && (!file_info.existing_delete_file_id.IsValid() ||
+		                                          file_info.existing_delete_file.path < deletion.delete_file.path)) {
 			file_info.existing_delete_file_id = deletion.delete_file_id;
 			file_info.existing_delete_file = deletion.delete_file;
 			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;

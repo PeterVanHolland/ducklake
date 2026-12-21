@@ -1,0 +1,52 @@
+# name: test/sql/encryption/encrypted_flush_varchar_not_utf8.test
+# description: A flush of an encrypted lake refuses inlined rows that hold a VARCHAR that is not valid UTF-8
+# group: [encryption]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+# the database file of the strings has this vector size, and a verification of every vector stops at its scan
+require exact_vector_size 2048
+
+require no_vector_verification
+
+statement ok
+SET debug_verification_mode = 'none'
+
+# a DuckDB database whose tables hold the bytes 6D FF as a VARCHAR, a scan returns them as they are stored
+unzip data/varchar_not_utf8.db.gz {TEST_DIR}/encrypted_flush_varchar_not_utf8_fx.db
+
+statement ok
+ATTACH '{TEST_DIR}/encrypted_flush_varchar_not_utf8_fx.db' AS fx (READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/encrypted_flush_varchar_not_utf8.db' AS encrypted (DATA_PATH '{TEST_DIR}/encrypted_flush_varchar_not_utf8_files/', ENCRYPTED, DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE encrypted.t (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO encrypted.t VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+# a write through the lake refuses such a value, so the stored rows of the catalog get the strings of the database file
+statement ok
+CREATE TEMPORARY TABLE stored_encrypted AS SELECT * FROM __ducklake_metadata_encrypted.ducklake_inlined_data_1_1
+
+statement ok
+DELETE FROM __ducklake_metadata_encrypted.ducklake_inlined_data_1_1
+
+statement ok
+INSERT INTO __ducklake_metadata_encrypted.ducklake_inlined_data_1_1 SELECT stored_encrypted.* REPLACE (src.s AS s) FROM stored_encrypted JOIN fx.src ON stored_encrypted.k = src.k ORDER BY stored_encrypted.k
+
+statement error
+CALL ducklake_flush_inlined_data('encrypted')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/encrypted_flush_varchar_not_utf8_files/**')
+----
+0

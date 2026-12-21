@@ -53,8 +53,8 @@ x
 statement ok
 USE ducklake
 
-# Every scan of ducklake_column sent to Postgres has the branch and snapshot filter of a loaded catalog
-# the layout probe of the attach only names the table in LIMIT 0 subqueries and loads no rows
+# Every scan of ducklake_column sent to Postgres has the branch and snapshot filter of a loaded catalog, the probe of
+# the layout reads no row
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
 	(SELECT bool_or(contains(query, printf('"branch_id" = 0 AND "begin_snapshot" <= %d', getvariable('latest'))))

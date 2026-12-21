@@ -235,9 +235,10 @@ ORDER BY ordinality
 25	ducklake_snapshot_tag
 26	ducklake_inlined_data_visibility
 27	ducklake_schema_versions
-28	ducklake_snapshot
-29	ducklake_branch
-30	ducklake_snapshot_tag_visibility
+28	ducklake_snapshot_remap
+29	ducklake_snapshot
+30	ducklake_branch
+31	ducklake_snapshot_tag_visibility
 
 # every delete compares with the id of the dropped branch, the sweep of the tag ends stands behind the last of them
 query III
@@ -246,7 +247,7 @@ SELECT len(regexp_extract_all(query, 'branch_id"? = 1\b')),
     regexp_matches(query, 'INSERT INTO \S+ducklake_branch\b')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
-42	true	false
+43	true	false
 
 # every snapshot of the branch goes, the delete names the branch alone
 query I
@@ -514,10 +515,10 @@ No snapshot tag with the name "nope" exists, nor does a branch
 statement ok
 CALL disable_logging()
 
-# a name that nothing has lists the tags and the branches and reads no head of a branch
+# a name that nothing has lists the tags and the branches and reads no head of a branch, a failing bind may run twice
 query III
-SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
-    count(*) FILTER (WHERE query LIKE
+SELECT count(DISTINCT query) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
+    count(DISTINCT query) FILTER (WHERE query LIKE
         '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot%FROM %ducklake_branch;%'),
     count(*) FILTER (WHERE regexp_matches(query,
         'WHERE \(\(branch_id = 0 AND snapshot_id <= \d+\) OR branch_id = \d+\) AND snapshot_id = '))

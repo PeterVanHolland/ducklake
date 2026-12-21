@@ -596,8 +596,8 @@ private:
 	mutex flushed_inlined_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
-	//! The tag functions of one statement execute in parallel
-	mutex snapshot_tag_lock;
+	//! The tag functions of one statement execute in parallel, beside scans that ask whether the transaction changed
+	mutable mutex snapshot_tag_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
 	//! The expiry criteria of this transaction, applied by its commit

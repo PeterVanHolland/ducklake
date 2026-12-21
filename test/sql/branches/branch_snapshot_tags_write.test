@@ -373,7 +373,7 @@ SELECT count(*),
        count(*) FILTER (WHERE position = 1 AND statement LIKE
            'INSERT INTO %ducklake_snapshot (%) VALUES (16, %, 1, 2, 5, 1)'),
        count(*) FILTER (WHERE position = 2 AND statement LIKE 'INSERT INTO %ducklake_snapshot_tag_visibility ' ||
-           '(branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot) SELECT 1, %'
+           '(branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot) SELECT DISTINCT 1, %'
            AND statement LIKE '% = ''pick'' AND t.branch_id = 1 AND t.begin_snapshot = 15 AND ' ||
                '(CAPPED OR t.branch_id = 1) AND %'
            AND statement LIKE '% AND (CAPPED OR vis.branch_id = 1) AND %'),
@@ -709,7 +709,7 @@ DELETE FROM lake_state
 query IIII
 SELECT count(*),
        count(*) FILTER (WHERE position = 2 AND statement LIKE 'INSERT INTO %ducklake_snapshot_tag_visibility ' ||
-           '(branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot) SELECT 1, %'
+           '(branch_id, tag_name, row_branch_id, row_snapshot, end_snapshot) SELECT DISTINCT 1, %'
            AND statement LIKE '% = ''old'' AND t.branch_id = 0 AND t.begin_snapshot = 5 AND ' ||
                '(CAPPED OR t.branch_id = 1) AND %'
            AND statement LIKE '% AND (CAPPED OR vis.branch_id = 1) AND %'),

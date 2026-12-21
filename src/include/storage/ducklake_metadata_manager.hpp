@@ -547,8 +547,8 @@ public:
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized per transaction
-	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
-	                                    DuckLakeSnapshot snapshot);
+	DuckLakeRewriteSnapshots GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
+	                                                  DuckLakeSnapshot snapshot);
 	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
 	void ClearRewriteSnapshotsMemo();
 	virtual vector<DuckLakeFileListExtendedEntry>
@@ -1310,6 +1310,18 @@ protected:
 	string SnapshotFilterSql(const DuckLakeSnapshotFilter &filter) const;
 	//! The snapshots of the range that recorded a rewrite of the table and still exist
 	virtual string GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot) const;
+	//! The scalar subquery of the last snapshot that is left before another
+	string LastSnapshotBefore(idx_t snapshot_id) const;
+	//! The snapshots of the lineage among the given ones
+	set<idx_t> ReadExistingSnapshots(const set<idx_t> &snapshots);
+	//! Reads into the memo which of the rewrites lost files to an expiry
+	void ReadLostFiles(TableIndex table_id, DuckLakeSnapshot snapshot, const set<idx_t> &rewrite_snapshots,
+	                   bool expired = false);
+	//! Dates the rows of files that ended at expired snapshots before the rows that can replace them
+	void DateExpiredEnds(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
+	                     vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_ends);
+	//! Reads the last insert of the table before each expired end into the memo
+	void ReadLastInserts(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const set<idx_t> &end_snapshots);
 	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes
 	string RewrittenFilesFilter();
 
@@ -1482,7 +1494,11 @@ protected:
 	bool probed_all_columns = false;
 	bool read_file_counts = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
-	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
+	map<pair<idx_t, pair<idx_t, idx_t>>, DuckLakeRewriteSnapshots> rewrite_snapshots_memo;
+	//! What an expiry left of the files that a (table, rewrite snapshot) ended
+	map<pair<idx_t, idx_t>, DuckLakeLostFiles> lost_files_memo;
+	//! The last expired snapshot with new rows of a table before a (table, snapshot), unset without one
+	map<pair<idx_t, idx_t>, optional_idx> last_inserts_memo;
 	//! Guards the memo, held across a lookup
 	mutex rewrite_snapshots_memo_lock;
 };

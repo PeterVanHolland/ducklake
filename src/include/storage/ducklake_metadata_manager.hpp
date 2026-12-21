@@ -564,7 +564,7 @@ public:
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
 	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
-	//! The last of several rows with one begin is read at the end of its range, a snapshot without a schema version
+	//! The last of several rows with one begin is read at the end of its range
 	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired

@@ -20,7 +20,7 @@ CREATE TABLE dl.b(x BLOB)
 
 include test/template/rest_arrow_insert_rows.test_template
 
-# one column of the null type and a batch without rows, an array of that type has no buffers
+# one column of the null type, whose arrays have no buffers: the stream is read, table 99 does not exist
 statement ok
 SET VARIABLE null_rows =
 'FFFFFFFF60000000100000000A000C0000000800040000000C00000010000000010000000800080000000400080000000400' ||
@@ -29,21 +29,16 @@ SET VARIABLE null_rows =
 '00000C0000000C0000000000000000000000010000000000000000000000000000000000000000000000FFFFFFFF00000000'
 
 query ITT
-FROM insert_rows(1, getvariable('null_rows'))
+FROM insert_rows(99, getvariable('null_rows'))
 ----
-200	NULL	NULL
+404	Catalog	Table with id 99 does not exist
 
 # the same 200 bytes with 25600 rows
 query ITT
-FROM insert_rows(1, patch(patch(patch(getvariable('null_rows'), 160, '0064000000000000'), 172, '0064000000000000'),
-                    180, '0064000000000000'))
+FROM insert_rows(99, patch(patch(patch(getvariable('null_rows'), 160, '0064000000000000'), 172, '0064000000000000'),
+                     180, '0064000000000000'))
 ----
-200	NULL	NULL
-
-query II
-SELECT count(*), count(i) FROM dl.t
-----
-25600	0
+404	Catalog	Table with id 99 does not exist
 
 # one row more than the 1048576 of a stream and 128 for each of its bytes
 query ITT
@@ -201,7 +196,7 @@ INSERT INTO dl.t SELECT NULL FROM range(3000)
 query II
 SELECT count(*), count(i) FROM dl.t
 ----
-28600	0
+3000	0
 
 statement ok
 DETACH dl

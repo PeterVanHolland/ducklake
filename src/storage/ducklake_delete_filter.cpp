@@ -302,6 +302,15 @@ void DuckLakeDeleteFilter::Initialize(const DuckLakeInlinedDataDeletes &inlined_
 	delete_data->snapshot_ids = std::move(merged_snapshot_ids);
 }
 
+void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<DuckLakeFileData> &delete_files) {
+	DuckLakeInlinedDataDeletes deletes;
+	for (auto &delete_file : delete_files) {
+		auto scan_result = ScanDeleteFile(context, delete_file, optional_idx(), snapshot_filter);
+		deletes.rows.insert(scan_result.deleted_rows.begin(), scan_result.deleted_rows.end());
+	}
+	Initialize(deletes);
+}
+
 //! The rows an undated delete file copied from the earlier files keep their dates, the range then applies to every row
 static void DateCopiedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan,
                               const DeleteFileScanResult &current_deletes, unsafe_unique_array<bool> &rows_to_scan,
@@ -370,6 +379,10 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 				// a row deleted in the snapshot that inserted it was never visible
 				continue;
 			}
+			if (delete_snapshot < delete_scan.start_snapshot.GetIndex()) {
+				// a delete file without snapshots that began before the range holds no delete of the range
+				continue;
+			}
 			rows_to_scan[delete_idx] = true;
 			if (has_snapshot) {
 				position_to_snapshot[delete_idx] = delete_snapshot;
@@ -405,18 +418,26 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 
 	// a dated file and the earlier files of an undated one name the rows deleted before the range themselves
 	bool rows_dated = has_embedded_snapshots || !delete_scan.earlier_delete_files.empty();
-	if (!delete_scan.previous_delete_file.path.empty() && !rows_dated) {
-		// the previous file names rows deleted before the range, its dates past its writer's cap never applied here
-		auto previous_deletes = ScanDeleteFile(context, delete_scan.previous_delete_file, optional_idx(),
-		                                       delete_scan.previous_delete_snapshot_max);
-		// these deletes are not new - we should not scan them
-		for (auto delete_idx : previous_deletes.deleted_rows) {
-			if (delete_idx >= delete_scan.row_count) {
-				throw InvalidInputException(
-				    "Invalid delete data - delete index read from file %s is out of range for data file %s",
-				    delete_scan.previous_delete_file.path, delete_scan.file.path);
+	if (!rows_dated) {
+		// a previous file names rows deleted before the range, its dates past its writer's cap never applied here
+		auto skip_previous_deletes = [&](const DuckLakeFileData &previous_delete_file) {
+			auto previous_deletes =
+			    ScanDeleteFile(context, previous_delete_file, optional_idx(), delete_scan.previous_delete_snapshot_max);
+			// these deletes are not new - we should not scan them
+			for (auto delete_idx : previous_deletes.deleted_rows) {
+				if (delete_idx >= delete_scan.row_count) {
+					throw InvalidInputException(
+					    "Invalid delete data - delete index read from file %s is out of range for data file %s",
+					    previous_delete_file.path, delete_scan.file.path);
+				}
+				rows_to_scan[delete_idx] = false;
 			}
-			rows_to_scan[delete_idx] = false;
+		};
+		if (!delete_scan.previous_delete_file.path.empty()) {
+			skip_previous_deletes(delete_scan.previous_delete_file);
+		}
+		for (auto &previous_delete_file : delete_scan.other_previous_delete_files) {
+			skip_previous_deletes(previous_delete_file);
 		}
 	}
 

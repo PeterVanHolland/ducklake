@@ -1,0 +1,219 @@
+# name: test/sql/rest/rest_rows_varchar_not_utf8.test
+# description: Rows with a VARCHAR that is not valid UTF-8 are refused by a REST server and by a REST client
+# group: [rest]
+
+# the database file needs vectors of 2048 rows and fails a verification of every vector
+require exact_vector_size 2048
+
+require no_vector_verification
+
+include test/template/rest_setup.test_template
+
+# a DuckDB database whose table src holds the bytes 6D FF as a VARCHAR and inside a list
+unzip data/varchar_not_utf8.db.gz {TEST_DIR}/rest_rows_varchar_not_utf8_fx.db
+
+statement ok rest_db:rest_server_con
+ATTACH '{TEST_DIR}/rest_rows_varchar_not_utf8_fx.db' AS fx (READ_ONLY)
+
+# the rows of the client are inlined under every configuration
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 5000)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+ATTACH '{TEST_DIR}/rest_rows_varchar_not_utf8_fx.db' AS client_fx (READ_ONLY)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.tl (k INTEGER, l VARCHAR[])
+
+statement ok
+CREATE TABLE dl.tv (k INTEGER, v VARIANT)
+
+statement ok
+CREATE TABLE dl.big (k INTEGER, s VARCHAR)
+
+# the write is refused by the server or by the client
+statement error
+INSERT INTO dl.t SELECT k, s FROM client_fx.src
+----
+<REGEX>:.*(Failed to read the Arrow IPC stream: a string is not valid UTF-8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+statement error
+INSERT INTO dl.tl SELECT k, l FROM client_fx.src
+----
+<REGEX>:.*(Failed to read the Arrow IPC stream: a string is not valid UTF-8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+# a string of 256 bytes with the invalid byte at its end
+statement error
+INSERT INTO dl.t SELECT k, CASE WHEN k = 2 THEN repeat('m', 254) || s ELSE s END FROM client_fx.src
+----
+<REGEX>:.*(Failed to read the Arrow IPC stream: a string is not valid UTF-8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+# eight rows with the invalid string first and a NULL last
+statement error
+INSERT INTO dl.t SELECT k, s FROM (SELECT 0 AS k, s FROM client_fx.src WHERE k = 2 UNION ALL SELECT * FROM (VALUES (1, 'aa'), (2, 'zz'), (3, 'cc'), (4, 'dd'), (5, 'ee'), (6, 'ff'), (7, NULL))) ORDER BY k
+----
+<REGEX>:.*(Failed to read the Arrow IPC stream: a string is not valid UTF-8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+# one row with a list of 65536 strings, the invalid one behind the first 2048 and between the bounds
+statement error
+INSERT INTO dl.tl SELECT 9, list(coalesce(src.s, CASE WHEN r.k = 0 THEN 'a' ELSE 'é' || r.k END) ORDER BY r.k) FROM (SELECT range AS k FROM range(65536)) r LEFT JOIN client_fx.src ON r.k = 2500 AND src.k = 2
+----
+<REGEX>:.*(Failed to read the Arrow IPC stream: a string is not valid UTF-8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+statement error
+INSERT INTO dl.tv SELECT k, s::VARIANT FROM client_fx.src
+----
+<REGEX>:.*(Can't decode Variant short-string, string isn't valid UTF8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+# the rows span three Arrow batches with the invalid string late in the second one, between the column bounds
+statement error
+INSERT INTO dl.big SELECT r.k, coalesce(src.s, CASE WHEN r.k = 0 THEN 'a' ELSE 'é' || r.k END) FROM (SELECT range AS k FROM range(4500)) r LEFT JOIN client_fx.src ON r.k = 4000 AND src.k = 2 ORDER BY r.k
+----
+<REGEX>:.*(Failed to read the Arrow IPC stream: a string is not valid UTF-8|Invalid unicode \(byte sequence mismatch\) detected in the value).*
+
+query IIII rest_db:rest_server_con
+SELECT (SELECT count(*) FROM rest_lake.t), (SELECT count(*) FROM rest_lake.tl), (SELECT count(*) FROM rest_lake.tv), (SELECT count(*) FROM rest_lake.big)
+----
+0	0	0	0
+
+statement ok
+INSERT INTO dl.t VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+statement ok
+INSERT INTO dl.tl VALUES (0, ['é']), (1, ['aa']), (2, ['mm']), (3, ['zz'])
+
+statement ok
+INSERT INTO dl.big SELECT range, CASE WHEN range = 0 THEN 'a' ELSE 'é' || range END FROM range(4500)
+
+query T rest_db:rest_server_con
+SELECT table_name FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_tables ORDER BY table_name
+----
+ducklake_inlined_data_1_1
+ducklake_inlined_data_2_2
+ducklake_inlined_data_3_3
+ducklake_inlined_data_4_4
+
+# the stored rows get the strings of the database file, as rows that an older server took
+statement ok rest_db:rest_server_con
+CREATE TEMPORARY TABLE stored_t AS SELECT * FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_1_1
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_1_1
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_1_1 SELECT stored_t.* REPLACE (src.s AS s) FROM stored_t JOIN fx.src ON stored_t.k = src.k ORDER BY stored_t.k
+
+statement ok rest_db:rest_server_con
+CREATE TEMPORARY TABLE stored_tl AS SELECT * FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_2_2
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_2_2
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_2_2 SELECT stored_tl.* REPLACE (src.l AS l) FROM stored_tl JOIN fx.src ON stored_tl.k = src.k ORDER BY stored_tl.k
+
+statement ok rest_db:rest_server_con
+CREATE TEMPORARY TABLE stored_big AS SELECT * FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_4_4
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_4_4
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_inlined_data_4_4 SELECT stored_big.* REPLACE (coalesce(src.s, stored_big.s) AS s) FROM stored_big LEFT JOIN fx.src ON stored_big.k = 4000 AND src.k = 2 ORDER BY stored_big.k
+
+query IT rest_db:rest_server_con
+SELECT k, hex(s) FROM rest_lake.big WHERE k BETWEEN 3999 AND 4001 ORDER BY k
+----
+3999	C3A933393939
+4000	6DFF
+4001	C3A934303031
+
+query IT rest_db:rest_server_con
+SELECT k, hex(s) FROM rest_lake.t ORDER BY k
+----
+0	C3A9
+1	6161
+2	6DFF
+3	7A7A
+
+# the client refuses the rows with an error that leaves its session usable
+statement error
+SELECT k, hex(s) FROM dl.t ORDER BY k
+----
+Failed to read the Arrow IPC stream: a string is not valid UTF-8
+
+statement error
+SELECT upper(s) FROM dl.t
+----
+Failed to read the Arrow IPC stream: a string is not valid UTF-8
+
+statement error
+SELECT k, l FROM dl.tl ORDER BY k
+----
+Failed to read the Arrow IPC stream: a string is not valid UTF-8
+
+# the string is late in the second batch of the answer
+statement error
+SELECT sum(length(s)) FROM dl.big
+----
+Failed to read the Arrow IPC stream: a string is not valid UTF-8
+
+# these scans fetch only the integer column
+query II
+SELECT count(*), sum(k) FROM dl.t
+----
+4	6
+
+query II
+SELECT count(*), sum(k) FROM dl.tl
+----
+4	6
+
+statement ok
+SET VARIABLE with_the_rows = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+# the rows are deleted on the server, the client then reads the other rows
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE k = 2
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.tl WHERE k = 2
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.big WHERE k = 4000
+
+query IT
+SELECT k, s FROM dl.t ORDER BY k
+----
+0	é
+1	aa
+3	zz
+
+query IT
+SELECT k, l FROM dl.tl ORDER BY k
+----
+0	[é]
+1	[aa]
+3	[zz]
+
+query II
+SELECT count(*), sum(length(s)) FROM dl.big
+----
+4499	21384
+
+# the earlier snapshot still holds the row
+statement error
+SELECT k, s FROM dl.t AT (VERSION => getvariable('with_the_rows')) ORDER BY k
+----
+Failed to read the Arrow IPC stream: a string is not valid UTF-8
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

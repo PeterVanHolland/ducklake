@@ -842,7 +842,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	return std::move(new_entry);
 }
 
-static void ExtractDefaultValue(const DuckLakeColumnData &col_data, DuckLakeColumnInfo &info);
+static DuckLakeColumnInfo FieldColumnInfo(const DuckLakeFieldId &field_id, const Identifier &name,
+                                          const LogicalType &type);
 
 void ColumnChangeInfo::DropField(const DuckLakeFieldId &field_id) {
 	dropped_fields.push_back(field_id.GetFieldIndex());
@@ -934,10 +935,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 		// the rows of the field id are replaced by one row for the name that is left
 		auto &kept = columns.GetColumn(LogicalIndex(kept_index.GetIndex()));
 		DuckLakeNewColumn kept_column;
-		kept_column.column_info.id = field_id.GetFieldIndex();
-		kept_column.column_info.name = kept.Name();
-		kept_column.column_info.type = DuckLakeTypes::ToString(kept.Type());
-		ExtractDefaultValue(GetFieldId(kept.Physical()).GetColumnData(), kept_column.column_info);
+		kept_column.column_info = FieldColumnInfo(GetFieldId(kept.Physical()), kept.Name(), kept.Type());
 		kept_column.column_info.nulls_allowed = GetNotNullFields().count(kept.Name()) == 0;
 		change_info->dropped_fields.push_back(field_id.GetFieldIndex());
 		change_info->new_fields.push_back(std::move(kept_column));

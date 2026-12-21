@@ -172,8 +172,16 @@ SELECT COUNT(*) > 0 FROM scheduled_before
 ----
 true
 
+# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+sleep 1100 milliseconds
+
 statement ok
 COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_two.parquet' (FORMAT parquet)
+
+sleep 1100 milliseconds
+
+statement ok
+CREATE TABLE dl.written_after (i INTEGER)
 
 statement ok
 CALL dl.set_option('delete_older_than', '1 millisecond')

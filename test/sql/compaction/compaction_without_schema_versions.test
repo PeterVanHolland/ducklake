@@ -194,16 +194,16 @@ CALL ducklake_merge_adjacent_files('dl')
 statement ok
 CALL ducklake_merge_adjacent_files('dl', 'added')
 
-# only schema versions that have a row are looked up there
+# no schema version is looked up there, the versions with a row are the last change of their tables
 query I
 SELECT list(DISTINCT version ORDER BY version)
 FROM (
-	SELECT regexp_extract(query, 'AND schema_version = (\d+)', 1)::INTEGER AS version
+	SELECT regexp_extract(query, 'AND schema_version <= (\d+)', 1)::INTEGER AS version
 	FROM duckdb_logs_parsed('DuckLakeMetadata')
-	WHERE regexp_matches(query, 'AND schema_version = \d+')
+	WHERE regexp_matches(query, 'AND schema_version <= \d+')
 )
 ----
-[4, 9, 10, 12]
+NULL
 
 statement ok
 CALL disable_logging()
@@ -272,7 +272,7 @@ CALL ducklake_rewrite_data_files('dl', 'plain', delete_threshold => 0)
 # a table without a schema version is read as it is now, no version is looked up
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_schema_versions%' AND query LIKE '%schema_version = %'
+WHERE query LIKE '%ducklake_schema_versions%' AND query LIKE '%schema_version <= %'
 ----
 0
 

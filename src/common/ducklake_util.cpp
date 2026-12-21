@@ -261,7 +261,7 @@ bool DuckLakeUtil::IsLocalPath(const string &path) {
 	// a scheme ends before the first separator
 	auto scheme_end = path.find("://");
 	auto has_scheme = scheme_end != string::npos && scheme_end > 0 && path.find('/') > scheme_end;
-	return !has_scheme && !FileSystem::IsRemoteFile(path);
+	return !has_scheme && !IsRemotePath(path);
 }
 
 bool DuckLakeUtil::IsWorkingDirectoryPath(const string &path) {

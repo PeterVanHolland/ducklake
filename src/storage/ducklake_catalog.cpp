@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 #include "common/ducklake_types.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -97,7 +98,8 @@ idx_t EstimateIdentifierMemory(const vector<Identifier> &names) {
 idx_t EstimateExpressionMemory(const ParsedExpression &expression) {
 	// the largest expression node stands in for all of them
 	idx_t estimate = sizeof(FunctionExpression) + ALLOCATION_OVERHEAD;
-	estimate += expression.GetAlias().GetIdentifierName().size();
+	// an unaliased expression has an unset alias, which has no name to read
+	estimate += expression.GetAlias().size();
 	switch (expression.GetExpressionClass()) {
 	case ExpressionClass::CONSTANT:
 		estimate += expression.Cast<ConstantExpression>().GetLiteral().text.size();
@@ -134,7 +136,7 @@ idx_t EstimateTypeInfoMemory(const LogicalType &type) {
 	case LogicalTypeId::STRUCT: {
 		idx_t estimate = sizeof(StructTypeInfo);
 		for (const auto &child : StructType::GetChildTypes(type)) {
-			estimate += sizeof(child) + child.first.GetIdentifierName().size() + EstimateTypeInfoMemory(child.second);
+			estimate += sizeof(child) + child.first.size() + EstimateTypeInfoMemory(child.second);
 		}
 		return estimate;
 	}
@@ -300,13 +302,31 @@ optional_idx DuckLakeSchemaCacheEntry::GetEstimatedCacheMemory() const {
 void DuckLakeSchemaPinState::Clear() {
 	lock_guard<mutex> guard(lock);
 	pins.clear();
+	query_entries.clear();
 }
 
-void DuckLakeSchemaPinState::Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+void DuckLakeSchemaPinState::SetQuery(transaction_t query) {
+	if (entries_query != query) {
+		entries_query = query;
+		query_entries.clear();
+	}
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetQueryEntry(transaction_t query, idx_t schema_version) {
+	lock_guard<mutex> guard(lock);
+	SetQuery(query);
+	auto entry = query_entries.find(schema_version);
+	return entry == query_entries.end() ? nullptr : entry->second;
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t query, idx_t schema_version,
+                                                                 shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	D_ASSERT(entry);
 	lock_guard<mutex> guard(lock);
+	SetQuery(query);
 	auto *raw = entry.get();
-	pins.emplace(raw, std::move(entry));
+	pins.emplace(raw, entry);
+	return query_entries.emplace(schema_version, std::move(entry)).first->second;
 }
 
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
@@ -357,9 +377,11 @@ void DuckLakeCatalog::ConnectREST() {
 	if (entry != options.metadata_parameters.end()) {
 		catalog_name = entry->second.ToString();
 	}
+	// the branch that the client names to the server, none for main
+	auto branch_name = StringUtil::CIEquals(options.branch_name, "main") ? string() : options.branch_name;
 	auto client = make_uniq<DuckLakeRESTClient>(GetDatabase(), std::move(url), std::move(token));
 	// the server tells the client the prefix of the catalog, and which requests it supports
-	client->Discover(catalog_name);
+	client->Discover(catalog_name, branch_name);
 	rest_client = std::move(client);
 }
 
@@ -389,9 +411,18 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
-	RegisterCatalog();
+	RegisterCatalog(*context);
 	DuckLakeInitializer initializer(*context, *this, options);
-	initializer.Initialize();
+	try {
+		initializer.Initialize();
+	} catch (...) {
+		// a database that failed to attach does not keep its name in the calling transaction
+		auto &meta_transaction = MetaTransaction::Get(*context);
+		if (meta_transaction.GetReferencedDatabase(GetAttached().GetName()).get() == &GetAttached()) {
+			meta_transaction.DetachDatabase(GetAttached());
+		}
+		throw;
+	}
 	db.tags["data_path"] = DataPath();
 	if (con) {
 		// only reached when a lake opens as the main database, see pdet/ducklake_internal#115
@@ -485,7 +516,7 @@ void DuckLakeCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	}
 	auto &ducklake_schema = schema->Cast<DuckLakeSchemaEntry>();
 	ducklake_schema.TryDropSchema(transaction, info.cascade);
-	transaction.transaction->Cast<DuckLakeTransaction>().DropEntry(*schema);
+	transaction.transaction->Cast<DuckLakeTransaction>().DropEntry(context, *schema);
 }
 
 void DuckLakeCatalog::ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) {
@@ -541,6 +572,16 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
+	if (!OnBranch()) {
+		// a table without a version row above the version is the table of the transaction's snapshot
+		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
+		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
+			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+			if (current) {
+				return &current->Cast<DuckLakeTableEntry>();
+			}
+		}
+	}
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
@@ -553,24 +594,30 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
+	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
+	auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
+	if (query_entry) {
+		return query_entry;
+	}
 	auto &cache = GetObjectCacheInstance();
 	auto key = SchemaCacheKey(snapshot.schema_version);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
-	if (cached) {
-		return cached;
+	if (!cached) {
+		auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
+		lock_guard<mutex> guard(cache_entries_lock);
+		cached =
+		    cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set), GetNewUncommittedCatalogVersion());
+		TrackCacheEntry(key, cached);
 	}
-	auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
-	lock_guard<mutex> guard(cache_entries_lock);
-	auto entry = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set));
-	TrackCacheEntry(key, entry);
-	return entry;
+	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
 DuckLakeCatalogSet &DuckLakeCatalog::GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
-	auto entry = GetSchemaCacheEntry(transaction, snapshot);
-	auto &catalog_set = entry->catalog_set;
-	transaction.PinSchemaCacheEntry(std::move(entry));
-	return catalog_set;
+	return GetSchemaCacheEntry(transaction, snapshot)->catalog_set;
+}
+
+idx_t DuckLakeCatalog::GetSchemaCatalogVersion(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
+	return GetSchemaCacheEntry(transaction, snapshot)->catalog_version;
 }
 
 //! `parent_path` is the quoted path of the enclosing column (e.g. "s"), empty for a top-level column
@@ -990,7 +1037,8 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		}
 		KeepCallableImplementations(macro);
 		auto &schema_entry = *schema;
-		auto create_macro = CreateMacroInfoFromDucklake(*transaction.context.lock(), macro, schema_entry.name);
+		// the loaded schema is cached for all connections, so the default values are cast on the metadata connection
+		auto create_macro = CreateMacroInfoFromDucklake(*transaction.GetConnection().context, macro, schema_entry.name);
 		unique_ptr<CatalogEntry> macro_catalog_entry;
 		if (create_macro->type == CatalogType::MACRO_ENTRY) {
 			macro_catalog_entry =
@@ -1070,27 +1118,39 @@ void DuckLakeCatalog::AddNameMapsInternal(vector<DuckLakeColumnMappingInfo> colu
 
 void DuckLakeCatalog::LoadNameMaps(DuckLakeTransaction &transaction) {
 	auto snapshot = transaction.GetSnapshot();
-	if (loaded_name_map_index.IsValid() && snapshot.next_file_id <= loaded_name_map_index.GetIndex()) {
-		// we have already loaded all name maps that could be relevant for this snapshot
-		return;
+	optional_idx start_from;
+	{
+		lock_guard<mutex> guard(name_maps_lock);
+		if (loaded_name_map_index.IsValid() && snapshot.next_file_id <= loaded_name_map_index.GetIndex()) {
+			// we have already loaded all name maps that could be relevant for this snapshot
+			return;
+		}
+		start_from = loaded_name_map_index;
 	}
-	// name map entry not found - try to load any new ones
-	auto &metadata_manager = transaction.GetMetadataManager();
+	// The query runs without name_maps_lock: on a remote catalog it reads its blocks through the async pool, whose
+	// threads open files and wait for the lock in TryGetMappingById, so a query under the lock could never finish.
+	auto new_name_maps = transaction.GetMetadataManager().GetColumnMappings(start_from);
+	lock_guard<mutex> guard(name_maps_lock);
 	// a load also reads maps at or above the next file id of its snapshot, the next load fetches them again
-	AddNameMapsInternal(metadata_manager.GetColumnMappings(loaded_name_map_index));
-	loaded_name_map_index = snapshot.next_file_id;
+	AddNameMapsInternal(std::move(new_name_maps));
+	if (!loaded_name_map_index.IsValid() || snapshot.next_file_id > loaded_name_map_index.GetIndex()) {
+		loaded_name_map_index = snapshot.next_file_id;
+	}
 }
 
 shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTransaction &transaction,
                                                                      MappingIndex mapping_id) {
-	lock_guard<mutex> guard(name_maps_lock);
-	auto entry = name_maps.name_maps.find(mapping_id);
-	if (entry != name_maps.name_maps.end()) {
-		return entry->second;
+	{
+		lock_guard<mutex> guard(name_maps_lock);
+		auto entry = name_maps.name_maps.find(mapping_id);
+		if (entry != name_maps.name_maps.end()) {
+			return entry->second;
+		}
 	}
 	LoadNameMaps(transaction);
 	// try to fetch the name map again
-	entry = name_maps.name_maps.find(mapping_id);
+	lock_guard<mutex> guard(name_maps_lock);
+	auto entry = name_maps.name_maps.find(mapping_id);
 	if (entry != name_maps.name_maps.end()) {
 		return entry->second;
 	}
@@ -1100,8 +1160,8 @@ shared_ptr<const DuckLakeNameMap> DuckLakeCatalog::TryGetMappingById(DuckLakeTra
 
 MappingIndex DuckLakeCatalog::TryGetCompatibleNameMap(DuckLakeTransaction &transaction,
                                                       const DuckLakeNameMap &name_map) {
-	lock_guard<mutex> guard(name_maps_lock);
 	LoadNameMaps(transaction);
+	lock_guard<mutex> guard(name_maps_lock);
 	return name_maps.TryGetCompatibleNameMap(name_map);
 }
 
@@ -1252,7 +1312,8 @@ optional_ptr<SchemaCatalogEntry> DuckLakeCatalog::LookupSchema(CatalogTransactio
 			entry = duck_transaction.GetTransactionLocalSchema(nullptr, lookup.GetEntryIdentifier());
 		}
 		if (!entry) {
-			auto &schemas = GetSchemaForSnapshot(duck_transaction, duck_transaction.GetSnapshot(at_clause));
+			auto snapshot = duck_transaction.GetSnapshot(at_clause, SnapshotBound::TIME_TRAVEL, transaction.context);
+			auto &schemas = GetSchemaForSnapshot(duck_transaction, snapshot);
 			entry = schemas.GetEntry(lookup.GetEntryName());
 			if (entry && !at_clause && duck_transaction.IsDeleted(*entry)) {
 				entry = nullptr;
@@ -1294,6 +1355,7 @@ DatabaseSize DuckLakeCatalog::GetDatabaseSize(ClientContext &context) {
 	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto &metadata_manager = transaction.GetMetadataManager();
 	auto table_sizes = metadata_manager.GetTableSizes(transaction.GetSnapshot());
+	transaction.VerifyAttachedBranchRow();
 	for (auto &table_size : table_sizes) {
 		database_size.bytes += table_size.file_size_bytes;
 		database_size.bytes += table_size.delete_file_size_bytes;
@@ -1307,6 +1369,17 @@ bool DuckLakeCatalog::InMemory() {
 
 string DuckLakeCatalog::GetDBPath() {
 	return options.metadata_path;
+}
+
+bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) {
+	if (Catalog::HasConflictingAttachOptions(path, attach_options) || OnBranch()) {
+		return true;
+	}
+	// a statement that names a branch resolves the name again
+	if (DuckLakeUtil::FindAttachOption(attach_options.options, "branch")) {
+		return true;
+	}
+	return false;
 }
 
 optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
@@ -1509,7 +1582,20 @@ void DuckLakeCatalog::VerifyWritable() const {
 	}
 }
 
-void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) const {
+void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
+	auto checkpoint =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY);
+	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
+		return;
+	}
+	auto &origin = checkpoint->catalog;
+	bool writes_branch = OnBranch() && !GetAttached().IsReadOnly();
+	if (writes_branch || (origin.OnBranch() && !origin.GetAttached().IsReadOnly())) {
+		throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
+	}
+}
+
+void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {
 	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
 	if (!hint.empty()) {
 		message += ": " + hint;
@@ -1612,18 +1698,22 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	return schema_versions;
 }
 
-optional_idx DuckLakeCatalog::TryGetSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version) {
+bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
+                                                     DuckLakeSnapshot &result) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	auto entry = schema_version_begin_snapshots.find(make_pair(table_id.index, schema_version));
-	if (entry == schema_version_begin_snapshots.end()) {
-		return optional_idx();
+	auto entry = schema_version_row_snapshots.find(make_pair(table_id.index, schema_version));
+	if (entry == schema_version_row_snapshots.end()) {
+		return false;
 	}
-	return entry->second;
+	result = DuckLakeSnapshot(entry->second.first, entry->second.second, 0, 0);
+	return true;
 }
 
-void DuckLakeCatalog::CacheSchemaVersionBeginSnapshot(TableIndex table_id, idx_t schema_version, idx_t begin_snapshot) {
+void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
+                                                    DuckLakeSnapshot snapshot) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);
-	schema_version_begin_snapshots[make_pair(table_id.index, schema_version)] = begin_snapshot;
+	schema_version_row_snapshots[make_pair(table_id.index, schema_version)] =
+	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
@@ -1797,7 +1887,7 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
-void DuckLakeCatalog::RegisterCatalog() {
+void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
 	bool replace = options.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
@@ -1805,6 +1895,19 @@ void DuckLakeCatalog::RegisterCatalog() {
 	auto existing = DatabaseManager::Get(GetDatabase()).GetDatabase(name);
 	if (!replace && existing && existing.get() != &GetAttached()) {
 		throw BinderException("Failed to attach database: database with name %s already exists", name);
+	}
+	// no attach while the transaction holds writes of a DuckLake it first used under the name or that carries it now
+	for (auto &db : MetaTransaction::Get(context).OpenedTransactions()) {
+		if (db.get().GetCatalog().GetCatalogType() != "ducklake") {
+			continue;
+		}
+		auto &transaction = Transaction::TryGet(context, db)->Cast<DuckLakeTransaction>();
+		if ((transaction.GetNameAtStart() == name || db.get().GetName() == name) && transaction.HasPendingWrites()) {
+			throw TransactionException(
+			    "Database name %s was already used by a different database in this transaction - commit or "
+			    "roll back the transaction before using the name for another database",
+			    name);
+		}
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
@@ -1826,7 +1929,36 @@ void DuckLakeCatalog::RegisterCatalog() {
 			                      MetadataDatabaseName(), other_name);
 		}
 	}
+	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
+		// such a DuckLake would read its metadata from itself
+		throw BinderException("Failed to attach database: metadata catalog %s has the name of the DuckLake itself",
+		                      MetadataDatabaseName());
+	}
 	attached_catalogs->catalogs.push_back(*this);
+}
+
+bool DuckLakeCatalog::SharesMetadataCatalog() {
+	if (!attached_catalogs) {
+		return false;
+	}
+	auto &db_manager = DatabaseManager::Get(GetDatabase());
+	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
+	vector<shared_ptr<AttachedDatabase>> lookups;
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		if (&other == this || !other.OwnsMetadataDatabase() ||
+		    !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
+			continue;
+		}
+		// a DuckLake whose ATTACH failed stays registered, one under its name has attached its metadata database
+		lookups.emplace_back();
+		lookups.back() = db_manager.GetDatabase(other.GetAttached().GetName());
+		if (lookups.back().get() == &other.GetAttached()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool DuckLakeCatalog::UnregisterCatalog() {

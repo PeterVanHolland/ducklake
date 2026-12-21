@@ -22,14 +22,14 @@ CREATE TABLE lake.keep (i INTEGER)
 statement ok other:con2
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_snapshot_lookups', DATA_INLINING_ROW_LIMIT 10)
 
-# the table has a file and an inlined row, the transaction of con1 starts before the other client drops it
-statement ok
+# the other client makes the table with a file and an inlined row, so the reader looks the table up when it reads it
+statement ok other:con2
 CREATE TABLE lake.t (id INTEGER, v INTEGER)
 
-statement ok
+statement ok other:con2
 INSERT INTO lake.t SELECT i, 0 FROM range(1, 41) r(i)
 
-statement ok
+statement ok other:con2
 INSERT INTO lake.t VALUES (41, 0)
 
 statement ok con1

@@ -9846,7 +9846,8 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
 	// without an argument only a file from the time in which this catalog wrote can be one of its orphans
-	if (in_write_period && !AddWritePeriodFilter(filter)) {
+	// a remote catalog refuses below, where its known files are asked
+	if (in_write_period && !IsRemote() && !AddWritePeriodFilter(filter)) {
 		return {};
 	}
 

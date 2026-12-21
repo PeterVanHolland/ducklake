@@ -1,0 +1,18 @@
+# name: test/sql/rest/rest_orphan_cleanup_default.test
+# description: The deletion of orphaned files without an argument is left to the server of a REST catalog
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement error
+CALL ducklake_delete_orphaned_files('dl')
+----
+DuckLake REST catalogs do not support deleting orphaned files
+
+statement error
+CALL ducklake_delete_orphaned_files('dl', dry_run => true)
+----
+DuckLake REST catalogs do not support deleting orphaned files

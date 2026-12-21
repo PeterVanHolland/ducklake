@@ -1,0 +1,106 @@
+# name: test/sql/remove_files/remove_data_files_path_spelling_file_systems.test
+# description: the lookup of another spelling leaves remote paths and names with a backslash alone
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require notwindows
+
+statement ok
+ATTACH 'ducklake::memory:' AS ducklake (DATA_PATH 's3://any-bucket/data/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t(k INTEGER);
+
+statement ok
+COPY (SELECT 1 AS k) TO '{TEST_DIR}/file_systems_spelled.parquet';
+
+statement ok
+COPY (SELECT 2 AS k) TO '{TEST_DIR}/file_systems_listed.parquet';
+
+statement ok
+COPY (SELECT 3 AS k) TO '{TEST_DIR}/file_systems_disabled.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', [
+  '{TEST_DIR}/file_systems_spelled.parquet',
+  '{TEST_DIR}/file_systems_listed.parquet',
+  '{TEST_DIR}/file_systems_disabled.parquet'
+])
+
+# a local file of a lake with a remote data path is stored with its canonical path
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/./file_systems_spelled.parquet')
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+2	5
+
+# a backslash is part of a name where the separator is a slash
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}\file_systems_listed.parquet')
+----
+<REGEX>:.*File ".*file_systems_listed.parquet" is not a data file of table.*
+
+statement ok
+SET VARIABLE listed = (SELECT filename FROM ducklake.t WHERE k = 2)
+
+# the file system of the data path is not asked
+statement ok
+SET disabled_filesystems = 'S3FileSystem'
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('listed'))
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/./file_systems_disabled.parquet')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+0
+
+# a data path with a .. behind a name is not compared, the name can be a symbolic link
+statement ok
+COPY (SELECT 1 AS k, 1 AS p) TO '{TEST_DIR}/file_systems_dir' (FORMAT parquet, PARTITION_BY p);
+
+statement ok
+ATTACH 'ducklake::memory:' AS parent_lake (
+  DATA_PATH '{TEST_DIR}/file_systems_dir/../file_systems_lake',
+  DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE parent_lake.t(k INTEGER);
+
+statement ok
+INSERT INTO parent_lake.t VALUES (1);
+
+statement ok
+COPY (SELECT 2 AS k) TO '{TEST_DIR}/file_systems_lake/main/t/file_systems_inside.parquet';
+
+statement ok
+CALL ducklake_add_data_files('parent_lake', 't', '{TEST_DIR}/file_systems_lake/main/t/file_systems_inside.parquet')
+
+statement error
+CALL ducklake_remove_data_files('parent_lake', 't', [
+  '{TEST_DIR}/file_systems_lake/main/t/./file_systems_inside.parquet'
+])
+----
+<REGEX>:.*File ".*/\./file_systems_inside.parquet" is not a data file of table.*
+
+statement ok
+SET VARIABLE listed = (SELECT filename FROM parent_lake.t WHERE k = 2)
+
+statement ok
+CALL ducklake_remove_data_files('parent_lake', 't', getvariable('listed'))
+
+query II
+SELECT count(*), sum(k) FROM parent_lake.t
+----
+1	1

@@ -1,0 +1,261 @@
+# name: test/sql/remove_files/remove_data_files_path_spelling.test
+# description: a data file is removed by another spelling of the path that it is stored with
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# with the . at its end not every listed path has the spelling that ducklake_add_data_files stores
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+  DATA_PATH '{TEST_DIR}/remove_path_spelling/.',
+  DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE ducklake.t(k INTEGER);
+
+statement ok
+INSERT INTO ducklake.t VALUES (1);
+
+statement ok
+COPY (SELECT 2 AS k) TO '{TEST_DIR}/path_spelling_dot.parquet';
+
+statement ok
+COPY (SELECT 3 AS k) TO '{TEST_DIR}/path_spelling_typed.parquet';
+
+statement ok
+COPY (SELECT 4 AS k) TO '{TEST_DIR}/path_spelling_parent.parquet';
+
+statement ok
+COPY (SELECT 5 AS k) TO '{TEST_DIR}/path_spelling_doubled.parquet';
+
+statement ok
+COPY (SELECT 6 AS k) TO '{TEST_DIR}/path_spelling_listed.parquet';
+
+statement ok
+COPY (SELECT 7 AS k) TO '{TEST_DIR}/remove_path_spelling/main/t/path_spelling_inside.parquet';
+
+statement ok
+COPY (SELECT 8 AS k) TO '{TEST_DIR}/path_spelling_local.parquet';
+
+statement ok
+COPY (SELECT 9 AS k) TO '{TEST_DIR}/path_spelling_twice.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', [
+  '{TEST_DIR}/path_spelling_dot.parquet',
+  '{TEST_DIR}/path_spelling_typed.parquet',
+  '{TEST_DIR}/path_spelling_parent.parquet',
+  '{TEST_DIR}/path_spelling_doubled.parquet',
+  '{TEST_DIR}/./path_spelling_listed.parquet',
+  '{TEST_DIR}/remove_path_spelling/main/t/path_spelling_inside.parquet',
+  '{TEST_DIR}/path_spelling_twice.parquet'
+])
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+8	37
+
+# a file beside the data path is stored with its canonical path
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/./path_spelling_dot.parquet')
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+7	35
+
+# the path that the file was registered with, the test directory can be a relative path
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/path_spelling_typed.parquet')
+
+# a .. behind a name is not resolved, the name can be a symbolic link
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/remove_path_spelling/../path_spelling_parent.parquet')
+----
+<REGEX>:.*File ".*/\.\./path_spelling_parent.parquet" is not a data file of table.*
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', [
+  '{TEST_DIR}/./path_spelling_parent.parquet',
+  '{TEST_DIR}//path_spelling_doubled.parquet'
+])
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+4	23
+
+# the listed path of a file that was registered with another spelling
+statement ok
+SET VARIABLE listed = (SELECT filename FROM ducklake.t WHERE k = 6)
+
+query I
+SELECT getvariable('listed') LIKE '%/./%'
+----
+false
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('listed'))
+
+# a file inside the data path is stored with the spelling of the data path
+query I
+SELECT filename LIKE '%/remove_path_spelling/./main/t/path_spelling_inside.parquet' FROM ducklake.t WHERE k = 7
+----
+true
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', [
+  '{TEST_DIR}/remove_path_spelling/main/t/path_spelling_inside.parquet'
+])
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+2	10
+
+# the listed path of a file that an INSERT wrote is found as it is
+statement ok
+SET VARIABLE written = (SELECT filename FROM ducklake.t WHERE k = 1)
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('written'))
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+1	9
+
+# two spellings of one file in one call name it twice
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', [
+  '{TEST_DIR}/path_spelling_twice.parquet',
+  '{TEST_DIR}/./path_spelling_twice.parquet'
+])
+----
+<REGEX>:.*File ".*/\./path_spelling_twice.parquet" is not a data file of table.*
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+1	9
+
+# files of the transaction
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{TEST_DIR}/path_spelling_local.parquet')
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', [
+  '{TEST_DIR}/./path_spelling_local.parquet',
+  '{TEST_DIR}//path_spelling_local.parquet'
+])
+----
+<REGEX>:.*File ".*//path_spelling_local.parquet" is not a data file of table.*
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{TEST_DIR}/path_spelling_local.parquet')
+
+statement ok
+INSERT INTO ducklake.t VALUES (10);
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+3	27
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/./path_spelling_local.parquet')
+
+statement ok
+SET VARIABLE written = (SELECT filename FROM ducklake.t WHERE k = 10)
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('written'))
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+1	9
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(k) FROM ducklake.t
+----
+1	9
+
+# a path that names no file of the table is refused with the path as it was given
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/./path_spelling_local.parquet')
+----
+<REGEX>:.*File ".*/\./path_spelling_local.parquet" is not a data file of table.*
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '')
+----
+File "" is not a data file of table
+
+# a path that ends as a directory names no file
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/path_spelling_twice.parquet/')
+----
+<REGEX>:.*File ".*/path_spelling_twice.parquet/" is not a data file of table.*
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/path_spelling_twice.parquet/.')
+----
+<REGEX>:.*File ".*/path_spelling_twice.parquet/\." is not a data file of table.*
+
+# a NUL byte ends a path for the file system
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '{TEST_DIR}/path_spelling_twice.parquet' || chr(0) || 'x')
+----
+is not a data file of table
+
+# a remote path has one spelling
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', 's3://bucket/path_spelling_local.parquet')
+----
+File "s3://bucket/path_spelling_local.parquet" is not a data file of table
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', 'memory://path_spelling_local.parquet')
+----
+File "memory://path_spelling_local.parquet" is not a data file of table
+
+# the home directory is part of the path
+statement ok
+SET home_directory = '{TEST_DIR}/remove_path_spelling/..'
+
+statement error
+CALL ducklake_remove_data_files('ducklake', 't', '~/path_spelling_twice.parquet')
+----
+File "~/path_spelling_twice.parquet" is not a data file of table
+
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', '~/path_spelling_twice.parquet')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+0

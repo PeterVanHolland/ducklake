@@ -31,7 +31,7 @@ CREATE TABLE encrypted.t (k INTEGER, s VARCHAR)
 statement ok
 INSERT INTO encrypted.t VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
 
-# a write through the lake refuses such a value: the stored rows of the catalog get the strings of the database file
+# a write through the lake refuses such a value, so the stored rows of the catalog get the strings of the database file
 statement ok
 CREATE TEMPORARY TABLE stored_encrypted AS SELECT * FROM __ducklake_metadata_encrypted.ducklake_inlined_data_1_1
 

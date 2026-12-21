@@ -29,7 +29,7 @@ CREATE TABLE lake.t (k INTEGER, s VARCHAR)
 statement ok
 INSERT INTO lake.t VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
 
-# a write through the lake refuses such a value: the stored rows of the catalog get the strings of the database file
+# a write through the lake refuses such a value, so the stored rows of the catalog get the strings of the database file
 statement ok
 CREATE TEMPORARY TABLE stored_t AS SELECT * FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
 
@@ -194,7 +194,7 @@ SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
 ----
 0
 
-# a second lake: where the text column stands, the columns of an older schema version, a sort order, a partition key
+# a second lake for the place of the text column, the columns of an older schema version, a sort order, a partition key
 # that is computed, a VARIANT column beside the text, a table without text
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/flush_varchar_not_utf8_more.db' AS more (DATA_PATH '{TEST_DIR}/flush_varchar_not_utf8_more_files/', DATA_INLINING_ROW_LIMIT 10)
@@ -400,7 +400,7 @@ EXPLAIN (FORMAT JSON) CALL ducklake_flush_inlined_data('more', table_name => 'in
 ----
 physical_plan	<!REGEX>:(?s).*DUCKLAKE_VERIFY_STRINGS.*
 
-# inside a transaction the refusal ends the transaction: the flush of another table before it is rolled back
+# inside a transaction the refusal ends the transaction and the flush of another table before it is rolled back
 statement ok
 BEGIN
 

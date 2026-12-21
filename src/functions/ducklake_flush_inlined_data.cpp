@@ -207,7 +207,7 @@ public:
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		// rows that an older build stored are not checked yet - the input of the copy starts with the table columns
+		// rows that an older build stored are not checked yet, the input of the copy starts with the table columns
 		auto &copy_source = child.children[0].get();
 		child.children[0] = DuckLakeVerifyStrings::Plan(planner, table.GetColumns(), table.name, copy_source);
 		return planner.Make<DuckLakeFlushData>(types, table, std::move(inlined_table), std::move(encryption_key),

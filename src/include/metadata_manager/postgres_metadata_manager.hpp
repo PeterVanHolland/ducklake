@@ -49,12 +49,12 @@ public:
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	bool ProbeMetadataColumns() override;
-	string CommitErrorWithoutQuery(const string &message) const override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
+	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached
@@ -77,15 +77,10 @@ protected:
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 
 private:
-	//! Where the server error starts in the error of the last Execute
-	optional_idx BatchServerErrorStart(const string &message) const;
 	//! Whether the text of a value tells its width in an inlined data table
 	bool WidthFromText(const LogicalType &type);
 	//! False when the least size of a row of the first columns of the chunk exceeds a page of the server
 	bool InlinedRowsCanFitPage(DataChunk &chunk, idx_t column_count);
-
-	//! The size of the last query of Execute, which the scanner repeats in front of a server error
-	idx_t executed_query_size = 0;
 };
 
 } // namespace duckdb

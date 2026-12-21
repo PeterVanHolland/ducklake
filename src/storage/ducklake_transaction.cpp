@@ -1043,6 +1043,8 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 	Settings::Set<DefaultOrderSetting>(*result->context, SetScope::SESSION, Value("ASC"));
 	// commit retries read the errors of metadata queries, which a global SET errors_as_json would turn into JSON
 	Settings::Set<ErrorsAsJSONSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
+	// a global SET immediate_transaction_mode would open every attached database in the metadata transaction
+	Settings::Set<ImmediateTransactionModeSetting>(*result->context, SetScope::SESSION, Value::BOOLEAN(false));
 	return result;
 }
 

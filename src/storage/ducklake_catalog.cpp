@@ -579,7 +579,8 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
-	if (!OnBranch()) {
+	// the snapshot of a catalog opened at one counts no later version rows, the table can have changed behind it
+	if (!OnBranch() && !CatalogSnapshot()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {

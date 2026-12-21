@@ -240,3 +240,29 @@ query II
 SELECT a, b FROM pinned.t AT (VERSION => 5)
 ----
 7	70
+
+# a catalog whose schema versions have begins of their own, opened at the snapshot that created its table
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_own_begins.db' AS own_begins
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_own_begins', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE own_begins.t (a INTEGER)
+
+statement ok
+ALTER TABLE own_begins.t ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO own_begins.t VALUES (7, 70)
+
+statement ok
+DETACH own_begins
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_own_begins.db' AS own_begins
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_own_begins', SNAPSHOT_VERSION 1)
+
+query II
+SELECT a, b FROM own_begins.t AT (VERSION => 3)
+----
+7	70

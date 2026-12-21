@@ -290,6 +290,7 @@
         "test/sql/cleanup/scheduled_file_size_dev1.test",
         "test/sql/remove_files/remove_data_files_stats.test",
         "test/sql/data_inlining/data_inlining_shared_begin_struct_fields.test",
+        "test/sql/data_inlining/data_inlining_shared_begin_time_travel.test",
         "test/sql/data_inlining/data_inlining_shared_begin_written_table.test",
         "test/sql/data_inlining/data_inlining_shared_schema_version_begin.test",
         "test/sql/data_inlining/inlined_companion_layout.test",

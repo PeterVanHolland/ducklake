@@ -1,0 +1,100 @@
+# name: test/sql/rest/rest_serve_path_sandbox.test
+# description: The path form of ducklake_rest_serve opens the lake under the file access settings of the session
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# a lake outside the directory that the session may use later
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_out.ducklake' AS outside
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_out_files/')
+
+statement ok
+CREATE TABLE outside.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DETACH outside
+
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_in' (FORMAT parquet, PARTITION_BY (a))
+
+statement ok
+SET temp_directory = '{TEST_DIR}/{BASE_TEST_NAME}_in/tmp'
+
+# the secrets of the session are in another directory
+statement ok
+SET allowed_directories = ['{TEST_DIR}/{BASE_TEST_NAME}_in']
+
+# and one catalog file outside that directory
+statement ok
+SET allowed_paths = ['{TEST_DIR}/{BASE_TEST_NAME}_path.ducklake', '{TEST_DIR}/{BASE_TEST_NAME}_path.ducklake.wal']
+
+statement ok
+SET enable_external_access = false
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_out.ducklake' AS outside
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_out_files/')
+----
+file system operations are disabled by configuration
+
+# the server of the path form may open what the session may open
+statement error
+SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_out.ducklake',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_out_files/''')
+----
+file system operations are disabled by configuration
+
+# nor a lake in the default temporary directory of its database
+statement error
+SELECT listen_uri FROM ducklake_rest_serve('ducklake:.tmp/{BASE_TEST_NAME}.ducklake',
+    attach_options := 'DATA_PATH ''.tmp/{BASE_TEST_NAME}_files/''')
+----
+file system operations are disabled by configuration
+
+statement ok
+SET VARIABLE inside_uri = (SELECT listen_uri FROM ducklake_rest_serve(
+    'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_in/lake.ducklake',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_in/files/'''))
+
+statement ok
+ATTACH 'rest:' || getvariable('inside_uri') AS inside (TYPE ducklake)
+
+statement ok
+CREATE TABLE inside.t AS SELECT range AS i FROM range(100)
+
+query II
+SELECT count(*), sum(i) FROM inside.t
+----
+100	4950
+
+statement ok
+DETACH inside
+
+# a lake whose catalog file is one of the allowed paths
+statement ok
+SET VARIABLE path_uri = (SELECT listen_uri FROM ducklake_rest_serve(
+    'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_path.ducklake',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_in/path_files/'''))
+
+statement ok
+ATTACH 'rest:' || getvariable('path_uri') AS by_path (TYPE ducklake)
+
+statement ok
+CREATE TABLE by_path.t AS SELECT range AS i FROM range(10)
+
+query I
+SELECT count(*) FROM by_path.t
+----
+10
+
+statement ok
+DETACH by_path
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('path_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('inside_uri'), '^(.*://[^/]+)', 1))

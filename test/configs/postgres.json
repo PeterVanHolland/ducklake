@@ -147,6 +147,12 @@
         "test/sql/branches/branch_keyed_tables.test",
         "test/sql/branches/branch_merge_statements.test"
       ]
+    },
+    {
+      "reason": "Secret Manager Instantiation",
+      "paths": [
+        "test/sql/rest/rest_serve_path_sandbox_secret_directory.test"
+      ]
     }
   ]
 }

@@ -462,6 +462,12 @@
         "test/sql/remove_orphans/orphan_cleanup_repair_in_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_lost_migration_race.test_slow"
       ]
+    },
+    {
+      "reason": "Secret Manager Instantiation",
+      "paths": [
+        "test/sql/rest/rest_serve_path_sandbox_secret_directory.test"
+      ]
     }
   ]
 }

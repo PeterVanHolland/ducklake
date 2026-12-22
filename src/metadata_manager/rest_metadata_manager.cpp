@@ -533,7 +533,7 @@ shared_ptr<DuckLakeCommittedInlinedRows> RESTMetadataManager::CommittedRows(REST
 		}
 		auto &context = *transaction.GetConnection().context;
 		committed->rows = make_shared_ptr<DuckLakeInlinedData>();
-		committed->rows->data = make_uniq<ColumnDataCollection>(context, types);
+		committed->rows->data = DuckLakeInlinedData::CreateCollection(context, types);
 		lock_guard<mutex> read_guard(response.rows->read_lock);
 		for (auto &chunk : rows.rows.rows->Chunks()) {
 			committed->rows->data->Append(chunk);

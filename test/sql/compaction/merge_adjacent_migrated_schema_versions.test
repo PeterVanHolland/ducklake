@@ -50,7 +50,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/merge_adja
 statement ok
 CREATE VIEW dl.v AS SELECT 1 AS one
 
-# the oldest table first, which loads the shared schema version at its own creation snapshot
+# the oldest table first, the catalog of its creation snapshot has no later table
 query IIII
 CALL ducklake_merge_adjacent_files('dl', 't0')
 ----

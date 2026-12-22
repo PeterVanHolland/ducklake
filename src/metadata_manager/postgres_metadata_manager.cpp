@@ -468,8 +468,8 @@ ORDER BY ALL)");
 		for (idx_t i = 0; i < 3; i++) {
 			select_list.push_back(SQLQuotedIdentifier::ToString(names[i]));
 		}
-		// any other schema version is read and flushed with the table at its begin, or as created without a row, so
-		// an inlined table with a column that this table lacks stays as it is
+		// any other inlined table is checked against the table at the begin of its schema version, or as created
+		// without a version row, and stays as it is when it has a column that this table lacks
 		bool by_history = shared_begin.count(table_name) > 0;
 		bool created_only = without_schema_version.count(table_name) > 0;
 		auto &version_columns = inlined_tables[table_name];
@@ -484,7 +484,7 @@ ORDER BY ALL)");
 			auto candidates = inlined_table.second.find(names[i]);
 			bool known = version_column != version_columns.end();
 			if (!known && (!by_history || candidates == inlined_table.second.end())) {
-				// no table that the rows can be read with has a column of that name
+				// neither this table nor, where the begin is shared, its history has a column of that name
 				rewrite = false;
 				break;
 			}

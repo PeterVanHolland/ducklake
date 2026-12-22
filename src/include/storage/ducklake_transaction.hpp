@@ -656,7 +656,7 @@ private:
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
-	idx_t local_catalog_id;
+	atomic<idx_t> local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local

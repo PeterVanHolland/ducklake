@@ -161,7 +161,7 @@ bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_cha
 // ALTER TABLE: a copy of the parent, the alter then sets what it changes
 DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change)
     : DuckLakeTableEntry(parent.ParentCatalog(), parent.ParentSchema(), info, parent.GetTableId(),
-                         parent.GetTableUUID(), parent.DataPath(), parent.field_data, parent.next_column_id,
+                         parent.GetTableUUID(), parent.DataPath(), parent.field_data, parent.LocalNextColumnId(),
                          parent.inlined_data_tables, local_change) {
 	oid = parent.oid;
 	if (parent.partition_data) {
@@ -796,13 +796,15 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 }
 
 idx_t DuckLakeTableEntry::GetNextColumnId(DuckLakeTransaction &transaction) {
-	if (next_column_id.IsValid()) {
-		return next_column_id.GetIndex();
+	auto kept_id = LocalNextColumnId();
+	if (kept_id.IsValid()) {
+		return kept_id.GetIndex();
 	}
 	// the columns of the entry do not tell the number, dropped columns and other lineages hold ids as well
 	auto next_id = transaction.ReadNextColumnId(GetTableId());
 	if (!transaction.GetCatalog().SupportsBranching()) {
 		// a catalog below 2.0 has one lineage, so its entries keep the number that was read
+		lock_guard<mutex> guard(next_column_id_lock);
 		next_column_id = next_id;
 	}
 	return next_id;

@@ -38,7 +38,7 @@ public:
 private:
 	//! The state of the context, which the database lists for the orphan cleanup
 	static shared_ptr<DuckLakePendingFiles> GetState(ClientContext &context);
-	static unique_ptr<GlobalFunctionData> InitializeFile(ClientContext &context, FunctionData &bind_data,
+	static unique_ptr<GlobalFunctionData> InitializeFile(ClientContext &context, const FunctionData &bind_data,
 	                                                     const string &file_path);
 
 private:

@@ -63,7 +63,7 @@ void DuckLakePendingFiles::Track(CopyFunction &function) {
 }
 
 shared_ptr<DuckLakePendingFiles> DuckLakePendingFiles::GetState(ClientContext &context) {
-	auto state = context.registered_state->GetOrCreate<DuckLakePendingFiles>(KEY);
+	auto state = context.GetContext().GetRegisteredState().GetOrCreate<DuckLakePendingFiles>(KEY);
 	lock_guard<mutex> guard(state->lock);
 	if (!state->listed) {
 		auto &cache = DatabaseInstance::GetDatabase(context).GetObjectCache();
@@ -91,8 +91,8 @@ void DuckLakePendingFiles::GetPendingFiles(DatabaseInstance &db, vector<string> 
 	}
 }
 
-unique_ptr<GlobalFunctionData> DuckLakePendingFiles::InitializeFile(ClientContext &context, FunctionData &bind_data,
-                                                                    const string &file_path) {
+unique_ptr<GlobalFunctionData>
+DuckLakePendingFiles::InitializeFile(ClientContext &context, const FunctionData &bind_data, const string &file_path) {
 	auto state = GetState(context);
 	{
 		lock_guard<mutex> guard(state->lock);
@@ -103,7 +103,7 @@ unique_ptr<GlobalFunctionData> DuckLakePendingFiles::InitializeFile(ClientContex
 }
 
 void DuckLakePendingFiles::Release(ClientContext &context, const vector<string> &file_names) {
-	auto state = context.registered_state->Get<DuckLakePendingFiles>(KEY);
+	auto state = context.GetContext().GetRegisteredState().Get<DuckLakePendingFiles>(KEY);
 	if (!state) {
 		return;
 	}

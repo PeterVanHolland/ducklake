@@ -331,7 +331,7 @@ SinkFinalizeType DuckLakeInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		global_state.total_insert_count += data_file.row_count;
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
-	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+	transaction.AppendFiles(context, global_state.table.GetTableId(), std::move(global_state.written_files));
 	if (reads_table) {
 		// a concurrent insert could have produced rows that would have changed what we inserted
 		transaction.MarkDeleteAttempted(global_state.table.GetTableId());
@@ -912,20 +912,11 @@ PhysicalOperator &DuckLakeInsert::PlanCopyForInsert(ClientContext &context, Phys
 
 	copy.SetEstimatedCardinality(1);
 	copy.ResolveOperatorTypes();
-	auto &physical_copy = planner.CreatePlan(copy, *plan).Cast<PhysicalCopyToFile>();
-	if (copy_input.ordered_input) {
-		PreserveSortedOrder(physical_copy);
+	if (copy_input.ordered_input && !copy.partition_output && !copy.per_thread_output) {
+		// the rows are sorted: the copy keeps their order across the files it rotates
+		copy.preserve_order = PreserveOrderType::PRESERVE_ORDER;
 	}
-	return physical_copy;
-}
-
-void DuckLakeInsert::PreserveSortedOrder(PhysicalCopyToFile &physical_copy) {
-	if (!physical_copy.function.execution_mode) {
-		return;
-	}
-	// the rows are sorted and the batch copy operator does not rotate files by size
-	auto execution_mode = physical_copy.function.execution_mode(true, false);
-	physical_copy.parallel = execution_mode == CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
+	return planner.CreatePlan(copy, *plan);
 }
 
 PhysicalOperator &DuckLakeInsert::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -1010,7 +1001,7 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	// the sort keys are bound after the statement, so the statement cannot know that they need a rebind
 	if (binder->GetStatementProperties().always_require_rebind) {
 		pipeline.sort_requires_rebind = true;
-		context.registered_state->GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
+		context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
 	}
 
 	// Convert BoundColumnRefExpression to BoundReferenceExpression for physical plan
@@ -1138,8 +1129,8 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	auto field_data = DuckLakeFieldData::FromColumns(columns, context);
 	unique_ptr<DuckLakePartition> partition_data;
 	if (!create_info.partition_keys.empty()) {
-		partition_data =
-		    DuckLakeTableEntry::BuildPartitionData(duck_transaction, columns, *field_data, create_info.partition_keys);
+		partition_data = DuckLakeTableEntry::BuildPartitionData(context, duck_transaction, columns, *field_data,
+		                                                        create_info.partition_keys);
 	}
 	auto sort_data = DuckLakeTableEntry::BuildSortData(duck_transaction, columns, create_info.sort_keys);
 	auto table_options = DuckLakeTableEntry::ParseTableOptions(

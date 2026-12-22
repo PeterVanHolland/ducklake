@@ -92,13 +92,13 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%A
 ----
 2
 
-# a comparison that was evicted from the object cache is made again. The limit evicts the object cache when the
-# buffer pool counts memory in use after it evicted its blocks, which is not certain
+# a comparison that was evicted from the object cache is made again. The limit evicts the object cache when more
+# memory than the limit stays in use after the blocks were evicted, which is not certain
 statement ok
 PRAGMA database_size
 
 statement maybe
-SET memory_limit = '0B'
+SET memory_limit = '64KiB'
 ----
 Failed to change memory limit
 

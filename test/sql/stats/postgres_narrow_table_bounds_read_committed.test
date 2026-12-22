@@ -36,23 +36,23 @@ DATA_INLINING_ROW_LIMIT 0)
 foreach lake dl old kept
 
 statement ok
-CREATE TABLE ${lake}.t (id INTEGER, d DOUBLE)
+CREATE TABLE {lake}.t (id INTEGER, d DOUBLE)
 
 statement ok
-INSERT INTO ${lake}.t VALUES (1, 1.0), (2, 2.0)
+INSERT INTO {lake}.t VALUES (1, 1.0), (2, 2.0)
 
 statement ok
-CREATE TABLE ${lake}.other (i INTEGER)
+CREATE TABLE {lake}.other (i INTEGER)
 
 statement ok
-INSERT INTO ${lake}.other VALUES (1)
+INSERT INTO {lake}.other VALUES (1)
 
 # a table without a data file
 statement ok
-CREATE TABLE ${lake}.inlined (i INTEGER) WITH (data_inlining_row_limit = 10)
+CREATE TABLE {lake}.inlined (i INTEGER) WITH (data_inlining_row_limit = 10)
 
 statement ok
-INSERT INTO ${lake}.inlined VALUES (1)
+INSERT INTO {lake}.inlined VALUES (1)
 
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -62,15 +62,15 @@ statement ok con2
 BEGIN
 
 query I con2
-SELECT count(*) FROM ${lake}.other WHERE i > 0
+SELECT count(*) FROM {lake}.other WHERE i > 0
 ----
 1
 
 statement ok
-INSERT INTO ${lake}.t VALUES (3, 100.0)
+INSERT INTO {lake}.t VALUES (3, 100.0)
 
 query I con2
-SELECT stats(d) FROM ${lake}.t LIMIT 1
+SELECT stats(d) FROM {lake}.t LIMIT 1
 ----
 <REGEX>:.*'max': 2.0, 'min': 1.0.*
 
@@ -85,12 +85,12 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_i
 # the table without a stored size asks for the list of the tables with data files, in one statement of the server
 # too. A catalog before 2.0 does not read it, there the table is compared with its files
 query I
-SELECT stats(i) FROM ${lake}.inlined LIMIT 1
+SELECT stats(i) FROM {lake}.inlined LIMIT 1
 ----
 <REGEX>:.*'max': 1, 'min': 1.*
 
 query I
-SELECT count(*) = (CASE WHEN (SELECT value FROM ${lake}.options() WHERE option_name = 'version') LIKE '1.%'
+SELECT count(*) = (CASE WHEN (SELECT value FROM {lake}.options() WHERE option_name = 'version') LIKE '1.%'
 THEN 0 ELSE 1 END) AND count(*) = count(*) FILTER (WHERE query LIKE '%postgres_query%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT DISTINCT table_id FROM%'
 ----
@@ -106,7 +106,7 @@ statement ok con2
 COMMIT
 
 query I
-SELECT stats(d) FROM ${lake}.t LIMIT 1
+SELECT stats(d) FROM {lake}.t LIMIT 1
 ----
 <REGEX>:.*'max': 100.0, 'min': 1.0.*
 

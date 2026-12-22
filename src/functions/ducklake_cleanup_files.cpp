@@ -86,7 +86,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		if (type == CleanupType::ORPHANED_FILES) {
 			result->find_orphans = true;
 		} else {
-			result->files = transaction.GetMetadataManager().GetOldFilesForCleanup(result->timestamp_filter);
+			result->files = transaction.GetMetadataManager().GetOldFilesForCleanup(context, result->timestamp_filter);
 			for (auto &file : result->files) {
 				result->rows.push_back({Value(file.path)});
 			}

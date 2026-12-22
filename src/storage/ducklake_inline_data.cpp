@@ -2,6 +2,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_stats.hpp"
 #include "common/ducklake_types.hpp"
+#include "common/ducklake_util.hpp"
 
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -12,7 +13,6 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
-#include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
 
 namespace duckdb {
 
@@ -107,7 +107,8 @@ OperatorResultType DuckLakeInlineData::Execute(ExecutionContext &context, DataCh
 	// add the count to the global count and check if we are still inlining rows
 	auto &metadata_manager = DuckLakeTransaction::Get(context.client, catalog).GetMetadataManager();
 	// a chunk over the limit is not inlined, so its values need no check
-	bool can_inline = input.size() > inline_row_limit || metadata_manager.CanInlineValues(input, column_count);
+	bool can_inline =
+	    input.size() > inline_row_limit || metadata_manager.CanInlineValues(context.client, input, column_count);
 	auto new_phase = gstate.AddRows(state, input.size(), can_inline);
 	if (new_phase != InlinePhase::INLINING_ROWS) {
 		if (state.inlined_data) {
@@ -395,12 +396,9 @@ void DuckLakeInlineData::RecomputeColumnStats(DuckLakeTableEntry &table, DuckLak
 static void VerifyParquetVariants(Vector &data, idx_t count) {
 	auto &type = data.GetType();
 	switch (type.id()) {
-	case LogicalTypeId::VARIANT: {
-		child_list_t<LogicalType> parquet_variant {{"metadata", LogicalType::BLOB}, {"value", LogicalType::BLOB}};
-		Vector encoded(LogicalType::STRUCT(std::move(parquet_variant)), count);
-		ParquetVariantConversion::ToParquetVariant(data, count, encoded);
+	case LogicalTypeId::VARIANT:
+		DuckLakeUtil::ToParquetVariant(data, count);
 		break;
-	}
 	case LogicalTypeId::STRUCT:
 		for (auto &child : StructVector::GetEntries(data)) {
 			VerifyParquetVariants(child, count);

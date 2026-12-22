@@ -239,8 +239,12 @@ public:
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Runs a read outside the metadata transaction, on a connection that sees every commit made so far
 	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
+	//! Runs the queries in a metadata transaction of their own and rolls it back
+	unique_ptr<QueryResult> ExecuteRawAndRollback(const vector<string> &queries);
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
+	//! Execute a statement on a metadata connection of its own, an error leaves the metadata transaction alone
+	unique_ptr<QueryResult> ExecuteStatementApart(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();

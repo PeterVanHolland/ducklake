@@ -23,6 +23,7 @@
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
@@ -520,6 +521,13 @@ string DuckLakeUtil::TextLiteralOrNull(const Value &v) {
 	return v.IsNull() ? string("NULL") : SQLString::ToString(v.ToString());
 }
 
+Vector DuckLakeUtil::ToParquetVariant(const Vector &variant, idx_t count) {
+	child_list_t<LogicalType> parquet_variant {{"metadata", LogicalType::BLOB}, {"value", LogicalType::BLOB}};
+	Vector encoded(LogicalType::STRUCT(std::move(parquet_variant)), count);
+	ParquetVariantConversion::ToParquetVariant(variant, count, encoded);
+	return encoded;
+}
+
 static string ChunkRowToSQL(DuckLakeMetadataManager &metadata_manager, ClientContext &context, DataChunk &chunk,
                             idx_t row) {
 	string result;
@@ -614,6 +622,15 @@ vector<string> DuckLakeUtil::InlinedDataToSQL(ClientContext &context, DuckLakeTr
 		}
 	}
 	return rows;
+}
+
+vector<string> DuckLakeUtil::InlinedStorageExpressions(DuckLakeMetadataManager &metadata_manager,
+                                                       const vector<LogicalType> &types) {
+	vector<string> expressions;
+	for (idx_t c = 0; c < types.size(); c++) {
+		expressions.push_back(InlinedStorageExpression(metadata_manager, "col" + to_string(c + 1), types[c]));
+	}
+	return expressions;
 }
 
 vector<pair<idx_t, Value>> DuckLakeUtil::GetExtensionSettings(Context &from) {

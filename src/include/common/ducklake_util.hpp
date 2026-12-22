@@ -142,6 +142,11 @@ public:
 	//! SQL expression converting a value of the given type to the representation stored in an inlined column
 	static string InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,
 	                                       const LogicalType &type);
+	//! The Parquet encoding of the values of a VARIANT, a struct of the metadata and the value
+	static Vector ToParquetVariant(const Vector &variant, idx_t count);
+	//! Storage expressions of the columns col1, col2 and so on of inlined rows
+	static vector<string> InlinedStorageExpressions(DuckLakeMetadataManager &metadata_manager,
+	                                                const vector<LogicalType> &types);
 	//! Formats inlined rows as comma separated cell literals in storage types
 	static vector<string> InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
 	                                       ColumnDataCollection &data);

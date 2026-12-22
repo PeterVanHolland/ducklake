@@ -176,7 +176,7 @@ CREATE TABLE dl.text_52 AS PIVOT (
 statement ok
 CREATE TABLE dl.text_52_and_1 AS SELECT *, true AS z FROM dl.text_52
 
-# a VARIANT and a nested value with one or with a TIMESTAMP WITH TIME ZONE count one byte, their bytes are not known
+# a nested value with a VARIANT or with a TIMESTAMP WITH TIME ZONE counts one byte, its text is not known
 statement ok
 CREATE TABLE dl.unknown_1008 AS SELECT * FROM
 	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),

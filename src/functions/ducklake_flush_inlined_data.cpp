@@ -175,7 +175,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 	}
 
 	bool wrote_files = !global_state.written_files.empty();
-	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+	transaction.AppendFiles(context, global_state.table.GetTableId(), std::move(global_state.written_files));
 	transaction.MarkInlinedDataForDeletion(inlined_table, snapshot.snapshot_id, wrote_files, std::move(rehomed_ends));
 	return SinkFinalizeType::READY;
 }
@@ -391,7 +391,7 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 	}
 
 	// Register the delete files
-	transaction.AddDeletes(table_id, std::move(delete_files));
+	transaction.AddDeletes(context, table_id, std::move(delete_files));
 	transaction.MarkInlinedFileDeletionsFlushed(table_id, snapshot.snapshot_id);
 }
 

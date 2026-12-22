@@ -93,6 +93,7 @@ benchmark/micro/read/snapshots_listing_count.benchmark
 benchmark/micro/read/snapshots_listing_changes.benchmark
 benchmark/micro/read/count_star_cached.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
+benchmark/micro/read/read_behind_schema_change.benchmark
 benchmark/micro/maintenance/migrate_v10_inlined_tables.benchmark
 benchmark/micro/write/add_column_many_files.benchmark
 benchmark/micro/time_travel/table_changes_unchanged_window.benchmark

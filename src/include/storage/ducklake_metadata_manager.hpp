@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/set.hpp"
@@ -520,9 +521,10 @@ public:
 	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
-	//! data path and separator used for resolving stored relative paths, the rows are those of the chain
+	//! data path and separator used for resolving stored relative paths, the rows are those of the chain.
+	//! Optional metadata tables found with rows stay marked in `non_empty_tables`, the others are checked again
 	static DuckLakeCatalogInfo
-	BuildCatalogForSnapshot(DuckLakeSnapshot snapshot,
+	BuildCatalogForSnapshot(DuckLakeSnapshot snapshot, atomic<idx_t> &non_empty_tables,
 	                        const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
 	                        const string &base_data_path, const string &separator, bool supports_v1_1_metadata,
 	                        bool row_visibility, const DuckLakeBranchChain &chain);

@@ -1,0 +1,305 @@
+# name: test/sql/catalog/catalog_load_optional_kinds.test
+# description: A catalog load runs no query for a kind of entry without rows in the lake and reads a kind that has rows
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/catalog_load_optional_kinds.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/catalog_load_optional_kinds')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+SET threads = 1
+
+# the optional metadata tables that a catalog load read, apart from the query that asks which of them hold rows
+statement ok
+CREATE MACRO loaded() AS (
+	SELECT coalesce(string_agg(kind, ' ' ORDER BY kind), 'none')
+	FROM (VALUES ('column_tag'), ('inlined_data_tables'), ('macro'), ('partition_info'), ('sort_info'), ('tag'),
+	             ('view')) kinds(kind)
+	WHERE EXISTS (SELECT 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
+	              WHERE regexp_matches(query, '\.ducklake_' || kind || '[^a-z_]') AND NOT contains(query, 'LIMIT 1)'))
+)
+
+# the queries that ask which optional metadata tables hold rows
+statement ok
+CREATE MACRO asked() AS (
+	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'LIMIT 1)')
+)
+
+# a lake of plain tables
+statement ok
+CREATE TABLE ducklake.t (i INTEGER)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+none	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# comments of a table and of a column
+statement ok
+COMMENT ON TABLE ducklake.t IS 'a table'
+
+statement ok
+COMMENT ON COLUMN ducklake.t.i IS 'a column'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+column_tag tag	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TT
+SELECT t.comment, c.comment
+FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_name)
+WHERE database_name = 'ducklake' AND table_name = 't'
+----
+a table	a column
+
+# a view with a comment
+statement ok
+CREATE VIEW ducklake.v AS SELECT 42 AS x
+
+statement ok
+COMMENT ON VIEW ducklake.v IS 'a view'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT x FROM ducklake.v
+----
+42
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+column_tag tag view	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query T
+SELECT comment FROM duckdb_views() WHERE database_name = 'ducklake' AND view_name = 'v'
+----
+a view
+
+# a macro
+statement ok
+CREATE MACRO ducklake.plus_one(a) AS a + 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT ducklake.plus_one(1)
+----
+2
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+column_tag macro tag view	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a partition key
+statement ok
+ALTER TABLE ducklake.t SET PARTITIONED BY (i)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+column_tag macro partition_info tag view	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO ducklake.t VALUES (1), (2)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+2
+
+# a sort key
+statement ok
+CREATE TABLE ducklake.s (i INTEGER)
+
+statement ok
+ALTER TABLE ducklake.s SET SORTED BY (i)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake.s
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+column_tag macro partition_info sort_info tag view	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO ducklake.s VALUES (3), (1), (2)
+
+query I
+SELECT i FROM ducklake.s
+----
+1
+2
+3
+
+# inlined rows, the statement that changes the schema next loads them and knows every kind by then
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.inlined (i INTEGER)
+
+statement ok
+INSERT INTO ducklake.inlined VALUES (7)
+
+statement ok
+CREATE TABLE ducklake.last (i INTEGER)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT i FROM ducklake.inlined
+----
+7
+
+statement ok
+CALL disable_logging()
+
+# a load that knows every kind asks nothing
+query TI
+SELECT loaded(), asked()
+----
+column_tag inlined_data_tables macro partition_info sort_info tag view	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a new attachment asks once and reads every kind
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/catalog_load_optional_kinds')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+2
+
+statement ok
+CALL disable_logging()
+
+query TI
+SELECT loaded(), asked()
+----
+column_tag inlined_data_tables macro partition_info sort_info tag view	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query TTT
+SELECT t.comment, c.comment, (SELECT comment FROM duckdb_views() WHERE database_name = 'ducklake')
+FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, table_name)
+WHERE database_name = 'ducklake' AND table_name = 't'
+----
+a table	a column	a view
+
+query III
+SELECT (SELECT x FROM ducklake.v), ducklake.plus_one(1), (SELECT i FROM ducklake.inlined)
+----
+42	2	7
+
+# the partition key and the sort key of the loaded tables apply to new files
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO ducklake.t VALUES (3)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+3
+
+statement ok
+INSERT INTO ducklake.s VALUES (0), (-1)
+
+query T
+SELECT list(i ORDER BY file_row_number) FROM ducklake.s GROUP BY filename ORDER BY ALL
+----
+[-1, 0]
+[1, 2, 3]

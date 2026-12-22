@@ -15,7 +15,11 @@ statement ok
 CREATE TABLE lake.t(i INTEGER)
 
 statement ok
-DROP TABLE __ducklake_metadata_lake.main.ducklake_view
+CREATE VIEW lake.v AS SELECT 42 AS i
+
+# the query that loads the views selects this column
+statement ok
+ALTER TABLE __ducklake_metadata_lake.main.ducklake_view DROP COLUMN dialect
 
 statement ok
 DETACH lake

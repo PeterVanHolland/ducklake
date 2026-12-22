@@ -4224,8 +4224,9 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		DuckLakeCatalogInfo existing_catalog;
 		if (!result.new_partition_keys.empty() || !result.new_sort_keys.empty()) {
 			// only a commit that changes a partition or sort spec compares it with the committed ones
+			atomic<idx_t> non_empty_tables {0};
 			existing_catalog = DuckLakeMetadataManager::BuildCatalogForSnapshot(
-			    commit_snapshot, context.query_metadata_with_snapshot, data_path, separator,
+			    commit_snapshot, non_empty_tables, context.query_metadata_with_snapshot, data_path, separator,
 			    context.SupportsV1_1Metadata(), context.SupportsRowVisibility(), context.commit_chain);
 		}
 		batch_queries +=

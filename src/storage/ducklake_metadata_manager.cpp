@@ -3444,8 +3444,7 @@ LIMIT 2)",
 		versions.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
 	}
 	if (versions.empty()) {
-		// without a version row of main the table is read as created
-		return DuckLakeSnapshot(GetBeginSnapshotForTable(table_id), schema_version, 0, 0);
+		return GetTableCreationSnapshot(table_id, schema_version);
 	}
 	if (versions.size() > 1 && (versions[0].schema_version == versions[1].schema_version ||
 	                            versions[0].snapshot_id <= versions[1].snapshot_id)) {

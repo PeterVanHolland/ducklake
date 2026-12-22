@@ -325,12 +325,6 @@
       ]
     },
     {
-      "reason": "FIXME: Timeout was reached error for HTTP POST to http://localhost:19999/quack",
-      "paths": [
-        "test/sql/deletion_inlining/test_multiple_files_flush.test_slow"
-      ]
-    },
-    {
       "reason": "FIXME: Flaky timeout on quack.",
       "paths": [
         "test/sql/alter/many_schema_versions_low_memory.test_slow"

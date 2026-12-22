@@ -62,6 +62,10 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 	// statements of this transaction, and the server transaction of the read checks that its snapshots remain
 	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	auto &chain = transaction.GetCatalog().AttachedChain();
+	if (!chain.Contains(snapshot.branch_id, snapshot.snapshot_id)) {
+		// the snapshot of a read over a given chain, as of a cherry pick, is none of the attach
+		return DuckLakeMetadataManager::Query(snapshot, query);
+	}
 	vector<idx_t> snapshot_ids;
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
 		// a snapshot beyond the newest visible one is being committed or starts an empty change feed

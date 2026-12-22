@@ -177,7 +177,7 @@ SinkFinalizeType DuckLakeCompaction::Finalize(Pipeline &pipeline, Event &event, 
 	compaction_entry.type = type;
 
 	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
-	if (!transaction.AddCompaction(global_state.table.GetTableId(), std::move(compaction_entry))) {
+	if (!transaction.AddCompaction(context, global_state.table.GetTableId(), std::move(compaction_entry))) {
 		auto &fs = FileSystem::GetFileSystem(context);
 		for (auto &file : global_state.written_files) {
 			fs.TryRemoveFile(file.file_name);

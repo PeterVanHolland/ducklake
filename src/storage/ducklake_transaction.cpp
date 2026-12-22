@@ -3242,14 +3242,13 @@ static vector<string> GetFileNames(const vector<DuckLakeDataFile> &files) {
 	return file_names;
 }
 
-void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+void DuckLakeTransaction::AppendFiles(ClientContext &context, TableIndex table_id, vector<DuckLakeDataFile> files) {
 	if (files.empty()) {
 		return;
 	}
 	auto file_names = GetFileNames(files);
 	state->local_changes.AppendFiles(table_id, std::move(files));
-	auto context_ref = context.lock();
-	DuckLakePendingFiles::Release(*context_ref, file_names);
+	DuckLakePendingFiles::Release(context, file_names);
 }
 
 void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,
@@ -3306,13 +3305,12 @@ void DuckLakeTransaction::AddDeletes(ClientContext &context, TableIndex table_id
 	state->local_changes.AddDeletes(context, table_id, std::move(files));
 }
 
-bool DuckLakeTransaction::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
+bool DuckLakeTransaction::AddCompaction(ClientContext &context, TableIndex table_id, DuckLakeCompactionEntry entry) {
 	auto file_names = GetFileNames(entry.written_files);
 	if (!state->local_changes.AddCompaction(table_id, std::move(entry))) {
 		return false;
 	}
-	auto context_ref = context.lock();
-	DuckLakePendingFiles::Release(*context_ref, file_names);
+	DuckLakePendingFiles::Release(context, file_names);
 	return true;
 }
 

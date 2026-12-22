@@ -1189,7 +1189,7 @@ static void DuckLakeAddDataFilesExecute(ClientContext &context, TableFunctionInp
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
 	DuckLakeFileProcessor processor(transaction, context, bind_data);
 	auto files_to_add = processor.AddFiles(bind_data.paths);
-	transaction.AppendFiles(bind_data.table.GetTableId(), std::move(files_to_add));
+	transaction.AppendFiles(context, bind_data.table.GetTableId(), std::move(files_to_add));
 }
 
 TableFunctionSet DuckLakeAddDataFilesFunction::GetFunctions() {

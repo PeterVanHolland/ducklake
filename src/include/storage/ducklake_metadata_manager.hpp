@@ -618,6 +618,8 @@ public:
 	//! the tables that another attach dropped
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
+	//! Leaves out the inlined data tables without rows, which a catalog keeps when a schema change supersedes them
+	void SkipEmptyInlinedTables(vector<DuckLakeInlinedTableInfo> &inlined_tables);
 	//! The files scheduled for deletion before an ISO 8601 timestamp (all of them if it is empty)
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
 	//! The files in the data path that are not referenced by the metadata
@@ -1338,6 +1340,9 @@ protected:
 	                                        const DuckLakeBranchChain &chain) const;
 	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes
 	string RewrittenFilesFilter();
+	//! One row with its index for each of the inlined data tables from first up to last that holds a row
+	virtual string InlinedTablesWithRowsQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables, idx_t first,
+	                                          idx_t last) const;
 
 	virtual string GenerateFileColumnStatsCTEBody(const CTERequirement &req, TableIndex table_id,
 	                                              const string &metadata_table_prefix);

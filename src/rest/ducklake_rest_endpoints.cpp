@@ -368,7 +368,7 @@ static unique_ptr<RESTInlinedRows>
 ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                 const std::function<unique_ptr<QueryResult>(const Identifier &, const vector<string> &)> &read_rows,
                 const RESTOptional<vector<RESTColumnIdentifier>> &projection, bool has_end_snapshot) {
-	auto inlined_tables = table.GetInlinedDataTables(*request.transaction, snapshot);
+	auto inlined_tables = table.GetInlinedDataTablesToRead(*request.transaction, snapshot);
 	if (inlined_tables.empty()) {
 		return nullptr;
 	}

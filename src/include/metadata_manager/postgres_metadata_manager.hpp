@@ -74,6 +74,10 @@ protected:
 	                             const string &metadata_table_prefix) override;
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
+	string InlinedTablesWithRowsQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables, idx_t first,
+	                                  idx_t last) const override;
+	//! The statement that has the server run a query on the metadata tables
+	string RemoteQuery(string query) const;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 };
 

@@ -5342,12 +5342,12 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 			if (begin_snapshot < start_snapshot.snapshot_id) {
 				file_entry.snapshot_filter_min = start_snapshot.snapshot_id;
 			}
-			for (auto snapshot_id : rewrite_snapshots) {
+			for (auto snapshot_id : rewrite_snapshots.skipped) {
 				if (snapshot_id >= begin_snapshot && snapshot_id <= partial_max.GetIndex()) {
 					file_entry.snapshot_filter_excluded.push_back(snapshot_id);
 				}
 			}
-		} else if (rewrite_snapshots.count(begin_snapshot)) {
+		} else if (rewrite_snapshots.skipped.count(begin_snapshot)) {
 			// the rows of a file written by a rewrite were inserted before
 			continue;
 		}
@@ -5392,8 +5392,8 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	string rewrite_end_filter;
 	string rewrite_end_condition;
 	auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, start_snapshot, end_snapshot);
-	if (!rewrite_snapshots.empty()) {
-		auto snapshot_list = GenerateIDList(rewrite_snapshots);
+	if (!rewrite_snapshots.skipped.empty()) {
+		auto snapshot_list = GenerateIDList(rewrite_snapshots.skipped);
 		rewrite_end_filter = StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
 		rewrite_end_condition = StringUtil::Format(" OR data.end_snapshot IN (%s)", snapshot_list);
 	}
@@ -5577,6 +5577,11 @@ FROM main_results
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		entry.file_deleted = row.GetValue<bool>(col_idx++);
+		auto lost_file = rewrite_snapshots.lost_files.find(file_id);
+		if (entry.file_deleted && lost_file != rewrite_snapshots.lost_files.end()) {
+			// the delete files that dated the rows are gone
+			entry.snapshot_id = lost_file->second;
+		}
 		// store the snapshot range for filtering embedded snapshot IDs
 		entry.start_snapshot = start_snapshot.snapshot_id;
 		entry.end_snapshot = end_snapshot.snapshot_id;
@@ -5695,8 +5700,9 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 	}
 }
 
-set<idx_t> DuckLakeMetadataManager::GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
-                                                             DuckLakeSnapshot snapshot) {
+DuckLakeRewriteSnapshots DuckLakeMetadataManager::GetTableRewriteSnapshots(TableIndex table_id,
+                                                                           DuckLakeSnapshot start_snapshot,
+                                                                           DuckLakeSnapshot snapshot) {
 	// the four feed scans of table_changes read their file lists concurrently, the lock makes them share one lookup
 	lock_guard<mutex> guard(rewrite_snapshots_memo_lock);
 	auto memo_key = make_pair(table_id.index, make_pair(start_snapshot.snapshot_id, snapshot.snapshot_id));
@@ -5706,17 +5712,174 @@ set<idx_t> DuckLakeMetadataManager::GetTableRewriteSnapshots(TableIndex table_id
 	}
 	auto result = Query(GetRewriteSnapshotsQuery(table_id, start_snapshot.snapshot_id, snapshot.snapshot_id));
 	result->ThrowIfError("Failed to get rewrite snapshots from DuckLake: ");
-	set<idx_t> rewrite_snapshots;
+	DuckLakeRewriteSnapshots rewrite_snapshots;
+	set<idx_t> rewrites;
 	for (auto &row : *result) {
-		rewrite_snapshots.insert(row.GetValue<idx_t>(0));
+		auto snapshot_id = row.GetValue<idx_t>(0);
+		if (snapshot_id == start_snapshot.snapshot_id) {
+			// what the rewrite that the range begins at lost is before the range
+			rewrite_snapshots.skipped.insert(snapshot_id);
+		} else {
+			rewrites.insert(snapshot_id);
+		}
+	}
+	if (!rewrites.empty()) {
+		ReadLostFiles(table_id, snapshot, rewrites);
+	}
+	for (auto snapshot_id : rewrites) {
+		auto &lost_files = lost_files_memo.at(make_pair(table_id.index, snapshot_id));
+		if (lost_files.lost) {
+			// a rewrite that lost files is a change of the range
+			rewrite_snapshots.lost_files.insert(lost_files.ended_files.begin(), lost_files.ended_files.end());
+		} else {
+			rewrite_snapshots.skipped.insert(snapshot_id);
+		}
 	}
 	rewrite_snapshots_memo.emplace(memo_key, rewrite_snapshots);
 	return rewrite_snapshots;
 }
 
+void DuckLakeMetadataManager::ReadLostFiles(TableIndex table_id, DuckLakeSnapshot snapshot,
+                                            const set<idx_t> &rewrite_snapshots) {
+	// the verdict on a rewrite holds for the transaction
+	set<idx_t> previous_snapshots;
+	for (auto snapshot_id : rewrite_snapshots) {
+		if (!lost_files_memo.count(make_pair(table_id.index, snapshot_id))) {
+			previous_snapshots.insert(snapshot_id - 1);
+		}
+	}
+	if (previous_snapshots.empty()) {
+		return;
+	}
+	// the files that a rewrite ended are all there while the snapshot before it is
+	auto previous = Query(StringUtil::Format(R"(
+SELECT snap.snapshot_id
+FROM {METADATA_CATALOG}.ducklake_snapshot snap
+WHERE snap.snapshot_id IN (%s)%s
+)",
+	                                         GenerateIDList(previous_snapshots), BranchLineageFilter("snap")));
+	previous->ThrowIfError("Failed to get the snapshots before rewrite snapshots from DuckLake: ");
+	for (auto &row : *previous) {
+		auto previous_snapshot = row.GetValue<idx_t>(0);
+		lost_files_memo.emplace(make_pair(table_id.index, previous_snapshot + 1), DuckLakeLostFiles());
+		previous_snapshots.erase(previous_snapshot);
+	}
+	set<idx_t> snapshots;
+	for (auto previous_snapshot : previous_snapshots) {
+		snapshots.insert(previous_snapshot + 1);
+	}
+	if (snapshots.empty()) {
+		return;
+	}
+	// a rewrite ends files that have deletions and writes their other rows
+	auto snapshot_list = GenerateIDList(snapshots);
+	string deletions = "COALESCE(SUM(del.delete_count), 0)";
+	string inlined_join;
+	// a flush of this transaction leaves the committed deletions in their table
+	auto inlined_table_name = GetInlinedDeletionTableName(table_id, snapshot, false);
+	if (!inlined_table_name.empty()) {
+		deletions += " + COALESCE(MAX(inlined.delete_count), 0)";
+		inlined_join = StringUtil::Format(R"(
+LEFT JOIN (
+	SELECT file_id, COUNT(*) AS delete_count
+	FROM {METADATA_CATALOG}.%s
+	WHERE %s
+	GROUP BY file_id
+) inlined ON inlined.file_id = data.data_file_id)",
+		                                  inlined_table_name, InlinedDeletionView("", "{SNAPSHOT_ID}"));
+	}
+	// the delete file of an ended file is the one that was visible until the file ended
+	auto query = StringUtil::Format(R"(
+SELECT data.data_file_id, data.begin_snapshot, data.end_snapshot, data.record_count, data.partial_max,
+	CAST(%s AS BIGINT)
+FROM %s data
+LEFT JOIN %s del ON del.data_file_id = data.data_file_id AND del.begin_snapshot < data.end_snapshot AND (
+	del.end_snapshot IS NULL OR del.end_snapshot >= data.end_snapshot)%s
+WHERE data.table_id = %d AND (data.begin_snapshot IN (%s) OR data.end_snapshot IN (%s) OR (
+	data.partial_max >= %d AND data.begin_snapshot <= %d))
+GROUP BY data.data_file_id, data.begin_snapshot, data.end_snapshot, data.record_count, data.partial_max
+)",
+	                                deletions, DataFiles(table_id), DeleteFiles(table_id), inlined_join, table_id.index,
+	                                snapshot_list, snapshot_list, *snapshots.begin(), *snapshots.rbegin());
+	auto result = Query(snapshot, query);
+	result->ThrowIfError("Failed to get the files of rewrite snapshots from DuckLake: ");
+	map<idx_t, int64_t> row_difference;
+	map<idx_t, map<idx_t, idx_t>> ended_files;
+	set<idx_t> lost_deletions;
+	set<idx_t> merged;
+	for (auto &row : *result) {
+		auto begin_snapshot = row.GetValue<idx_t>(1);
+		auto end_snapshot = OptIdx(row, 2);
+		auto row_count = row.GetValue<int64_t>(3);
+		auto last_insert = begin_snapshot;
+		auto partial_max = OptIdx(row, 4);
+		if (partial_max.IsValid()) {
+			last_insert = partial_max.GetIndex();
+			for (auto snapshot_id : snapshots) {
+				// a merge can have put the rows that the rewrite wrote into the file
+				if (snapshot_id >= begin_snapshot && snapshot_id <= last_insert) {
+					merged.insert(snapshot_id);
+				}
+			}
+		} else if (snapshots.count(begin_snapshot)) {
+			row_difference[begin_snapshot] += row_count;
+		}
+		if (!end_snapshot.IsValid() || !snapshots.count(end_snapshot.GetIndex())) {
+			continue;
+		}
+		auto rewrite = end_snapshot.GetIndex();
+		ended_files[rewrite].emplace(row.GetValue<idx_t>(0), last_insert);
+		auto delete_count = row.GetValue<int64_t>(5);
+		if (delete_count == 0) {
+			// a rewrite ends no file without deletions
+			lost_deletions.insert(rewrite);
+		}
+		row_difference[rewrite] += delete_count - row_count;
+	}
+	string last_snapshots;
+	for (auto snapshot_id : snapshots) {
+		// an expiry removed files unless each ended file has its deletions and the written files hold the other rows
+		bool lost = ended_files[snapshot_id].empty() || lost_deletions.count(snapshot_id);
+		if (!lost && !merged.count(snapshot_id)) {
+			lost = row_difference[snapshot_id] != 0;
+		}
+		if (!lost) {
+			lost_files_memo.emplace(make_pair(table_id.index, snapshot_id), DuckLakeLostFiles());
+			continue;
+		}
+		if (!last_snapshots.empty()) {
+			last_snapshots += "\nUNION ALL";
+		}
+		last_snapshots += StringUtil::Format(R"(
+SELECT %d, MAX(previous.snapshot_id)
+FROM {METADATA_CATALOG}.ducklake_snapshot previous
+WHERE previous.snapshot_id < %d%s)",
+		                                     snapshot_id, snapshot_id, BranchLineageFilter("previous"));
+	}
+	if (last_snapshots.empty()) {
+		return;
+	}
+	// the lost changes happened after the last snapshot that is left before the rewrite
+	result = Query(last_snapshots);
+	result->ThrowIfError("Failed to get the last snapshots before rewrite snapshots from DuckLake: ");
+	for (auto &row : *result) {
+		auto snapshot_id = row.GetValue<idx_t>(0);
+		auto previous_snapshot = OptIdx(row, 1);
+		auto after_previous = previous_snapshot.IsValid() ? previous_snapshot.GetIndex() + 1 : 0;
+		DuckLakeLostFiles lost_files;
+		lost_files.lost = true;
+		for (auto &ended : ended_files[snapshot_id]) {
+			// the earliest date that the lost deletes can have, the new version of an updated row follows it
+			lost_files.ended_files.emplace(ended.first, MaxValue(after_previous, ended.second + 1));
+		}
+		lost_files_memo.emplace(make_pair(table_id.index, snapshot_id), std::move(lost_files));
+	}
+}
+
 void DuckLakeMetadataManager::ClearRewriteSnapshotsMemo() {
 	lock_guard<mutex> guard(rewrite_snapshots_memo_lock);
 	rewrite_snapshots_memo.clear();
+	lost_files_memo.clear();
 }
 
 string DuckLakeMetadataManager::GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot,

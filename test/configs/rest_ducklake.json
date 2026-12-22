@@ -118,6 +118,7 @@
         "test/sql/compaction/older_than_unsupported_timestamps.test",
         "test/sql/general/read_only_attach_refuses_writes.test",
         "test/sql/stats/expire_snapshots_stats_cache_eviction.test",
+        "test/sql/table_changes/table_changes_rewrite_after_expired_snapshot.test",
         "test/sql/tags/tags_expire_open_conflict.test",
         "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",

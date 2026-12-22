@@ -1,0 +1,141 @@
+# name: test/sql/attach/detach_default_metadata_catalog.test
+# description: a DuckLake detaches while its metadata database is the default database, which stays attached
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_default_meta.db' AS lake (
+	DATA_PATH '{DATA_PATH}/detach_default_meta', METADATA_CATALOG 'lake_meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS id
+
+statement ok
+USE lake_meta
+
+statement ok
+DETACH lake
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('lake', 'lake_meta')
+----
+lake_meta
+
+query I
+SELECT current_database()
+----
+lake_meta
+
+# the DuckLake attaches again under the same names
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_default_meta.db' AS lake (METADATA_CATALOG 'lake_meta')
+
+query I
+SELECT id FROM lake.t
+----
+7
+
+# with another default database the DETACH takes the metadata database along
+statement ok
+USE memory
+
+statement ok
+DETACH lake
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name IN ('lake', 'lake_meta')
+----
+0
+
+# the same with the name that DuckLake gives the metadata database
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_default_meta.db' AS lake
+
+statement ok
+USE __ducklake_metadata_lake
+
+statement ok
+DETACH lake
+
+query I
+SELECT current_database()
+----
+__ducklake_metadata_lake
+
+statement error
+SELECT id FROM lake.t
+----
+does not exist
+
+statement ok
+USE memory
+
+statement ok
+DETACH __ducklake_metadata_lake
+
+# another database replaces the DuckLake
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_default_meta.db' AS lake (METADATA_CATALOG 'lake_meta')
+
+statement ok
+USE lake_meta
+
+statement ok
+ATTACH OR REPLACE ':memory:' AS lake
+
+query II
+SELECT database_name, type FROM duckdb_databases() WHERE database_name IN ('lake', 'lake_meta') ORDER BY 1
+----
+lake	duckdb
+lake_meta	duckdb
+
+statement ok
+USE memory
+
+statement ok
+DETACH lake
+
+statement ok
+DETACH lake_meta
+
+# another DuckLake replaces it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_default_meta.db' AS lake (METADATA_CATALOG 'lake_meta')
+
+statement ok
+USE lake_meta
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/detach_default_meta_other.db' AS lake (
+	DATA_PATH '{DATA_PATH}/detach_default_meta_other', METADATA_CATALOG 'other_meta')
+
+statement ok
+CREATE TABLE lake.o AS SELECT 8 AS id
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake'
+----
+o
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('lake', 'lake_meta', 'other_meta') ORDER BY 1
+----
+lake
+lake_meta
+other_meta
+
+statement ok
+USE memory
+
+statement ok
+DETACH lake
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('lake', 'lake_meta', 'other_meta')
+----
+lake_meta

@@ -20,6 +20,7 @@
 
 namespace duckdb {
 class ClientContext;
+class Context;
 class ColumnDataCollection;
 class DataChunk;
 class ColumnList;
@@ -65,6 +66,8 @@ public:
 
 	static ParsedCatalogEntry ParseCatalogEntry(const string &input);
 	static string JoinPath(FileSystem &fs, const string &a, const string &b);
+	//! Whether the path has a remote scheme, in any case of letters
+	static bool IsRemotePath(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
 
@@ -114,6 +117,9 @@ public:
 
 	//! Copy extension-registered settings from one context onto another. Core engine settings
 	//! are not copied, and settings that change the types read are turned off.
+	//! The extension settings that are set on the connection
+	static vector<pair<idx_t, Value>> GetExtensionSettings(Context &from);
+	static void ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to);
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
@@ -125,6 +131,8 @@ public:
 	static void ValidateConfigOptionName(const string &option);
 	//! The description of a config option, NULL if DuckLake does not know the option
 	static Value GetConfigOptionDescription(const string &option);
+	//! The value of an option of an ATTACH, found by its name in any case
+	static optional_ptr<const Value> FindAttachOption(const unordered_map<string, Value> &options, const string &name);
 
 	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
@@ -135,7 +143,8 @@ public:
 	static string InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,
 	                                       const LogicalType &type);
 	//! Formats inlined rows as comma separated cell literals in storage types
-	static vector<string> InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data);
+	static vector<string> InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
+	                                       ColumnDataCollection &data);
 };
 
 } // namespace duckdb

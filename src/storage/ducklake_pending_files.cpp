@@ -14,7 +14,7 @@ void DuckLakePendingFiles::Track(CopyFunction &function) {
 
 unique_ptr<GlobalFunctionData>
 DuckLakePendingFiles::InitializeFile(ClientContext &context, const FunctionData &bind_data, const string &file_path) {
-	auto state = context.registered_state->GetOrCreate<DuckLakePendingFiles>(KEY);
+	auto state = context.GetContext().GetRegisteredState().GetOrCreate<DuckLakePendingFiles>(KEY);
 	{
 		lock_guard<mutex> guard(state->lock);
 		state->files.insert(file_path);
@@ -24,7 +24,7 @@ DuckLakePendingFiles::InitializeFile(ClientContext &context, const FunctionData 
 }
 
 void DuckLakePendingFiles::Release(ClientContext &context, const vector<string> &file_names) {
-	auto state = context.registered_state->Get<DuckLakePendingFiles>(KEY);
+	auto state = context.GetContext().GetRegisteredState().Get<DuckLakePendingFiles>(KEY);
 	if (!state) {
 		return;
 	}

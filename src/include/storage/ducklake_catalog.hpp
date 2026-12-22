@@ -530,10 +530,11 @@ public:
 
 	//! The schema versions of the table at the snapshot of the transaction
 	DuckLakeTableSchemaVersions GetTableSchemaVersions(DuckLakeTransaction &transaction, TableIndex table_id);
-	//! Look up the cached snapshot of a (table, schema version) pair, invalid if it has not been resolved before
-	DuckLakeSnapshot TryGetSchemaVersionSnapshot(TableIndex table_id, idx_t schema_version);
-	//! Cache the snapshot that a committed (table, schema version) pair is read at
-	void CacheSchemaVersionSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
+	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
+	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
+	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
+	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -645,9 +646,10 @@ private:
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
-	//! The snapshot that each committed (table, schema version) pair is read at
+	//! Cache of (table_id, schema_version) -> (snapshot_id, schema_version) that GetSchemaVersionRowSnapshot found for
+	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
-	map<pair<idx_t, idx_t>, DuckLakeSnapshot> schema_version_snapshots;
+	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

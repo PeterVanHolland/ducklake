@@ -1,6 +1,7 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_metadata_info.hpp"
@@ -360,39 +361,14 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 	}
 }
 
-optional_idx PostgresMetadataManager::BatchServerErrorStart(const string &message) const {
-	// the batch and the server error can contain any text, so the batch is found by its size
-	const string failed_batch = "Failed to execute query \"";
-	auto batch_start = message.find(failed_batch);
-	if (batch_start == string::npos) {
-		return optional_idx();
-	}
-	auto batch_end = batch_start + failed_batch.size() + executed_query_size;
-	if (batch_end + 3 > message.size() || message.compare(batch_end, 3, "\": ") != 0) {
-		return optional_idx();
-	}
-	return batch_end;
-}
-
-string PostgresMetadataManager::CommitErrorWithoutQuery(const string &message) const {
-	auto server_error_start = BatchServerErrorStart(message);
-	return server_error_start.IsValid() ? message.substr(server_error_start.GetIndex()) : message;
-}
-
 bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
-	auto batch_server_error_start = BatchServerErrorStart(message);
-	// for another failed query, the server error is guessed to follow the last quote and colon
-	auto server_error_start =
-	    batch_server_error_start.IsValid() ? batch_server_error_start.GetIndex() : message.rfind("\": ");
-	auto server_error = server_error_start == string::npos ? message : message.substr(server_error_start);
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
-	for (auto end = server_error.find("_pkey"); end != string::npos; end = server_error.find("_pkey", end + 1)) {
+	for (auto end = message.find("_pkey"); end != string::npos; end = message.find("_pkey", end + 1)) {
 		auto start = end;
-		while (start > 0 &&
-		       (StringUtil::CharacterIsAlphaNumeric(server_error[start - 1]) || server_error[start - 1] == '_')) {
+		while (start > 0 && (StringUtil::CharacterIsAlphaNumeric(message[start - 1]) || message[start - 1] == '_')) {
 			start--;
 		}
-		if (StringUtil::StartsWith(server_error.substr(start, end - start), "ducklake_")) {
+		if (StringUtil::StartsWith(message.substr(start, end - start), "ducklake_")) {
 			return true;
 		}
 	}
@@ -529,8 +505,8 @@ ORDER BY ALL)");
 		for (idx_t i = 0; i < 3; i++) {
 			select_list.push_back(SQLQuotedIdentifier::ToString(names[i]));
 		}
-		// any other schema version is read and flushed with the table at its begin, or as created without a row, so
-		// an inlined table with a column that this table lacks stays as it is
+		// any other inlined table is checked against the table at the begin of its schema version, or as created
+		// without a version row, and stays as it is when it has a column that this table lacks
 		bool by_history = shared_begin.count(table_name) > 0;
 		bool created_only = without_schema_version.count(table_name) > 0;
 		auto &version_columns = inlined_tables[table_name];
@@ -545,7 +521,7 @@ ORDER BY ALL)");
 			auto candidates = inlined_table.second.find(names[i]);
 			bool known = version_column != version_columns.end();
 			if (!known && (!by_history || candidates == inlined_table.second.end())) {
-				// no table that the rows can be read with has a column of that name
+				// neither this table nor, where the begin is shared, its history has a column of that name
 				rewrite = false;
 				break;
 			}
@@ -620,9 +596,6 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
-	// the scanner drops trailing semicolons before it repeats the query in an error
-	StringUtil::RTrim(query, "; \t\n\v\f\r");
-	executed_query_size = query.size();
 	return transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
 }
@@ -632,6 +605,15 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	// gives up instead and leaves the table to a later cleanup
 	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {
+	auto &context = *transaction.GetConnection().context;
+	// postgres_scanner registers the setting when it is loaded and reads it when it attaches the database
+	ExtensionHelper::TryAutoLoadExtension(context, "postgres_scanner");
+	// Postgres joins the metadata queries with nested loops when it runs them as a whole
+	DuckLakeUtil::SetExtensionSetting(context, "pg_enable_remote_pushdown", Value::BOOLEAN(false));
+	return DuckLakeMetadataManager::AttachMetadata(attach_query);
 }
 
 void PostgresMetadataManager::ClearCache() {

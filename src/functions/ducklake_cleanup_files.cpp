@@ -81,16 +81,17 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            "the migration first",
 			                            result->GetFunctionName());
 		}
-		if (type == CleanupType::ORPHANED_FILES && !result->dry_run) {
-			// orphans are listed below the data path through the database
-			ducklake_catalog.VerifyDataPath(transaction, FileSystem::GetFileSystem(ducklake_catalog.GetDatabase()));
-		}
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
 		bool has_relative_file = false;
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 			has_relative_file = has_relative_file || !Path::FromString(file.path).IsAbsolute();
+		}
+		// looked up behind the head query of the listing to avoid a SQLite lock cycle
+		if (type == CleanupType::ORPHANED_FILES && !result->dry_run) {
+			// orphans are listed below the data path through the database
+			ducklake_catalog.VerifyDataPath(transaction, FileSystem::GetFileSystem(ducklake_catalog.GetDatabase()));
 		}
 		if (type == CleanupType::OLD_FILES && !result->dry_run && has_relative_file) {
 			// only an old file with a relative path is deleted where the data path leads, through this connection

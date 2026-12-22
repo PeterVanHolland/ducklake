@@ -102,10 +102,24 @@ CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
 ----
 is relative and does not lead to its data file
 
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
 statement error
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
 ----
 is relative and does not lead to its data file
+
+statement ok
+CALL disable_logging()
+
+# the refused cleanup has listed the directory and read the known files, its lookup follows them
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%read_blob%') > 0,
+	count(*) FILTER (WHERE query LIKE '%ducklake_files_scheduled_for_deletion%') > 0
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	true
 
 statement error
 CHECKPOINT lake

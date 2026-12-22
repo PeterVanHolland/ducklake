@@ -21,7 +21,7 @@ public:
 	}
 
 	bool TypeIsNativelySupported(const LogicalType &type) override;
-	bool CanInlineValues(DataChunk &chunk) override;
+	bool CanInlineValues(ClientContext &context, DataChunk &chunk, idx_t column_count) override;
 	bool SupportsAppender() const override {
 		return false;
 	}
@@ -75,6 +75,17 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! Whether the text of a value tells its width in an inlined data table
+	bool WidthFromText(const LogicalType &type);
+	//! False when a row of the first columns of the chunk does not fit a page of the server
+	bool InlinedRowsCanFitPage(ClientContext &context, DataChunk &chunk, idx_t column_count);
+	//! The cells that an INSERT of DuckDB stores for the rows, none after an error
+	vector<string> ScannerInsertCells(ClientContext &context, unique_ptr<ColumnDataCollection> rows);
+	//! False when the server refuses one of the rows in a table with the columns of their inlined data table
+	bool ServerTakesInlinedRows(ClientContext &context, DataChunk &chunk, idx_t column_count,
+	                            const vector<idx_t> &rows);
 };
 
 } // namespace duckdb

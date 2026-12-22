@@ -1,0 +1,356 @@
+# name: test/sql/data_inlining/postgres_inlined_row_probe.test
+# description: A PostgreSQL catalog asks the server whether a row fits a page when the size of the row is open
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require icu
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/pg_inlined_row_probe', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE MACRO probe_statements() AS (
+	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_inlined_row_probe%'
+)
+
+# values under 24 bytes keep their bytes, so the size of the row is known
+statement ok
+CREATE TABLE dl.short_600 AS PIVOT (SELECT i, 'short' AS v FROM range(600) t(i)) ON i USING first(v)
+
+query I
+SELECT probe_statements()
+----
+0
+
+# the server compresses 40 equal bytes to 16, which the client cannot know, 507 such values fill the page
+statement ok
+CREATE TABLE dl.run_508 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(508) t(i)) ON i USING first(v)
+
+# the question takes a block and the read of its answer
+query I
+SELECT probe_statements()
+----
+2
+
+statement ok
+CREATE TABLE dl.run_507 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(507) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.run_600 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(600) t(i)) ON i USING first(v)
+
+# the server takes the first of two rows, which has two short values, and refuses the second
+statement ok
+CREATE TABLE dl.two_open_rows AS FROM dl.run_508 LIMIT 0
+
+statement ok
+INSERT INTO dl.two_open_rows
+SELECT * EXCLUDE (r)
+       REPLACE (CASE WHEN r = 0 THEN 'a' ELSE "0" END AS "0", CASE WHEN r = 0 THEN 'a' ELSE "1" END AS "1")
+FROM (SELECT * FROM dl.run_508, range(2) x(r) ORDER BY r)
+
+# the text of a TIMESTAMP WITH TIME ZONE takes 23 bytes here
+statement ok
+CREATE TABLE dl.zoned_1005 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS v FROM range(5) t(i)) ON i USING first(v) AS t)
+
+query I
+SELECT probe_statements()
+----
+10
+
+# a VARIANT takes the bytes of its Parquet encoding, nine for a small INTEGER, which the client counts
+statement ok
+CREATE TABLE dl.variant_1012 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, i::INTEGER::VARIANT AS v FROM range(12) t(i)) ON i USING first(v) AS v)
+
+statement ok
+CREATE TABLE dl.variant_1013 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, i::INTEGER::VARIANT AS v FROM range(13) t(i)) ON i USING first(v) AS v)
+
+# a VARIANT that is NULL takes a bit of the mask in the header
+statement ok
+CREATE TABLE dl.variant_null_1052 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(980) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, i::INTEGER::VARIANT AS v FROM range(12) t(i)) ON i USING first(v) AS v),
+	(PIVOT (SELECT i, NULL::VARIANT AS v FROM range(60) t(i)) ON i USING first(v) AS n)
+
+query I
+SELECT probe_statements()
+----
+10
+
+# a long value leaves at most the pointer behind a padding, and four time zone texts fill the page
+statement ok
+CREATE TABLE dl.long_60_short_300 AS SELECT * FROM
+	(PIVOT (SELECT i, 'short' AS v FROM range(300) t(i)) ON i USING first(v) AS s),
+	(PIVOT (SELECT i, repeat('x', 200) AS v FROM range(60) t(i)) ON i USING first(v) AS r)
+
+statement ok
+CREATE TABLE dl.zoned_1004 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS v FROM range(4) t(i)) ON i USING first(v) AS t)
+
+query I
+SELECT probe_statements()
+----
+10
+
+# the greatest size has the padding in front of a BIGINT and the header of a short value
+statement ok
+CREATE TABLE dl.padded_910 AS SELECT * FROM
+	(PIVOT (SELECT i, true AS a, i AS b FROM range(400) t(i)) ON i USING first(a) AS a, first(b) AS b),
+	(PIVOT (SELECT i, repeat('x', 40) AS v FROM range(110) t(i)) ON i USING first(v) AS r)
+
+statement ok
+CREATE TABLE dl.short_713_run_20 AS SELECT * FROM
+	(PIVOT (SELECT i, 'abcdefghij' AS v FROM range(713) t(i)) ON i USING first(v) AS s),
+	(PIVOT (SELECT i, repeat('x', 40) AS v FROM range(20) t(i)) ON i USING first(v) AS r)
+
+query I
+SELECT probe_statements()
+----
+14
+
+# the text of a list with a time zone value is the same in both commits here, 24 bytes that leave the pointer
+statement ok
+CREATE TABLE dl.list_zoned_1006 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, [TIMESTAMPTZ '2024-03-17 12:45:09+00'] AS v FROM range(6) t(i)) ON i USING first(v) AS t)
+
+statement ok
+CREATE TABLE dl.list_zoned_1007 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, [TIMESTAMPTZ '2024-03-17 12:45:09+00'] AS v FROM range(7) t(i)) ON i USING first(v) AS t)
+
+query I
+SELECT probe_statements()
+----
+18
+
+# the rows of a table with a VARIANT go through an insert of the scanner, which writes its own text and bytes
+statement ok
+CREATE TABLE dl.text_variant_33 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(33) t(i)) ON i USING first(v) AS b),
+	(PIVOT (
+		SELECT i, 12345678901234::UBIGINT AS a, -7::HUGEINT AS b, 123456789012345::UHUGEINT AS c,
+		       '12:34:56'::TIME_NS AS d, DATE '2024-03-17' AS e, TIMESTAMP '2024-03-17 12:45:09' AS f,
+		       TIMESTAMP_S '2024-03-17 12:45:09' AS j, TIMESTAMP_MS '2024-03-17 12:45:09' AS k,
+		       TIMESTAMP_NS '2024-03-17 12:45:09' AS l, [1, 2] AS m, {'a': 1} AS n, MAP {'k': 1} AS o
+		FROM range(40) t(i)
+	) ON i USING first(a) AS a, first(b) AS b, first(c) AS c, first(d) AS d, first(e) AS e, first(f) AS f,
+		first(j) AS j, first(k) AS k, first(l) AS l, first(m) AS m, first(n) AS n, first(o) AS o),
+	(PIVOT (SELECT i, repeat('x', 40) AS v FROM range(100) t(i)) ON i USING first(v) AS r),
+	(SELECT 7::VARIANT AS w)
+
+statement ok
+CREATE TABLE dl.text_variant_34 AS SELECT 33::BIGINT AS "33_b", * FROM dl.text_variant_33
+
+# the text of a list with a VARIANT is the one of its bytes
+statement ok
+CREATE TABLE dl.list_variant_1006 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, [1::VARIANT] AS v FROM range(6) t(i)) ON i USING first(v) AS t)
+
+query I
+SELECT probe_statements()
+----
+24
+
+# such an insert writes the text of the session, 25 bytes here that leave a pointer of 18
+statement ok
+SET TimeZone = 'Asia/Kolkata'
+
+statement ok
+CREATE TABLE dl.zoned_variant_1006 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS v FROM range(5) t(i)) ON i USING first(v) AS t),
+	(SELECT 7::VARIANT AS w)
+
+# a commit of few rows without a VARIANT writes the text of the default cast in any session
+statement ok
+CREATE TABLE dl.kolkata_zoned_1005 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS v FROM range(5) t(i)) ON i USING first(v) AS t)
+
+# more than 100 rows go through the insert of the scanner
+statement ok
+CREATE TABLE dl.kolkata_zoned_rows AS FROM dl.kolkata_zoned_1005 LIMIT 0
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 200, table_name => 'kolkata_zoned_rows')
+
+statement ok
+INSERT INTO dl.kolkata_zoned_rows SELECT z.* FROM dl.kolkata_zoned_1005 z, range(101)
+
+statement ok
+SET TimeZone = 'UTC'
+
+# only the row whose size is open goes to the server
+statement ok
+INSERT INTO dl.run_507
+SELECT CASE WHEN r = 1 THEN COLUMNS(* EXCLUDE (r)) ELSE 'short' END
+FROM (SELECT * FROM dl.run_507, range(2) x(r) ORDER BY r)
+
+query II
+SELECT probe_statements(), count(*) FILTER (WHERE query LIKE '%ducklake_inlined_row_probe%73686f7274%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+32	0
+
+# a row that the server refuses sends all rows of the insert to a file, the transaction goes on
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.run_508
+SELECT CASE WHEN r = 1 THEN COLUMNS(* EXCLUDE (r)) ELSE 'short' END
+FROM (SELECT * FROM dl.run_508, range(2) x(r) ORDER BY r)
+
+statement ok
+INSERT INTO dl.short_600 SELECT * FROM dl.short_600
+
+statement ok
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT t.table_name, count(f.data_file_id)
+FROM __ducklake_metadata_dl.ducklake_table t
+LEFT JOIN __ducklake_metadata_dl.ducklake_data_file f USING (table_id)
+GROUP BY ALL ORDER BY ALL
+----
+kolkata_zoned_1005	1
+kolkata_zoned_rows	0
+list_variant_1006	0
+list_zoned_1006	0
+list_zoned_1007	1
+long_60_short_300	0
+padded_910	1
+run_507	0
+run_508	2
+run_600	1
+short_600	0
+short_713_run_20	1
+text_variant_33	0
+text_variant_34	1
+two_open_rows	1
+variant_1012	0
+variant_1013	1
+variant_null_1052	0
+zoned_1004	0
+zoned_1005	1
+zoned_variant_1006	0
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE "0" = 'short'), min(length("506")), max(length("506")) FROM dl.run_507
+----
+3	1	5	40
+
+query IIII
+SELECT count(*), count(*) FILTER (WHERE "0" = 'short'), max(length("507")), (SELECT length("599") FROM dl.run_600)
+FROM dl.run_508
+----
+3	1	40	40
+
+query IIII
+SELECT (SELECT count(*) FROM dl.short_600), (SELECT epoch("4_t") FROM dl.zoned_1005),
+       (SELECT "11_v" FROM dl.variant_1012), (SELECT "12_v" FROM dl.variant_1013)
+----
+2	1710679509.0	11	12
+
+query III
+SELECT epoch("4_t"), w, (SELECT epoch("6_t"[1]) FROM dl.list_zoned_1007) FROM dl.zoned_variant_1006
+----
+1710679509.0	7	1710679509.0
+
+query IIIII
+SELECT "39_f", "39_o", w, (SELECT "33_b" FROM dl.text_variant_34), (SELECT "5_t" FROM dl.list_variant_1006)
+FROM dl.text_variant_33
+----
+2024-03-17 12:45:09	{k=1}	7	33	[1]
+
+query II
+SELECT count(*), list(length("0") ORDER BY length("0")) FROM dl.two_open_rows
+----
+2	[1, 40]
+
+query II
+SELECT count(*), count(DISTINCT epoch("4_t")) FROM dl.kolkata_zoned_rows
+----
+101	1
+
+# before 2.0 a row has an end snapshot, which is NULL in a new row and adds the mask to its header
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_row_probe_old CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (
+	DATA_PATH '{DATA_PATH}/pg_inlined_row_probe_old', METADATA_SCHEMA 'inlined_row_probe_old',
+	DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE old.run_503 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(503) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE old.run_504 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(504) t(i)) ON i USING first(v)
+
+# the delete of a row sets its end snapshot, a row with a NULL keeps the mask and has no room for it
+statement ok
+CREATE TABLE old.run_503_null AS SELECT *, 7::BIGINT AS b, NULL::INTEGER AS z FROM old.run_503
+
+query IIIII
+SELECT (SELECT count(*) FROM ducklake_list_files('old', 'run_503')),
+       (SELECT count(*) FROM ducklake_list_files('old', 'run_504')),
+       (SELECT count(*) FROM ducklake_list_files('old', 'run_503_null')),
+       (SELECT length("502") FROM old.run_503), (SELECT length("503") FROM old.run_504)
+----
+0	1	1	40	40
+
+statement ok
+DELETE FROM old.run_503
+
+statement ok
+DELETE FROM old.run_503_null
+
+query II
+SELECT (SELECT count(*) FROM old.run_503), (SELECT count(*) FROM old.run_503_null)
+----
+0	0
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_row_probe_old CASCADE')

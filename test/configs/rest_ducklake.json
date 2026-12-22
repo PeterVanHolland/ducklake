@@ -933,7 +933,8 @@
         "test/sql/quack/branch_rebase_unknown_publication_internal_error.test",
         "test/sql/branches/branch_write_read_committed_rule_postgres.test",
         "test/sql/quack/staged_commit_unknown_publication.test",
-        "test/sql/quack/rest_over_quack_unknown_publication.test"
+        "test/sql/quack/rest_over_quack_unknown_publication.test",
+        "test/sql/data_inlining/postgres_inlined_row_width.test"
       ]
     },
     {

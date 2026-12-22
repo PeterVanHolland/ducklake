@@ -216,7 +216,8 @@
         "test/sql/branches/branch_rebase_reset_held_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_stale_transaction_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_transaction_at_fork_read_committed_postgres.test",
-        "test/sql/branches/branch_write_read_committed_rule_postgres.test"
+        "test/sql/branches/branch_write_read_committed_rule_postgres.test",
+        "test/sql/data_inlining/postgres_inlined_row_width.test"
       ]
     },
     {

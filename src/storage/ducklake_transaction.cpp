@@ -2964,11 +2964,38 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 	return std::move(result);
 }
 
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAndRollback(const vector<string> &queries) {
+	auto own_connection = NewMetadataConnection();
+	own_connection->BeginTransaction();
+	unique_ptr<QueryResult> result;
+	for (auto &query : queries) {
+		auto start = std::chrono::steady_clock::now();
+		result = own_connection->Query(query);
+		ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
+		if (result->HasError()) {
+			break;
+		}
+	}
+	if (own_connection->HasActiveTransaction()) {
+		own_connection->Rollback();
+	}
+	return result;
+}
+
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
 	auto &connection = GetConnection();
 	auto query = statement->query;
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(std::move(statement));
+	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
+	return std::move(result);
+}
+
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatementApart(unique_ptr<SQLStatement> statement) {
+	auto own_connection = NewMetadataConnection();
+	auto query = statement->query;
+	auto start = std::chrono::steady_clock::now();
+	auto result = own_connection->Query(std::move(statement));
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
 	return std::move(result);
 }

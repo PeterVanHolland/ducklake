@@ -1,0 +1,50 @@
+# name: test/sql/branches/branch_inlined_without_version_row.test
+# description: a branch reads a table of main without a version row as created, under the schema version of its creation
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.u VALUES (1, 10)
+
+# another table, so the branch continues from a later schema version than the last change of u
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE table_id = 1
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# the inlined rows of u look the table up at their schema version
+statement ok
+SELECT * FROM dev.u
+
+# a snapshot of that schema version still has the column j
+query II
+SELECT i, j FROM dev.u AT (VERSION => 3)
+----
+1	NULL

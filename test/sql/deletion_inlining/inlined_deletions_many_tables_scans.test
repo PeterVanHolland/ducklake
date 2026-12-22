@@ -1,0 +1,67 @@
+# name: test/sql/deletion_inlining/inlined_deletions_many_tables_scans.test
+# description: One statement scans many tables that each have an inlined file deletion
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/inlined_deletions_many_tables_scans', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 4)
+
+statement ok
+USE ducklake
+
+# the scans of a statement start on several threads also on a machine with fewer cores
+statement ok
+SET threads = 8
+
+loop i 0 40
+
+statement ok
+CREATE TABLE t{i} AS SELECT range AS k FROM range(20)
+
+endloop
+
+statement ok
+SET VARIABLE c = (SELECT id FROM current_snapshot())
+
+loop i 0 40
+
+statement ok
+DELETE FROM t{i} WHERE k = 1
+
+endloop
+
+statement ok
+SET VARIABLE d = (SELECT id FROM current_snapshot())
+
+statement ok
+CREATE TEMP TABLE s AS SELECT range AS k FROM range(1, 3)
+
+# one scan per table, each behind a join
+statement ok
+SET VARIABLE scans = (SELECT string_agg(format('SELECT count(*) AS c FROM t{} t JOIN s ON t.k = s.k', i), ' UNION ALL ') FROM range(40) r(i))
+
+# the same for the change feed
+statement ok
+SET VARIABLE feeds = (SELECT string_agg(format('SELECT count(*) AS c FROM ducklake_table_deletions(''ducklake'', ''main'', ''t{}'', {}, {}) t JOIN s ON t.k = s.k', i, getvariable('c'), getvariable('d')), ' UNION ALL ') FROM range(40) r(i))
+
+# the scans start together, and each adds the inlined deletion table of its table to the transaction's set
+loop k 0 5
+
+query II
+SELECT count(*), sum(c) FROM query(getvariable('scans'))
+----
+40	40
+
+query II
+SELECT count(*), sum(c) FROM query(getvariable('feeds'))
+----
+40	40
+
+endloop

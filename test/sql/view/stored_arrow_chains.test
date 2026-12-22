@@ -1,0 +1,190 @@
+# name: test/sql/view/stored_arrow_chains.test
+# description: A stored j -> ('a' ->> 'b') is read as the arrow chain that DuckDB 2.0.0 printed that way
+# group: [view]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/stored_arrow_chains')
+
+statement ok
+CREATE TABLE lake.o (k INTEGER, j JSON, m JSON)
+
+statement ok
+INSERT INTO lake.o VALUES
+	(1, '{"a": {"b": "x1"}, "2024": {"total": 10}, "7": ["first"], "true": 1, "arr": [{"n": "p"}], "s": {"t": "{\"u\": \"deep\"}"}}', '{"key": "a", "root": "$"}'),
+	(2, '{"a": {"b": "x2"}, "2024": {"total": 20}, "7": ["first"], "true": 1, "arr": [{"n": "q"}], "s": {"t": "{\"u\": \"deep\"}"}}', '{"key": "a", "root": "$"}')
+
+# DuckDB 2.0.0 stored j -> 'a' ->> 'b' as the text of this view
+statement ok
+CREATE VIEW lake.v_key AS SELECT k, j -> ('a' ->> 'b') AS x FROM lake.o
+
+query IT
+SELECT k, x FROM lake.v_key ORDER BY k
+----
+1	x1
+2	x2
+
+# a key that is a JSON scalar, in front of a key and of an index
+statement ok
+CREATE VIEW lake.v_json_key AS
+SELECT k, j -> ('2024' ->> 'total') AS x, j -> ('7' ->> 0) AS i, j -> (('2024' ->> 'total') ->> '$') AS t FROM lake.o
+
+query ITTT
+SELECT k, x, i, t FROM lake.v_json_key ORDER BY k
+----
+1	10	first	10
+2	20	first	20
+
+# a path in a longer chain inside a subquery, two ->> operators, an empty key in a function call, the path of the root
+statement ok
+CREATE VIEW lake.v_more AS
+SELECT k, (SELECT max(i.j -> 'arr' -> ('$[0]' ->> 'n')) FROM lake.o i WHERE i.k = o.k) AS n,
+       j -> (('s' ->> 't') ->> 'u') AS u, coalesce(j -> ('' ->> 'b'), 'none') AS e, j -> ('a' ->> '$') AS r
+FROM lake.o o
+
+query ITTTT
+SELECT k, n, u, e, r FROM lake.v_more ORDER BY k
+----
+1	p	deep	none	{"b":"x1"}
+2	q	deep	none	{"b":"x2"}
+
+# the aggregate of a USING KEY
+statement ok
+CREATE VIEW lake.v_using_key AS
+WITH RECURSIVE t(k, v) USING KEY (k, max(v -> ('a' ->> 'b')) AS v) AS (
+	SELECT k, j FROM lake.o UNION SELECT k, v FROM t WHERE false
+) SELECT k, v FROM t
+
+query IT
+SELECT k, v FROM lake.v_using_key ORDER BY k
+----
+1	x1
+2	x2
+
+# what the ->> can extract from stays its operand, as does the operand of another operator and of the function ->>
+statement ok
+CREATE VIEW lake.v_stored AS
+SELECT j -> ('{"p": "a"}' ->> 'p') AS obj, j -> (' ["a"]' ->> 0) AS arr, j -> (m ->> 'key') AS col,
+       j -> (1.5 ->> 'b') AS num, j -> ('' || 'a') AS cat, j -> "->>"('2024', 'total') AS fun,
+       list_transform([1], lambda e: '7' ->> 'x') AS lam
+FROM lake.o WHERE k = 1
+
+query TTTTTTT
+SELECT obj, arr, col, num, cat, fun, lam FROM lake.v_stored
+----
+{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	NULL	{"b":"x1"}	NULL	[NULL]
+
+# a JSON scalar is its own root, and a path in the syntax of JSON can give it or a list
+statement ok
+CREATE VIEW lake.v_scalar AS
+SELECT j -> ('"a"' ->> '$') AS str, j -> ('"a"' ->> '') AS emp, j -> ('"a"' ->> (m ->> 'root')) AS dyn,
+       j -> ('7' ->> '$[*]') AS wld, typeof(j -> ('7' ->> '/0')) AS ptr, typeof(j -> ('7' ->> NULL)) AS nul,
+       typeof(j -> (340282366920938463463374607431768211456 ->> '$')) AS big
+FROM lake.o WHERE k = 1
+
+query TTTTTTT
+SELECT str, emp, dyn, wld, ptr, nul, big FROM lake.v_scalar
+----
+{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	[]	JSON	JSON	JSON
+
+# and so in a lambda with the arrow
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW'
+
+statement ok
+CREATE VIEW lake.v_lambda AS SELECT list_transform(['$'], e -> ('7' ->> e)) AS l
+
+query T
+SELECT l FROM lake.v_lambda
+----
+[7]
+
+statement ok
+RESET lambda_syntax
+
+statement ok
+CREATE MACRO lake.total2024(j) AS j -> ('2024' ->> 'total')
+
+statement ok
+CREATE MACRO lake.keys() AS TABLE SELECT k, j -> ('a' ->> 'b') AS x FROM lake.o
+
+query ITT
+SELECT k, lake.total2024(j), (SELECT x FROM lake.keys() WHERE k = o.k) FROM lake.o o ORDER BY k
+----
+1	10	x1
+2	20	x2
+
+statement ok
+DELETE FROM lake.o WHERE lake.total2024(j) IS NULL
+
+query I
+SELECT count(*) FROM lake.o
+----
+2
+
+statement ok
+CREATE TABLE lake.s (k INTEGER, j JSON)
+
+statement ok
+INSERT INTO lake.s VALUES (1, '{"a": {"b": "z"}}'), (2, '{"a": {"b": "y"}}')
+
+statement ok
+ALTER TABLE lake.s SET SORTED BY (j -> ('a' ->> 'b'))
+
+# the flush of the rows above and an insert sort by the key
+statement ok
+CHECKPOINT lake
+
+statement ok
+INSERT INTO lake.s VALUES (3, '{"a": {"b": "x"}}'), (4, '{"a": {"b": "w"}}')
+
+query I
+SELECT k FROM lake.s WHERE k > 2
+----
+4
+3
+
+statement ok
+CREATE TABLE lake.d (k INTEGER, x VARCHAR DEFAULT (CAST('{"a": {"b": "dflt"}}' AS JSON) -> ('a' ->> 'b')))
+
+statement ok
+INSERT INTO lake.d (k) VALUES (1)
+
+query IT
+SELECT k, x FROM lake.d
+----
+1	dflt
+
+# a copy of the view holds the chain
+statement ok
+ATTACH ':memory:' AS copy
+
+statement ok
+COPY FROM DATABASE lake TO copy (SCHEMA)
+
+query T
+SELECT sql FROM duckdb_views() WHERE database_name = 'copy' AND view_name = 'v_key'
+----
+CREATE VIEW v_key AS SELECT k, ((j -> 'a') ->> 'b') AS x FROM o;
+
+# a macro with one parameter is the prefix operator ->>
+statement ok
+CREATE MACRO lake."->>"(path) AS 'a'
+
+statement ok
+CREATE VIEW lake.v_prefix AS SELECT k, j -> (->> 'p') AS x FROM lake.o
+
+query IT
+SELECT k, x FROM lake.v_prefix ORDER BY k
+----
+1	{"b":"x1"}
+2	{"b":"x2"}

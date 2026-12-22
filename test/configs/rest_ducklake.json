@@ -208,6 +208,7 @@
         "test/sql/stats/count_star_optimization_time_travel.test",
         "test/sql/stats/hugeint_stats.test",
         "test/sql/stats/min_max_optimization_compaction.test",
+        "test/sql/view/stored_arrow_chains.test",
         "test/sql/stats/min_max_optimization_deletes.test",
         "test/sql/table_changes/ducklake_table_deletions_compacted.test",
         "test/sql/table_changes/ducklake_table_deletions_inlined_flush.test",

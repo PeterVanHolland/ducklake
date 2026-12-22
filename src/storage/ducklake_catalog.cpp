@@ -647,6 +647,9 @@ static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo 
 				throw NotImplementedException("Column type %s is not supported", col.default_value_type);
 			}
 		}
+		if (col_data.default_value) {
+			DuckLakeUtil::RestoreArrowChains(col_data.default_value);
+		}
 		return make_uniq<DuckLakeFieldId>(std::move(col_data), col.name, std::move(col_type));
 	}
 	auto type = DuckLakeTypes::FromColumnInfo(col);
@@ -777,6 +780,11 @@ unique_ptr<CreateMacroInfo> CreateMacroInfoFromDucklake(ClientContext &context, 
 				auto casted_expr = ConstantExpression::FromValue(casted_value);
 				macro_function->default_parameters.insert(param.parameter_name, std::move(casted_expr));
 			}
+		}
+		if (macro_function->type == MacroType::SCALAR_MACRO) {
+			DuckLakeUtil::RestoreArrowChains(macro_function->Cast<ScalarMacroFunction>().expression);
+		} else {
+			DuckLakeUtil::RestoreArrowChains(*macro_function->Cast<TableMacroFunction>().query_node);
 		}
 		macro_info->macros.push_back(std::move(macro_function));
 	}

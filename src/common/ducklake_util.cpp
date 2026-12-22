@@ -11,6 +11,11 @@
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "functions/ducklake_table_functions.hpp"
@@ -323,6 +328,87 @@ optional_ptr<const Expression> DuckLakeUtil::GetFilterSubject(const Expression &
 	bool conflict = false;
 	FindFilterSubject(expr, subject, conflict);
 	return conflict ? nullptr : subject;
+}
+
+static bool IsDoubleArrow(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<FunctionExpression>();
+	return function.IsOperator() && function.FunctionName() == "->>" && function.GetArguments().size() == 2;
+}
+
+//! Whether left ->> right fails or gives NULL for every row, left is then the key or index of an arrow chain
+static bool IsArrowChainOperand(const ParsedExpression &left, const ParsedExpression &right) {
+	if (left.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &key = left.Cast<ConstantExpression>().GetLiteral();
+	int64_t index;
+	if (key.kind != LiteralKind::STRING) {
+		// ->> does not bind with an integer literal at its left, a larger number is a JSON scalar
+		return key.TryGetInt64(index);
+	}
+	if (!StringUtil::ValidateJSON(key.text.c_str(), key.text.size()).empty()) {
+		return true;
+	}
+	auto first = key.text[key.text.find_first_not_of(" \t\n\r")];
+	if (first == '{' || first == '[' || right.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	// a JSON scalar has no members, a path in the syntax of JSON can give the scalar itself or a list
+	auto &path = right.Cast<ConstantExpression>().GetLiteral();
+	if (path.kind != LiteralKind::STRING) {
+		return path.TryGetInt64(index);
+	}
+	return !path.text.empty() && path.text[0] != '$' && path.text[0] != '/';
+}
+
+static void RestoreArrowChain(unique_ptr<ParsedExpression> &expr) {
+	if (expr->GetExpressionClass() != ExpressionClass::LAMBDA) {
+		return;
+	}
+	auto &arrow = expr->Cast<LambdaExpression>();
+	if (arrow.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD || !IsDoubleArrow(arrow.Right())) {
+		return;
+	}
+	// the chain goes on with the leftmost operand of the ->> operators
+	reference<unique_ptr<ParsedExpression>> operand = arrow.RightMutable();
+	optional_ptr<ParsedExpression> path;
+	while (IsDoubleArrow(*operand.get())) {
+		auto &arguments = operand.get()->Cast<FunctionExpression>().GetArgumentsMutable();
+		path = arguments[1].GetExpressionMutable().get();
+		operand = arguments[0].GetExpressionMutable();
+	}
+	if (!IsArrowChainOperand(*operand.get(), *path)) {
+		return;
+	}
+	auto chain = std::move(arrow.RightMutable());
+	chain->SetAlias(expr->GetAlias());
+	arrow.RightMutable() = std::move(operand.get());
+	operand.get() = std::move(expr);
+	expr = std::move(chain);
+}
+
+void DuckLakeUtil::RestoreArrowChains(unique_ptr<ParsedExpression> &expr) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<unique_ptr<ParsedExpression>>> work;
+	work.emplace_back(expr);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		RestoreArrowChain(current);
+		if (current->GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			RestoreArrowChains(*current->Cast<SubqueryExpression>().SubqueryMutable()->node);
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    *current, [&](unique_ptr<ParsedExpression> &child) { work.emplace_back(child); });
+	}
+}
+
+void DuckLakeUtil::RestoreArrowChains(QueryNode &node) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [](unique_ptr<ParsedExpression> &child) { RestoreArrowChains(child); });
 }
 
 bool DuckLakeUtil::IsInlinedSystemColumn(const Identifier &name, bool prefixed_inlined_columns) {

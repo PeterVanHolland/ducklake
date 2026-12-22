@@ -33,6 +33,7 @@ SELECT t.table_id, t.begin_snapshot, v.schema_version
 FROM __ducklake_metadata_dl.ducklake_table t
 JOIN (SELECT DISTINCT schema_version FROM __ducklake_metadata_dl.ducklake_snapshot) v
 	ON v.schema_version > (SELECT MAX(sv.schema_version) FROM __ducklake_metadata_dl.ducklake_schema_versions sv WHERE sv.table_id = t.table_id)
+ORDER BY t.table_id, v.schema_version DESC
 
 query I
 SELECT string_agg(begin_snapshot || ':' || schema_version, ' ' ORDER BY schema_version) FROM __ducklake_metadata_dl.ducklake_schema_versions WHERE table_id = 2

@@ -98,7 +98,7 @@ statement ok
 PRAGMA database_size
 
 statement maybe
-SET memory_limit = '0B'
+SET memory_limit = '64KiB'
 ----
 Failed to change memory limit
 

@@ -982,7 +982,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		if (!state->replaced_tables.empty()) {
 			// no statement reads the replaced tables any more, a file that cannot be removed is left as an orphan
 			try {
-				state->local_changes.CleanupRetired(*context.lock());
+				state->local_changes.CleanupRetired(context);
 			} catch (std::exception &) { // NOLINT
 			}
 			for (auto &replaced_table : state->replaced_tables) {

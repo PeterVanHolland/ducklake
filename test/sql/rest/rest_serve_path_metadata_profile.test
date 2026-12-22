@@ -1,0 +1,98 @@
+# name: test/sql/rest/rest_serve_path_metadata_profile.test
+# description: A lake that ducklake_rest_serve opens by its path is opened with the metadata profiles of the session
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# strings are stored as bytes in the inlined data tables of this lake
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS direct (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE direct.t (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO direct.t VALUES (1, 'it''s'), (2, 'plain'), (3, 'é')
+
+statement ok
+DETACH direct
+
+statement ok
+SET VARIABLE served = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'', DATA_INLINING_ROW_LIMIT 10'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('served') AS rest (DATA_INLINING_ROW_LIMIT 10)
+
+# a client reads the strings that the session wrote
+query ITI
+SELECT k, s, len(s) FROM rest.t ORDER BY k
+----
+1	it's	4
+2	plain	5
+3	é	1
+
+query T
+SELECT list(k ORDER BY k) FROM rest.t WHERE s <> 'it''s'
+----
+[2, 3]
+
+# and its rows are stored as the session stores them
+statement ok
+INSERT INTO rest.t VALUES (4, 'a\x41b'), (5, 'ü')
+
+statement ok
+DELETE FROM rest.t WHERE s <> 'it''s' AND k = 1
+
+statement ok
+DELETE FROM rest.t WHERE s = 'plain'
+
+query ITI
+SELECT k, s, len(s) FROM rest.t ORDER BY k
+----
+1	it's	4
+3	é	1
+4	a\x41b	6
+5	ü	1
+
+statement ok
+DETACH rest
+
+statement ok
+CALL ducklake_rest_stop(regexp_extract(getvariable('served'), '^(.*://[^/]+)', 1))
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS direct (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the rows of the client are in the inlined data table, as bytes
+query TI
+SELECT DISTINCT typeof(s), (SELECT file_count FROM ducklake_table_info('direct') WHERE table_name = 't')
+FROM __ducklake_metadata_direct.ducklake_inlined_data_1_1
+----
+BLOB	0
+
+query ITI
+SELECT k, s, len(s) FROM direct.t ORDER BY k
+----
+1	it's	4
+3	é	1
+4	a\x41b	6
+5	ü	1
+
+statement ok
+CALL ducklake_flush_inlined_data('direct')
+
+query ITI
+SELECT k, s, len(s) FROM direct.t ORDER BY k
+----
+1	it's	4
+3	é	1
+4	a\x41b	6
+5	ü	1

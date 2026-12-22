@@ -60,6 +60,8 @@ struct DuckLakeMetadataProfile {
 class DuckLakeMetadataProfiles {
 public:
 	static DuckLakeMetadataProfiles &Get(DatabaseInstance &db);
+	//! Registers the profiles of another database under their names
+	void CopyFrom(DuckLakeMetadataProfiles &other);
 
 	//! Registers a profile from its JSON over its "base" profile. Without replace, a registered profile is kept
 	void Register(const string &name, const string &json, bool replace = true);

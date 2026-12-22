@@ -1409,7 +1409,7 @@ void DuckLakeRESTCommit::VerifyInlinedRows(const DuckLakeTableEntry &table, Colu
 	}
 	auto &metadata_manager = transaction.GetMetadataManager();
 	// the requests in front can have changed the columns
-	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
 	auto obstacle = metadata_manager.GetInliningObstacle(latest_table.GetColumns());
 	if (obstacle.empty()) {
 		for (auto &chunk : rows.Chunks()) {

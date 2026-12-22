@@ -9,15 +9,19 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/encryption_state.hpp"
+#include "duckdb/common/static_string_table.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "functions/ducklake_stored_arrow.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -364,23 +368,123 @@ static bool IsArrowChainOperand(const ParsedExpression &left, const ParsedExpres
 	return !path.text.empty() && path.text[0] != '$' && path.text[0] != '/';
 }
 
-static void RestoreArrowChain(unique_ptr<ParsedExpression> &expr) {
-	if (expr->GetExpressionClass() != ExpressionClass::LAMBDA) {
+//! Whether expr reads a column that starts with one of the names
+static bool ReadsColumn(const ParsedExpression &expr, const identifier_set_t &names) {
+	bool result = false;
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		result = names.find(expr.Cast<ColumnRefExpression>().ColumnNames()[0]) != names.end();
+	} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		// e.lower() has the column in front of the name
+		auto &path = expr.Cast<FunctionExpression>().GetQualifiedName().Path();
+		result = path.size() > 1 && names.find(path[0]) != names.end();
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || ReadsColumn(child, names); });
+	return result;
+}
+
+//! Whether call can take its argument arrow as a lambda
+static bool CanBeLambda(const ParsedExpression &call, const LambdaExpression &arrow) {
+	static constexpr const char *const LAMBDA_FUNCTIONS[] = {
+	    "apply",  "array_apply", "array_filter", "array_reduce", "array_transform", "filter",
+	    "invoke", "list_apply",  "list_filter",  "list_reduce",  "list_transform",  "reduce"};
+	const bool is_window = call.GetExpressionClass() == ExpressionClass::WINDOW;
+	if (!is_window &&
+	    (call.GetExpressionClass() != ExpressionClass::FUNCTION || call.Cast<FunctionExpression>().IsOperator())) {
+		return false;
+	}
+	auto &arguments =
+	    is_window ? call.Cast<WindowExpression>().GetArguments() : call.Cast<FunctionExpression>().GetArguments();
+	idx_t index = 0;
+	while (index < arguments.size() && &arguments[index].GetExpression() != &arrow) {
+		index++;
+	}
+	if (index == arguments.size()) {
+		return false;
+	}
+	string error;
+	identifier_set_t parameters;
+	for (auto &parameter : arrow.ExtractColumnRefExpressions(error)) {
+		auto &colref = parameter.get().Cast<ColumnRefExpression>();
+		if (colref.IsQualified()) {
+			return false;
+		}
+		parameters.insert(colref.GetColumnName());
+	}
+	if (!error.empty()) {
+		return false;
+	}
+	if (parameters.size() > 1) {
+		// a row of columns is seldom a document
+		return true;
+	}
+	if (!is_window) {
+		auto &name = call.Cast<FunctionExpression>().GetQualifiedName();
+		if (StaticStringSet(LAMBDA_FUNCTIONS).Contains(name.Name())) {
+			const idx_t lambda_index = name.Name() == "invoke" ? 0 : 1;
+			// l.list_transform(e -> 1) has the list in front of the name
+			if (!name.Schema().empty() && arguments.size() == lambda_index) {
+				return true;
+			}
+			if ((name.Catalog().empty() || name.Catalog() == Identifier::SystemCatalog()) &&
+			    (name.Schema().empty() || name.Schema() == Identifier::DefaultSchema())) {
+				return index == lambda_index;
+			}
+		}
+	}
+	// a macro can pass a lambda on, its body reads a parameter where a chain seldom names its document again
+	return ReadsColumn(arrow.Right(), parameters);
+}
+
+static bool IsArrow(const ParsedExpression &expr) {
+	return expr.GetExpressionClass() == ExpressionClass::LAMBDA &&
+	       expr.Cast<LambdaExpression>().GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
+}
+
+struct StoredExpression {
+	StoredExpression(unique_ptr<ParsedExpression> &expr, optional_ptr<const ParsedExpression> parent, bool starts_right)
+	    : expr(expr), parent(parent), starts_right(starts_right) {
+	}
+
+	reference<unique_ptr<ParsedExpression>> expr;
+	optional_ptr<const ParsedExpression> parent;
+	//! Whether the right side of an arrow starts with this expression
+	bool starts_right;
+};
+
+static void RestoreArrowChain(const StoredExpression &stored) {
+	auto &expr = stored.expr.get();
+	if (!IsArrow(*expr)) {
 		return;
 	}
 	auto &arrow = expr->Cast<LambdaExpression>();
-	if (arrow.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD || !IsDoubleArrow(arrow.Right())) {
+	if (!IsDoubleArrow(arrow.Right())) {
 		return;
 	}
 	// the chain goes on with the leftmost operand of the ->> operators
 	reference<unique_ptr<ParsedExpression>> operand = arrow.RightMutable();
-	optional_ptr<ParsedExpression> path;
+	vector<reference<unique_ptr<ParsedExpression>>> paths;
 	while (IsDoubleArrow(*operand.get())) {
 		auto &arguments = operand.get()->Cast<FunctionExpression>().GetArgumentsMutable();
-		path = arguments[1].GetExpressionMutable().get();
+		paths.push_back(arguments[1].GetExpressionMutable());
 		operand = arguments[0].GetExpressionMutable();
 	}
-	if (!IsArrowChainOperand(*operand.get(), *path)) {
+	// a chain in front of the ->> of another arrow would become a part of that arrow
+	bool is_operand = stored.starts_right && IsDoubleArrow(*stored.parent);
+	if (is_operand || !IsArrowChainOperand(*operand.get(), *paths.back().get())) {
+		if (stored.parent && CanBeLambda(*stored.parent, arrow)) {
+			return;
+		}
+		vector<unique_ptr<ParsedExpression>> operands;
+		operands.push_back(std::move(arrow.LeftMutable()));
+		operands.push_back(std::move(operand.get()));
+		for (auto path = paths.rbegin(); path != paths.rend(); ++path) {
+			operands.push_back(std::move(path->get()));
+		}
+		auto stored_arrow = make_uniq<StoredArrowExpression>(std::move(operands));
+		stored_arrow->SetAlias(expr->GetAlias());
+		stored_arrow->SetQueryLocation(expr->GetQueryLocation());
+		expr = std::move(stored_arrow);
 		return;
 	}
 	auto chain = std::move(arrow.RightMutable());
@@ -391,18 +495,27 @@ static void RestoreArrowChain(unique_ptr<ParsedExpression> &expr) {
 }
 
 void DuckLakeUtil::RestoreArrowChains(unique_ptr<ParsedExpression> &expr) {
-	// a work list instead of recursion, the expression tree is user data
-	vector<reference<unique_ptr<ParsedExpression>>> work;
-	work.emplace_back(expr);
-	while (!work.empty()) {
-		auto &current = work.back().get();
-		work.pop_back();
-		RestoreArrowChain(current);
-		if (current->GetExpressionClass() == ExpressionClass::SUBQUERY) {
-			RestoreArrowChains(*current->Cast<SubqueryExpression>().SubqueryMutable()->node);
+	// a list instead of recursion, the expression tree is user data
+	vector<StoredExpression> entries;
+	entries.emplace_back(expr, nullptr, false);
+	for (idx_t i = 0; i < entries.size(); i++) {
+		auto &current = *entries[i].expr.get();
+		if (current.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			RestoreArrowChains(*current.Cast<SubqueryExpression>().SubqueryMutable()->node);
 		}
-		ParsedExpressionIterator::EnumerateChildren(
-		    *current, [&](unique_ptr<ParsedExpression> &child) { work.emplace_back(child); });
+		optional_ptr<const ParsedExpression> right_start;
+		if (IsArrow(current)) {
+			right_start = current.Cast<LambdaExpression>().Right();
+		} else if (entries[i].starts_right && IsDoubleArrow(current)) {
+			right_start = current.Cast<FunctionExpression>().GetArguments()[0].GetExpression();
+		}
+		ParsedExpressionIterator::EnumerateChildren(current, [&](unique_ptr<ParsedExpression> &child) {
+			entries.emplace_back(child, current, right_start.get() == child.get());
+		});
+	}
+	// an arrow comes after its operands
+	for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry) {
+		RestoreArrowChain(*entry);
 	}
 }
 

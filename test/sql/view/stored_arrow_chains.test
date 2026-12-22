@@ -83,7 +83,7 @@ SELECT obj, arr, col, num, cat, fun, lam FROM lake.v_stored
 ----
 {"b":"x1"}	{"b":"x1"}	{"b":"x1"}	NULL	{"b":"x1"}	NULL	[NULL]
 
-# a JSON scalar is its own root, and a path in the syntax of JSON can give it or a list
+# a JSON string is its own root, a number in front of a path in the syntax of JSON is a key
 statement ok
 CREATE VIEW lake.v_scalar AS
 SELECT j -> ('"a"' ->> '$') AS str, j -> ('"a"' ->> '') AS emp, j -> ('"a"' ->> (m ->> 'root')) AS dyn,
@@ -94,7 +94,7 @@ FROM lake.o WHERE k = 1
 query TTTTTTT
 SELECT str, emp, dyn, wld, ptr, nul, big FROM lake.v_scalar
 ----
-{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	[]	JSON	JSON	JSON
+{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	[first]	VARCHAR	VARCHAR	JSON
 
 # and so in a lambda with the arrow
 statement ok

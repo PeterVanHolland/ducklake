@@ -1,0 +1,8 @@
+# name: benchmark/micro/read/selective_scans_many_files.benchmark
+# description: Sixteen scans of a table with a filter that few of its ~4096 files can match
+# group: [read]
+
+template benchmark/micro/read/selective_scans.benchmark.in
+title=Selective Scans Many Files
+subgroup=read
+source=lake.events

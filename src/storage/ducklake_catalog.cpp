@@ -606,6 +606,8 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	if (!cached) {
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
 		SharedLoadGuard shared_load(*this, key);
+		// another transaction can make the DuckLake forget its catalog during the wait
+		transaction.VerifyLoadedCatalog();
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
@@ -1236,6 +1238,8 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	} else {
 		// a caller that misses the stats of the snapshot while they load waits for that load, then looks again
 		SharedLoadGuard shared_load(*this, StatsLoadKey(snapshot));
+		// another transaction can make the DuckLake forget its catalog during the wait
+		transaction.VerifyLoadedCatalog();
 		requested_entry = cache.Get<DuckLakeTableStatsCacheEntry>(key);
 		if (!requested_entry || requested_entry->schema_version != snapshot.schema_version) {
 			requested_entry = LoadTableStats(transaction, snapshot, table_id, schema_entry->catalog_set, nullptr);

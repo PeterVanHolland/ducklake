@@ -36,7 +36,6 @@
         "test/sql/compaction/merge_adjacent_empty_tables.test",
         "test/sql/compaction/compaction_candidate_tables.test",
         "test/sql/compaction/merge_adjacent_inlined_deletion_lookup.test",
-        "test/sql/data_inlining/data_inlining_flush_loads_catalog_once.test",
         "test/sql/data_inlining/inlined_commit_append.test",
         "test/sql/data_inlining/expire_deletes_inlined_rows_at_commit.test",
         "test/sql/deletion_inlining/inlined_deletions_expire_at_commit.test",

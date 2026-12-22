@@ -37,7 +37,7 @@ structure Snapshot {
 
 /// The snapshot that a request reads, the latest one without `snapshot` and `snapshot_id`.
 /// A `snapshot` has to be the one that the catalog has under its id. After it has been expired, it can still be read
-/// while the server remembers it from a request that sent it before.
+/// while the server remembers it: it remembers the snapshots that it returned and the ones that requests sent.
 @mixin
 structure SnapshotReference {
     /// The snapshot, as returned by `snapshots/latest` and `snapshots/at`.

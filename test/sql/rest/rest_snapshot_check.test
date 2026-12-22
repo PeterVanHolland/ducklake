@@ -112,7 +112,7 @@ FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan', body(getva
 ----
 1	[1]	[NULL]
 
-# a snapshot that no request sent before it was expired
+# a snapshot that no request sent before it was expired is read too, the server remembers what it returned
 statement ok
 INSERT INTO dl.t VALUES (2, 2)
 
@@ -128,7 +128,7 @@ CALL ducklake_expire_snapshots('rest_lake', versions => [2, 4])
 query II
 FROM scan(getvariable('unsent'))
 ----
-400	No snapshot found at version 4
+200	NULL
 
 # a snapshot that a request sent before it was expired is still read, as it was sent
 query II
@@ -151,6 +151,24 @@ FROM dl.t ORDER BY i
 1	NULL
 2	2
 3	3
+
+# a server that attached its lake again remembers no snapshot and refuses the expired ones
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+	(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+query II
+FROM scan(getvariable('unsent'))
+----
+400	No snapshot found at version 4
+
+query II
+FROM scan(getvariable('old'))
+----
+400	No snapshot found at version 2
 
 # a server that relays to another server checks the snapshot with that server
 statement ok relay_db:relay_con

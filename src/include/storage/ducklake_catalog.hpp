@@ -266,7 +266,7 @@ public:
 	//! Throws when a DuckLake with a relative data path has files with relative paths and the file system finds none
 	void VerifyDataPath(DuckLakeTransaction &transaction, FileSystem &fs);
 	//! The same before a commit of files with relative paths, returns the working and home directory of the session
-	pair<string, string> VerifyWrittenDataPath(DuckLakeTransaction &transaction);
+	pair<string, string> VerifyWrittenDataPath(ClientContext &context, DuckLakeTransaction &transaction);
 	//! Later commits of sessions with these directories skip the lookup of the catalog's files
 	void ConfirmDataPath(const pair<string, string> &directories);
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;

@@ -1635,13 +1635,12 @@ string DuckLakeCatalog::WrittenRelativeFile(DuckLakeTransaction &transaction) co
 	return string();
 }
 
-pair<string, string> DuckLakeCatalog::VerifyWrittenDataPath(DuckLakeTransaction &transaction) {
-	auto context = transaction.context.lock();
+pair<string, string> DuckLakeCatalog::VerifyWrittenDataPath(ClientContext &context, DuckLakeTransaction &transaction) {
 	auto written_file = WrittenRelativeFile(transaction);
-	if (!context || written_file.empty()) {
+	if (written_file.empty()) {
 		return pair<string, string>();
 	}
-	auto &fs = FileSystem::GetFileSystem(*context);
+	auto &fs = FileSystem::GetFileSystem(context);
 	if (!fs.FileExists(written_file)) {
 		throw InvalidConfigurationException(
 		    "DuckLake %s cannot commit: its data path \"%s\" is relative and does not lead to the file \"%s\" of "

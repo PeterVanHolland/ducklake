@@ -932,7 +932,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	}
 	pair<string, string> written_directories;
 	try {
-		written_directories = ducklake_catalog.VerifyWrittenDataPath(*this);
+		written_directories = ducklake_catalog.VerifyWrittenDataPath(context, *this);
 	} catch (...) {
 		// the rollback removes the files of the transaction
 		Rollback();

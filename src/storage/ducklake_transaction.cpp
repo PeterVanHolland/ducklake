@@ -896,10 +896,6 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEnt
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }
 
-void DuckLakeTransaction::KeepSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
-	schema_pins->Keep(std::move(entry));
-}
-
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
 }

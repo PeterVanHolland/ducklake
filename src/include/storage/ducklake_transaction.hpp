@@ -250,8 +250,6 @@ public:
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! The entry that the running query reads for the schema version, if it has pinned one
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
-	//! Pins an entry until the transaction ends that no query reads for its schema version
-	void KeepSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on

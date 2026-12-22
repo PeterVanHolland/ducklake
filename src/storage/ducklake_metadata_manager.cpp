@@ -6273,6 +6273,10 @@ vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot sn
 	}
 	auto newest_snapshot_id = transaction.GetNewestVisibleSnapshotId();
 	auto &chain = transaction.GetCatalog().AttachedChain();
+	if (!chain.Contains(snapshot.branch_id, snapshot.snapshot_id)) {
+		// the snapshot of a read over a given chain, as of a cherry pick, is none of the attach
+		return snapshot_ids;
+	}
 	// a branch keeps the snapshot it continues from until it is dropped, checked where each statement commits
 	auto fork = CommitsEachStatement() ? optional_idx() : chain.SegmentCap(0);
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {

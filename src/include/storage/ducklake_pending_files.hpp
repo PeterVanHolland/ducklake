@@ -31,7 +31,7 @@ public:
 	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override;
 
 private:
-	static unique_ptr<GlobalFunctionData> InitializeFile(ClientContext &context, FunctionData &bind_data,
+	static unique_ptr<GlobalFunctionData> InitializeFile(ClientContext &context, const FunctionData &bind_data,
 	                                                     const string &file_path);
 
 private:

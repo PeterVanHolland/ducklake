@@ -12,8 +12,8 @@ void DuckLakePendingFiles::Track(CopyFunction &function) {
 	function.copy_to_initialize_global = InitializeFile;
 }
 
-unique_ptr<GlobalFunctionData> DuckLakePendingFiles::InitializeFile(ClientContext &context, FunctionData &bind_data,
-                                                                    const string &file_path) {
+unique_ptr<GlobalFunctionData>
+DuckLakePendingFiles::InitializeFile(ClientContext &context, const FunctionData &bind_data, const string &file_path) {
 	auto state = context.registered_state->GetOrCreate<DuckLakePendingFiles>(KEY);
 	{
 		lock_guard<mutex> guard(state->lock);

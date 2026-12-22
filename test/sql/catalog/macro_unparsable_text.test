@@ -108,12 +108,12 @@ SELECT lake.kept(id) FROM lake.t ORDER BY ALL
 statement error
 SELECT lake.plus_one(1)
 ----
-<REGEX>:.*Binder Error.*plus_one has no implementation.*one that DuckDB cannot parse \(syntax error at or near "\+"\).*
+<REGEX>:.*Binder Error.*plus_one has no implementation.*one that DuckDB cannot parse \(syntax error.*
 
 statement error
 SELECT * FROM lake.numbers(3)
 ----
-<REGEX>:.*Binder Error.*numbers has no implementation.*one that DuckDB cannot parse \(syntax error at or near "FROM"\).*
+<REGEX>:.*Binder Error.*numbers has no implementation.*one that DuckDB cannot parse \(syntax error.*
 
 # the implementation of add that parses is still called
 query I

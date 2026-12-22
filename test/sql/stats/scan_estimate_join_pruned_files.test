@@ -1,0 +1,350 @@
+# name: test/sql/stats/scan_estimate_join_pruned_files.test
+# description: in a join the estimate of a filtered scan counts the rows of the files that its filters leave
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.readings (series_id BIGINT, day INTEGER, v DOUBLE)
+
+statement ok
+ALTER TABLE lake.readings SET PARTITIONED BY (day)
+
+# ten files of 1000 rows, one per day, and 100 series
+statement ok
+INSERT INTO lake.readings SELECT i % 100, i // 1000, i FROM range(10000) t(i)
+
+statement ok
+CREATE TABLE lake.series AS SELECT range AS series_id, 'series ' || range AS name FROM range(100)
+
+# the statements that count the rows of the files a filter rules out
+statement ok
+CREATE MACRO count_statements() AS (
+    SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SUM(CASE WHEN%')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a scan on its own keeps the count of the table, DuckDB takes a fifth of it for a range
+query II
+EXPLAIN SELECT * FROM lake.readings WHERE day >= 3 AND day < 5
+----
+physical_plan	<REGEX>:.*~2,000 rows.*
+
+# its plan does not depend on the estimate, so no statement counts for it
+query I
+SELECT count_statements()
+----
+0
+
+# in a join the scan counts the 2000 rows of the two files that the range leaves
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.day >= 3 AND r.day < 5
+----
+physical_plan	<REGEX>:.*~400 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.day >= 3 AND r.day < 5
+----
+physical_plan	<!REGEX>:.*~2,000 rows.*
+
+query I
+SELECT count_statements()
+----
+2
+
+# DuckDB rates an equality by the distinct values of the column, its files are not counted on top of that
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.day = 3
+----
+physical_plan	<REGEX>:.*~1,000 rows.*
+
+query I
+SELECT count_statements()
+----
+2
+
+# the range leaves 2000 rows and the equality one series of 100
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.day >= 3 AND r.day < 5 AND r.series_id = 7
+----
+physical_plan	<REGEX>:.*~20 rows.*
+
+# a disjunction over two columns leaves the first and the last file
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.day < 1 OR r.v >= 9500
+----
+physical_plan	<REGEX>:.*~2,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.day < 1 OR r.v >= 9500
+----
+physical_plan	<!REGEX>:.*~10,000 rows.*
+
+query I
+SELECT count_statements()
+----
+5
+
+# a join reads one row of each aggregate whatever its scan returns, so nothing is counted for the scans below them
+query II
+EXPLAIN SELECT (SELECT count(*) FROM lake.readings WHERE day > 7) + (SELECT count(*) FROM lake.readings WHERE day < 2)
+----
+physical_plan	<REGEX>:.*~2,000 rows.*
+
+query I
+SELECT count_statements()
+----
+5
+
+# the scan of a subquery and the scan below a semi join feed their joins
+query II
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id, v FROM lake.readings WHERE day >= 8) r USING (series_id)
+----
+physical_plan	<REGEX>:.*~400 rows.*
+
+query II
+EXPLAIN SELECT * FROM lake.series WHERE series_id IN (SELECT series_id FROM lake.readings WHERE day < 2)
+----
+physical_plan	<REGEX>:.*~400 rows.*
+
+query I
+SELECT count_statements()
+----
+7
+
+# every kind of join that reads the rows of the scan has it counted once
+statement ok
+EXPLAIN SELECT * FROM lake.readings r, lake.series s WHERE r.series_id = s.series_id AND r.day >= 3 AND r.day < 5
+
+query I
+SELECT count_statements()
+----
+8
+
+statement ok
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s ON r.series_id = s.series_id OR r.v = s.series_id
+WHERE r.day >= 3 AND r.day < 5
+
+query I
+SELECT count_statements()
+----
+9
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s ASOF JOIN (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5) r
+ON s.series_id = r.series_id AND s.series_id >= r.day
+
+query I
+SELECT count_statements()
+----
+10
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s POSITIONAL JOIN (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5) r
+
+query I
+SELECT count_statements()
+----
+11
+
+# the joins of a correlated subquery read the outer scan through a materialized CTE
+statement ok
+EXPLAIN SELECT * FROM lake.readings r WHERE r.day >= 3 AND r.day < 5
+AND r.v > (SELECT avg(s.series_id) FROM lake.series s WHERE s.series_id = r.series_id)
+
+query I
+SELECT count_statements()
+----
+12
+
+# a materialized CTE that no join reads keeps the count of the table
+statement ok
+EXPLAIN WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5) SELECT count(*) FROM r
+
+query I
+SELECT count_statements()
+----
+12
+
+# a limit between the scan and the join returns its own number of rows
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5 LIMIT 10) r
+USING (series_id)
+
+query I
+SELECT count_statements()
+----
+12
+
+# a sort and a window pass every row of the scan on
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id, row_number() OVER (ORDER BY v) AS position
+FROM lake.readings WHERE day >= 3 AND day < 5) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+13
+
+# the join reads the CTE below an aggregate, which returns one row
+statement ok
+EXPLAIN WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5)
+SELECT * FROM lake.series s JOIN (SELECT count(*) AS series_id FROM r) c USING (series_id)
+
+query I
+SELECT count_statements()
+----
+13
+
+# a CTE inside a subquery that a join reads
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (WITH r AS MATERIALIZED (SELECT * FROM lake.readings
+WHERE day >= 3 AND day < 5) SELECT * FROM r) q USING (series_id)
+
+query I
+SELECT count_statements()
+----
+14
+
+# of two CTEs the join reads the first, the second is read below an aggregate
+statement ok
+EXPLAIN WITH a AS MATERIALIZED (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5),
+b AS MATERIALIZED (SELECT * FROM lake.readings WHERE day >= 6 AND day < 8)
+SELECT * FROM lake.series s JOIN a USING (series_id) WHERE s.series_id > (SELECT count(*) FROM b)
+
+query I
+SELECT count_statements()
+----
+15
+
+# a join reads the second CTE, which reads the first
+statement ok
+EXPLAIN WITH a AS MATERIALIZED (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5),
+b AS MATERIALIZED (SELECT * FROM a) SELECT * FROM lake.series s JOIN b USING (series_id)
+
+query I
+SELECT count_statements()
+----
+16
+
+# a union passes the rows of both scans on
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id FROM lake.readings WHERE day >= 3 AND day < 5
+UNION ALL SELECT series_id FROM lake.readings WHERE day >= 6 AND day < 8) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+18
+
+# a sorted subquery
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5 ORDER BY v) r
+USING (series_id)
+
+query I
+SELECT count_statements()
+----
+19
+
+# DuckDB copies a CTE with two references, both copies of the scan are counted
+statement ok
+EXPLAIN WITH r AS NOT MATERIALIZED (SELECT * FROM lake.readings WHERE day >= 3 AND day < 5)
+SELECT * FROM r a JOIN r b USING (series_id, v)
+
+query I
+SELECT count_statements()
+----
+21
+
+# DuckDB has no distinct values for a DOUBLE column, so the file that its equality leaves is counted
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.v = 3500
+----
+physical_plan	<REGEX>:.*~200 rows.*
+
+query I
+SELECT count_statements()
+----
+22
+
+# DuckDB gets the statistics of the whole struct for a filter on its field, so that equality is counted too
+statement ok
+CREATE TABLE lake.nested (series_id BIGINT, st STRUCT(a INTEGER))
+
+loop a 0 3
+
+statement ok
+INSERT INTO lake.nested SELECT i % 100, {'a': {a}} FROM range(1000) t(i)
+
+endloop
+
+query II
+EXPLAIN SELECT * FROM lake.nested n JOIN lake.series s USING (series_id) WHERE n.st.a = 1
+----
+physical_plan	<REGEX>:.*~200 rows.*
+
+query I
+SELECT count_statements()
+----
+23
+
+# the rows of the transaction and inlined rows stay in the estimate
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.readings VALUES (1, 9, 0.5), (2, 9, 0.5), (3, 9, 0.5), (4, 9, 0.5), (5, 9, 0.5)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.readings SELECT 7, 9, i FROM range(495) t(i)
+
+query II
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.day >= 3 AND r.day < 5
+----
+physical_plan	<REGEX>:.*~500 rows.*
+
+# a table of the transaction has no committed files to count
+statement ok
+CREATE TABLE lake.fresh AS SELECT i AS series_id, i // 100 AS day FROM range(1000) t(i)
+
+query II
+EXPLAIN SELECT * FROM lake.fresh f JOIN lake.series s USING (series_id) WHERE f.day >= 3 AND f.day < 5
+----
+physical_plan	<REGEX>:.*~200 rows.*
+
+query I
+SELECT count_statements()
+----
+24
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+# the join returns the rows of the two days
+query II
+SELECT count(*), count(DISTINCT s.name) FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.day >= 3 AND r.day < 5
+----
+2000	100
+
+statement ok
+DETACH lake

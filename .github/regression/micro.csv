@@ -49,6 +49,7 @@ benchmark/ingest/add_files_small_files.benchmark
 benchmark/micro/ingest/add_files_not_null.benchmark
 benchmark/tpch/q09.benchmark
 benchmark/micro/read/added_column_pruning.benchmark
+benchmark/micro/read/join_range_filtered_fact.benchmark
 benchmark/micro/read/tz_pruning_many_files.benchmark
 benchmark/micro/read/join_fact_dim.benchmark
 benchmark/micro/read/join_fact_dim_local_insert.benchmark

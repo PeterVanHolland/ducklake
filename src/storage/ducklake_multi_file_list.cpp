@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -440,6 +441,32 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 	return GetFiles().size();
 }
 
+idx_t DuckLakeMultiFileList::GetPrunedRecordCount(ClientContext &context, idx_t cardinality) const {
+	lock_guard<mutex> l(file_lock);
+	if (pruned_record_count.IsValid()) {
+		return pruned_record_count.GetIndex();
+	}
+	auto counted_filters = filter_info->Copy();
+	for (auto &entry : filter_info->column_filters) {
+		auto &filter = entry.second;
+		auto column = read_info.table.GetRootField(FieldIndex(filter.column_field_index));
+		auto stats = column ? read_info.table.GetStatistics(context, *column) : nullptr;
+		// DuckDB rates such a filter itself, the files it rules out would count twice
+		if (stats &&
+		    RelationStatisticsHelper::InspectTableFilter(cardinality, *filter.table_filter, *stats) < cardinality) {
+			counted_filters->column_filters.erase(entry.first);
+		}
+	}
+	optional_idx pruned;
+	if (!counted_filters->Empty()) {
+		auto &metadata_manager =
+		    DuckLakeTransaction::Get(context, read_info.table.ParentCatalog()).GetMetadataManager();
+		pruned = metadata_manager.GetPrunedRecordCount(read_info.table, read_info.snapshot, *counted_filters);
+	}
+	pruned_record_count = pruned.IsValid() ? pruned.GetIndex() : 0;
+	return pruned_record_count.GetIndex();
+}
+
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
@@ -454,6 +481,9 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 		return nullptr;
 	}
 	idx_t cardinality = record_count.GetIndex();
+	if (filter_info && read_info.feeds_join && !IsTransactionLocal(read_info.table_id)) {
+		cardinality -= MinValue(cardinality, GetPrunedRecordCount(context, cardinality));
+	}
 	for (auto &file : transaction_local_files) {
 		cardinality += file.AddedRowCount();
 	}

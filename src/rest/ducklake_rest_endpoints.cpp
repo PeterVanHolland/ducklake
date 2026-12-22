@@ -495,17 +495,6 @@ static void RequireOnlyPageToken(bool no_other_members) {
 	}
 }
 
-//! The top-level column of a table with the field id, if there is one
-static optional_ptr<const DuckLakeFieldId> GetRootField(DuckLakeTableEntry &table, idx_t column_id) {
-	for (auto &column : table.GetColumns().Physical()) {
-		auto &field = table.GetFieldId(column.Physical());
-		if (field.GetFieldIndex().index == column_id) {
-			return &field;
-		}
-	}
-	return nullptr;
-}
-
 //! Reads the min or max of a column from its statistics, if they are exact: the same values as the optimizer of DuckDB
 //! uses for aggregates over the statistics of a table
 static bool TryGetMinMax(const DuckLakeColumnStats &column_stats, bool is_min, Value &result) {
@@ -564,7 +553,7 @@ static bool AnswerAggregates(DuckLakeRESTRequest &request, DuckLakeTableEntry &t
 			if (!aggregate.column_id.IsValid()) {
 				throw InvalidInputException("The aggregate \"%s\" needs a column_id", aggregate.function);
 			}
-			auto field = GetRootField(table, aggregate.column_id.GetIndex());
+			auto field = table.GetRootField(FieldIndex(aggregate.column_id.GetIndex()));
 			if (!field) {
 				throw InvalidInputException("Column %llu is not a top-level column of the table",
 				                            aggregate.column_id.GetIndex());

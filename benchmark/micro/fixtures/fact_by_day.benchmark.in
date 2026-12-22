@@ -1,0 +1,25 @@
+# name: benchmark/micro/fixtures/fact_by_day.benchmark.in
+# description: Read-only lake with a fact table of 24,000,000 rows in one file per day and a dimension of 3,000,000 rows
+# group: [fixtures]
+
+cache_file fact_by_day_ready.marker
+
+# v grows with the row, so a range of v lies in the file of one day, and k spreads over the whole dimension
+load
+@create fact_by_day
+@attach fact_by_day AS lake (DATA_PATH '${BENCHMARK_DIR}/fact_by_day_data')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.fact (k BIGINT, day INTEGER, v BIGINT, tag VARCHAR);
+ALTER TABLE lake.fact SET PARTITIONED BY (day);
+INSERT INTO lake.fact SELECT (i * 7919) % 3000000, i // 1000000, i, 'tag ' || (i % 100) FROM range(24000000) t(i);
+CREATE TABLE lake.dim AS SELECT i AS k, 'name ' || i AS name FROM range(3000000) t(i);
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'fact')) <> 24
+THEN error('fact must consist of 24 files') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal fact_by_day
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/fact_by_day_ready.marker' (FORMAT CSV);
+@attach fact_by_day AS lake (READ_ONLY)
+
+reload
+@attach fact_by_day AS lake (READ_ONLY)

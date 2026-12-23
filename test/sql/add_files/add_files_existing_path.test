@@ -1,5 +1,5 @@
 # name: test/sql/add_files/add_files_existing_path.test
-# description: ducklake_add_data_files fails for a path the table already holds
+# description: ducklake_add_data_files fails for a path a live file of the table names
 # group: [add_files]
 
 require ducklake
@@ -238,11 +238,23 @@ SELECT i, (SELECT file_count FROM ducklake_table_info('ducklake') WHERE table_na
 ----
 5	1
 
-# the removed file keeps the path after the commit
+# the file the transaction added names the path after the commit
 statement error
 CALL ducklake_add_data_files('ducklake', 'rr', '{LOCAL_DATA_PATH}/existing_removed.parquet')
 ----
 existing_removed.parquet" is already a data file of table "rr"
+
+# a path whose file a committed transaction removed is added again
+statement ok
+CALL ducklake_remove_data_files('ducklake', 'rr', getvariable('removed'))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'rr', '{LOCAL_DATA_PATH}/existing_removed.parquet')
+
+query II
+SELECT i, (SELECT file_count FROM ducklake_table_info('ducklake') WHERE table_name = 'rr') FROM ducklake.rr
+----
+5	1
 
 # two transactions that register the same path before either commits
 statement ok
@@ -427,7 +439,7 @@ SELECT file_count FROM ducklake_table_info('local_lake') WHERE table_name = 'm'
 ----
 1
 
-# a file a merge scheduled for deletion cannot be added again before the cleanup removes it
+# a path whose file a merge replaced is added again, a live file names it then
 statement ok
 CREATE TABLE ducklake.m(i INTEGER)
 
@@ -446,33 +458,40 @@ CALL ducklake_add_data_files('ducklake', 'm', '{LOCAL_DATA_PATH}/merge_two.parqu
 statement ok
 CALL ducklake_merge_adjacent_files('ducklake', 'm')
 
-statement error
+statement ok
 CALL ducklake_add_data_files('ducklake', 'm', '{LOCAL_DATA_PATH}/merge_one.parquet')
-----
-merge_one.parquet" is already a data file of table "m"
 
 query I
 SELECT i FROM ducklake.m ORDER BY i
 ----
 1
+1
 2
 
-# the same for a table the transaction creates
+statement error
+CALL ducklake_add_data_files('ducklake', 'm', '{LOCAL_DATA_PATH}/merge_one.parquet')
+----
+merge_one.parquet" is already a data file of table "m"
+
+# a table the transaction creates takes a path that is scheduled for deletion
 statement ok
 BEGIN
 
 statement ok
 CREATE TABLE ducklake.n(i INTEGER)
 
-statement error
-CALL ducklake_add_data_files('ducklake', 'n', '{LOCAL_DATA_PATH}/merge_one.parquet')
+statement ok
+CALL ducklake_add_data_files('ducklake', 'n', '{LOCAL_DATA_PATH}/merge_two.parquet')
+
+query I
+SELECT i FROM ducklake.n
 ----
-merge_one.parquet" is already a data file of table "n"
+2
 
 statement ok
 ROLLBACK
 
-# a merged file DuckLake wrote is scheduled with a path relative to the data path
+# a file DuckLake wrote that a merge replaced is added again by its scheduled path
 statement ok
 CREATE TABLE ducklake.rm(i INTEGER)
 
@@ -488,18 +507,15 @@ CALL ducklake_merge_adjacent_files('ducklake', 'rm')
 statement ok
 SET VARIABLE scheduled_file = (SELECT '{DATA_PATH}/add_files_existing_path/' || path FROM metadata.ducklake_files_scheduled_for_deletion WHERE path_is_relative AND path LIKE '%/rm/%' LIMIT 1)
 
-statement error
+statement ok
 CALL ducklake_add_data_files('ducklake', 'rm', getvariable('scheduled_file'))
-----
-is already a data file of table "rm"
 
-query I
-SELECT i FROM ducklake.rm ORDER BY i
+query II
+SELECT count(*), count(DISTINCT i) FROM ducklake.rm
 ----
-1
-2
+3	2
 
-# a file whose rows were all deleted keeps its path until the cleanup after the expiry removed it
+# a path whose file lost every row is added again
 statement ok
 CREATE TABLE ducklake.e(i INTEGER)
 
@@ -512,12 +528,15 @@ CALL ducklake_add_data_files('ducklake', 'e', '{LOCAL_DATA_PATH}/ended.parquet')
 statement ok
 DELETE FROM ducklake.e
 
-statement error
+statement ok
 CALL ducklake_add_data_files('ducklake', 'e', '{LOCAL_DATA_PATH}/ended.parquet')
-----
-ended.parquet" is already a data file of table "e"
 
-# a merge in another transaction schedules a path a transaction is adding
+query I
+SELECT i FROM ducklake.e
+----
+7
+
+# a merge in another transaction replaces the file of a path a transaction is adding, its commit adds the path again
 statement ok
 COPY (SELECT 8::INT AS i) TO '{LOCAL_DATA_PATH}/merged_a.parquet' (FORMAT parquet)
 
@@ -539,18 +558,17 @@ CALL ducklake_add_data_files('ducklake', 'cm', ['{LOCAL_DATA_PATH}/merged_a.parq
 statement ok con2
 CALL ducklake_merge_adjacent_files('ducklake', 'cm')
 
-statement error con1
+statement ok con1
 COMMIT
-----
-Transaction conflict
 
 query I
 SELECT i FROM ducklake.cm ORDER BY i
 ----
 8
+8
 9
 
-# a rewrite in another transaction ends a file a transaction is adding, the file keeps its path until its expiry
+# a rewrite in another transaction ends the file of a path a transaction is adding, its commit adds the path again
 statement ok
 COPY (SELECT i FROM range(10) t(i)) TO '{LOCAL_DATA_PATH}/rewritten.parquet' (FORMAT parquet)
 
@@ -578,12 +596,36 @@ COMMIT
 statement ok con2
 CALL ducklake_rewrite_data_files('ducklake', 'rw', delete_threshold => 0.0)
 
-statement error con1
+statement ok con1
 COMMIT
-----
-Transaction conflict
 
 query I
 SELECT count(*) FROM ducklake.rw
 ----
-9
+19
+
+# the cleanup of old files keeps a file that was added again while a row names it
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true)
+WHERE regexp_matches(path, '(existing_removed|merge_one|ended|merged_a|rewritten)\.parquet$')
+----
+0
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+
+query II
+SELECT count(*) FILTER (WHERE regexp_matches(file, '(existing_removed|merge_one|ended|merged_a|rewritten)\.parquet$')),
+       count(*) FILTER (WHERE regexp_matches(file, '(merge_two|merged_b)\.parquet$'))
+FROM glob('{LOCAL_DATA_PATH}/*.parquet')
+----
+5	0
+
+query IIIII
+SELECT (SELECT sum(i) FROM ducklake.rr), (SELECT sum(i) FROM ducklake.m), (SELECT sum(i) FROM ducklake.e),
+       (SELECT sum(i) FROM ducklake.cm), (SELECT count(*) FROM ducklake.rw)
+----
+5	4	7	25	19

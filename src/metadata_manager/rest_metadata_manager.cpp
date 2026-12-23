@@ -430,7 +430,7 @@ bool RESTMetadataManager::HasDataFile(const DuckLakeTableEntry &table, DuckLakeS
 	if (IsTransactionLocal(table_id)) {
 		return false;
 	}
-	// the server lists the files the snapshot holds, not the files of earlier snapshots or those scheduled for deletion
+	// the server lists the files the snapshot holds
 	auto &fs = GetFileSystem();
 	auto key = DuckLakeUtil::CanonicalPathKey(fs, path);
 	auto has_path = [&](const vector<DuckLakeFileListEntry> &files) {

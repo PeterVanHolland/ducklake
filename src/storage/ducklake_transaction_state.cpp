@@ -4823,7 +4823,6 @@ void DuckLakeTransactionState::CheckFileConflicts(const TransactionChangeInforma
 void DuckLakeTransactionState::CheckAddedFileConflicts(const DuckLakeCommitContext &context) const {
 	// files DuckLake wrote have unique names
 	map<TableIndex, vector<string>> registered_files;
-	vector<string> all_files;
 	for (auto &entry : local_changes.Changes()) {
 		// a table the transaction created is unknown to the other transactions
 		if (IsTransactionLocal(entry.first)) {
@@ -4832,11 +4831,10 @@ void DuckLakeTransactionState::CheckAddedFileConflicts(const DuckLakeCommitConte
 		for (auto &file : entry.second.new_data_files) {
 			if (!file.created_by_ducklake) {
 				registered_files[entry.first].push_back(file.file_name);
-				all_files.push_back(file.file_name);
 			}
 		}
 	}
-	if (all_files.empty()) {
+	if (registered_files.empty()) {
 		return;
 	}
 	auto &fs = FileSystem::GetFileSystem(db);
@@ -4850,8 +4848,8 @@ void DuckLakeTransactionState::CheckAddedFileConflicts(const DuckLakeCommitConte
 	// one read per table, however many files the transaction registered for it
 	for (auto &entry : registered_files) {
 		auto &table_id = entry.first;
-		auto result = context.conflict_query_executor(
-		    DuckLakeMetadataManager::GetDataFilesNamedSql(table_id, entry.second, true));
+		auto result = context.conflict_query_executor(DuckLakeMetadataManager::GetLiveDataFilesNamedSql(
+		    context.SupportsFileVisibilityEvents(), context.commit_chain, table_id, entry.second, true));
 		result->ThrowIfError("Failed to commit DuckLake transaction - failed to get the data files added for "
 		                     "conflict resolution:");
 		auto added = DuckLakeMetadataManager::ReadCanonicalPaths(*result, fs, table_paths[table_id.index], separator);
@@ -4861,18 +4859,6 @@ void DuckLakeTransactionState::CheckAddedFileConflicts(const DuckLakeCommitConte
 				                           "another transaction has added it already",
 				                           file_name);
 			}
-		}
-	}
-	// a merge or an expiry of another transaction can have scheduled a file for deletion meanwhile
-	auto result = context.conflict_query_executor(DuckLakeMetadataManager::GetScheduledFilesNamedSql(all_files));
-	result->ThrowIfError("Failed to commit DuckLake transaction - failed to get the files scheduled for "
-	                     "deletion for conflict resolution:");
-	auto scheduled = DuckLakeMetadataManager::ReadCanonicalPaths(*result, fs, data_path, separator);
-	for (auto &file_name : all_files) {
-		if (scheduled.count(DuckLakeUtil::CanonicalPathKey(fs, file_name))) {
-			throw TransactionException("Transaction conflict - attempting to add data file \"%s\" to a table - but "
-			                           "another transaction has scheduled it for deletion",
-			                           file_name);
 		}
 	}
 }

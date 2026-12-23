@@ -58,14 +58,14 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# one read per table, one of the scheduled files and no table path, for two files of one table and one of another
+# one read per table, none of the deletion schedule and no table path, for two files of one table and one of another
 query III
-SELECT count(*) FILTER (WHERE regexp_matches(query, 'ducklake_data_file WHERE table_id = \d+ AND \(path LIKE')),
-       count(*) FILTER (WHERE contains(query, 'ducklake_files_scheduled_for_deletion WHERE (path LIKE')),
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'data WHERE data\.table_id = \d+ AND \(path LIKE')),
+       count(*) FILTER (WHERE contains(query, 'ducklake_files_scheduled_for_deletion')),
        count(*) FILTER (WHERE contains(query, 's_path'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-2	1	0
+2	0	0
 
 query II
 SELECT (SELECT sum(i) FROM dl.t1), (SELECT sum(i) FROM dl.s.t2)

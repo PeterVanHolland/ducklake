@@ -5683,28 +5683,28 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 bool DuckLakeMetadataManager::HasDataFile(const DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                           const string &path) {
 	auto table_id = table.GetTableId();
+	// a table the transaction created has no files in the catalog
+	if (IsTransactionLocal(table_id)) {
+		return false;
+	}
 	auto &fs = GetFileSystem();
 	auto key = DuckLakeUtil::CanonicalPathKey(fs, path);
 	auto separator = GetPathSeparator(path);
-	// a table the transaction created has no files in the catalog
-	if (!IsTransactionLocal(table_id)) {
-		auto result = Query(snapshot, GetDataFilesNamedSql(table_id, {path}, false));
-		result->ThrowIfError("Failed to look up a data file in DuckLake: ");
-		for (auto &row : *result) {
-			auto file_path = ReadPath(row, 0);
-			// a committed file the transaction dropped can be registered again
-			if (transaction.FileIsDropped(DataFileIndex(row.GetValue<idx_t>(2)))) {
-				continue;
-			}
-			if (DuckLakeUtil::CanonicalPathKey(fs, FromRelativePath(file_path, table.DataPath(), separator)) == key) {
-				return true;
-			}
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	auto result =
+	    Query(snapshot, GetLiveDataFilesNamedSql(WritesFileVisibilityEvents(), chain, table_id, {path}, false));
+	result->ThrowIfError("Failed to look up a data file in DuckLake: ");
+	for (auto &row : *result) {
+		auto file_path = ReadPath(row, 0);
+		// a committed file the transaction dropped can be registered again
+		if (transaction.FileIsDropped(DataFileIndex(row.GetValue<idx_t>(2)))) {
+			continue;
+		}
+		if (DuckLakeUtil::CanonicalPathKey(fs, FromRelativePath(file_path, table.DataPath(), separator)) == key) {
+			return true;
 		}
 	}
-	// a file a merge or an expiry scheduled for deletion is gone at the next cleanup
-	auto scheduled = Query(GetScheduledFilesNamedSql({path}));
-	scheduled->ThrowIfError("Failed to look up a file scheduled for deletion in DuckLake: ");
-	return ReadCanonicalPaths(*scheduled, fs, transaction.GetCatalog().DataPath(), separator).count(key) > 0;
+	return false;
 }
 
 vector<DuckLakeFileListEntry>
@@ -8790,21 +8790,20 @@ string DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(const string &metadat
 	    metadata_table_name, id_name, GenerateIDList(ids));
 }
 
-string DuckLakeMetadataManager::GetDataFilesNamedSql(TableIndex table_id, const vector<string> &paths,
-                                                     bool committed_after_snapshot) {
-	// a compaction output keeps the begin snapshot of its sources, so the file id tells when a file was committed,
-	// and every file keeps its path until the cleanup after its expiry removed it, also one with an end snapshot
-	auto snapshot_filter =
-	    committed_after_snapshot ? "data_file_id >= {NEXT_FILE_ID}" : "data_file_id < {NEXT_FILE_ID}";
-	return StringUtil::Format("SELECT path, path_is_relative, data_file_id FROM "
-	                          "{METADATA_CATALOG}.ducklake_data_file WHERE table_id = %d AND %s AND %s",
-	                          table_id.index, FileNameCondition(paths), snapshot_filter);
-}
-
-string DuckLakeMetadataManager::GetScheduledFilesNamedSql(const vector<string> &paths) {
-	return StringUtil::Format("SELECT path, path_is_relative FROM "
-	                          "{METADATA_CATALOG}.ducklake_files_scheduled_for_deletion WHERE %s",
-	                          FileNameCondition(paths));
+string DuckLakeMetadataManager::GetLiveDataFilesNamedSql(bool file_events, const DuckLakeBranchChain &chain,
+                                                         TableIndex table_id, const vector<string> &paths,
+                                                         bool added_after_snapshot) {
+	string live_filter = "{SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR "
+	                     "data.end_snapshot IS NULL)";
+	if (added_after_snapshot) {
+		// a compaction output keeps the begin snapshot of its sources, its file id tells that it was added later
+		live_filter = "data.end_snapshot IS NULL AND (data.begin_snapshot > {SNAPSHOT_ID} OR data.data_file_id >= "
+		              "{NEXT_FILE_ID})";
+	}
+	return StringUtil::Format("SELECT data.path, data.path_is_relative, data.data_file_id FROM %s data WHERE "
+	                          "data.table_id = %d AND %s AND %s",
+	                          DataFileSource(file_events, chain, "{METADATA_CATALOG}", table_id.index), table_id.index,
+	                          FileNameCondition(paths), live_filter);
 }
 
 string DuckLakeMetadataManager::FileNameCondition(const vector<string> &paths) {

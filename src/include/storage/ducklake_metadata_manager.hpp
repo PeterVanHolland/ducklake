@@ -566,7 +566,7 @@ public:
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
 	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
-	//! Whether the table holds the path in a file the transaction did not drop, or the path awaits its deletion
+	//! Whether a live file of the table names the path, a file the transaction dropped does not count
 	virtual bool HasDataFile(const DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const string &path);
 	//! The change readers read the chain they are given, the attached chain when they are given none
 	virtual vector<DuckLakeFileListEntry>
@@ -819,10 +819,9 @@ public:
 	//! Selects the given tables or views a commit of the branch renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
 	                                         const set<TableIndex> &ids, bool row_visibility, idx_t branch_id);
-	//! Selects the table's files named like one of the paths, of every snapshot or committed after the snapshot
-	static string GetDataFilesNamedSql(TableIndex table_id, const vector<string> &paths, bool committed_after_snapshot);
-	//! Selects the files scheduled for deletion named like one of the paths, relative ones start at the data path
-	static string GetScheduledFilesNamedSql(const vector<string> &paths);
+	//! Selects the live files of the table named like one of the paths: at the snapshot, or added to the head since
+	static string GetLiveDataFilesNamedSql(bool file_events, const DuckLakeBranchChain &chain, TableIndex table_id,
+	                                       const vector<string> &paths, bool added_after_snapshot);
 	//! The condition that matches every stored path ending like one of the paths
 	static string FileNameCondition(const vector<string> &paths);
 	//! The canonical paths the stored paths of the result resolve to

@@ -1,0 +1,101 @@
+# name: test/sql/rest/rest_request_threads.test
+# description: The REST server starts the threads for its requests on demand and they end when idle, one worker stays
+# group: [rest]
+
+require linux
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok
+CREATE MACRO process_threads() AS (
+    SELECT regexp_extract(content, 'Threads:\s+(\d+)', 1)::BIGINT FROM read_text('/proc/self/status'))
+
+statement ok
+SET VARIABLE threads_before = process_threads()
+
+# a second server, its requests come one at a time
+statement ok rest_db:rest_server_con
+SET VARIABLE second_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable second_server <variable:rest_server_con:second_listen_uri>
+
+loop i 0 20
+
+query I
+SELECT status FROM ducklake_rest_request('{second_server}', 'GET', '/v1/config', '')
+----
+200
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET VARIABLE snapshots_before = (SELECT count(*) FROM ducklake_snapshots('rest_lake'))
+
+statement ok
+SET ducklake_rest_group_commit=true
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=12
+
+# 12 clients commit at the next full second, the server holds their commits back until all 12 wait
+concurrentloop i 0 12
+
+statement ok
+SELECT sleep_ms((1000 - epoch_ms(now()) % 1000)::INTEGER)
+
+statement ok
+ATTACH 'ducklake:rest:{second_server}' AS client_{i}
+
+statement ok
+INSERT INTO client_{i}.t VALUES ({i})
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# commits that wait together share a snapshot, the server ran the 12 requests at once
+query I rest_db:rest_server_con
+SELECT count(*) - getvariable('snapshots_before') FROM ducklake_snapshots('rest_lake')
+----
+1
+
+statement ok
+CREATE TABLE thread_samples (threads BIGINT)
+
+# the threads of the requests end when they have been idle for 3 seconds
+loop i 0 8
+
+statement ok
+SELECT sleep_ms(1000)
+
+statement ok
+INSERT INTO thread_samples VALUES (process_threads())
+
+endloop
+
+# the thread that listens and one worker stay
+query I
+SELECT min(threads) - getvariable('threads_before') <= 2 FROM thread_samples
+----
+true
+
+query I
+SELECT status FROM ducklake_rest_request('{second_server}', 'GET', '/v1/config', '')
+----
+200
+
+loop i 0 12
+
+statement ok
+DETACH client_{i}
+
+endloop
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('second_listen_uri'), '^(.*://[^/]+)', 1))
+
+include test/template/rest_teardown.test_template

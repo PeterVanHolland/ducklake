@@ -212,7 +212,7 @@ bool DuckLakeInitializer::WaitForRetry(const DuckLakeRetryConfig &retry_config, 
 	}
 	auto wait_ms = retry_config.WaitMs(attempt, MAX_WAIT_MS - waited_ms);
 #ifndef DUCKDB_NO_THREADS
-	ThreadUtil::SleepMs(wait_ms, context);
+	ThreadUtil::SleepMs(wait_ms, context.GetContext());
 #endif
 	waited_ms += wait_ms;
 	return true;
@@ -268,7 +268,7 @@ bool DuckLakeInitializer::IsMetadataDatabase(DuckLakeTransaction &transaction, A
 	if (!type.empty()) {
 		type_option["type"] = Value(type);
 	}
-	AttachOptions attach_options(type_option, AccessMode::AUTOMATIC);
+	AttachOptions attach_options(context.GetContext(), type_option, AccessMode::AUTOMATIC);
 	auto &database_catalog = database.GetCatalog();
 	if (!database_catalog.IsDuckCatalog()) {
 		// the path of another catalog has more than one spelling, so only its type is compared

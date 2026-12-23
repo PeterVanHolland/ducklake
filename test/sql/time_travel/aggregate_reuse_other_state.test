@@ -227,3 +227,57 @@ SELECT * FROM ducklake.reuse_fact ORDER BY ALL
 ----
 4	9	8
 4	NULL	6
+
+# an aggregate over the first version is not answered from a materialized CTE of the current rows
+query III
+WITH kept AS MATERIALIZED (
+	SELECT o.k, f.w FROM ducklake.reuse_owner o JOIN ducklake.reuse_fact f USING (k) WHERE f.w > 5
+), older AS (
+	SELECT f.k, min(f.w) AS low, max(f.w) AS high
+	FROM ducklake.reuse_fact f AT (VERSION => getvariable('inserted'))
+	WHERE f.w > 5 AND f.k IN (SELECT k FROM kept) GROUP BY f.k
+)
+SELECT * FROM older ORDER BY ALL
+----
+4	6	6
+
+# an aggregate over the current rows is not answered from a materialized CTE of an older version
+query III
+WITH kept AS MATERIALIZED (
+	SELECT o.k, f.w FROM ducklake.reuse_owner o
+	JOIN ducklake.reuse_fact f AT (VERSION => getvariable('updated')) USING (k) WHERE f.w > 5
+), newest AS (
+	SELECT f.k, min(f.w) AS low, max(f.w) AS high FROM ducklake.reuse_fact f
+	WHERE f.w > 5 AND f.k IN (SELECT k FROM kept) GROUP BY f.k
+)
+SELECT * FROM newest ORDER BY ALL
+----
+4	6	8
+
+# an older version against itself, with NULLs the table no longer has
+statement ok
+CREATE TABLE ducklake.reuse_nulls(id INTEGER, c INTEGER)
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0, table_name => 'reuse_nulls')
+
+statement ok
+INSERT INTO ducklake.reuse_nulls VALUES (1, 10), (3, 30)
+
+statement ok
+INSERT INTO ducklake.reuse_nulls VALUES (2, NULL), (4, NULL)
+
+statement ok
+SET VARIABLE with_null = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+DELETE FROM ducklake.reuse_nulls WHERE c IS NULL
+
+query II
+SELECT o.id, o.c FROM ducklake.reuse_nulls o AT (VERSION => getvariable('with_null'))
+WHERE EXISTS (SELECT 1 FROM ducklake.reuse_nulls p AT (VERSION => getvariable('with_null'))
+              WHERE p.c IS NOT DISTINCT FROM o.c AND p.id <> o.id)
+ORDER BY o.id
+----
+2	NULL
+4	NULL

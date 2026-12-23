@@ -20,12 +20,16 @@ CREATE TABLE dl.t AS SELECT 42 AS i
 statement ok
 DELETE FROM dl.t
 
+# a snapshot behind the delete, so that the delete can be expired with the snapshot that read the file
+statement ok
+CREATE SCHEMA dl.later
+
 # a rollback of the expiry would keep the snapshot without its files
 statement ok
 BEGIN
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
 
 statement error
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -45,7 +49,7 @@ statement ok
 BEGIN
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
 
 statement ok
 CALL ducklake_delete_orphaned_files('dl', cleanup_all => true)
@@ -63,7 +67,7 @@ statement ok
 BEGIN
 
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2])
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)
@@ -90,6 +94,9 @@ CREATE TABLE dl.v AS SELECT 7 AS i
 
 statement ok
 DELETE FROM dl.v
+
+statement ok
+DROP SCHEMA dl.later
 
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())

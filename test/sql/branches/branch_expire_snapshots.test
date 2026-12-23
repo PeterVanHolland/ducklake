@@ -98,19 +98,19 @@ SELECT COUNT(*) FROM meta.ducklake_snapshot_changes WHERE branch_id = 1 AND snap
 ----
 2
 
-# the file dev wrote at 3 and ended at 5 is read by no snapshot of dev any more, its row is gone and it is scheduled
+# the file dev wrote at 3 and ended at 5 stays, the change feed of snapshot 5 reads it
 query III
 SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('ended_file')),
     (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE data_file_id = getvariable('ended_file')),
     (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
      WHERE data_file_id = getvariable('ended_file'))
 ----
-0	0	1
+1	2	0
 
 query I
 SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-1
+0
 
 # the file dev inherits and ended keeps its row, the event of main and the end of dev
 query II
@@ -154,6 +154,15 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [5, 6]) ORDER BY snapshot_id
 ----
 5
+
+# with snapshot 5 gone no snapshot of dev reads the file it ended, its row is gone and it is scheduled
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_data_file WHERE data_file_id = getvariable('ended_file')),
+    (SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE data_file_id = getvariable('ended_file')),
+    (SELECT COUNT(*) FROM meta.ducklake_files_scheduled_for_deletion
+     WHERE data_file_id = getvariable('ended_file'))
+----
+0	0	1
 
 # the head of dev stays whatever the filter selects, the fork of child too
 query I

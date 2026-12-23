@@ -38,6 +38,10 @@ INSERT INTO dl.kept VALUES (1), (2)
 statement ok
 DELETE FROM dl.kept WHERE i = 2
 
+# a snapshot behind the delete, whose change feed reads the row it ended
+statement ok
+CREATE SCHEMA dl.later
+
 # the flush commits between the first read of the transaction and its expiry
 statement ok con1
 BEGIN
@@ -78,6 +82,9 @@ INSERT INTO dl.kept VALUES (3)
 
 statement ok
 DELETE FROM dl.kept WHERE i = 3
+
+statement ok
+DROP SCHEMA dl.later
 
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl', 'CREATE FUNCTION refuse() RETURNS trigger AS

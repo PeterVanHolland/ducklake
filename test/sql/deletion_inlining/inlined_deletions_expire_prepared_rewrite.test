@@ -39,6 +39,10 @@ DELETE FROM ducklake.t WHERE i = 6
 statement ok con2
 CALL ducklake_remove_data_files('ducklake', 't', getvariable('data_file'))
 
+# the snapshot that removed the file reads it in its change feed, a head behind it lets it expire
+statement ok con2
+CREATE SCHEMA ducklake.later
+
 statement ok con2
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 

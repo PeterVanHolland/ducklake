@@ -111,7 +111,7 @@ SELECT snapshot_id, rowid, change_type, id, s FROM table_changes('v', 10, 12) OR
 12	2	update_postimage	3	x
 12	2	update_preimage	3	c
 
-# expiring the rewrite snapshot keeps the delete of the old version of the updated row
+# the update ended the file the rewrite wrote, so the expired rewrite reports what it ended and wrote
 statement ok
 CALL ducklake_expire_snapshots('ducklake', versions => [11])
 
@@ -119,8 +119,10 @@ query IIIII
 SELECT snapshot_id, rowid, change_type, id, s FROM table_changes('v', 10, 12) ORDER BY ALL
 ----
 10	1	delete	2	b
-11	2	delete	3	c
-12	2	insert	3	x
+11	2	update_postimage	3	c
+11	2	update_preimage	3	c
+12	2	update_postimage	3	x
+12	2	update_preimage	3	c
 
 query I
 SELECT list((id, s) ORDER BY id) FROM v AT (VERSION => 12)
@@ -173,8 +175,12 @@ SELECT snapshot_id, rowid, change_type, a FROM table_changes('y', 14, 15) ORDER 
 15	0	delete	1
 15	1	delete	2
 
+# the snapshot that emptied y reads the ended file in its change feed, a later snapshot lets it expire
 statement ok
-CALL ducklake_expire_snapshots('ducklake', versions => [14])
+CREATE SCHEMA later
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [14, 15])
 
 query I
 SELECT count(*) FROM ducklake_meta.ducklake_data_file

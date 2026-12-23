@@ -36,6 +36,10 @@ CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
 statement ok con2
 CALL ducklake_remove_data_files('ducklake', 't', getvariable('data_file'))
 
+# an expiry keeps the newest snapshot, which reads the file it ended in its change feed
+statement ok con2
+CREATE SCHEMA ducklake.later
+
 statement ok con2
 CALL ducklake_expire_snapshots('ducklake', older_than => now())
 
@@ -64,6 +68,9 @@ CALL ducklake_merge_adjacent_files('ducklake', 't')
 
 statement ok con2
 DELETE FROM ducklake.t WHERE i >= 100
+
+statement ok con2
+DROP SCHEMA ducklake.later
 
 statement ok con2
 CALL ducklake_expire_snapshots('ducklake', older_than => now())

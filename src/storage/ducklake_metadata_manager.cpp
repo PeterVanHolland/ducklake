@@ -10654,13 +10654,14 @@ string DuckLakeMetadataManager::WriteCompactions(const vector<DuckLakeCompactedF
 	}
 }
 
-//! Selects the files that the filter matches or whose range no remaining snapshot lies in, minus the retained ones
+//! Selects the files that the filter matches or that no remaining snapshot reads, minus the retained ones
 static string UnusedFilesQuery(const string &file_source, const string &file_id_column, const string &filter,
                                const string &retained_filter, const string &visibility_guard,
                                const string &snapshot_filter) {
 	// only the first remaining snapshot of the branch at or after begin_snapshot matters
+	// the snapshot that ended a file reads it in its change feed
 	string unused = filter +
-	                "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id >= f.end_snapshot)" +
+	                "(f.end_snapshot IS NOT NULL AND (s.snapshot_id IS NULL OR s.snapshot_id > f.end_snapshot)" +
 	                retained_filter + ")";
 	if (!visibility_guard.empty()) {
 		// the guard keeps what branches read, over every arm of the filter
@@ -10963,8 +10964,9 @@ void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo>
 }
 
 //! The version rows of the branch ended on it with no snapshot of the branch left between birth and end
+//! With read_at_end the snapshot of the end counts, its change feed reads an inlined row it ended
 static string UnreachableRowFilter(const DuckLakeMetadataManager::RowVisibilityKind &kind, const string &alias,
-                                   const string &snapshot_filter, idx_t branch_id) {
+                                   const string &snapshot_filter, idx_t branch_id, bool read_at_end = false) {
 	return StringUtil::Format(R"(%s.%s = %llu AND EXISTS (
     SELECT 1
     FROM {METADATA_CATALOG}.ducklake_%s_visibility e
@@ -10972,11 +10974,12 @@ static string UnreachableRowFilter(const DuckLakeMetadataManager::RowVisibilityK
       AND NOT EXISTS (
         SELECT 1
         FROM {METADATA_CATALOG}.ducklake_snapshot
-        WHERE snapshot_id >= %s.%s AND snapshot_id < e.end_snapshot%s
+        WHERE snapshot_id >= %s.%s AND snapshot_id %s e.end_snapshot%s
       )
 ))",
 	                          alias, kind.branch_column, branch_id, kind.kind, branch_id, KeyMatches(kind, "e", alias),
-	                          branch_id, alias, kind.begin_column, alias, kind.begin_column, snapshot_filter);
+	                          branch_id, alias, kind.begin_column, alias, kind.begin_column, read_at_end ? "<=" : "<",
+	                          snapshot_filter);
 }
 
 string DuckLakeMetadataManager::DeleteOrphanRowEndsSql(const RowVisibilityKind &kind) {
@@ -11090,16 +11093,17 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 		unique_ptr<QueryResult> result;
 		if (row_visibility) {
 			// the versions of the branch no snapshot of it reads any more
-			result = Execute(StringUtil::Format(
-			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
+			result = Execute(StringUtil::Format("DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+			                                    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r",
+			                                                         snapshot_filter, branch_id, true)));
 		} else {
+			// the snapshot that ended a row reads it in its change feed
 			result = Execute(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.%s
 WHERE %s IS NOT NULL AND NOT EXISTS(
     SELECT snapshot_id
     FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= %s AND snapshot_id < %s
+    WHERE snapshot_id >= %s AND snapshot_id <= %s
 );)",
 			                                    inlined_table_name, col_names.end_snapshot, col_names.begin_snapshot,
 			                                    col_names.end_snapshot));
@@ -11114,7 +11118,7 @@ FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
 WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
     SELECT 1
     FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
+    WHERE snapshot_id >= e.row_snapshot AND snapshot_id <= e.end_snapshot%s
 );)",
 		                                      branch_id, branch_id, snapshot_filter));
 		ended->ThrowIfError("Failed to list the tables with unreachable inlined ends for cleanup in DuckLake: ");

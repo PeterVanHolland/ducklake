@@ -103,7 +103,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
 
 # with nothing else to clean the guard keeps file 2, whose range of main is expired
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [6], dry_run => false)
+CALL ducklake_expire_snapshots('dl', versions => [6, 7], dry_run => false)
 
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -136,7 +136,7 @@ SELECT COUNT(*) FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND data_
 
 # the file of v is cleaned in the same pass as delete file 5 loses its range of main, the delete file stays
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [9, 11], dry_run => false)
+CALL ducklake_expire_snapshots('dl', versions => [9, 11, 12], dry_run => false)
 
 query I
 SELECT COUNT(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)

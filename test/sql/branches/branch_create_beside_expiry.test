@@ -28,7 +28,7 @@ DELETE FROM dl.t WHERE i IN (2, 3, 4)
 statement ok
 INSERT INTO dl.t VALUES (7, 'g')
 
-# main deletes the inlined row, so snapshot 4 alone reads it
+# main deletes the inlined row, so snapshot 4 alone scans it
 statement ok
 DELETE FROM dl.t WHERE i = 7
 

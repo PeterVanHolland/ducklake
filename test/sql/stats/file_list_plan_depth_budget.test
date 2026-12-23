@@ -35,6 +35,12 @@ SET threads = 1
 statement ok
 SET ducklake_debug_plan_depth_budget = 6
 
+# a setting with a default refuses NULL and keeps its value
+statement error
+SET GLOBAL ducklake_debug_plan_depth_budget = NULL
+----
+ducklake_debug_plan_depth_budget setting cannot be NULL
+
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 

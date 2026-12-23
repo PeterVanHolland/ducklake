@@ -177,6 +177,99 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
+//! A thread per connection of the HTTP server, which holds it while idle. Connections above the maximum wait
+class DuckLakeRESTConnectionThreads final : public duckdb_httplib::TaskQueue {
+public:
+	explicit DuckLakeRESTConnectionThreads(idx_t max_threads_p) : max_threads(max_threads_p) {
+	}
+	~DuckLakeRESTConnectionThreads() override {
+		shutdown();
+	}
+
+	bool enqueue(std::function<void()> connection) override {
+		lock_guard<mutex> guard(lock);
+		JoinFinishedThreads();
+		if (stopped) {
+			return false;
+		}
+		waiting.push_back(std::move(connection));
+		if (waiting.size() <= idle_threads) {
+			connection_waiting.notify_one();
+			return true;
+		}
+		if (threads.size() >= max_threads) {
+			return true;
+		}
+		auto thread_id = next_thread_id++;
+		try {
+			auto &thread = threads[thread_id];
+			thread = std::thread([this, thread_id]() { RunConnections(thread_id); });
+		} catch (std::exception &) {
+			// the server closes a connection that gets no thread
+			threads.erase(thread_id);
+			waiting.pop_back();
+			return false;
+		}
+		return true;
+	}
+
+	void shutdown() override {
+		unique_lock<mutex> guard(lock);
+		stopped = true;
+		connection_waiting.notify_all();
+		// the threads end once they drained the waiting connections
+		threads_finished.wait(guard, [this]() { return threads.empty(); });
+		JoinFinishedThreads();
+	}
+
+private:
+	void RunConnections(idx_t thread_id) {
+		unique_lock<mutex> guard(lock);
+		while (true) {
+			if (waiting.empty()) {
+				idle_threads++;
+				connection_waiting.wait_for(guard, std::chrono::seconds(CPPHTTPLIB_THREAD_POOL_IDLE_TIMEOUT),
+				                            [this]() { return !waiting.empty() || stopped; });
+				idle_threads--;
+				if (waiting.empty()) {
+					break;
+				}
+			}
+			auto connection = std::move(waiting.front());
+			waiting.pop_front();
+			guard.unlock();
+			connection();
+			guard.lock();
+		}
+		// at most this thread is left to join
+		JoinFinishedThreads();
+		auto thread = threads.find(thread_id);
+		finished.push_back(std::move(thread->second));
+		threads.erase(thread);
+		threads_finished.notify_all();
+	}
+
+	//! The caller holds the lock
+	void JoinFinishedThreads() {
+		for (auto &thread : finished) {
+			thread.join();
+		}
+		finished.clear();
+	}
+
+private:
+	const idx_t max_threads;
+	mutex lock;
+	std::condition_variable connection_waiting;
+	std::condition_variable threads_finished;
+	deque<std::function<void()>> waiting;
+	idx_t idle_threads = 0;
+	unordered_map<idx_t, std::thread> threads;
+	idx_t next_thread_id = 0;
+	vector<std::thread> finished;
+	bool stopped = false;
+};
+
 DuckLakeRESTServer::DuckLakeRESTServer() {
 }
 
@@ -503,6 +596,9 @@ static string ListenAddress(const string &host) {
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
+	server->new_task_queue = [this]() {
+		return make_uniq<DuckLakeRESTConnectionThreads>(max_connections).release();
+	};
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {
 			if (with_prefix && route.no_prefix) {
@@ -764,6 +860,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	auto options_val = GetNamedParameter(input, "attach_options");
 	auto wait_val = GetNamedParameter(input, "wait");
 	auto token_val = GetNamedParameter(input, "token");
+	auto max_connections_val = GetNamedParameter(input, "max_connections");
 	string host = host_val.IsNull() ? "localhost" : StringValue::Get(host_val);
 	idx_t port = port_val.IsNull() ? 0 : port_val.GetValue<idx_t>();
 	string attach_options = options_val.IsNull() ? string() : StringValue::Get(options_val);
@@ -786,6 +883,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	if (!files_per_page_val.IsNull() && files_per_page_val.GetValue<idx_t>() == 0) {
 		throw BinderException("ducklake_rest_serve: files_per_page has to be larger than 0");
 	}
+	if (!max_connections_val.IsNull() && max_connections_val.GetValue<idx_t>() == 0) {
+		throw BinderException("ducklake_rest_serve: max_connections has to be larger than 0");
+	}
 
 	auto defaults = ToStringMap(defaults_val);
 	auto overrides = ToStringMap(overrides_val);
@@ -795,6 +895,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 	optional_ptr<DuckLakeRESTServer> server;
 	if (port != 0) {
 		server = registry.GetServer(StringUtil::Format("http://%s:%llu", host, port));
+	}
+	if (server && !max_connections_val.IsNull()) {
+		throw BinderException("ducklake_rest_serve: max_connections is set by the call that starts the server");
 	}
 	bool isolated = StringUtil::StartsWith(target_str, "ducklake:");
 	const string catalog_name = isolated ? "ducklake_rest" : target_str;
@@ -824,7 +927,11 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		db = context.db;
 	}
 	if (!server) {
-		server = registry.Start(make_uniq<DuckLakeRESTServer>(), host, port);
+		auto new_server = make_uniq<DuckLakeRESTServer>();
+		if (!max_connections_val.IsNull()) {
+			new_server->SetMaxConnections(max_connections_val.GetValue<idx_t>());
+		}
+		server = registry.Start(std::move(new_server), host, port);
 	}
 	if (!token_val.IsNull()) {
 		server->SetToken(StringValue::Get(token_val));
@@ -965,6 +1072,7 @@ DuckLakeRESTServeFunction::DuckLakeRESTServeFunction()
 		    .Add("attach_options", LogicalType::VARCHAR)
 		    .Add("wait", LogicalType::BOOLEAN)
 		    .Add("token", LogicalType::VARCHAR)
+		    .Add("max_connections", LogicalType::UBIGINT)
 		    .Add("prefix", LogicalType::VARCHAR)
 		    .Add("inlined_data_path", LogicalType::VARCHAR)
 		    .Add("files_per_page", LogicalType::UBIGINT)

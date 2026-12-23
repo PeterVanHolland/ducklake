@@ -1,0 +1,44 @@
+# name: benchmark/micro/read/rest_many_clients.benchmark
+# description: Send 1,000 requests to a REST server on connections of their own, then attach 40 clients that stay
+# group: [read]
+
+name REST Many Clients
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file rest_many_clients_ready.marker
+
+load
+@create rest_many_clients
+@attach rest_many_clients AS lake (DATA_PATH '${BENCHMARK_DIR}/rest_many_clients_files')
+CREATE TABLE lake.t AS SELECT range AS i FROM range(10);
+DETACH lake;
+@seal rest_many_clients
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/rest_many_clients_ready.marker' (FORMAT CSV);
+@attach rest_many_clients AS lake
+
+reload
+@attach rest_many_clients AS lake
+
+# The clients are attached by an expression, the literal of a DuckLake path is kept for @attach
+run
+SET VARIABLE rest_server = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+@for k in range(1000)
+SELECT status FROM ducklake_rest_request(getvariable('rest_server'), 'GET', '/v1/config', '');
+@end
+@for k in range(40)
+ATTACH concat('ducklake', ':rest:', getvariable('rest_server')) AS client@{k};
+@end
+@for k in range(40)
+DETACH client@{k};
+@end
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_server'), '^(.*://[^/]+)', 1));
+
+result_query I
+SELECT * FROM __answer
+----
+200

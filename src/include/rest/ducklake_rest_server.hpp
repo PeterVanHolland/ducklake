@@ -184,6 +184,10 @@ public:
 	DuckLakeRESTPlans &Plans() {
 		return plans;
 	}
+	//! The most connections that the server serves at once, set before it starts
+	void SetMaxConnections(idx_t max_connections_p) {
+		max_connections = max_connections_p;
+	}
 
 	//! The properties that clients get from the server, besides the prefix of their catalog
 	void SetClientProperties(map<string, string> defaults, map<string, string> overrides);
@@ -245,6 +249,7 @@ private:
 	DuckLakeRESTPlans plans;
 	map<string, string> client_defaults;
 	map<string, string> client_overrides;
+	idx_t max_connections = 1024;
 	string token;
 	unique_ptr<duckdb_httplib::Server> server;
 	std::thread server_thread;

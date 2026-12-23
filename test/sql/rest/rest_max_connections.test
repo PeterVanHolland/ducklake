@@ -1,0 +1,132 @@
+# name: test/sql/rest/rest_max_connections.test
+# description: The REST server runs every connection on a thread of its own, up to max_connections
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement error
+SELECT * FROM ducklake_rest_serve('lake', max_connections := 0)
+----
+max_connections has to be larger than 0
+
+include test/template/rest_setup.test_template
+
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', max_connections := 2,
+                                  port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+----
+max_connections is set by the call that starts the server
+
+# one thread of the server is idle when the clients below connect
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+----
+200
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE snapshots_before = (SELECT count(*) FROM ducklake_snapshots('rest_lake'))
+
+statement ok
+SET ducklake_rest_group_commit=true
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=48
+
+# 48 clients connect at the next full second, the server holds their commits back until all 48 wait
+concurrentloop i 0 48
+
+statement ok
+SELECT sleep_ms((1000 - epoch_ms(now()) % 1000)::INTEGER)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client_{i}
+
+statement ok
+INSERT INTO client_{i}.t VALUES ({i})
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold=0
+
+# commits that wait together share a snapshot, the server ran the 48 connections at once
+query I rest_db:rest_server_con
+SELECT count(*) - getvariable('snapshots_before') FROM ducklake_snapshots('rest_lake')
+----
+1
+
+# a second server for two connections, the idle connections of two clients hold them
+statement ok rest_db:rest_server_con
+SET VARIABLE small_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', max_connections := 2))
+
+set variable small_server <variable:rest_server_con:small_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{small_server}' AS holder_1
+
+statement ok
+ATTACH 'ducklake:rest:{small_server}' AS holder_11
+
+statement ok
+CREATE TABLE third_client (connection INTEGER, attached BIGINT)
+
+# the first connection attaches a third client at once, the second one detaches the two clients after a second
+concurrentloop i 0 2
+
+statement ok
+SELECT sleep_ms({i} * 1000)
+
+statement ok
+INSERT INTO third_client VALUES ({i}, (SELECT count(*) FROM duckdb_databases() WHERE database_name = 'late_0'))
+
+statement ok
+DETACH DATABASE IF EXISTS holder_{i}
+
+statement ok
+DETACH DATABASE IF EXISTS holder_{i}{i}
+
+statement ok
+ATTACH 'ducklake:rest:{small_server}' AS late_{i}
+
+endloop
+
+# the third client was not attached while the two connections were held
+query I
+SELECT attached FROM third_client WHERE connection = 1
+----
+0
+
+query I
+SELECT count(*) FROM late_0.t
+----
+48
+
+statement ok
+DETACH late_0
+
+statement ok
+DETACH late_1
+
+# the connections above the maximum wait for one to close and none is lost
+concurrentloop i 0 8
+
+loop j 0 10
+
+query I
+SELECT status FROM ducklake_rest_request('{small_server}', 'GET', '/v1/config', '')
+----
+200
+
+endloop
+
+endloop
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('small_listen_uri'), '^(.*://[^/]+)', 1))
+
+include test/template/rest_teardown.test_template

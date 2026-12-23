@@ -1139,6 +1139,7 @@
         "test/sql/branches/branch_rewrite_snapshots_view.test",
         "test/sql/branches/branch_root_without_parent.test",
         "test/sql/branches/branch_same_snapshot_id.test",
+        "test/sql/branches/branch_scan_estimates.test",
         "test/sql/branches/branch_schema_versions_lineage.test",
         "test/sql/branches/branch_shared_snapshot.test",
         "test/sql/branches/branch_since_expired.test",

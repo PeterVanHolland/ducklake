@@ -276,6 +276,8 @@ public:
 	void SetReadFileCounts(bool read_file_counts_p) {
 		read_file_counts = read_file_counts_p;
 	}
+	//! A branch has no table stats, the row counts of its file lists estimate its scans
+	bool ReadsFileCounts() const;
 	//! Whether the backend has changes of the transaction that are only written when the transaction commits
 	virtual bool HasPendingChanges() const {
 		return false;

@@ -1,0 +1,30 @@
+# name: benchmark/micro/fixtures/fact_dim_branch.benchmark.in
+# description: Lake with a fact table of 30,000,000 rows, a dimension table of 1,000 rows and a branch without commits
+# group: [fixtures]
+
+argument lake fact_dim_branch
+
+cache_file ${lake}_ready.marker
+
+# The tables keep the default inlining limit, so each has an inlined data table beside its file
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CREATE TABLE lake.fact AS SELECT i AS id, (i % 1000)::INTEGER AS k, i % 1000 AS v FROM range(30000000) t(i);
+CREATE TABLE lake.dim AS SELECT i::INTEGER AS k, 'name' || i AS name FROM range(1000) t(i);
+CALL ducklake_create_branch('lake', 'dev');
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in

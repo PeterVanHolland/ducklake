@@ -1,0 +1,196 @@
+# name: test/sql/branches/branch_scan_estimates.test
+# description: a scan at a branch is estimated with the rows of the files it lists, a join builds on the small table
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.facts AS SELECT range AS id, range % 100 AS k FROM range(5000)
+
+statement ok
+CREATE TABLE dl.dims AS SELECT range AS k FROM range(100)
+
+# the rows of small and the last row of dims are inlined
+statement ok
+CREATE TABLE dl.small (i INTEGER)
+
+statement ok
+INSERT INTO dl.small VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.dims VALUES (100)
+
+# dev forks from main at 5
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# a branch without a commit lists the files of main, the inlined row of dims is in no file
+query II
+EXPLAIN SELECT * FROM dev.facts
+----
+physical_plan	<REGEX>:.*~5,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM dev.dims
+----
+physical_plan	<REGEX>:.*~100 rows.*
+
+query I
+SELECT count(*) FROM dev.dims
+----
+101
+
+# the join written with the small table first probes with facts and builds on dims
+query II
+EXPLAIN SELECT count(*) FROM dev.dims d JOIN dev.facts f ON f.k = d.k
+----
+physical_plan	<REGEX>:.*Table: dev.main.facts[^\n]*Table: dev.main.dims.*
+
+# a file of the branch counts for the branch alone
+statement ok
+INSERT INTO dev.facts SELECT range, 0 FROM range(5000, 6000)
+
+query II
+EXPLAIN SELECT * FROM dev.facts
+----
+physical_plan	<REGEX>:.*~6,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM dl.facts
+----
+physical_plan	<REGEX>:.*~5,000 rows.*
+
+# a delete file does not lower the estimate, as on main
+statement ok
+DELETE FROM dev.facts WHERE id < 2000
+
+query II
+EXPLAIN SELECT * FROM dev.facts
+----
+physical_plan	<REGEX>:.*~6,000 rows.*
+
+# a branch writes a row to a file
+statement ok
+INSERT INTO dev.dims VALUES (1000)
+
+# the plan lists the files of the table once with their rows, a scan of main lists no rows
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+EXPLAIN SELECT * FROM dev.dims
+----
+physical_plan	<REGEX>:.*~101 rows.*
+
+query I
+SELECT sum(id) FROM dl.facts
+----
+12497500
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (contains(query, 'data_row_count')), count(*) FILTER (contains(query, 'ducklake_data_file'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the rows of small are in no file, its scan keeps the estimate it had
+query II
+EXPLAIN SELECT * FROM dev.small
+----
+physical_plan	<REGEX>:.*~1 row .*
+
+# an older snapshot lists its own files
+query II
+EXPLAIN SELECT * FROM dev.facts AT (VERSION => 5)
+----
+physical_plan	<REGEX>:.*~5,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM dev.facts AT (VERSION => 6)
+----
+physical_plan	<REGEX>:.*~6,000 rows.*
+
+# a change feed keeps the estimate it had, the file with the deleted rows has 5000 rows
+query II
+EXPLAIN SELECT * FROM dev.table_deletions('facts', 7, 7)
+----
+physical_plan	<!REGEX>:.*~5,000 rows.*
+
+# the rows a transaction adds come on top
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.dims VALUES (3000)
+
+query II
+EXPLAIN SELECT * FROM dev.dims
+----
+physical_plan	<REGEX>:.*~102 rows.*
+
+statement ok
+INSERT INTO dev.dims SELECT range FROM range(2000, 2500)
+
+query II
+EXPLAIN SELECT * FROM dev.dims
+----
+physical_plan	<REGEX>:.*~602 rows.*
+
+statement ok
+ROLLBACK
+
+query II
+EXPLAIN SELECT * FROM dev.dims
+----
+physical_plan	<REGEX>:.*~101 rows.*
+
+# an attach at a snapshot of the branch lists the files of that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS pinned (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', SNAPSHOT_VERSION 6)
+
+query II
+EXPLAIN SELECT * FROM pinned.facts
+----
+physical_plan	<REGEX>:.*~6,000 rows.*
+
+query I
+SELECT count(*) FROM pinned.facts
+----
+6000
+
+# a transaction that attached the branch itself estimates its scans as well
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query II
+EXPLAIN SELECT * FROM late.facts
+----
+physical_plan	<REGEX>:.*~6,000 rows.*
+
+statement ok
+COMMIT

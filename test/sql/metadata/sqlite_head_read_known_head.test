@@ -83,7 +83,7 @@ DETACH dl
 # a branch attach reads the head of its chain over all snapshots of the chain
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_dev.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_dev_files',
-    METADATA_CATALOG 'lake_meta', DUCKLAKE_VERSION '2.0-dev1')
+    METADATA_CATALOG 'lake_meta', DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
 
 statement ok
 CREATE TABLE lake.t (id INTEGER)
@@ -133,6 +133,33 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'lake' AND query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
 ----
 0	1
+
+# the catalog loses the snapshot of an open transaction, its conflict check finds no head from there on
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'b')
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot_changes WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+
+statement error con1
+COMMIT
+----
+but another transaction has expired the snapshot
+
+# the conflict check looked from snapshot 2 on, then over all snapshots of main
+query II
+SELECT count(*) FILTER (statement LIKE '%WHERE (branch_id = 0) AND snapshot_id >= 2) UNION ALL%') > 0,
+       count(*) FILTER (statement LIKE '%ducklake_snapshot WHERE branch_id = 0) UNION ALL%') > 0
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'lake')
+----
+true	true
 
 statement ok
 DETACH dev

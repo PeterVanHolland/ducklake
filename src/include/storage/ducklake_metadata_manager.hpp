@@ -866,16 +866,19 @@ public:
 	static SnapshotChangeInfo
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,
-	                              bool file_events, const DuckLakeBranchChain &chain);
+	                              bool file_events, const DuckLakeBranchChain &chain,
+	                              const string &unbounded_query = string());
 	//! The head predicate selects the snapshots of the commit lineage, the commit branch the changes that conflict
 	static string SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
 	                                              const string &head_predicate, idx_t commit_branch_id,
 	                                              bool from_transaction_snapshot = false);
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
-	//! The head stays unset when the lineage of a branch holds no snapshot
+	//! The conflict check without the bound of its head, empty when the conflict check has no bound
+	string GetUnboundedSnapshotAndStatsAndChangesQuery(bool include_exactness) const;
+	//! The head stays unset when the lineage of a branch holds no snapshot or a bounded query finds none
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
-	                                                          const DuckLakeBranchChain &chain);
+	                                                          const DuckLakeBranchChain &chain, bool bounded = false);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);

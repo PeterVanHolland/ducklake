@@ -9272,14 +9272,15 @@ ORDER BY table_id ASC NULLS FIRST;
 
 SnapshotChangeInfo DuckLakeMetadataManager::ParseSnapshotAndStatsAndChanges(QueryResult &result,
                                                                             SnapshotAndStats &current_snapshot,
-                                                                            const DuckLakeBranchChain &chain) {
+                                                                            const DuckLakeBranchChain &chain,
+                                                                            bool bounded) {
 	SnapshotChangeInfo change_info;
 	bool has_exactness = ResultHasColumn(result, "min_is_exact");
 	bool first_row = true;
 	for (auto &row : result) {
 		if (first_row) {
-			if (chain.OnBranch() && !row.IsNull(5)) {
-				// a stats row comes first when the lineage of the branch holds no snapshot, the head stays unset
+			if ((chain.OnBranch() || bounded) && !row.IsNull(5)) {
+				// a stats row comes first when the lineage of the branch or the bound leaves no snapshot
 				return change_info;
 			}
 			current_snapshot.snapshot.snapshot_id = row.GetValue<idx_t>(0);
@@ -9302,11 +9303,26 @@ string DuckLakeMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	                                       BoundsHeadLookups());
 }
 
+string DuckLakeMetadataManager::GetUnboundedSnapshotAndStatsAndChangesQuery(bool include_exactness) const {
+	if (!BoundsHeadLookups()) {
+		return string();
+	}
+	auto &catalog = transaction.GetCatalog();
+	return SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
+	                                       catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+}
+
 SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
     SnapshotAndStats &current_snapshot, const std::function<unique_ptr<QueryResult>(string)> &executor,
-    const string &query, bool file_events, const DuckLakeBranchChain &chain) {
+    const string &query, bool file_events, const DuckLakeBranchChain &chain, const string &unbounded_query) {
+	bool bounded = !unbounded_query.empty();
 	auto result = executor(query);
-	auto change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot, chain);
+	auto change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot, chain, bounded);
+	if (bounded && current_snapshot.snapshot.snapshot_id == DConstants::INVALID_INDEX) {
+		// the catalog was put back to a state without the snapshot of the transaction
+		result = executor(unbounded_query);
+		change_info = ParseSnapshotAndStatsAndChanges(*result, current_snapshot, chain);
+	}
 	FillMissingTableSizes(current_snapshot.stats, executor, DataFileSource(file_events, "{METADATA_CATALOG}"));
 	return change_info;
 }

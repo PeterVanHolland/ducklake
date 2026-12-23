@@ -2106,6 +2106,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	}
 	context.snapshot_and_stats_query =
 	    metadata_manager->GetSnapshotAndStatsAndChangesQuery(transaction_snapshot, context.SupportsV1_1Metadata());
+	context.unbounded_snapshot_and_stats_query =
+	    metadata_manager->GetUnboundedSnapshotAndStatsAndChangesQuery(context.SupportsV1_1Metadata());
 	state->Commit(transaction_changes, retry_config, context);
 	if (!committed_expiry.empty()) {
 		try {

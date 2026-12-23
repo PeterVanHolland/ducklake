@@ -1,0 +1,73 @@
+# name: test/sql/migration/geometry_table_range_missing_file.test
+# description: the migration drops the geometry table ranges of older releases, which leave out a file without a range
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 and 2.0.1, the ranges of two and three leave out their first file, which has POINT(nan 5)
+unzip data/old_ducklake/geometry_nan_bbox_v156.db.gz {TEST_DIR}/geometry_table_range_missing_file_v156.db
+
+unzip data/old_ducklake/geometry_nan_bbox_v201.db.gz {TEST_DIR}/geometry_table_range_missing_file_v201.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_table_range_missing_file_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/geometry_nan_bbox_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v156'
+)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_table_range_missing_file_v201.db' AS v201 (
+	DATA_PATH 'data/old_ducklake/geometry_nan_bbox_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v201'
+)
+
+statement ok
+COPY (SELECT (300 + range)::INTEGER AS id, ('POINT(' || 300 + range || ' 1)')::GEOMETRY AS g FROM range(10))
+TO '{TEST_DIR}/geometry_table_range_missing_file_far.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE)
+
+foreach lake v156 v201
+
+# the x range of the table left the first file out
+query II
+SELECT (SELECT list(id) FROM {lake}.two WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM {lake}.two WHERE g && 'POINT(103 1)'::GEOMETRY)
+----
+[3]	[103]
+
+# and so did the y range
+query I
+SELECT list(id) FROM {lake}.two WHERE vertex_extract(g, 'y') = 5
+----
+[99]
+
+query I
+SELECT list(id) FROM {lake}.three WHERE g && 'POINT(3 1)'::GEOMETRY
+----
+[3]
+
+# the tables that had a range have none now, the table whose only file has no range keeps its statistics
+query I
+SELECT list(table_name ORDER BY table_name) FROM meta_{lake}.ducklake_table_column_stats
+JOIN meta_{lake}.ducklake_table USING (table_id) WHERE column_id = 2 AND extra_stats IS NULL
+----
+[three, two, z_one]
+
+# the range stays unknown when a file with a range is added
+statement ok
+CALL ducklake_add_data_files('{lake}', 'two', '{TEST_DIR}/geometry_table_range_missing_file_far.parquet')
+
+query II
+SELECT (SELECT list(id) FROM {lake}.two WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM {lake}.two WHERE g && 'POINT(303 1)'::GEOMETRY)
+----
+[3]	[303]
+
+query I
+SELECT extra_stats IS NULL FROM meta_{lake}.ducklake_table_column_stats JOIN meta_{lake}.ducklake_table USING (table_id)
+WHERE column_id = 2 AND table_name = 'two'
+----
+true
+
+endloop

@@ -1,0 +1,118 @@
+# name: test/sql/migration/invalid_utf8_string_bounds_one_kind.test
+# description: the migration finds each kind of trace of an invalid UTF-8 statistic when a catalog has only that one
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# one catalog for each kind, the migration looks for any of them before it repairs
+foreach kind file_text table_text outside missing
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/invalid_utf8_string_bounds_{kind}.db' AS lake_{kind} (
+	DATA_PATH '{TEST_DIR}/invalid_utf8_string_bounds_{kind}', METADATA_CATALOG 'meta_{kind}',
+	DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake_{kind}.t AS
+SELECT tenant_code, location FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet' LIMIT 0
+
+statement ok
+CALL ducklake_add_data_files('lake_{kind}', 't', 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet',
+                             ignore_extra_columns => true)
+
+statement ok
+INSERT INTO lake_{kind}.t VALUES ('test-tenant-4', 'zebra')
+
+# the max of the table as the releases left it, the larger value of the written file
+statement ok
+UPDATE meta_{kind}.ducklake_table_column_stats SET max_value = 'zebra' WHERE column_id = 2
+
+endloop
+
+# the added file shows the text
+statement ok
+UPDATE meta_file_text.ducklake_file_column_stats SET max_value = '\xE6\xB1\x9F\xE8\x8B\x8F\xE7\x9C\x81\xE5\x8D'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta_file_text.ducklake_data_file)
+
+# only the table shows a text, no file bound lies above it
+statement ok
+UPDATE meta_table_text.ducklake_file_column_stats SET max_value = '~'
+WHERE column_id = 2 AND data_file_id = (SELECT min(data_file_id) FROM meta_table_text.ducklake_data_file)
+
+statement ok
+UPDATE meta_table_text.ducklake_table_column_stats SET max_value = '~\xE6' WHERE column_id = 2
+
+# a merge writes a file with the right max, which lies above the max of the table
+statement ok
+CALL ducklake_merge_adjacent_files('lake_outside', 't')
+
+# a merge writes a file without bounds
+statement ok
+CALL ducklake_set_option('lake_missing', 'skip_stats_columns', ['location'], table_name => 't')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake_missing', 't')
+
+# the max of the merged file lies above the max of the table as bytes, not without its accent
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/invalid_utf8_string_bounds_accent.db' AS lake_accent (
+	DATA_PATH '{TEST_DIR}/invalid_utf8_string_bounds_accent', METADATA_CATALOG 'meta_accent',
+	DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 'test-tenant-1' AS tenant_code, 'é' AS location)
+TO '{TEST_DIR}/invalid_utf8_string_bounds_accent_kind.parquet'
+
+statement ok
+CREATE TABLE lake_accent.t (tenant_code VARCHAR, location VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('lake_accent', 't', '{TEST_DIR}/invalid_utf8_string_bounds_accent_kind.parquet')
+
+statement ok
+INSERT INTO lake_accent.t VALUES ('test-tenant-2', 'z')
+
+statement ok
+UPDATE meta_accent.ducklake_table_column_stats SET max_value = 'z' WHERE column_id = 2
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake_accent', 't')
+
+statement ok
+SET GLOBAL default_collation = 'noaccent'
+
+foreach kind file_text table_text outside missing accent
+
+statement ok
+DETACH lake_{kind}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/invalid_utf8_string_bounds_{kind}.db' AS lake_{kind} (
+	DATA_PATH '{TEST_DIR}/invalid_utf8_string_bounds_{kind}', METADATA_CATALOG 'meta_{kind}',
+	AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT max_value FROM meta_{kind}.ducklake_table_column_stats WHERE column_id = 2
+----
+NULL
+
+endloop
+
+statement ok
+SET GLOBAL default_collation = ''
+
+foreach kind file_text table_text outside missing
+
+query I
+SELECT count(*) FROM lake_{kind}.t WHERE location > 'zzz'
+----
+2
+
+endloop
+
+query I
+SELECT count(*) FROM lake_accent.t WHERE location = 'é'
+----
+1

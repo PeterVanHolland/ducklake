@@ -42,8 +42,8 @@ endloop
 
 # only the first transaction of the attach reads the head over all snapshots
 query II
-SELECT count(*) FILTER (query LIKE '%= (SELECT MAX(snapshot_id) FROM %ducklake_snapshot)%'),
-       count(*) FILTER (query LIKE '%WHERE snapshot_id >= 3%ORDER BY snapshot_id DESC LIMIT 1;%')
+SELECT count(*) FILTER (query NOT LIKE '%snapshot_id >= %'),
+       count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %snapshot_id >= 3);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
 ----
 1	1
@@ -70,9 +70,9 @@ SELECT list(id ORDER BY id) FROM dl.t
 
 # the head was looked up from snapshot 3 on, then over all snapshots, and from snapshot 2 on after that
 query III
-SELECT count(*) FILTER (query LIKE '%WHERE snapshot_id >= 3%ORDER BY snapshot_id DESC LIMIT 1;%'),
-       count(*) FILTER (query LIKE '%= (SELECT MAX(snapshot_id) FROM %ducklake_snapshot)%'),
-       count(*) FILTER (query LIKE '%WHERE snapshot_id >= 2%ORDER BY snapshot_id DESC LIMIT 1;%')
+SELECT count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %snapshot_id >= 3);%'),
+       count(*) FILTER (query NOT LIKE '%snapshot_id >= %'),
+       count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %snapshot_id >= 2);%')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
 ----
 1	1	1

@@ -152,6 +152,50 @@ FROM dl.t ORDER BY i
 2	2
 3	3
 
+# the lower bound of a time behind the newest snapshot of a transaction is that snapshot with the next id
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+SET VARIABLE sent = latest_snapshot()
+
+query II
+FROM scan(getvariable('sent'))
+----
+200	NULL
+
+statement ok
+SET VARIABLE lower_bound = (SELECT response->'$.snapshot' FROM ducklake_rest_request('{rest_server}', 'GET',
+	'/v1/snapshots/at?unit=timestamp&bound=lower&newest_snapshot_id=' || (getvariable('latest')->>'$.snapshot_id') ||
+	'&value=' || url_encode(now()::VARCHAR), ''))
+
+query II
+SELECT getvariable('lower_bound')->>'$.snapshot_id' = getvariable('sent')->>'$.snapshot_id',
+	getvariable('lower_bound')->>'$.schema_version' = getvariable('latest')->>'$.schema_version'
+----
+true	true
+
+# the catalog has another snapshot under that id, the server refuses the answer as the snapshot of a request
+query II
+SELECT status, regexp_replace(message, '\d+', 'N') FROM scan(getvariable('lower_bound'))
+----
+400	Snapshot N of the request does not match the catalog
+
+# the snapshot of that id that a request sent is still read after it was expired
+statement ok rest_db:rest_server_con
+SET VARIABLE sent_id = (SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake'))
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (4, 4, 4)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [getvariable('sent_id')])
+
+query II
+FROM scan(getvariable('sent'))
+----
+200	NULL
+
 # a server that attached its lake again remembers no snapshot and refuses the expired ones
 statement ok rest_db:rest_server_con
 DETACH rest_lake

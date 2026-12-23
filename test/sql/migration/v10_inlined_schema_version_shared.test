@@ -1,12 +1,12 @@
 # name: test/sql/migration/v10_inlined_schema_version_shared.test
-# description: tables whose inlined tables share a schema version without a row read at the commit of that version
+# description: inlined tables that DuckLake 1.0 registered below the version row of their commit read as of that row
 # group: [migration]
 
 require ducklake
 
 require parquet
 
-# written by DuckDB 1.5.6 with DuckLake 1.0 on the catalog of v10_inlined_schema_versions.test: m was flushed and its
+# written by DuckDB 1.5.6 with DuckLake 1.0 on the catalog of v10_inlined_schema_versions.test, m was flushed and its
 # inlined table of version 7 reused after the column b of r was replaced by one with the default 42, then every
 # snapshot but the last was expired
 unzip data/old_ducklake/inlined_schema_versions_reused.db.gz {TEST_DIR}/v10_inlined_schema_version_shared.db
@@ -14,8 +14,8 @@ unzip data/old_ducklake/inlined_schema_versions_reused.db.gz {TEST_DIR}/v10_inli
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_version_shared.db' AS lake (DATA_PATH 'data/old_ducklake/inlined_schema_versions_reused/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
 
-# no snapshot of version 7 survives, so the migration adds no row for it and a read takes the columns each inlined
-# table holds; the 1.0 release flushed the first row of m with the columns from before its ALTER, so its b is gone
+# the migration leaves version 7 without a version row, so a read takes the version row above the inlined tables.
+# The 1.0 release flushed the first row of m with the columns from before its ALTER, so its b is gone
 query I
 SELECT count(*) FROM meta.ducklake_schema_versions WHERE schema_version = 7
 ----
@@ -56,8 +56,8 @@ SELECT * FROM lake.m ORDER BY a
 statement ok
 DETACH lake
 
-# an inlined table emptied before the expiry still shows which columns it holds, also when every inlined table of its
-# version is empty and the table has newer rows elsewhere
+# an inlined table emptied by a DELETE and the expiry is read as of the version row above when it holds the columns
+# of that row and not those of the version row below
 unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/v10_inlined_schema_version_emptied.db
 
 statement ok
@@ -116,9 +116,9 @@ SELECT a, b FROM lake.m
 statement ok
 DETACH lake
 
-# written by DuckDB 1.5.6 with DuckLake 1.0: m and r got inlined tables of one version in a commit that added b to
+# written by DuckDB 1.5.6 with DuckLake 1.0, m and r got inlined tables of one version in a commit that added b to
 # both, both were flushed, b of r was renamed to c, the inlined table of m reused, and every snapshot but the last
-# expired; the empty inlined table of r still holds a and b
+# expired. The empty inlined table of r still holds a and b
 unzip data/old_ducklake/inlined_schema_versions_transient.db.gz {TEST_DIR}/v10_inlined_schema_version_transient.db
 
 statement ok
@@ -148,9 +148,9 @@ SELECT a FROM lake.n
 statement ok
 DETACH lake
 
-# written by DuckDB 1.5.6 with DuckLake 1.0, every snapshot but the last expired: the inlined tables of replaced and
-# promoted were written before a commit that replaced b by a column of the same name with the default 42 and that
-# promoted a to DOUBLE, those of nested and dropped in the commit that renamed a.x to y and dropped b
+# written by DuckDB 1.5.6 with DuckLake 1.0, every snapshot but the last expired. The inlined tables of replaced and
+# promoted were written before the commits that replaced b by a column of the same name with the default 42 and
+# promoted a to DOUBLE, those of nested and dropped in the commits that renamed a.x to y and dropped b
 unzip data/old_ducklake/inlined_schema_versions_layouts.db.gz {TEST_DIR}/v10_inlined_schema_version_layouts.db
 
 statement ok

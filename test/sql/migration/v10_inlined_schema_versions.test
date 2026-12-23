@@ -130,3 +130,24 @@ r	7	8
 t	1	1
 t	2	2
 z	8	9
+
+# an inlined table registered below the version row of the commit that wrote it is read as of that row
+query II
+SELECT a, b FROM lake.m
+----
+100	5
+
+query I
+SELECT b FROM lake.r
+----
+5
+
+query II
+SELECT a, b FROM lake.t
+----
+x	B
+
+query I
+SELECT a FROM lake.n
+----
+1

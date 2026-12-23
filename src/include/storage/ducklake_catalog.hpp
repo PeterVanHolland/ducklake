@@ -531,7 +531,7 @@ public:
 	//! Look up the cached version row snapshot of a (table, schema version) pair, if it has been resolved before
 	bool TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot &result);
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
-	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
+	//! with a new schema version and never updated, so the row a committed version is read with is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -671,8 +671,8 @@ private:
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
-	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the latest version row at or below
-	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
+	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the version row the table is read
+	//! with. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
 	mutex columns_with_values_lock;

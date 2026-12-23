@@ -227,3 +227,56 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%del.data_file_id = data.data_file_id%'
 ----
 5	2	3
+
+# the lookup of the files of a partition takes its subqueries from the budget, four for two keys
+statement ok
+CREATE TABLE dl.p (k1 BIGINT, k2 BIGINT, c1 BIGINT, c2 BIGINT, c3 BIGINT, c4 BIGINT, c5 BIGINT, c6 BIGINT, c7 BIGINT, c8 BIGINT)
+
+statement ok
+ALTER TABLE dl.p SET PARTITIONED BY (k1, k2)
+
+statement ok
+INSERT INTO dl.p SELECT range % 4, range % 4, range * 100, range * 100, range * 100, range * 100, range * 100, range * 100, range * 100, range * 100 FROM range(8)
+
+# only a catalog with many files looks up the files of a partition
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+statement ok
+SET ducklake_debug_plan_depth_budget = 6
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM dl.p WHERE k1 = 1 AND k2 = 1 AND c1 < 600 AND c2 < 600 AND c3 < 600 AND c4 < 600 AND c5 < 600 AND c6 < 600 AND c7 < 600 AND c8 < 600
+----
+2
+
+query I
+SELECT max(len(regexp_extract_all(query, 'col_[0-9]+_stats AS')) +
+    4 * len(regexp_extract_all(query, 'partition_files AS')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+6
+
+# a lookup that is deeper than the budget is left out
+statement ok
+SET ducklake_debug_plan_depth_budget = 3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM dl.p WHERE k1 = 1 AND k2 = 1 AND c1 < 600 AND c2 < 600 AND c3 < 600 AND c4 < 600 AND c5 < 600 AND c6 < 600 AND c7 < 600 AND c8 < 600
+----
+2
+
+query I
+SELECT max(len(regexp_extract_all(query, 'col_[0-9]+_stats AS')) +
+    4 * len(regexp_extract_all(query, 'partition_files AS')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+3

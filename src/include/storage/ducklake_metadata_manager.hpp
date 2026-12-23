@@ -234,6 +234,8 @@ struct PartitionFiles {
 	string unsettled_file_ids;
 	//! The columns whose filter is decided for all other files
 	set<idx_t> settled_columns;
+	//! The subqueries that the expression and its reader in the file source add to the file list query
+	idx_t subquery_count = 0;
 };
 
 //! The DuckLake metadata manger is the communication layer between the system and the metadata catalog

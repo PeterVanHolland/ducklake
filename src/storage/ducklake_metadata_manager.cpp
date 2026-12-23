@@ -5361,6 +5361,7 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		if (key.partition_values.size() > MAX_COMPARED_VALUES) {
 			values = "SELECT UNNEST([" + values + "])";
+			files.subquery_count++;
 		}
 		key_filter += StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR (%s AND %s)))",
 		                                 key_filter.empty() ? "" : " OR ", key.partition_key_index, partition_value,
@@ -5384,6 +5385,8 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 	    key_filter, keys.size());
 	files.file_ids = "SELECT data_file_id FROM partition_files";
 	files.unsettled_file_ids = "SELECT data_file_id FROM partition_files WHERE check_stats";
+	// the expression, its reader in the file source and the name mapping subquery of every key
+	files.subquery_count += 2 + keys.size();
 	return true;
 }
 
@@ -5451,6 +5454,11 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	unique_ptr<FilterPushdownInfo> unsettled_filters;
 	if (filter_info && !filter_info->Empty()) {
 		partition_files = FindPartitionFiles(table, snapshot, *filter_info, metadata_table_prefix);
+		if (partition_files.subquery_count > max_joins) {
+			// the lookup is deeper than the budget: the conditions prune the files of every partition
+			partition_files = PartitionFiles();
+		}
+		max_joins -= partition_files.subquery_count;
 		if (partition_files.unsettled_file_ids.empty() && !partition_files.settled_columns.empty()) {
 			// these filters hold for every file of the list
 			unsettled_filters = filter_info->Copy();

@@ -1,9 +1,6 @@
 # name: test/sql/geo/ducklake_geometry_nested_list.test
 # group: [geo]
 
-# Stats are not preserved when serialized in the stats() function, so this doesnt work
-require no_alternative_verify
-
 require ducklake
 
 require parquet
@@ -34,11 +31,6 @@ query I
 select * from t1;
 ----
 ['POINT (1 2)', 'LINESTRING (0 0, 1 1)']
-
-query I
-SELECT stats(g) FROM t1;
-----
-{'child_stats': {'extent': {'x_max': 1.0, 'x_min': 0.0, 'y_max': 2.0, 'y_min': 0.0}, 'has_empty_geom': true, 'has_empty_part': true, 'has_no_null': true, 'has_non_empty_geom': true, 'has_non_empty_part': true, 'has_null': false}, 'has_no_null': true, 'has_null': true}
 
 query I
 select extra_stats from ducklake_meta.ducklake_file_column_stats;

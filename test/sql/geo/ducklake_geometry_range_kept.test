@@ -1,0 +1,67 @@
+# name: test/sql/geo/ducklake_geometry_range_kept.test
+# description: A table keeps the ranges of the dimensions that its files have, on a catalog whose ranges are relied on
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/geometry_range_kept')
+
+# a file without a Z range leaves x and y their range
+statement ok
+CREATE TABLE ducklake.z_range (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.z_range VALUES (1, 'POINT Z (0 0 3)'), (2, 'POINT Z (0 0 inf)')
+
+statement ok
+INSERT INTO ducklake.z_range VALUES (3, 'POINT Z (0 0 103)')
+
+query II
+EXPLAIN SELECT id FROM ducklake.z_range WHERE g && 'POINT(500 500)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# a file of NULL values has no geometries, the table keeps its box
+statement ok
+CREATE TABLE ducklake.nulls (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.nulls SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+INSERT INTO ducklake.nulls VALUES (50, NULL), (51, NULL)
+
+query II
+EXPLAIN SELECT id FROM ducklake.nulls WHERE g && 'POINT(500 1)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+# added files keep the box of x and y when one of them has no Z range
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'POINT Z (0 0 3)'::GEOMETRY), (2, 'POINT Z (0 0 inf)'::GEOMETRY)) t(id, g))
+TO '{DATA_PATH}/geometry_range_kept_inf.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE)
+
+statement ok
+COPY (SELECT * FROM (VALUES (3, 'POINT Z (0 0 103)'::GEOMETRY)) t(id, g))
+TO '{DATA_PATH}/geometry_range_kept_far.parquet' (FORMAT PARQUET, GEOPARQUET_VERSION NONE)
+
+statement ok
+CREATE TABLE ducklake.added (id INTEGER, g GEOMETRY)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{DATA_PATH}/geometry_range_kept_far.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{DATA_PATH}/geometry_range_kept_inf.parquet')
+
+query II
+EXPLAIN SELECT id FROM ducklake.added WHERE g && 'POINT(500 500)'::GEOMETRY
+----
+physical_plan	<REGEX>:.*Empty Result.*

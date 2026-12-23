@@ -286,3 +286,78 @@ SELECT v FROM dl.t
 
 statement ok
 DETACH dl
+
+# a filter, an UPDATE of another column, a merge of adjacent files and a CHECKPOINT report them too, until an append
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shredded_kinds.db' AS dl (DATA_PATH '{DATA_PATH}/shredded_kinds', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1::VARIANT)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 2::VARIANT)
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET extra_stats = '[{"field_name":"root","shredded_type":"list"}]' WHERE column_id = (SELECT column_id FROM __ducklake_metadata_dl.ducklake_column WHERE column_name = 'v')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shredded_kinds.db' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+SELECT i FROM dl.t WHERE v::INTEGER = 1
+----
+<REGEX>:.*Invalid Input Error.*Column "v" has invalid stored statistics.*
+
+statement error
+UPDATE dl.t SET i = i + 10 WHERE i = 1
+----
+<REGEX>:.*Invalid Input Error.*Column "v" has invalid stored statistics.*
+
+statement error
+CALL ducklake_merge_adjacent_files('dl')
+----
+<REGEX>:.*Invalid Input Error.*Column "v" has invalid stored statistics.*
+
+statement error
+CHECKPOINT dl
+----
+<REGEX>:.*Invalid Input Error.*Column "v" has invalid stored statistics.*
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+
+statement ok
+INSERT INTO dl.t VALUES (3, 3::VARIANT)
+
+query I
+SELECT i FROM dl.t WHERE v::INTEGER = 1
+----
+1
+
+statement ok
+UPDATE dl.t SET i = i + 10 WHERE i = 1
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+CHECKPOINT dl
+
+query II
+SELECT i, v::INTEGER FROM dl.t ORDER BY i
+----
+2	2
+3	3
+11	1
+
+statement ok
+DETACH dl

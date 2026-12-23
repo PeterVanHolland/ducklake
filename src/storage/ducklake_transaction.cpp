@@ -798,14 +798,13 @@ void LocalTableChanges::Retire(TableIndex table_id) {
 }
 
 void LocalTableChanges::CleanupRetired(ClientContext &context) {
-	auto &fs = FileSystem::GetFileSystem(context);
 	lock_guard<mutex> guard(lock);
-	// dropped first, so a failed removal does not leave them behind
-	auto dropped_changes = std::move(retired_changes);
-	retired_changes.clear();
-	for (auto &entry : dropped_changes) {
-		RemoveWrittenFiles(fs, entry.second);
+	vector<string> retired_files;
+	for (auto &entry : retired_changes) {
+		entry.second.AddWrittenFiles(retired_files, retired_files, false);
 	}
+	retired_changes.clear();
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), retired_files);
 }
 
 void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,

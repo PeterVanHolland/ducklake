@@ -36,6 +36,15 @@ SELECT i FROM lake.t
 ----
 1
 
+# the writes behind the failed replacement change the attached DuckLake
+query I
+DELETE FROM lake.t WHERE i = 2
+----
+0
+
+statement ok
+CREATE TABLE lake.added (j INTEGER)
+
 statement ok
 INSERT INTO lake.t VALUES (3)
 
@@ -48,6 +57,41 @@ query I
 SELECT database_name FROM duckdb_databases() WHERE database_name LIKE 'meta%'
 ----
 meta
+
+# the DuckLake on Quack is unchanged
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other
+
+query I
+SELECT i FROM other.t
+----
+2
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'other'
+----
+1
+
+statement ok
+DETACH other
+
+# the attached DuckLake holds the writes when it is attached anew
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/quack_attach_replace_failed_a.db' AS lake (METADATA_CATALOG 'meta')
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+3
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'added'
+----
+1
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta')

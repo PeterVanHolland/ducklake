@@ -536,7 +536,7 @@ SELECT i FROM ducklake.e
 ----
 7
 
-# a merge in another transaction replaces the file of a path a transaction is adding, its commit adds the path again
+# another transaction adds the path and merges its file away, the commit adds the path again
 statement ok
 COPY (SELECT 8::INT AS i) TO '{LOCAL_DATA_PATH}/merged_a.parquet' (FORMAT parquet)
 
@@ -568,7 +568,7 @@ SELECT i FROM ducklake.cm ORDER BY i
 8
 9
 
-# a rewrite in another transaction ends the file of a path a transaction is adding, its commit adds the path again
+# another transaction adds the path and rewrites its file, the commit adds the path again
 statement ok
 COPY (SELECT i FROM range(10) t(i)) TO '{LOCAL_DATA_PATH}/rewritten.parquet' (FORMAT parquet)
 

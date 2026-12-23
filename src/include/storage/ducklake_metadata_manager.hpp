@@ -819,7 +819,7 @@ public:
 	//! Selects the given tables or views a commit of the branch renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
 	                                         const set<TableIndex> &ids, bool row_visibility, idx_t branch_id);
-	//! Selects the live files of the table named like one of the paths: at the snapshot, or added to the head since
+	//! Selects the live files of the table named like one of the paths, at the snapshot or added to the head since
 	static string GetLiveDataFilesNamedSql(bool file_events, const DuckLakeBranchChain &chain, TableIndex table_id,
 	                                       const vector<string> &paths, bool added_after_snapshot);
 	//! The condition that matches every stored path ending like one of the paths

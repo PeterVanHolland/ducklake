@@ -1255,14 +1255,24 @@ static string RangedDataFileSource(const string &data_file_table, bool file_even
 
 //! Table bounds that do not cover the bounds of the live files, as merged from bounds of another type
 static string TableBoundsMissFilesSql(const string &data_files, const string &live_column) {
+	auto compare = [](const string &type, const char *bound, const char *op) {
+		return StringUtil::Format("TRY_CAST(live.%s AS %s) %s TRY_CAST(table_stats.%s AS %s)", bound, type, op, bound,
+		                          type);
+	};
 	string cases;
 	for (auto id : {LogicalTypeId::DOUBLE, LogicalTypeId::TIMESTAMP, LogicalTypeId::TIMESTAMP_MS,
 	                LogicalTypeId::TIMESTAMP_SEC, LogicalTypeId::TIMESTAMP_TZ}) {
 		auto type = LogicalType(id).ToString();
-		cases +=
-		    StringUtil::Format("\n\t\tWHEN %s THEN TRY_CAST(live.min_value AS %s) < TRY_CAST(table_stats.min_value AS "
-		                       "%s) OR TRY_CAST(live.max_value AS %s) > TRY_CAST(table_stats.max_value AS %s)",
-		                       SQLString::ToString(DuckLakeTypes::ToString(LogicalType(id))), type, type, type, type);
+		auto below = compare(type, "min_value", "<");
+		auto above = compare(type, "max_value", ">");
+		if (id == LogicalTypeId::TIMESTAMP) {
+			// nanoseconds keep the digits that the cast to the column rounds or cuts, but hold fewer years
+			auto nanoseconds = LogicalType(LogicalTypeId::TIMESTAMP_NS).ToString();
+			below = StringUtil::Format("COALESCE(%s, %s)", compare(nanoseconds, "min_value", "<"), below);
+			above = StringUtil::Format("COALESCE(%s, %s)", compare(nanoseconds, "max_value", ">"), above);
+		}
+		cases += StringUtil::Format("\n\t\tWHEN %s THEN %s OR %s",
+		                            SQLString::ToString(DuckLakeTypes::ToString(LogicalType(id))), below, above);
 	}
 	return StringUtil::Format(R"((%s AND EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS col

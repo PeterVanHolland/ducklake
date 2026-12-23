@@ -626,7 +626,7 @@ struct DuckLakeRESTIsolatedDatabase : public ObjectCacheEntry {
 	//! Registers the file for the isolated database, throws if a database that conflicts with it has the file
 	static unique_ptr<StoredDatabasePath> Register(DatabaseFilePathManager &path_manager, DatabaseManager &databases,
 	                                               const string &path, const Identifier &name, AccessMode access_mode) {
-		AttachOptions options(unordered_map<string, Value>(), access_mode);
+		AttachOptions options(databases.GetInstance().GetContext(), unordered_map<string, Value>(), access_mode);
 		path_manager.InsertDatabasePath(databases, path, name, OnCreateConflict::ERROR_ON_CONFLICT, options);
 		return std::move(options.stored_database_path);
 	}
@@ -653,7 +653,7 @@ struct DuckLakeRESTIsolatedDatabase : public ObjectCacheEntry {
 		// the path manager of the caller is private, a path that its database manager registers leads to it
 		AttachInfo key;
 		key.path = files_key;
-		AttachOptions key_options(unordered_map<string, Value>(), AccessMode::READ_WRITE);
+		AttachOptions key_options(db->GetContext(), unordered_map<string, Value>(), AccessMode::READ_WRITE);
 		DatabaseManager::Get(*db).InsertDatabasePath(key, key_options);
 		auto file = Register(key_options.stored_database_path->manager, databases, path, caller_name, access_mode);
 		auto caller_files = db->GetObjectCache().GetOrCreate<DuckLakeRESTIsolatedFiles>(files_key);

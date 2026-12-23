@@ -11,6 +11,8 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_attach.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
@@ -289,9 +291,21 @@ string DuckLakeInitializer::MetadataDatabaseFile(DuckLakeTransaction &transactio
 	try {
 		// the path and the options of the ATTACH as DuckDB binds and reads them
 		auto query = transaction.GetMetadataManager().AttachMetadataQuery(attach_query);
-		auto plan = transaction.GetConnection().ExtractPlan(query);
+		auto &metadata_context = *transaction.GetConnection().context;
+		Parser parser(metadata_context);
+		parser.ParseQuery(query);
+		if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::ATTACH_STATEMENT) {
+			return string();
+		}
+		unique_ptr<LogicalOperator> plan;
+		metadata_context.RunFunctionInTransaction([&]() {
+			auto binder = Binder::CreateBinder(metadata_context);
+			auto bound_statement = binder->Bind(*parser.statements[0]);
+			plan = std::move(bound_statement.plan);
+		});
 		auto &info = *plan->Cast<LogicalAttach>().info;
-		AttachOptions attach_options(info.options, DBConfig::GetConfig(context).options.access_mode);
+		AttachOptions attach_options(context.GetContext(), info.options,
+		                             DBConfig::GetConfig(context).options.access_mode);
 		path = info.path;
 		if (attach_options.db_type.empty()) {
 			DBPathAndType::ExtractExtensionPrefix(path, attach_options.db_type);

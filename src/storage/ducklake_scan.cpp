@@ -137,11 +137,6 @@ unique_ptr<BaseStatistics> DuckLakeStatisticsExtended(ClientContext &context, Ta
 	return DuckLakeStatistics(context, input.bind_data.get(), input.column_index.GetPrimaryIndex());
 }
 
-//! DuckDB asks a scan without a table whether it reads the same rows each time a statement runs it
-static bool DuckLakeScanIsRepeatable(optional_ptr<const FunctionData> bind_data) {
-	return true;
-}
-
 optional_ptr<TableCatalogEntry> DuckLakeGetTableEntry(optional_ptr<const FunctionData> bind_data) {
 	auto &multi_file_data = bind_data->Cast<MultiFileBindData>();
 	auto &file_list = multi_file_data.file_list->Cast<DuckLakeMultiFileList>();
@@ -220,7 +215,7 @@ virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr
 	return result;
 }
 
-vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<FunctionData> bind_data) {
+vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<const FunctionData> bind_data) {
 	vector<column_t> result;
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
@@ -314,13 +309,25 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 	return result;
 }
 
+//! The bind of a ducklake_scan constructed while the parquet extension was not loaded
+static unique_ptr<FunctionData> BindDuckLakeScanWithoutParquet(ClientContext &, TableFunctionBindInput &input,
+                                                               vector<LogicalType> &, vector<Identifier> &) {
+	if (!input.table_function.function_info) {
+		throw InvalidInputException("Cannot call function %s directly - it only scans DuckLake tables",
+		                            input.table_function.GetName());
+	}
+	throw MissingExtensionException(
+	    "Could not load the scan function for parquet. Try explicitly loading the parquet extension");
+}
+
 TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &instance) {
 	// The ducklake_scan function is constructed by grabbing the parquet scan from the Catalog, then injecting the
 	// DuckLakeMultiFileReader into it to create a DuckLake-based multi file read
+	// without parquet (LOAD ducklake may run before it is loaded) the bind reports the missing extension
 	ExtensionHelper::TryAutoLoadExtension(instance, "parquet");
 	ExtensionLoader loader(instance, "ducklake");
 
-	TableFunction function("ducklake_scan", {LogicalType::VARCHAR}, nullptr, nullptr);
+	TableFunction function("ducklake_scan", {LogicalType::VARCHAR}, nullptr, BindDuckLakeScanWithoutParquet);
 	auto parquet_entry = loader.TryGetTableFunction("parquet_scan");
 	if (parquet_entry) {
 		auto &parquet_scan = parquet_entry->Cast<TableFunctionCatalogEntry>();
@@ -331,7 +338,6 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	function.statistics = DuckLakeStatistics;
 	function.statistics_extended = DuckLakeStatisticsExtended;
 	function.get_table_entry = DuckLakeGetTableEntry;
-	function.is_repeatable = DuckLakeScanIsRepeatable;
 	function.get_virtual_columns = DuckLakeVirtualColumns;
 	function.get_row_id_columns = DuckLakeGetRowIdColumn;
 	function.get_partition_stats = DuckLakeGetPartitionStats;
@@ -345,6 +351,13 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 
 	function.SetName("ducklake_scan");
 	return function;
+}
+
+void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction) {
+	// late materialization joins two listings of the table, a flush of main between them moves rows the branch reads
+	if (transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().CommitsEachStatement()) {
+		function.late_materialization = false;
+	}
 }
 
 DuckLakeFunctionInfo::DuckLakeFunctionInfo(DuckLakeTableEntry &table, DuckLakeTransaction &transaction_p,
@@ -379,10 +392,10 @@ bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 	}
 	auto active_transaction = GetTransaction();
 	return snapshot.snapshot_id == active_transaction->GetSnapshot().snapshot_id &&
-	       !active_transaction->GetCatalog().CatalogSnapshot();
+	       !active_transaction->GetCatalog().CatalogSnapshot() && !active_transaction->GetCatalog().OnBranch();
 }
 
-void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                            const BoundTableFunction &function) {
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();
 	auto &catalog = func_info.table.ParentCatalog();
@@ -426,17 +439,15 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
 	auto reports_table = deserializer.ReadPropertyWithExplicitDefault<bool>(109, "reports_table", true);
 
-	// If ducklake_scan was registered before parquet was loaded, we set it now
-	if (!function.bind) {
+	// If ducklake_scan was registered before parquet was loaded, it has no scan and we set it now
+	if (!function.function) {
 		function = BoundTableFunction(DuckLakeFunctions::GetDuckLakeScanFunction(*context.db));
-		if (!function.bind) {
-			throw InvalidInputException("ducklake_scan requires the parquet extension to be loaded");
-		}
 	}
 
 	// Look up the DuckLake catalog and table
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
 
 	// a time travel scan finds its table at the serialized snapshot
 	unique_ptr<BoundAtClause> at_clause;

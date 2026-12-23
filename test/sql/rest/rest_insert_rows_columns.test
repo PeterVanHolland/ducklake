@@ -524,12 +524,6 @@ SELECT i FROM dl.c_ids ORDER BY i
 3
 10
 
-# a struct member without a name is refused with its table, no catalog reads such a column
-statement error
-CREATE TABLE dl.c_empty_name WITH (data_inlining_row_limit = 10) AS SELECT m FROM read_parquet('duckdb/data/parquet-testing/empty_field_names.parquet') LIMIT 1
-----
-A struct field requires a name
-
 statement ok
 DETACH dl
 

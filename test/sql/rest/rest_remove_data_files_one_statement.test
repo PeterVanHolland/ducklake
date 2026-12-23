@@ -1,0 +1,78 @@
+# name: test/sql/rest/rest_remove_data_files_one_statement.test
+# description: the ducklake_remove_data_files calls of one statement drop the files of a REST lake on several threads
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+# a file for each row
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (i)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(2000)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2000
+
+# each call gets an eighth of the files
+loop k 0 8
+
+statement ok
+SET VARIABLE f{k} = (SELECT list(data_file) FROM (
+    SELECT data_file, row_number() OVER (ORDER BY data_file) AS file_number FROM ducklake_list_files('dl', 't'))
+    WHERE file_number % 8 = {k})
+
+endloop
+
+statement ok
+SET threads = 8
+
+# the calls list the files through requests of their own and drop them at once
+query I
+SELECT (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f0'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f1'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f2'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f3'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f4'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f5'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f6'))) +
+       (SELECT count(*) FROM ducklake_remove_data_files('dl', 't', getvariable('f7')))
+----
+0
+
+# the commit removed the files of every call
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+0
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+0
+
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

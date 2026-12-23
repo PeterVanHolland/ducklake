@@ -99,6 +99,9 @@ statement ok
 INSERT INTO dev.t VALUES (1)
 
 statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
 CALL truncate_duckdb_logs()
 
 loop i 0 2
@@ -106,7 +109,7 @@ loop i 0 2
 query I
 SELECT list(id ORDER BY id) FROM dev.t
 ----
-[1]
+[1, 2]
 
 endloop
 
@@ -116,6 +119,20 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
 ----
 2	0
+
+# the attach of main looks from its known head on its own chain, the branch holds newer snapshots
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+query II
+SELECT count(*) FILTER (query NOT LIKE '%snapshot_id >= %'),
+       count(*) FILTER (query LIKE '%ducklake_snapshot WHERE (branch_id = 0) AND snapshot_id >= 1);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'lake' AND query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
+----
+0	1
 
 statement ok
 DETACH dev

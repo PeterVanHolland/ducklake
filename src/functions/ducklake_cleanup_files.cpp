@@ -87,7 +87,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		if (type == CleanupType::ORPHANED_FILES && ducklake_catalog.OnBranch() &&
 		    context.GetContext().GetRegisteredState().Get<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY)) {
 			// the first step of a CHECKPOINT refuses a branch that was dropped or reset, as the steps behind it do
-			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+			ducklake_catalog.VerifyAttachedBranch(metadata_manager.LoadBranches());
 		}
 		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type, in_write_period);
 		for (auto &file : result->files) {

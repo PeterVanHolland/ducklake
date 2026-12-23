@@ -46,7 +46,7 @@ public:
 		return true;
 	}
 	unordered_set<string> ListInlinedDeletionTables() override;
-	void MigrateInlinedDataTypes(bool prefixed_inlined_columns) override;
+	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;

@@ -1,0 +1,72 @@
+# name: test/sql/cleanup/cleanup_shared_file_kept_snapshot.test
+# description: The cleanup of old files keeps a shared file that only a kept snapshot still reads
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/cleanup_shared_file_kept_snapshot', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT i::INTEGER AS i FROM range(5) r(i)) TO '{DATA_PATH}/cleanup_shared_file_kept_snapshot_x.parquet'
+
+statement ok
+CREATE TABLE ducklake.u (i INTEGER);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'u', '{DATA_PATH}/cleanup_shared_file_kept_snapshot_x.parquet')
+
+statement ok
+SET VARIABLE kept = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+DELETE FROM ducklake.u
+
+statement ok
+CREATE TABLE ducklake.v (i INTEGER);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'v', '{DATA_PATH}/cleanup_shared_file_kept_snapshot_x.parquet')
+
+statement ok
+SET VARIABLE expired = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+DELETE FROM ducklake.v
+
+# only the snapshot that reads v expires, so the file of v is scheduled while a kept snapshot reads u
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [getvariable('expired')])
+
+query I
+SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_files_scheduled_for_deletion
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM ducklake.u AT (VERSION => getvariable('kept'))
+----
+5	10
+
+# once the kept snapshot expires too, the cleanup deletes the file
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/cleanup_shared_file_kept_snapshot_x*.parquet')), (SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_files_scheduled_for_deletion)
+----
+0	0

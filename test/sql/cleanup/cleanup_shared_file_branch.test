@@ -1,0 +1,115 @@
+# name: test/sql/cleanup/cleanup_shared_file_branch.test
+# description: The cleanup of old files keeps a shared file that only a branch still reads
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/cleanup_shared_file_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT i::INTEGER AS i FROM range(5) r(i)) TO '{DATA_PATH}/cleanup_shared_file_branch_x.parquet'
+
+statement ok
+CREATE TABLE dl.t (i INTEGER);
+
+statement ok
+CREATE TABLE dl.u (i INTEGER);
+
+statement ok
+CALL ducklake_add_data_files('dl', 'u', '{DATA_PATH}/cleanup_shared_file_branch_x.parquet')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/cleanup_shared_file_branch', METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# a file that main registered in u and v and ended in both, the branch still reads u
+statement ok
+DELETE FROM dl.u
+
+statement ok
+CREATE TABLE dl.v (i INTEGER);
+
+statement ok
+CALL ducklake_add_data_files('dl', 'v', '{DATA_PATH}/cleanup_shared_file_branch_x.parquet')
+
+statement ok
+DELETE FROM dl.v
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM dev.u
+----
+5	10
+
+# a file that the branch wrote, which main registered in w and ended there
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+statement ok
+SET VARIABLE dev_file = (SELECT data_file FROM ducklake_list_files('dev', 't'))
+
+statement ok
+CREATE TABLE dl.w (i INTEGER);
+
+statement ok
+CALL ducklake_add_data_files('dl', 'w', getvariable('dev_file'))
+
+statement ok
+DELETE FROM dl.w
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+0
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+1	100
+
+# once the branch is dropped, the cleanup deletes the files
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+
+query III
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/cleanup_shared_file_branch_x*.parquet')), (SELECT count(*) FROM glob('{DATA_PATH}/cleanup_shared_file_branch/**') WHERE parse_filename(file) = parse_filename(getvariable('dev_file'))), (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+----
+0	0	0

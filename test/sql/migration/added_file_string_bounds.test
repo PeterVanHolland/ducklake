@@ -1,0 +1,93 @@
+# name: test/sql/migration/added_file_string_bounds.test
+# description: the migration to 2.0 makes the string bounds of files that older versions added unknown
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 and 2.0.1, every table took a file through ducklake_add_data_files
+unzip data/old_ducklake/added_file_string_bounds_v156.db.gz {TEST_DIR}/added_file_string_bounds_v156.db
+
+unzip data/old_ducklake/added_file_string_bounds_v201.db.gz {TEST_DIR}/added_file_string_bounds_v201.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/added_file_string_bounds_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/added_file_string_bounds_v156/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v156'
+)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/added_file_string_bounds_v201.db' AS v201 (
+	DATA_PATH 'data/old_ducklake/added_file_string_bounds_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_v201'
+)
+
+statement ok
+SET VARIABLE largest = (SELECT max(location) FROM 'duckdb/data/parquet-testing/invalid_utf8_stats.parquet')
+
+foreach lake v156 v201
+
+# hidden.parquet has two row groups, the max statistic of the first ends inside a character and the releases stored
+# the max of the second, a string below the largest value that nothing in the catalog tells from a right max
+query II
+SELECT (SELECT count(*) FROM {lake}.hidden WHERE location > 'zzz'),
+	(SELECT count(*) FROM {lake}.hidden WHERE location < 'zzz')
+----
+1	4095
+
+# the text of such a statistic was the max of the file and of the table
+query III
+SELECT (SELECT list(tenant_code) FROM {lake}.alone WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM {lake}.alone WHERE location > 'a'),
+	(SELECT count(*) FROM {lake}.alone WHERE location < 'z')
+----
+[test-tenant-1]	2	1
+
+# the larger value of another file had taken its place in the max of the table, in compacted a merge by the release
+# had also written the added file into a new one
+foreach tbl merged compacted
+
+query III
+SELECT (SELECT list(tenant_code) FROM {lake}.{tbl} WHERE location = getvariable('largest')),
+	(SELECT count(*) FROM {lake}.{tbl} WHERE location > 'zzz'),
+	(SELECT count(*) FROM {lake}.{tbl} WHERE location < 'zzz')
+----
+[test-tenant-1]	2	2
+
+endloop
+
+query I
+SELECT count(*) FROM {lake}.partitioned WHERE country = 'nl'
+----
+1
+
+# a table that took an added file has no string bounds
+query II
+SELECT count(*), count(*) FILTER (min_value IS NOT NULL OR max_value IS NOT NULL)
+FROM meta_{lake}.ducklake_table_column_stats
+----
+10	0
+
+# an added file keeps the bounds of its hive partition column, the files that the release wrote keep theirs
+query IIIII
+SELECT table_name, file.mapping_id IS NOT NULL, stats.column_id, stats.min_value, stats.max_value
+FROM meta_{lake}.ducklake_file_column_stats AS stats
+JOIN meta_{lake}.ducklake_data_file AS file ON file.data_file_id = stats.data_file_id
+JOIN meta_{lake}.ducklake_table AS tbl ON tbl.table_id = stats.table_id
+ORDER BY ALL
+----
+alone	true	1	NULL	NULL
+alone	true	2	NULL	NULL
+compacted	false	1	test-tenant-1	test-tenant-4
+compacted	false	2	Chicago, Illinois	江苏省太仓市经济开发区
+hidden	true	1	NULL	NULL
+hidden	true	2	NULL	NULL
+merged	false	1	test-tenant-4	test-tenant-4
+merged	false	2	zebra	zebra
+merged	true	1	NULL	NULL
+merged	true	2	NULL	NULL
+partitioned	true	1	NULL	NULL
+partitioned	true	2	nl	nl
+
+endloop

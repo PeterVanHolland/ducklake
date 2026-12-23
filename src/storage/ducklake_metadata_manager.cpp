@@ -3770,11 +3770,17 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 		table_filter = StringUtil::Format("\n\tWHERE idt.table_id = %d", table_id.GetIndex());
 		column_filter = StringUtil::Format(" AND col.table_id = %d", table_id.GetIndex());
 	}
-	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
+	// each inlined table reads its columns at its version row, at the latest row below it or at its creation
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
 	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (
+		SELECT below.begin_snapshot
+		FROM {METADATA_CATALOG}.ducklake_schema_versions below
+		WHERE below.table_id = idt.table_id AND below.schema_version < idt.schema_version%s
+		ORDER BY below.schema_version DESC
+		LIMIT 1
+	), (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
 	FROM %s idt
@@ -3786,6 +3792,7 @@ FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
+	    BirthChainFilter(row_visibility && schema_versions_branch, chain, "below"),
 	    BirthChainFilter(row_visibility, chain, "t"), InlinedTableRegistrations(row_visibility, chain, table_id),
 	    BirthChainFilter(row_visibility && schema_versions_branch, chain, "sv"), table_filter, column_filter,
 	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));

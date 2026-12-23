@@ -34,42 +34,42 @@ foreach lake v156 v201
 
 # a table whose only file has no box stays unknown when a file with a box is added
 statement ok
-CALL ducklake_add_data_files('${lake}', 'one', '{TEST_DIR}/geometry_stats_older_releases_far.parquet')
+CALL ducklake_add_data_files('{lake}', 'one', '{TEST_DIR}/geometry_stats_older_releases_far.parquet')
 
 query II
-SELECT (SELECT list(id) FROM ${lake}.one WHERE g && 'POINT(3 1)'::GEOMETRY),
-	(SELECT list(id) FROM ${lake}.one WHERE g && 'POINT(103 1)'::GEOMETRY)
+SELECT (SELECT list(id) FROM {lake}.one WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM {lake}.one WHERE g && 'POINT(103 1)'::GEOMETRY)
 ----
 [3]	[103]
 
 statement ok
-CALL ducklake_add_data_files('${lake}', 'z_one', '{TEST_DIR}/geometry_stats_older_releases_z.parquet')
+CALL ducklake_add_data_files('{lake}', 'z_one', '{TEST_DIR}/geometry_stats_older_releases_z.parquet')
 
 query I
-SELECT list(id) FROM ${lake}.z_one WHERE vertex_extract(g, 'z') = 3
+SELECT list(id) FROM {lake}.z_one WHERE vertex_extract(g, 'z') = 3
 ----
 [1]
 
 # statistics recomputed from the files read a file without a box as unknown
 statement ok
-DELETE FROM ${lake}.three WHERE id >= 200
+DELETE FROM {lake}.three WHERE id >= 200
 
 query I
-SELECT list(id) FROM ${lake}.three WHERE g && 'POINT(3 1)'::GEOMETRY
+SELECT list(id) FROM {lake}.three WHERE g && 'POINT(3 1)'::GEOMETRY
 ----
 [3]
 
 # and give the box back once that file is gone
 statement ok
-DELETE FROM ${lake}.two WHERE id < 100
+DELETE FROM {lake}.two WHERE id < 100
 
 query II
-EXPLAIN SELECT id FROM ${lake}.two WHERE g && 'POINT(3 1)'::GEOMETRY
+EXPLAIN SELECT id FROM {lake}.two WHERE g && 'POINT(3 1)'::GEOMETRY
 ----
 physical_plan	<REGEX>:.*Empty Result.*
 
 query I
-SELECT list(id) FROM ${lake}.two WHERE g && 'POINT(103 1)'::GEOMETRY
+SELECT list(id) FROM {lake}.two WHERE g && 'POINT(103 1)'::GEOMETRY
 ----
 [103]
 

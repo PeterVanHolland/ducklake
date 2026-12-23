@@ -76,3 +76,49 @@ SELECT count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_sna
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
 ----
 1	1	1
+
+statement ok
+DETACH dl
+
+# a branch attach reads the head of its chain over all snapshots of the chain
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_dev.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_dev_files',
+    METADATA_CATALOG 'lake_meta', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_dev.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_dev_files',
+    METADATA_CATALOG 'lake_meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 0 2
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1]
+
+endloop
+
+query II
+SELECT count(*) FILTER (query NOT LIKE '%snapshot_id >= %'), count(*) FILTER (query LIKE '%snapshot_id >= %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
+----
+2	0
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

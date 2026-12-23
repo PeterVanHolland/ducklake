@@ -477,7 +477,7 @@ public:
 		return Value();
 	}
 
-	//! The head that was read last, a hint for the next lookup of the head
+	//! The head that an attach of main read last, a hint for its next lookup of the head
 	idx_t KnownHeadSnapshot() const {
 		return known_head_snapshot;
 	}

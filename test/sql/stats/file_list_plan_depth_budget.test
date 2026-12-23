@@ -261,11 +261,11 @@ WHERE query LIKE '%del.data_file_id = data.data_file_id%'
 ----
 6
 
-# the lookup is in the statement, beside two joins
+# the lookup is asked for, on PostgreSQL by a statement of its own
 query I
-SELECT max(len(regexp_extract_all(query, 'partition_files AS')))
+SELECT count(*)
 FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+WHERE query LIKE '%partition_files%'
 ----
 1
 

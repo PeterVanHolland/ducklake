@@ -45,8 +45,9 @@ SELECT count(*) FROM ducklake_list_files('lake', 'deep')
 ----
 0
 
+# the text of a VARIANT ends at 128 levels, its Parquet Variant bytes do not
 query I
-SELECT v::VARCHAR = (SELECT v::VARCHAR FROM deep) FROM lake.deep
+SELECT variant_to_parquet_variant(v) = (SELECT variant_to_parquet_variant(v) FROM deep) FROM lake.deep
 ----
 true
 

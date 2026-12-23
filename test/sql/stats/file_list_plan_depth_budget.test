@@ -261,6 +261,14 @@ WHERE query LIKE '%del.data_file_id = data.data_file_id%'
 ----
 6
 
+# the lookup is in the statement, beside two joins
+query I
+SELECT max(len(regexp_extract_all(query, 'partition_files AS')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+1
+
 # a lookup that is deeper than the budget is left out
 statement ok
 SET ducklake_debug_plan_depth_budget = 3
@@ -280,3 +288,11 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%del.data_file_id = data.data_file_id%'
 ----
 3
+
+# the statement has no lookup, only three joins
+query I
+SELECT max(len(regexp_extract_all(query, 'partition_files AS')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+0

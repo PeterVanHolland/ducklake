@@ -699,6 +699,10 @@ vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOrphanFilesForCleanup(con
 	ThrowMaintenanceOnServer("deleting orphaned files");
 }
 
+vector<string> RESTMetadataManager::GetKnownFilePaths(CleanupType, const string &, bool) {
+	ThrowMaintenanceOnServer("deleting orphaned files");
+}
+
 static RESTOptionSetting GetOptionSetting(const DuckLakeConfigOption &option) {
 	RESTOptionSetting result;
 	result.key = option.option.key;
@@ -811,16 +815,20 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                         DuckLakeSnapshot snapshot,
-                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
+	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
 }
 
 vector<DuckLakeDeleteScanEntry>
 RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                        DuckLakeSnapshot snapshot, bool include_local_changes,
-                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
+	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection).deletions);
 }
 

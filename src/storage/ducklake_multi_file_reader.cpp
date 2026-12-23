@@ -81,6 +81,11 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns, 
 		if (parent_is_list && (col.name.GetIdentifierName() == "array" || col.name.GetIdentifierName() == "element")) {
 			col.name = "list";
 		}
+		if (col.type.id() == LogicalTypeId::MAP && col.children.size() == 1 && col.children[0].children.size() == 2) {
+			// the reader returns the two children as key and value, whatever the file calls them
+			col.children[0].children[0].name = "key";
+			col.children[0].children[1].name = "value";
+		}
 		if (!col.children.empty()) {
 			bool is_list = col.type.id() == LogicalTypeId::LIST;
 			NormalizeListChildNames(col.children, is_list);

@@ -755,12 +755,12 @@ unique_ptr<DuckLakeNameMapEntry> DuckLakeFileProcessor::MapColumn(ParquetFileMet
 			break;
 		}
 		case LogicalTypeId::MAP: {
-			// skip the repeated element between the map and its children, the first of which is the key
+			// skip the repeated element between the map and its children, the first of which is the key by position
 			auto &key_value = column.child_columns[0]->child_columns;
-			if (key_value.size() == 2 && field_children[1]->Name() == key_value[0]->name &&
-			    field_children[0]->Name() == key_value[1]->name) {
-				key_value[0]->name = field_children[0]->Name();
-				key_value[1]->name = field_children[1]->Name();
+			if (key_value.size() == field_children.size()) {
+				for (idx_t child_idx = 0; child_idx < key_value.size(); child_idx++) {
+					key_value[child_idx]->name = field_children[child_idx]->Name();
+				}
 			}
 			map_entry->child_entries = MapColumns(file_metadata, key_value, field_id.Children(), prefix, true, true);
 			break;

@@ -5440,7 +5440,7 @@ static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 
 string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
-                                                      const vector<DuckLakeFileListOrder> &file_order,
+                                                      vector<DuckLakeFileListOrder> &file_order,
                                                       vector<idx_t> &runtime_filter_stats_columns,
                                                       FileListType file_list_type,
                                                       const string &metadata_table_prefix) {
@@ -5448,7 +5448,11 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	D_ASSERT(file_list_type == FileListType::SCAN || runtime_filter_stats_columns.empty());
 	// the statistics of a column and a bucket subquery are a join each, the order terms get theirs first
 	auto max_joins = FileListJoinBudget();
-	max_joins -= MinValue<idx_t>(max_joins, file_order.size());
+	if (file_order.size() > max_joins) {
+		// the order is a hint: the terms past the budget leave the list
+		file_order.resize(max_joins);
+	}
+	max_joins -= file_order.size();
 	FilterSQLResult filter_result;
 	PartitionFiles partition_files;
 	unique_ptr<FilterPushdownInfo> unsettled_filters;
@@ -6212,9 +6216,10 @@ vector<DuckLakeFileListExtendedEntry>
 DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                   const FilterPushdownInfo *filter_info,
                                                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+	vector<DuckLakeFileListOrder> file_order;
 	vector<idx_t> runtime_filter_stats_columns;
-	auto query =
-	    GenerateFileListQuery(table, snapshot, filter_info, {}, runtime_filter_stats_columns, FileListType::EXTENDED);
+	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns,
+	                                   FileListType::EXTENDED);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get extended data file list from DuckLake: ");
 	vector<DuckLakeFileListExtendedEntry> files;

@@ -9205,7 +9205,7 @@ string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exa
 		snapshot_arm_padding = ",\n    NULL AS min_is_exact,\n    NULL AS max_is_exact";
 		stats_arm_columns = ",\n    min_is_exact,\n    max_is_exact";
 	}
-	// the head is at or behind the snapshot of the transaction, a scanner pushes that bound down
+	// the head is the snapshot of the transaction or a later one, a scanner pushes that bound down
 	string first_snapshot = from_transaction_snapshot ? "{SNAPSHOT_ID}" : string();
 	// from 2.0 on the conflict read selects the head of the commit lineage as the head read does
 	string changes_filter = "c.snapshot_id > {SNAPSHOT_ID}";
@@ -9388,7 +9388,7 @@ string DuckLakeMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 
 bool DuckLakeMetadataManager::BoundsHeadLookups() const {
 	auto &catalog = transaction.GetCatalog();
-	// the head of an attach of main only grows
+	// no commit moves the head of main back
 	return !catalog.OnBranch() && !IsDuckDBMetadataType(catalog.MetadataType());
 }
 

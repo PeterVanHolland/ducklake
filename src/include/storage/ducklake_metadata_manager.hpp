@@ -867,8 +867,7 @@ public:
 	GetSnapshotAndStatsAndChanges(SnapshotAndStats &current_snapshot,
 	                              const std::function<unique_ptr<QueryResult>(string)> &executor, const string &query,
 	                              bool file_events, const DuckLakeBranchChain &chain);
-	//! The head predicate selects the snapshots of the commit lineage, the commit branch the changes that conflict.
-	//! from_transaction_snapshot looks the head up from the snapshot of the transaction on
+	//! The head predicate selects the snapshots of the commit lineage, the commit branch the changes that conflict
 	static string SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
 	                                              const string &head_predicate, idx_t commit_branch_id,
 	                                              bool from_transaction_snapshot = false);

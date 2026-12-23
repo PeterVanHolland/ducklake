@@ -23,38 +23,38 @@ INSERT INTO special VALUES ('nan_point', 'POINT(nan 5)'), ('nan_vertex', 'LINEST
 foreach name nan_point nan_vertex infinite_point
 
 statement ok
-CREATE TABLE ducklake.${name} (id INTEGER, g GEOMETRY)
+CREATE TABLE ducklake.{name} (id INTEGER, g GEOMETRY)
 
 # the writer reports no box for the first file, the second file gives the table a box
 statement ok
-INSERT INTO ducklake.${name}
+INSERT INTO ducklake.{name}
 SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
-UNION ALL SELECT 99, wkt::GEOMETRY FROM special WHERE name = '${name}'
+UNION ALL SELECT 99, wkt::GEOMETRY FROM special WHERE name = '{name}'
 
 statement ok
-INSERT INTO ducklake.${name} SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
+INSERT INTO ducklake.{name} SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
 
 query II
-SELECT (SELECT list(id) FROM ducklake.${name} WHERE g && 'POINT(3 1)'::GEOMETRY),
-	(SELECT list(id) FROM ducklake.${name} WHERE g && 'POINT(103 1)'::GEOMETRY)
+SELECT (SELECT list(id) FROM ducklake.{name} WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.{name} WHERE g && 'POINT(103 1)'::GEOMETRY)
 ----
 [3]	[103]
 
 # the file without a box comes second
 statement ok
-CREATE TABLE ducklake.${name}_last (id INTEGER, g GEOMETRY)
+CREATE TABLE ducklake.{name}_last (id INTEGER, g GEOMETRY)
 
 statement ok
-INSERT INTO ducklake.${name}_last SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
+INSERT INTO ducklake.{name}_last SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
 
 statement ok
-INSERT INTO ducklake.${name}_last
+INSERT INTO ducklake.{name}_last
 SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
-UNION ALL SELECT 99, wkt::GEOMETRY FROM special WHERE name = '${name}'
+UNION ALL SELECT 99, wkt::GEOMETRY FROM special WHERE name = '{name}'
 
 query II
-SELECT (SELECT list(id) FROM ducklake.${name}_last WHERE g && 'POINT(3 1)'::GEOMETRY),
-	(SELECT list(id) FROM ducklake.${name}_last WHERE g && 'POINT(103 1)'::GEOMETRY)
+SELECT (SELECT list(id) FROM ducklake.{name}_last WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.{name}_last WHERE g && 'POINT(103 1)'::GEOMETRY)
 ----
 [3]	[103]
 

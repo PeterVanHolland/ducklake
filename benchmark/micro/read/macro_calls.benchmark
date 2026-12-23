@@ -1,0 +1,23 @@
+# name: benchmark/micro/read/macro_calls.benchmark
+# description: Bind a query that expands nested macros of a lake whose bodies name the schema of the lake
+# group: [read]
+
+name Macro Calls
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work macro_calls_work
+
+include benchmark/micro/fixtures/macros.benchmark.in
+
+run
+USE lake;
+SELECT a.v + b.v + c.v + d.v FROM tm(1) a, tm(2) b, tm(3) c, tm(4) d;
+USE memory;
+
+result I
+4608

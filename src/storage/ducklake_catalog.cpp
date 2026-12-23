@@ -2048,7 +2048,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
 	vector<shared_ptr<AttachedDatabase>> lookups;
 	// a connection of a DuckLake attaches the metadata database of a DuckLake that is loading and waits for it
-	auto &states = *context.registered_state;
+	auto &states = context.GetContext().GetRegisteredState();
 	bool waits = !states.Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY);
 	unique_lock<mutex> guard(attached_catalogs->lock);
 	while (true) {
@@ -2062,7 +2062,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		lookups.clear();
 		context.InterruptCheck();
 #ifndef DUCKDB_NO_THREADS
-		ThreadUtil::SleepMs(1, context);
+		ThreadUtil::SleepMs(1, context.GetContext());
 #endif
 		guard.lock();
 	}

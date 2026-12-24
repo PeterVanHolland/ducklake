@@ -931,6 +931,8 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	}
 	pair<string, string> written_directories;
 	try {
+		// the commit checks the row of the attached branch itself
+		branch_checked_query = GetActiveQuery();
 		written_directories = ducklake_catalog.VerifyWrittenDataPath(context, *this);
 	} catch (...) {
 		// the rollback removes the files of the transaction

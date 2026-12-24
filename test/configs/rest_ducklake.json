@@ -861,6 +861,7 @@
         "test/sql/quack/inlined_superseded_drop_failure.test",
         "test/sql/quack/partial_file_count.test",
         "test/sql/quack/quack_at_timestamp_expired_concurrent.test",
+        "test/sql/quack/relative_data_path_branch_commit.test",
         "test/sql/quack/server_default_order.test",
         "test/sql/quack/server_side_commit_cache_clear.test",
         "test/sql/quack/staged_commit_added_files.test",

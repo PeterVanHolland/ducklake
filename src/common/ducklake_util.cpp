@@ -72,6 +72,49 @@ vector<string> DuckLakeUtil::ParseQuotedList(const string &input, char list_sepa
 	return result;
 }
 
+static void SkipSpaces(const string &input, idx_t &pos) {
+	while (pos < input.size() && StringUtil::CharacterIsSpace(input[pos])) {
+		pos++;
+	}
+}
+
+bool DuckLakeUtil::TryParseNameList(const string &input, vector<string> &result) {
+	idx_t pos = 0;
+	SkipSpaces(input, pos);
+	if (pos >= input.size()) {
+		return true;
+	}
+	while (true) {
+		string name;
+		if (input[pos] == '"') {
+			if (!StringUtil::TryParseQuotedString(input, pos, name)) {
+				return false;
+			}
+			SkipSpaces(input, pos);
+		} else {
+			auto end = MinValue<idx_t>(input.find(',', pos), input.size());
+			name = input.substr(pos, end - pos);
+			StringUtil::RTrim(name);
+			if (name.empty()) {
+				return false;
+			}
+			pos = end;
+		}
+		if (pos < input.size() && input[pos] != ',') {
+			return false;
+		}
+		result.push_back(std::move(name));
+		if (pos >= input.size()) {
+			return true;
+		}
+		pos++;
+		SkipSpaces(input, pos);
+		if (pos >= input.size()) {
+			return false;
+		}
+	}
+}
+
 string ParsedCatalogEntry::SchemaKey() const {
 	return DuckLakeUtil::ToQuotedList(schema_path, '.');
 }

@@ -4180,7 +4180,14 @@ WHERE %s
 		view_info.dialect = row.GetValue<string>(4);
 		view_info.sql = row.GetValue<string>(5);
 		if (!row.IsNull(6)) {
-			view_info.column_aliases = StringsToIdentifiers(DuckLakeUtil::ParseQuotedList(row.GetValue<string>(6)));
+			auto aliases = row.GetValue<string>(6);
+			vector<string> alias_names;
+			if (DuckLakeUtil::TryParseNameList(aliases, alias_names)) {
+				view_info.column_aliases = StringsToIdentifiers(alias_names);
+			} else {
+				// the view stays in the catalog as one that DuckDB cannot run
+				view_info.dialect += ", but its column aliases cannot be read: " + aliases;
+			}
 		}
 		if (!row.IsNull(7)) {
 			auto tags = row.GetValue<Value>(7);

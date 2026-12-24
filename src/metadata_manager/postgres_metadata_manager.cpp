@@ -591,12 +591,20 @@ ORDER BY c.relname, a.attnum)",
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
 }
 
+string PostgresMetadataManager::RemoteQuery(string query) const {
+	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return PostgresQuery(query);
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
-	SubstituteCatalogPlaceholders(remote_query,
-	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
-	return PostgresQuery(remote_query);
+	return RemoteQuery(DuckLakeMetadataManager::GetLatestSnapshotQuery(chain));
+}
+
+string PostgresMetadataManager::InlinedTablesWithRowsQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables,
+                                                           idx_t first, idx_t last) const {
+	// the union is standard SQL, so the server answers it in one round trip
+	return RemoteQuery(DuckLakeMetadataManager::InlinedTablesWithRowsQuery(inlined_tables, first, last));
 }
 
 string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot,
@@ -606,10 +614,8 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
 	auto remote_query =
 	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
 	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
-	SubstituteCatalogPlaceholders(remote_query,
-	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);
-	return PostgresQuery(remote_query);
+	return RemoteQuery(std::move(remote_query));
 }
 
 bool PostgresMetadataManager::MaterializeStatsCTEs() const {

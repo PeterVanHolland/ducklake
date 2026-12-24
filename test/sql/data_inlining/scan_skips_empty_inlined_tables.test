@@ -1,0 +1,242 @@
+# name: test/sql/data_inlining/scan_skips_empty_inlined_tables.test
+# description: A read probes the inlined data tables of a table for rows and reads only the ones that hold rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the statements that probe inlined data tables for rows and the ones that read an inlined data table
+statement ok
+CREATE MACRO inlined_statements() AS TABLE
+SELECT count(*) FILTER (contains(query, 'LIMIT 1)')) AS probes,
+       count(*) FILTER (NOT contains(query, 'LIMIT 1)')) AS reads
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_inlined_data_[0-9]')
+
+# a DuckDB catalog drops the empty table that a schema change supersedes, so its reads do not probe
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/scan_skips_plain.db' AS plain (
+	DATA_PATH '{TEST_DIR}/scan_skips_plain', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE plain.t (i INTEGER)
+
+statement ok
+INSERT INTO plain.t VALUES (1)
+
+statement ok
+ALTER TABLE plain.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO plain.t VALUES (2, 2)
+
+statement ok
+ALTER TABLE plain.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO plain.t VALUES (3, 3, 3)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query III
+SELECT sum(i), sum(j), sum(k) FROM plain.t
+----
+6	5	3
+
+statement ok
+CALL disable_logging()
+
+query II
+FROM inlined_statements()
+----
+0	3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a DuckDB catalog attached from here on keeps that empty table, as the other catalogs do
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"dropped_tables_stay_readable": false}')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/scan_skips_empty_inlined_tables')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.p AS SELECT range::INTEGER AS i FROM range(1000)
+
+loop k 0 49
+
+statement ok
+ALTER TABLE ducklake.p ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE ducklake.p DROP COLUMN c
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT sum(i) FROM ducklake.p
+----
+499500
+
+query I
+SELECT count(*) FROM ducklake.p
+----
+1000
+
+query I
+SELECT count(*) FROM ducklake.table_insertions('p', 0, 99)
+----
+1000
+
+statement ok
+CALL disable_logging()
+
+# each read probes the 99 inlined data tables of p with one statement and reads none of them
+query II
+FROM inlined_statements()
+----
+3	0
+
+# a Postgres server runs the probe itself
+query I
+SELECT (SELECT catalog_type FROM ducklake_settings('ducklake')) <> 'postgres'
+       OR bool_and(contains(query, 'postgres_query('))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'LIMIT 1)') AND regexp_matches(query, 'ducklake_inlined_data_[0-9]')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a probe unions 100 tables, the tables around the end of the first probe and the current one hold a row each
+loop k 0 4
+
+statement ok
+INSERT INTO ducklake.p VALUES (1000 + {k})
+
+statement ok
+ALTER TABLE ducklake.p ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO ducklake.p VALUES (2000 + {k}, {k})
+
+statement ok
+ALTER TABLE ducklake.p DROP COLUMN c
+
+endloop
+
+statement ok
+INSERT INTO ducklake.p VALUES (3000)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query II
+SELECT sum(i), count(*) FROM ducklake.p
+----
+514512	1009
+
+statement ok
+CALL disable_logging()
+
+query II
+FROM inlined_statements()
+----
+2	9
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT i FROM ducklake.p WHERE i >= 1000 ORDER BY ALL
+----
+1000
+1001
+1002
+1003
+2000
+2001
+2002
+2003
+3000
+
+statement ok
+DELETE FROM ducklake.p WHERE i = 1000
+
+query II
+SELECT sum(i), count(*) FROM ducklake.p
+----
+513512	1008
+
+# two inlined data tables are read without a probe
+statement ok
+CREATE TABLE ducklake.q (i INTEGER)
+
+statement ok
+INSERT INTO ducklake.q VALUES (1)
+
+statement ok
+ALTER TABLE ducklake.q ADD COLUMN j INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query II
+SELECT sum(i), sum(j) FROM ducklake.q
+----
+1	NULL
+
+statement ok
+CALL disable_logging()
+
+query II
+FROM inlined_statements()
+----
+0	2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# with a third one the probe leaves out the two that are empty
+statement ok
+ALTER TABLE ducklake.q ADD COLUMN k INTEGER
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query III
+SELECT sum(i), sum(j), sum(k) FROM ducklake.q
+----
+1	NULL	NULL
+
+statement ok
+CALL disable_logging()
+
+query II
+FROM inlined_statements()
+----
+1	1
+
+# a flush drops the superseded tables, which it empties
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query IIII
+SELECT sum(i), count(*), (SELECT sum(i) FROM ducklake.q), (SELECT count(k) FROM ducklake.q) FROM ducklake.p
+----
+513512	1008	1	0

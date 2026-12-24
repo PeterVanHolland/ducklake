@@ -2473,9 +2473,14 @@ void DuckLakeMetadataManager::VerifyV2_0RowCompanions(const V2_0RowCompanions &r
 	}
 }
 
+//! One row with `value` when the metadata table holds a row
+template <class T>
+static string HasRowsQuery(const T &table, idx_t value = 1) {
+	return StringUtil::Format("SELECT %d FROM {METADATA_CATALOG}.%s LIMIT 1", value, table);
+}
+
 bool DuckLakeMetadataManager::TableHasRows(const string &table) {
-	auto probe =
-	    Query(StringUtil::Format("SELECT COUNT(*) FROM (SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1) t", table));
+	auto probe = Query(StringUtil::Format("SELECT COUNT(*) FROM (%s) t", HasRowsQuery(table)));
 	probe->ThrowIfError("Failed to probe the rows of " + table + " in DuckLake: ");
 	for (auto &row : *probe) {
 		return row.GetValue<int64_t>(0) > 0;
@@ -3888,6 +3893,44 @@ vector<DuckLakeInlinedTableInfo> DuckLakeMetadataManager::GetInlinedDataTables(c
 		}
 	}
 	return result;
+}
+
+//! A probe is a statement of its own, so two tables are read without one
+static constexpr idx_t MIN_INLINED_TABLES_TO_PROBE = 3;
+//! Bounds the planning cost of a probe
+static constexpr idx_t MAX_INLINED_TABLES_PER_PROBE = 100;
+
+string DuckLakeMetadataManager::InlinedTablesWithRowsQuery(const vector<DuckLakeInlinedTableInfo> &inlined_tables,
+                                                           idx_t first, idx_t last) const {
+	string query;
+	for (idx_t table_idx = first; table_idx < last; table_idx++) {
+		if (!query.empty()) {
+			query += " UNION ALL ";
+		}
+		query += "(" + HasRowsQuery(inlined_tables[table_idx].table_name, table_idx) + ")";
+	}
+	return query;
+}
+
+void DuckLakeMetadataManager::SkipEmptyInlinedTables(vector<DuckLakeInlinedTableInfo> &inlined_tables) {
+	// a schema change drops the empty table it supersedes where dropped tables stay readable
+	if (DroppedTablesStayReadable() || inlined_tables.size() < MIN_INLINED_TABLES_TO_PROBE) {
+		return;
+	}
+	set<idx_t> with_rows;
+	for (idx_t first = 0; first < inlined_tables.size(); first += MAX_INLINED_TABLES_PER_PROBE) {
+		auto last = MinValue<idx_t>(first + MAX_INLINED_TABLES_PER_PROBE, inlined_tables.size());
+		auto result = Query(InlinedTablesWithRowsQuery(inlined_tables, first, last));
+		result->ThrowIfError("Failed to get the inlined data tables with rows from DuckLake: ");
+		for (auto &row : *result) {
+			with_rows.insert(row.GetValue<idx_t>(0));
+		}
+	}
+	vector<DuckLakeInlinedTableInfo> result_tables;
+	for (auto &table_idx : with_rows) {
+		result_tables.push_back(std::move(inlined_tables[table_idx]));
+	}
+	inlined_tables = std::move(result_tables);
 }
 
 identifier_set_t DuckLakeMetadataManager::GetInlinedTableNames(TableIndex table_id) {
@@ -7108,7 +7151,7 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
 }
 
 string DuckLakeMetadataManager::InlinedTableHasRowsQuery(const Identifier &table_name) {
-	return StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1;", table_name);
+	return HasRowsQuery(table_name) + ";";
 }
 
 string DuckLakeMetadataManager::DropInlinedTableSql(idx_t table_id, idx_t schema_version,

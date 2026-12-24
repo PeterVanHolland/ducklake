@@ -466,10 +466,18 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
 	return result;
 }
 
+vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTablesToRead(DuckLakeTransaction &transaction,
+                                                                                DuckLakeSnapshot snapshot,
+                                                                                bool include_local_changes) const {
+	auto result = GetInlinedDataTables(transaction, snapshot, include_local_changes);
+	transaction.GetMetadataManager().SkipEmptyInlinedTables(result);
+	return result;
+}
+
 idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	idx_t total = 0;
-	for (auto &inlined_table : GetInlinedDataTables(transaction, snapshot)) {
+	for (auto &inlined_table : GetInlinedDataTablesToRead(transaction, snapshot)) {
 		total += metadata_manager.GetNetInlinedRowCount(inlined_table.table_name, snapshot);
 	}
 	return total;

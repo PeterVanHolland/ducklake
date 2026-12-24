@@ -131,7 +131,7 @@ void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, 
 			auto &metadata_manager = DuckLakeTransaction::Get(context, data.catalog).GetMetadataManager();
 			auto files = metadata_manager.GetOrphanFilesForCleanup(data.timestamp_filter, removal_lock);
 			if (!data.dry_run) {
-				// a client that wrote one of the files cannot commit it from here on
+				// the paths are remembered before their files are removed
 				vector<string> canonical_paths;
 				canonical_paths.reserve(files.size());
 				for (auto &file : files) {

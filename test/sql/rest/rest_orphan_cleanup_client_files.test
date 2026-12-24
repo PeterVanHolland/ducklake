@@ -210,7 +210,7 @@ SELECT count(*), sum(k) FROM rest_lake.t
 ----
 103	7949
 
-# a group of three commits: the server refuses the one with a removed file and commits the other two
+# of a group of three commits the server refuses the one with a removed file and commits the other two
 statement ok
 COPY (SELECT 6000::BIGINT AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/member_0.parquet' (FORMAT PARQUET, FIELD_IDS {k: 1})
 
@@ -258,8 +258,7 @@ endloop
 statement ok rest_db:rest_server_con
 SET ducklake_debug_rest_commit_hold=0
 
-# the hold was met: only after 60 seconds does a request leave a hold that is not met, so in less time the three
-# requests waited in the queue together and the server took them as one group
+# an end in less than the 60 seconds of an unmet hold shows that the three requests queued together
 query I
 SELECT epoch_us(now()) - getvariable('group_started_us') < 60000000
 ----

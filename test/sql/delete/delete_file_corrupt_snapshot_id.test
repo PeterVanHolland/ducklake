@@ -1,0 +1,127 @@
+# name: test/sql/delete/delete_file_corrupt_snapshot_id.test
+# description: A parquet delete file with a negative or NULL snapshot id is refused by scans and by the change feeds
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/delete_file_corrupt_snapshot_id', DATA_INLINING_ROW_LIMIT 0, WRITE_DELETION_VECTORS false)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range::INTEGER AS i FROM range(10)
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 0
+
+statement ok
+SET VARIABLE first_delete = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+DELETE FROM ducklake.t WHERE i = 1
+
+statement ok
+SET VARIABLE second_delete = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+SET VARIABLE delete_path = (SELECT delete_file FROM ducklake_list_files('ducklake', 't'))
+
+# the second row of the delete file gets a snapshot id that no snapshot has
+foreach snapshot_id -1 NULL
+
+statement ok
+COPY (SELECT * FROM (VALUES ('f', 0::BIGINT, getvariable('first_delete')), ('f', 1::BIGINT, ${snapshot_id}::BIGINT))
+	v(file_path, pos, _ducklake_internal_snapshot_id))
+TO (getvariable('delete_path')) (FORMAT PARQUET)
+
+# the feeds read the delete file with a filter on the snapshot id
+statement error
+SELECT * FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first_delete'), getvariable('second_delete'))
+----
+Invalid Input Error: Invalid delete data - snapshot_id cannot be
+
+statement error
+SELECT * FROM ducklake_table_changes('ducklake', 'main', 't', getvariable('first_delete'), getvariable('second_delete'))
+----
+Invalid Input Error: Invalid delete data - snapshot_id cannot be
+
+statement error
+SELECT sum(i) FROM ducklake.t
+----
+Invalid Input Error: Invalid delete data - snapshot_id cannot be
+
+statement error
+SELECT sum(i) FROM ducklake.t AT (VERSION => getvariable('first_delete'))
+----
+Invalid Input Error: Invalid delete data - snapshot_id cannot be
+
+statement error
+DELETE FROM ducklake.t WHERE i = 5
+----
+Invalid Input Error: Invalid delete data - snapshot_id cannot be
+
+endloop
+
+statement ok
+COPY (SELECT * FROM (VALUES ('f', 0::BIGINT, getvariable('first_delete')), ('f', 1::BIGINT, -1::BIGINT))
+	v(file_path, pos, _ducklake_internal_snapshot_id))
+TO (getvariable('delete_path')) (FORMAT PARQUET)
+
+statement error
+SELECT sum(i) FROM ducklake.t
+----
+snapshot_id cannot be negative - but found -1
+
+# the snapshot id column is a BIGINT
+statement ok
+COPY (SELECT * FROM (VALUES ('f', 0::BIGINT, 2::INTEGER), ('f', 1::BIGINT, 3::INTEGER))
+	v(file_path, pos, _ducklake_internal_snapshot_id))
+TO (getvariable('delete_path')) (FORMAT PARQUET)
+
+statement error
+SELECT sum(i) FROM ducklake.t
+----
+_ducklake_internal_snapshot_id must be a BIGINT
+
+# the errors left the database usable, and a delete file with both snapshot ids is read again
+statement ok
+COPY (SELECT * FROM (VALUES ('f', 0::BIGINT, getvariable('first_delete')), ('f', 1::BIGINT, getvariable('second_delete')))
+	v(file_path, pos, _ducklake_internal_snapshot_id))
+TO (getvariable('delete_path')) (FORMAT PARQUET)
+
+# each feed window returns the rows of its own snapshots
+query III
+SELECT rowid, i, snapshot_id - getvariable('first_delete') FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first_delete'), getvariable('second_delete')) ORDER BY rowid
+----
+0	0	0
+1	1	1
+
+query II
+SELECT rowid, i FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('first_delete'), getvariable('first_delete'))
+----
+0	0
+
+query II
+SELECT rowid, i FROM ducklake_table_deletions('ducklake', 'main', 't', getvariable('second_delete'), getvariable('second_delete'))
+----
+1	1
+
+query I
+SELECT count(*) FROM ducklake_table_changes('ducklake', 'main', 't', getvariable('second_delete'), getvariable('second_delete'))
+----
+1
+
+query II
+SELECT sum(i), count(i + 0) FROM ducklake.t
+----
+44	8
+
+query II
+SELECT sum(i), count(i + 0) FROM ducklake.t AT (VERSION => getvariable('first_delete'))
+----
+45	9

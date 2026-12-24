@@ -677,6 +677,7 @@
         "test/sql/deletion_inlining/inlined_delete_ends_without_probe.test",
         "test/sql/migration/v20_inlined_dropped_table_rows.test",
         "test/sql/migration/v20_inlined_orphan_deletions.test",
+        "test/sql/migration/v20_inlined_delete_user_tables.test",
         "test/sql/migration/v20_inlined_rows_after_first_batch.test",
         "test/sql/migration/v20_inlined_interrupted_step.test",
         "test/sql/migration/v10_id_counter_migration.test",

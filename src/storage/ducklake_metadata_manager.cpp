@@ -2707,13 +2707,17 @@ bool DuckLakeMetadataManager::V2_0InlinedCompanion::Incomplete() const {
 	return false;
 }
 
+static optional_idx InlinedDeletionTableId(const string &name);
+
 vector<string> DuckLakeMetadataManager::ProbedInlinedDeletionTables() {
 	ProbeMetadataSchema();
 	vector<string> names;
 	if (probed_all_columns) {
 		// the deletion tables are not registered, the scan of the schema lists them by their name
 		for (auto &entry : probed_columns) {
-			if (StringUtil::StartsWith(entry.first, INLINED_DELETION_TABLE_PREFIX)) {
+			// user tables can share the prefix
+			if (StringUtil::StartsWith(entry.first, INLINED_DELETION_TABLE_PREFIX) &&
+			    InlinedDeletionTableId(entry.first).IsValid()) {
 				names.push_back(entry.first);
 			}
 		}

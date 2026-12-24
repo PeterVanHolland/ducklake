@@ -698,7 +698,7 @@ string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const 
 	// a row born at the commit snapshot is not ended, the callers write it after the ends or leave it out
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.ducklake_%s_visibility
     (branch_id, %s, row_branch_id, row_snapshot, end_snapshot)
-SELECT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
+SELECT DISTINCT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
 FROM {METADATA_CATALOG}.%s t
 WHERE %s AND %s;
 )",

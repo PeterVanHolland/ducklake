@@ -19,6 +19,9 @@ PLACEHOLDER = re.compile(r"\$\{\w+\}")
 # A REST client attaches to a server, which serves the lake whatever its metadata catalog
 DIRECT_ATTACH = re.compile(r"'ducklake:(?!rest:)")
 DATABASE = re.compile(r"[a-z0-9_-]+")
+PREFIX = re.compile(r"[a-z0-9_]+")
+# The default prefix, for a runner that is not compared
+SCHEMA_PREFIX = "run_"
 BLOCK = re.compile(r"@(for|if|end)\b\s*(.*?)")
 LOOP = re.compile(r"(\w+)\s+in\s+range\((.*)\)")
 SUBSTITUTION = re.compile(r"@\{([^}]*)\}")
@@ -103,16 +106,24 @@ class SQLiteCatalog(DuckDBCatalog):
 class PostgresCatalog:
     """Keeps every metadata store in a schema of the database that the pg_database argument names"""
 
-    def __init__(self, database):
+    def __init__(self, database, prefix=SCHEMA_PREFIX):
         # The runner lowercases argument defaults, so a name with upper case would select another database
         if not DATABASE.fullmatch(database):
             raise ValueError(f"invalid PostgreSQL database {database}: use only lower case letters, digits, _ and -")
+        if not PREFIX.fullmatch(prefix):
+            raise ValueError(f"invalid PostgreSQL schema prefix {prefix}: use only lower case letters, digits and _")
         lines = POSTGRES_FUNCTIONS.read_text(encoding="utf-8").splitlines()
         self.functions = " ".join(" ".join(line for line in lines if not line.lstrip().startswith("--")).split())
         self.database = database
+        self.prefix = prefix
 
     def header(self):
-        return ["require postgres_scanner", "", f"argument pg_database {self.database}", ""]
+        # The prefix of the schema names lets two runners share a database
+        arguments = [f"argument pg_database {self.database}", f"argument pg_schema_prefix {self.prefix}"]
+        return ["require postgres_scanner", "", *arguments, ""]
+
+    def schema(self, store):
+        return "${pg_schema_prefix}" + store
 
     def server(self, sql):
         # Detach the administrative connection right away, so it never shows up in a timed catalog listing
@@ -123,19 +134,20 @@ class PostgresCatalog:
         ]
 
     def create(self, store):
-        return self.server(f'DROP SCHEMA IF EXISTS "{store}" CASCADE')
+        return self.server(f'DROP SCHEMA IF EXISTS "{self.schema(store)}" CASCADE')
 
     def attach(self, if_not_exists, store, alias, options):
         suffix = f", {options}" if options else ""
         return [
             f"ATTACH {if_not_exists}'ducklake:postgres:dbname=${{pg_database}}' AS {alias} "
-            f"(METADATA_SCHEMA '{store}'{suffix});"
+            f"(METADATA_SCHEMA '{self.schema(store)}'{suffix});"
         ]
 
     def seal(self, store):
-        return self.server(f"{self.functions} SELECT pg_temp.ducklake_regression_seal('{store}')")
+        return self.server(f"{self.functions} SELECT pg_temp.ducklake_regression_seal('{self.schema(store)}')")
 
     def copy(self, source, target):
+        source, target = self.schema(source), self.schema(target)
         return self.server(f"{self.functions} SELECT pg_temp.ducklake_regression_copy('{source}', '{target}')")
 
     def rollback(self, source, target):

@@ -438,6 +438,7 @@
     {
       "reason": "A data-only commit of a quack catalog runs on the server, so the client log never shows the metadata reads it makes",
       "paths": [
+        "test/sql/stats/stale_record_count_read_back_queries.test",
         "test/sql/stats/stats_reads_filter_table.test",
         "test/sql/stats/null_first_bounds_unrelated_commits.test",
         "test/sql/retry/id_counter_row_ids.test",

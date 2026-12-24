@@ -1,0 +1,44 @@
+# name: test/sql/rest/rest_drop_more_records_than_stored.test
+# description: A commit request that drops a data file with more records than the table holds is refused
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO dl.t SELECT range + 100 FROM range(15)
+
+# the request names the file of twenty records with thirty-six
+statement ok rest_db:rest_server_con
+SET VARIABLE drop_request = (
+SELECT '{"requests": [{"delete_data": {"table_id": ' || table_id || ', "dropped_files": [{"data_file_id": ' ||
+       data_file_id || ', "path": "' || path || '", "record_count": 36, "file_size_bytes": ' || file_size_bytes || '}]}}]}'
+FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE record_count = 20)
+
+set variable drop_request <variable:rest_server_con:drop_request>
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%Cannot drop data files with 36 records from table%hold 35 records'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{drop_request}')
+----
+409	true
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+35	1795
+
+query I rest_db:rest_server_con
+SELECT record_count FROM __ducklake_metadata_rest_lake.ducklake_table_stats
+----
+35

@@ -1,0 +1,104 @@
+# name: test/sql/metadata/register_metadata_profile_type_overrides.test
+# description: A column type override of a metadata profile must be the name of one type
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+# text that is not a type
+statement error
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "NOT A TYPE("}}}')
+----
+profile "duckdb": the column type override of "INTEGER" must be the name of one type, not "NOT A TYPE("
+
+# text that ends the column list and adds a statement
+statement error
+CALL ducklake_register_metadata_profile('duckdb',
+  '{"types": {"column_type_overrides": {"INTEGER": "INTEGER); DROP TABLE ducklake_snapshot; --"}}}')
+----
+must be the name of one type, not "INTEGER); DROP TABLE ducklake_snapshot; --"
+
+statement error
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": ""}}}')
+----
+must be the name of one type, not ""
+
+# a second column
+statement error
+CALL ducklake_register_metadata_profile('duckdb',
+  '{"types": {"column_type_overrides": {"INTEGER": "INTEGER, extra INTEGER"}}}')
+----
+must be the name of one type, not "INTEGER, extra INTEGER"
+
+# a constraint
+statement error
+CALL ducklake_register_metadata_profile('duckdb',
+  '{"types": {"column_type_overrides": {"INTEGER": "INTEGER NOT NULL"}}}')
+----
+must be the name of one type, not "INTEGER NOT NULL"
+
+# a comment that hides the rest of the statement
+statement error
+CALL ducklake_register_metadata_profile('duckdb',
+  '{"types": {"column_type_overrides": {"INTEGER": "INTEGER -- signed"}}}')
+----
+must be the name of one type, not "INTEGER -- signed"
+
+# text that parses in a cast after it closed a parenthesis that it did not open
+statement error
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "INTEGER), (0"}}}')
+----
+must be the name of one type, not "INTEGER), (0"
+
+# the same behind a no-break space, which the parser replaces before it reads the escaped quote
+statement error
+CALL ducklake_register_metadata_profile('duckdb',
+  '{"types": {"column_type_overrides": {"INTEGER": "ENUM(\u00a0E''\\''('')), (0"}}}')
+----
+must be the name of one type, not "ENUM(
+
+# a refused profile is not registered
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_type_overrides_refused.db' AS lake
+  (DATA_PATH '{TEST_DIR}/profile_type_overrides_refused', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (42)
+
+query T
+SELECT typeof(i) FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+----
+INTEGER
+
+statement ok
+DETACH lake
+
+# a type can have parameters, more than one word, brackets, quotes and a parenthesis in a quoted part
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {
+  "INTEGER": "DECIMAL(18, 0)", "FLOAT": "DOUBLE PRECISION", "DATE": "TIMESTAMP WITH TIME ZONE",
+  "TINYINT": "INTEGER[]", "UTINYINT": "\"INTEGER\"", "USMALLINT": "ENUM('')'')"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_type_overrides.db' AS lake
+  (DATA_PATH '{TEST_DIR}/profile_type_overrides', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, f FLOAT)
+
+statement ok
+INSERT INTO lake.t VALUES (42, 1.5)
+
+query TT
+SELECT typeof(i), typeof(f) FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+----
+DECIMAL(18,0)	DOUBLE
+
+query ITRT
+SELECT i, typeof(i), f, typeof(f) FROM lake.t
+----
+42	INTEGER	1.5	FLOAT

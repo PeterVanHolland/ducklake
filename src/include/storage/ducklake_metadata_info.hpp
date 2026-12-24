@@ -648,6 +648,40 @@ struct DuckLakeEarlierDeleteFile {
 	idx_t snapshot_max;
 };
 
+//! The dates of the deletes that a data file lost to an expiry
+struct DuckLakeLostDeletes {
+	//! The snapshot after the last one that is left before the end of the file, no lost delete is earlier
+	idx_t first_snapshot;
+	//! The date of all rows of the file, the snapshot after its last insert when that is later
+	idx_t file_snapshot;
+};
+
+//! A deleted data file with rows of several snapshots that lost its deletes, its rows are dated one by one
+struct DuckLakeLostRowDates {
+	//! The position of the file among the deletion entries
+	idx_t entry_idx;
+	//! The date of the rows that were inserted before it
+	idx_t first_snapshot;
+	//! The last date of a row that is dated after its own insert
+	optional_idx last_snapshot;
+};
+
+//! The snapshots of a range that rewrote data files of a table and still exist, as the change feed reads them
+struct DuckLakeRewriteSnapshots {
+	//! The rewrites that only moved rows, the change feed skips them
+	set<idx_t> skipped;
+	//! The files that the other rewrites ended, with the snapshots that date the deletion of their rows
+	map<idx_t, DuckLakeLostDeletes> lost_files;
+};
+
+//! The verdict on a rewrite whose previous snapshot is expired
+struct DuckLakeLostFiles {
+	//! Whether an expiry removed files that the rewrite ended
+	bool lost = false;
+	//! The files it ended that are left, with the snapshots that date the deletion of their rows
+	map<idx_t, DuckLakeLostDeletes> ended_files;
+};
+
 struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;

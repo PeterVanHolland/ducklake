@@ -1114,7 +1114,7 @@ A data file whose rows were deleted between two snapshots.
 | `row_snapshot_max` | `uint64` (optional) | Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own snapshots. |
 | `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range. |
 | `file_id` | `uint64` (optional) | The id of the data file. |
-| `inlined_file_deletions` | list of `uint64` (default `[]`) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. |
+| `inlined_file_deletions` | list of `uint64` (default `[]`) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. For a file that was deleted entirely after it lost its delete files, also the rows that were deleted at another snapshot than `snapshot_id`. |
 
 ### `DropEntryType`
 

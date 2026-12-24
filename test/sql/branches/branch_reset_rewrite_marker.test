@@ -166,12 +166,14 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS at_dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev')
 
-# a marker whose snapshot row left the lineage hides nothing, the file of that rewrite is an insert
+# a marker whose snapshot row left the lineage hides nothing, the file of that rewrite is an insert. The rewrite
+# at 4 then follows a snapshot that is gone and ended no file that is left, so the feed reads its file as an insert
 query IIII
 SELECT snapshot_id, rowid, change_type, i FROM at_dev.table_changes('t', 2, 5) ORDER BY snapshot_id, rowid
 ----
 2	0	insert	1
 3	1002	insert	33
+4	1000	insert	44
 
 statement ok
 DETACH at_dev

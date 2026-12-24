@@ -2,17 +2,35 @@
 # description: A 100K-row table in ten files with delete commits before and after a rewrite of them into one, read-only
 # group: [fixtures]
 
-cache_file rewritten_history_ready.marker
+argument lake rewritten_history
 
-# Snapshots 2 to 11 insert one file each, 12 to 21 delete, 22 rewrites the ten files into one and 23 to 32 delete again
+# The snapshots that the fixture expires, none by default
+argument expired 99
+
+# The rows of each of the ten inserts
+argument rows 10000
+
+# The files below this size are merged between the inserts and the deletes, none by default. A merge takes snapshot 12
+argument merge_below 1
+
+# The snapshot of the rewrite, 23 behind a merge
+argument rewrite 22
+
+cache_file ${lake}_ready.marker
+
+# Snapshots 2 to 11 insert one file each, 12 to 21 delete, 22 rewrites the ten files into one and 23 to 32 delete again.
+# With a merge every snapshot from the first delete on is one later
 load
-@create rewritten_history
-@attach rewritten_history AS lake (DATA_PATH '${BENCHMARK_DIR}/rewritten_history_files', DATA_INLINING_ROW_LIMIT 0)
+@create ${lake}
+@attach ${lake} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DATA_INLINING_ROW_LIMIT 0)
 CREATE TABLE lake.t (id BIGINT, v BIGINT);
 BEGIN;
 @for k in range(10)
-INSERT INTO lake.t SELECT i, i FROM range(@{k} * 10000, (@{k} + 1) * 10000) t(i); COMMIT; BEGIN;
+INSERT INTO lake.t SELECT i, i FROM range(@{k} * ${rows}, (@{k} + 1) * ${rows}) t(i); COMMIT; BEGIN;
 @end
+COMMIT;
+CALL ducklake_merge_adjacent_files('lake', max_file_size => ${merge_below});
+BEGIN;
 @for r in range(10)
 DELETE FROM lake.t WHERE id % 100 = @{r}; COMMIT; BEGIN;
 @end
@@ -23,15 +41,19 @@ BEGIN;
 DELETE FROM lake.t WHERE id % 100 = @{r}; COMMIT; BEGIN;
 @end
 COMMIT;
-SELECT CASE WHEN (SELECT count(*) <> 33 FROM lake.snapshots())
-OR (SELECT count(*) <> 1 FROM lake.snapshots() WHERE snapshot_id = 22 AND changes::VARCHAR LIKE '%rewrite_delete%')
-OR (SELECT count(*) <> 1 FROM __ducklake_metadata_lake.ducklake_file_visibility WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = 22)
-THEN error('rewritten_history: expected 33 snapshots and one rewritten file at snapshot 22') END;
+CALL ducklake_expire_snapshots('lake', versions => [${expired}]);
+SELECT CASE WHEN (SELECT count(*) <> ${rewrite} + 11 - (SELECT count(*) FROM unnest([${expired}]) e(v)
+WHERE v <= ${rewrite} + 10) FROM lake.snapshots() WHERE snapshot_id <= ${rewrite} + 10)
+OR (SELECT count(*) <> 1 - list_contains([${expired}], ${rewrite})::INT FROM lake.snapshots()
+WHERE snapshot_id = ${rewrite} AND changes::VARCHAR LIKE '%rewrite_delete%')
+OR (SELECT count(*) <> 1 FROM __ducklake_metadata_lake.ducklake_file_visibility
+WHERE branch_id = 0 AND is_delete = FALSE AND snapshot_id = ${rewrite})
+THEN error('${lake}: expected the snapshots without the expired ones and one rewritten file at ${rewrite}') END;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;
-@seal rewritten_history
-COPY (SELECT 1) TO '${BENCHMARK_DIR}/rewritten_history_ready.marker' (FORMAT CSV);
-@attach rewritten_history AS lake (READ_ONLY)
+@seal ${lake}
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@attach ${lake} AS lake (READ_ONLY)
 
 reload
-@attach rewritten_history AS lake (READ_ONLY)
+@attach ${lake} AS lake (READ_ONLY)

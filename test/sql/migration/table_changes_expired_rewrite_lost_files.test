@@ -1,0 +1,292 @@
+# name: test/sql/migration/table_changes_expired_rewrite_lost_files.test
+# description: the change feed dates the rows that an expired rewrite ended before the rows the table got in between
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6, which then expired the snapshots of the changes and rewrites and so removed delete files
+unzip data/old_ducklake/expired_rewrite_lost_files.db.gz {TEST_DIR}/expired_rewrite_lost_files.db
+
+unzip data/old_ducklake/expired_rewrite_lost_files.db.gz {TEST_DIR}/expired_rewrite_lost_files_migrated.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/expired_rewrite_lost_files.db' AS lake
+(DATA_PATH 'data/old_ducklake/expired_rewrite_lost_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/expired_rewrite_lost_files_migrated.db' AS migrated
+(DATA_PATH 'data/old_ducklake/expired_rewrite_lost_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+METADATA_CATALOG 'migrated_meta')
+
+query II
+SELECT (SELECT value FROM lake.options() WHERE option_name = 'version'),
+	(SELECT value FROM migrated.options() WHERE option_name = 'version')
+----
+1.0	2.0-dev1
+
+foreach catalog lake migrated
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM {catalog}.snapshots()
+----
+[0, 1, 2, 5, 6, 7, 11, 12, 13, 16, 17, 18, 22, 23, 24, 25, 28, 29, 30, 32, 33, 34, 35, 40, 41, 42, 45]
+
+# the new version of the UPDATE is in a file of snapshot 3, the rows of the rewritten file go at 3 and not after it
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('updated', 2, 5) WHERE snapshot_id > 2
+ORDER BY ALL
+----
+3	0	delete	1	one
+3	1	update_postimage	2	TWO
+3	1	update_preimage	2	two
+3	2	delete	3	three
+4	0	insert	1	one
+4	2	insert	3	three
+5	4	insert	4	four
+
+query III
+SELECT snapshot_id, rowid, v FROM ducklake_table_deletions('{catalog}', 'main', 'updated', 2, 5) ORDER BY ALL
+----
+3	0	one
+3	1	two
+3	2	three
+
+query I
+SELECT list((rowid, a, v) ORDER BY rowid) FROM {catalog}.updated AT (VERSION => 5)
+----
+[(0, 1, one), (1, 2, TWO), (2, 3, three), (4, 4, four)]
+
+# two UPDATEs of the row at 8 and 9 before the rewrite at 10
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('updated_twice', 7, 11)
+WHERE snapshot_id > 7 ORDER BY ALL
+----
+8	0	delete	1	one
+8	1	delete	2	two
+8	2	delete	3	three
+9	1	insert	2	TWO2
+10	0	insert	1	one
+10	2	insert	3	three
+11	5	insert	4	four
+
+query I
+SELECT list((rowid, a, v) ORDER BY rowid) FROM {catalog}.updated_twice AT (VERSION => 11)
+----
+[(0, 1, one), (1, 2, TWO2), (2, 3, three), (5, 4, four)]
+
+# no row arrived between the DELETE at 14 and the rewrite at 15, the rewrite reports what it ended and wrote
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('deleted', 13, 16) WHERE snapshot_id > 13
+ORDER BY ALL
+----
+15	0	update_postimage	1	one
+15	0	update_preimage	1	one
+15	1	delete	2	two
+15	2	update_postimage	3	three
+15	2	update_preimage	3	three
+16	3	insert	4	four
+
+# an INSERT at 20 between the DELETE and the rewrite, the catalog cannot tell it from an UPDATE
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('inserted', 18, 22) WHERE snapshot_id > 18
+ORDER BY ALL
+----
+19	0	delete	1	one
+19	1	delete	2	two
+19	2	delete	3	three
+20	3	insert	9	nine
+21	0	insert	1	one
+21	2	insert	3	three
+22	4	insert	4	four
+
+query I
+SELECT list((rowid, a, v) ORDER BY rowid) FROM {catalog}.inserted AT (VERSION => 22)
+----
+[(0, 1, one), (2, 3, three), (3, 9, nine), (4, 4, four)]
+
+# the delete file of the DELETE at 25 is left, nothing is lost
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('kept_delete', 24, 28)
+WHERE snapshot_id > 24 ORDER BY ALL
+----
+25	1	delete	2	two
+26	3	insert	9	nine
+27	0	update_postimage	1	one
+27	0	update_preimage	1	one
+27	2	update_postimage	3	three
+27	2	update_preimage	3	three
+28	4	insert	4	four
+
+# a DELETE of every row of a file at 32, a snapshot that is left
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('full_delete', 30, 33)
+WHERE snapshot_id > 30 ORDER BY ALL
+----
+31	3	insert	9	nine
+32	0	delete	1	one
+32	1	delete	2	two
+32	2	delete	3	three
+33	4	insert	4	four
+
+# a merged file with rows of 35 and 36, each row goes after its own insert
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('merged', 35, 40) WHERE snapshot_id > 35
+ORDER BY ALL
+----
+36	0	delete	1	one
+36	1	delete	2	two
+36	2	insert	3	three
+37	2	delete	3	three
+38	1	insert	2	TWO
+39	0	insert	1	one
+39	2	insert	3	three
+40	4	insert	4	four
+
+query I
+SELECT list((rowid, a, v) ORDER BY rowid) FROM {catalog}.merged AT (VERSION => 40)
+----
+[(0, 1, one), (1, 2, TWO), (2, 3, three), (4, 4, four)]
+
+# the DELETE of the other rows at 44 ended the file and left its delete file open, nothing is lost
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('full_delete_expired', 42, 45)
+WHERE snapshot_id > 42 ORDER BY ALL
+----
+43	1	update_postimage	2	TWO
+43	1	update_preimage	2	two
+44	0	delete	1	one
+44	2	delete	3	three
+45	4	insert	4	four
+
+endloop
+
+# a branch of the migrated lake reads the feed that it inherits
+statement ok
+CALL ducklake_create_branch('migrated', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/expired_rewrite_lost_files_migrated.db' AS dev
+(DATA_PATH 'data/old_ducklake/expired_rewrite_lost_files/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'migrated_meta',
+BRANCH 'dev')
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM dev.table_changes('merged', 35, 40) WHERE snapshot_id > 35
+ORDER BY ALL
+----
+36	0	delete	1	one
+36	1	delete	2	two
+36	2	insert	3	three
+37	2	delete	3	three
+38	1	insert	2	TWO
+39	0	insert	1	one
+39	2	insert	3	three
+40	4	insert	4	four
+
+# a branch from snapshot 13 commits rows at its own snapshots 14 to 21, main dates by its own lineage
+statement ok
+CALL ducklake_create_branch('migrated', 'early', version => 13)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/expired_rewrite_lost_files_migrated.db' AS early
+(DATA_PATH '{TEST_DIR}/expired_rewrite_lost_files_early/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'migrated_meta',
+BRANCH 'early')
+
+loop i 0 8
+
+statement ok
+INSERT INTO early.deleted VALUES (100 + {i}, 'early')
+
+endloop
+
+query II
+SELECT max(snapshot_id), count(*) FROM early.snapshots() WHERE snapshot_id > 13
+----
+21	8
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM migrated.table_changes('deleted', 13, 16) WHERE snapshot_id > 13
+ORDER BY ALL
+----
+15	0	update_postimage	1	one
+15	0	update_preimage	1	one
+15	1	delete	2	two
+15	2	update_postimage	3	three
+15	2	update_preimage	3	three
+16	3	insert	4	four
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM migrated.table_changes('inserted', 18, 22) WHERE snapshot_id > 18
+ORDER BY ALL
+----
+19	0	delete	1	one
+19	1	delete	2	two
+19	2	delete	3	three
+20	3	insert	9	nine
+21	0	insert	1	one
+21	2	insert	3	three
+22	4	insert	4	four
+
+# a lake of DuckDB 1.5.6 with inlined rows, read at its own version
+unzip data/old_ducklake/expired_rewrite_inlined.db.gz {TEST_DIR}/expired_rewrite_inlined.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/expired_rewrite_inlined.db' AS inlined
+(DATA_PATH 'data/old_ducklake/expired_rewrite_inlined/', OVERRIDE_DATA_PATH TRUE)
+
+# a flush moved the deletion of the UPDATE at 8 to a delete file that is gone, the inlined deletion at 12 keeps its date
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM inlined.table_changes('flushed', 7, 18)
+WHERE snapshot_id > 7 AND a <= 3 ORDER BY ALL
+----
+8	0	delete	1	v1
+8	1	update_postimage	2	TWO
+8	1	update_preimage	2	v2
+12	2	delete	3	v3
+15	0	insert	1	v1
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM inlined.table_changes('flushed', 7, 18) WHERE snapshot_id > 7
+GROUP BY ALL ORDER BY ALL
+----
+8	delete	10
+8	update_postimage	1
+8	update_preimage	1
+12	delete	1
+15	insert	10
+18	insert	1
+
+# the last version of a row that was updated twice is inlined at 13, the file of its first version is gone
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM inlined.table_changes('chain', 5, 19)
+WHERE snapshot_id > 5 AND a <= 3 ORDER BY ALL
+----
+8	0	delete	1	v1
+8	1	delete	2	v2
+8	2	delete	3	v3
+13	1	insert	2	TWO2
+16	0	insert	1	v1
+16	2	insert	3	v3
+
+# as the first table, and a merge put the rows that the rewrite at 17 wrote into a file with later rows
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM inlined.table_changes('merged_output', 6, 21)
+WHERE snapshot_id > 6 AND a <= 3 ORDER BY ALL
+----
+8	0	delete	1	v1
+8	1	delete	2	v2
+10	1	insert	2	TWO
+14	2	delete	3	v3
+17	0	insert	1	v1
+
+# the inlined deletion of the UPDATE at 24 is left and explains what the rewrite at 25 wrote, nothing is lost
+query III
+SELECT snapshot_id, change_type, count(*) FROM inlined.table_changes('complete', 23, 26) WHERE snapshot_id > 23
+GROUP BY ALL ORDER BY ALL
+----
+24	update_postimage	1
+24	update_preimage	1
+25	update_postimage	11
+25	update_preimage	11
+26	insert	1

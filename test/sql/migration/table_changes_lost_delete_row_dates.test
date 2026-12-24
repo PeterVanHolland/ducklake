@@ -1,0 +1,157 @@
+# name: test/sql/migration/table_changes_lost_delete_row_dates.test
+# description: the change feed dates each row of a file that lost its deletes after the insert of that row
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 with inlined rows that a flush put into files with rows of several snapshots, the expiry
+# of the snapshots 12 to 25 then removed the delete files of the updates
+unzip data/old_ducklake/lost_delete_row_dates.db.gz {TEST_DIR}/lost_delete_row_dates.db
+
+unzip data/old_ducklake/lost_delete_row_dates.db.gz {TEST_DIR}/lost_delete_row_dates_migrated.db
+
+# the same writer, here the expiry of the snapshots 4 to 8 kept an inlined deletion of the file that lost its deletes
+unzip data/old_ducklake/lost_delete_inlined_deletion.db.gz {TEST_DIR}/lost_delete_inlined_deletion.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/lost_delete_row_dates.db' AS lake
+(DATA_PATH 'data/old_ducklake/lost_delete_row_dates/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/lost_delete_row_dates_migrated.db' AS migrated
+(DATA_PATH 'data/old_ducklake/lost_delete_row_dates/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+METADATA_CATALOG 'migrated_meta')
+
+query II
+SELECT (SELECT value FROM lake.options() WHERE option_name = 'version'),
+	(SELECT value FROM migrated.options() WHERE option_name = 'version')
+----
+1.0	2.0-dev1
+
+# the file of partition 1 holds the row of 8, which the UPDATE at 12 moved, and the row of 16
+query IIIII
+SELECT begin_snapshot, end_snapshot, record_count, partial_max, (
+	SELECT count(*) FROM __ducklake_metadata_lake.ducklake_delete_file del
+	WHERE del.data_file_id = data.data_file_id)
+FROM __ducklake_metadata_lake.ducklake_data_file data
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 'moved')
+	AND end_snapshot IS NOT NULL
+----
+8	23	2	16	0
+
+foreach catalog lake migrated
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM {catalog}.snapshots()
+----
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 26, 27, 28, 29, 30, 31]
+
+# the old version goes at 12 with its new version, the row of 16 stays until the expired rewrite at 23
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('moved', 11, 31) WHERE snapshot_id > 11
+ORDER BY ALL
+----
+12	0	update_postimage	2	one
+12	0	update_preimage	1	one
+16	1	insert	1	uno
+23	1	update_postimage	1	uno
+23	1	update_preimage	1	uno
+27	2	insert	3	tres
+
+query III
+SELECT snapshot_id, rowid, v FROM ducklake_table_deletions('{catalog}', 'main', 'moved', 11, 31) ORDER BY ALL
+----
+12	0	one
+23	1	uno
+
+# the rewrite at 26 is left, the row of 17 goes after its insert and comes back with the rewrite
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('kept_rewrite', 11, 31)
+WHERE snapshot_id > 11 ORDER BY ALL
+----
+12	0	delete	1	one
+13	0	insert	2	one
+17	1	insert	1	uno
+18	1	delete	1	uno
+26	1	insert	1	uno
+28	2	insert	3	tres
+
+# two rows of the file moved, at 14 and at 20, each goes before its new version
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('later_rows', 11, 31)
+WHERE snapshot_id > 11 ORDER BY ALL
+----
+12	0	delete	1	one
+14	0	insert	2	one
+18	1	insert	1	uno
+19	1	delete	1	uno
+20	1	insert	3	uno
+21	2	insert	1	dos
+24	2	update_postimage	1	dos
+24	2	update_preimage	1	dos
+29	3	insert	4	tres
+
+# the old and the new version of the UPDATE at 15 are in one file
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('same_file', 11, 31)
+WHERE snapshot_id > 11 ORDER BY ALL
+----
+12	0	delete	1	one
+15	0	insert	1	ONE
+16	0	delete	1	ONE
+19	1	insert	2	two
+25	0	insert	1	ONE
+25	1	update_postimage	2	two
+25	1	update_preimage	2	two
+30	2	insert	3	three
+
+# a consumer with the rows of 11 that deletes by row id and then inserts, snapshot by snapshot, ends with the table
+foreach tbl moved kept_rewrite later_rows same_file
+
+query I
+WITH events AS (
+	SELECT rowid AS rid, a, v, snapshot_id, change_type IN ('insert', 'update_postimage') AS added
+	FROM {catalog}.table_changes('{tbl}', 11, 31) WHERE snapshot_id > 11
+	UNION ALL
+	SELECT rowid, a, v, 11, true FROM {catalog}.{tbl} AT (VERSION => 11)
+), consumer AS (
+	SELECT rid, a, v FROM events
+	WHERE added AND snapshot_id >= COALESCE((
+		SELECT max(removed.snapshot_id) FROM events removed WHERE removed.rid = events.rid AND NOT removed.added), 0)
+)
+SELECT (SELECT list((rid, a, v) ORDER BY rid, a, v) FROM consumer) =
+	(SELECT list((rowid, a, v) ORDER BY rowid, a, v) FROM {catalog}.{tbl} AT (VERSION => 31))
+----
+true
+
+endloop
+
+endloop
+
+query I
+SELECT list((rowid, a, v) ORDER BY rowid) FROM lake.later_rows
+----
+[(0, 2, one), (1, 3, uno), (2, 1, dos), (3, 4, tres)]
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/lost_delete_inlined_deletion.db' AS inlined
+(DATA_PATH 'data/old_ducklake/lost_delete_inlined_deletion/', OVERRIDE_DATA_PATH TRUE)
+
+query III
+SELECT file_id, row_id, begin_snapshot FROM __ducklake_metadata_inlined.ducklake_inlined_delete_1
+----
+3	2	7
+
+# the row of 5 keeps the date of its inlined deletion, the row that the UPDATE at 4 moved goes at 4
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM inlined.table_changes('t', 3, 9)
+WHERE snapshot_id > 3 AND v NOT LIKE 'tres%' ORDER BY ALL
+----
+4	0	update_postimage	2	one
+4	0	update_preimage	1	one
+4	1	delete	1	two
+5	2	insert	1	uno
+7	2	delete	1	uno
+8	1	insert	1	two

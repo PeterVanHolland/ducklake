@@ -1071,6 +1071,16 @@ Connection &DuckLakeTransaction::GetConnection() {
 	return *connection;
 }
 
+ClientContext &DuckLakeTransaction::GetStartingContext() const {
+	auto client = starting_context.lock();
+	if (!client) {
+		// LCOV_EXCL_START
+		throw InternalException("The connection that started the transaction is gone");
+		// LCOV_EXCL_STOP
+	}
+	return *client;
+}
+
 void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->BeginTransaction();
 	connection->context->transaction.SetInvalidationPolicy(

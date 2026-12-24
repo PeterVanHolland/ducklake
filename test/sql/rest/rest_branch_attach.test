@@ -255,7 +255,7 @@ SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The Arrow stream has 14 columns instead of 15
+Snapshot 3 of the request does not match the catalog
 
 statement ok
 COMMIT

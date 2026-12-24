@@ -217,6 +217,8 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
                                                           const RESTGetLatestSnapshotRequest &parameters) {
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
+	// a request that sends this snapshot back finds it remembered
+	request.catalog->RememberSnapshot(result.snapshot);
 	AddSnapshotData(request, parameters, result);
 	return result;
 }
@@ -251,6 +253,10 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 	    request.catalog->RecordsExpiredSnapshots()) {
 		// time travel by timestamp refuses times before expired snapshots
 		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>());
+	}
+	// the lower bound of a timestamp behind the newest snapshot is no snapshot of the catalog
+	if (bound != SnapshotBound::LOWER_BOUND || at_clause.Unit() != "timestamp") {
+		request.catalog->RememberSnapshot(result.snapshot);
 	}
 	AddSnapshotData(request, parameters, result);
 	return result;

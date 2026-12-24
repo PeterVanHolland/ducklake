@@ -363,6 +363,21 @@ DuckLakeCatalog::~DuckLakeCatalog() {
 }
 
 void DuckLakeCatalog::ConnectREST() {
+	// the server serves the DuckLake of its URL, the options that name a metadata database have no meaning
+	if (!options.metadata_schema.empty()) {
+		throw InvalidInputException("DuckLake REST catalogs do not support METADATA_SCHEMA: the server serves the "
+		                            "DuckLake that its URL or META_CATALOG names");
+	}
+	for (const auto &parameter : options.metadata_parameters) {
+		const auto &name = parameter.first;
+		bool known = StringUtil::CIEquals(name, "token") || StringUtil::CIEquals(name, "catalog") ||
+		             StringUtil::CIEquals(name, "type");
+		if (!known) {
+			throw InvalidInputException("DuckLake REST catalogs do not support the metadata parameter \"%s\", only "
+			                            "META_TOKEN and META_CATALOG",
+			                            name);
+		}
+	}
 	auto url = MetadataPath();
 	if (StringUtil::StartsWith(url, "rest:")) {
 		url = url.substr(5);

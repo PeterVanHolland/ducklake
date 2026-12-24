@@ -344,6 +344,7 @@
         "test/sql/catalog/foreign_dialect_view_macro.test",
         "test/sql/catalog/macro_mixed_kinds.test",
         "test/sql/catalog/macro_without_implementation.test",
+        "test/sql/catalog/quoted_identifiers.test",
         "test/sql/catalog/schema_parent_column.test",
         "test/sql/catalog/schema_path_changes.test",
         "test/sql/checkpoint/checkpoint_ducklake.test",

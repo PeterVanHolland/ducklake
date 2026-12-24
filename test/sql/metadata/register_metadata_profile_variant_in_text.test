@@ -1,0 +1,119 @@
+# name: test/sql/metadata/register_metadata_profile_variant_in_text.test
+# description: A VARIANT inside a nested type that a profile stores as text keeps the type of its value
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT", "LIST", "MAP"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_in_text', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s STRUCT(v VARIANT, n INTEGER))
+
+# the bytes of 44 have a comma and those of the last string an apostrophe
+statement ok
+INSERT INTO dl.t VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7}), (2, {'v': 'a,b'::VARIANT, 'n': 8}), (3, NULL), (4, {'v': NULL, 'n': NULL}), (5, {'v': 44::INTEGER::VARIANT, 'n': 9}), (6, {'v': 'it''s'::VARIANT, 'n': 10})
+
+# the column is text: the text of a VARIANT does not keep the type of its value, so its bytes are in it
+query T
+SELECT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+VARCHAR
+
+query ITTI
+SELECT id, variant_typeof(s.v), s.v::VARCHAR, s.n FROM dl.t ORDER BY id
+----
+1	INT32	42	7
+2	VARCHAR	a,b	8
+3	VARIANT_NULL	NULL	NULL
+4	VARIANT_NULL	NULL	NULL
+5	INT32	44	9
+6	VARCHAR	it's	10
+
+statement ok
+CREATE TABLE dl.l (id INTEGER, l VARIANT[], m MAP(VARCHAR, VARIANT), n STRUCT(l VARIANT[])[])
+
+statement ok
+INSERT INTO dl.l VALUES (1, [42::INTEGER::VARIANT, 'text'::VARIANT, NULL], MAP {'k': 42::INTEGER::VARIANT}, [{'l': [42::INTEGER::VARIANT]}]), (2, NULL, NULL, NULL), (3, [], MAP {}, [])
+
+query ITTTTT
+SELECT id, variant_typeof(l[1]), variant_typeof(l[2]), l::VARCHAR, variant_typeof(m['k']), variant_typeof(n[1].l[1]) FROM dl.l ORDER BY id
+----
+1	INT32	VARCHAR	[42, text, NULL]	INT32	INT32
+2	VARIANT_NULL	VARIANT_NULL	NULL	VARIANT_NULL	VARIANT_NULL
+3	VARIANT_NULL	VARIANT_NULL	[]	VARIANT_NULL	VARIANT_NULL
+
+# rows that are written again keep their values
+statement ok
+UPDATE dl.t SET id = 11 WHERE id = 1
+
+statement ok
+DELETE FROM dl.t WHERE id = 2
+
+query ITTI
+SELECT id, variant_typeof(s.v), s.v::VARCHAR, s.n FROM dl.t ORDER BY id
+----
+3	VARIANT_NULL	NULL	NULL
+4	VARIANT_NULL	NULL	NULL
+5	INT32	44	9
+6	VARCHAR	it's	10
+11	INT32	42	7
+
+statement ok
+DETACH dl
+
+# the nested types that the profile does not list stay native
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_struct.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_in_text_struct', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (s STRUCT(v VARIANT), l VARIANT[])
+
+statement ok
+INSERT INTO dl.t VALUES ({'v': 42::INTEGER::VARIANT}, [42::INTEGER::VARIANT])
+
+query TT
+SELECT typeof(s), typeof(l) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+VARCHAR	VARIANT[]
+
+query TTT
+SELECT variant_typeof(s.v), variant_typeof(l[1]), s::VARCHAR FROM dl.t
+----
+INT32	INT32	{'v': 42}
+
+statement ok
+DETACH dl
+
+# Before DuckLake 1.1 the bytes of a VARIANT are not inlined. The rows of such a column go to files, which do not
+# take a VARIANT inside a nested type
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_v10.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_in_text_v10', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (s STRUCT(v VARIANT))
+
+statement maybe
+INSERT INTO dl.t VALUES ({'v': 42::INTEGER::VARIANT})
+----
+requires a transform
+
+statement ok
+CREATE TABLE dl.p (s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.p VALUES ({'a': 1})
+
+# only the table without a VARIANT has inlined rows
+query T
+SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables
+----
+ducklake_inlined_data_2_2

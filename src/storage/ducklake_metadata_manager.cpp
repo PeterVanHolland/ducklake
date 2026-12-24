@@ -196,15 +196,7 @@ bool DuckLakeMetadataManager::TypeIsNativelySupported(const LogicalType &type) {
 }
 
 bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::GEOMETRY) {
-		return false;
-	}
-	if (type.id() == LogicalTypeId::VARIANT && !TypeIsNativelySupported(type) &&
-	    !transaction.GetCatalog().SupportsV1_1Metadata()) {
-		// Parquet VARIANT storage requires DuckLake 1.1
-		return false;
-	}
-	return true;
+	return type.id() != LogicalTypeId::GEOMETRY;
 }
 
 bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
@@ -232,7 +224,10 @@ string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, cons
 			return StringUtil::Format("column %s has the name of a system column of the metadata database", name);
 		}
 	}
-	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); })) {
+	// a VARIANT that is stored as its bytes is in the Parquet encoding, which requires DuckLake 1.1
+	bool needs_v1_1 = DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
+	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); }) ||
+	    (needs_v1_1 && !transaction.GetCatalog().SupportsV1_1Metadata())) {
 		return StringUtil::Format("column %s has type %s, which cannot be inlined", name, type);
 	}
 	return string();
@@ -6816,7 +6811,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	// a column created with an overridden type is cast back like on any other database
 	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
 	bool type_overridden = GetMetadataProfile().column_type_overrides.count(storage_type.id());
-	if (!type_overridden && IsDuckDBMetadataType(metadata_type)) {
+	if (!type_overridden && storage_type == type && IsDuckDBMetadataType(metadata_type)) {
 		// older versions stored struct fields in the order of an ALTER, which a cast by field name restores
 		return DuckLakeTypes::IsNested(type) ? "CAST(" + column + " AS " + type.ToString() + ")" : column;
 	}
@@ -6872,15 +6867,17 @@ string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) 
 
 string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
 	auto column_type = DuckLakeTypes::FromColumnInfo(col);
+	// the type of the values that are written: a VARIANT that is not natively supported is stored as its bytes, also
+	// inside a nested type
+	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
 	if (!TypeIsNativelySupported(column_type)) {
 		// scalars including VARIANT get a backend type, nested types are stored as text
-		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
 		if (!storage_type.IsNested()) {
 			return GetColumnTypeInternal(storage_type);
 		}
 		return "VARCHAR";
 	}
-	return GetColumnTypeInternal(column_type);
+	return GetColumnTypeInternal(storage_type);
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableNameFor(idx_t table_id, idx_t schema_version) {

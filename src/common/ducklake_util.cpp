@@ -541,7 +541,10 @@ static string ChunkRowToSQL(DuckLakeMetadataManager &metadata_manager, ClientCon
 }
 
 LogicalType DuckLakeUtil::GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type) {
-	if (metadata_manager.TypeIsNativelySupported(LogicalType::VARIANT())) {
+	// a nested type that is not natively supported is stored as text, which does not keep the type of the value of a
+	// VARIANT: the VARIANT is stored as its bytes there too
+	bool stored_as_text = type.IsNested() && !metadata_manager.TypeIsNativelySupported(type);
+	if (!stored_as_text && metadata_manager.TypeIsNativelySupported(LogicalType::VARIANT())) {
 		return type;
 	}
 	return TypeVisitor::VisitReplace(type, [](const LogicalType &child) {

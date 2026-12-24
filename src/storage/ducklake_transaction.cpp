@@ -1704,6 +1704,10 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		}
 	}
 	forget_columns_with_values();
+	if (!ChangesMade() && !state->flushed_inlined_tables.empty()) {
+		// a commit of options alone wrote no snapshot, the flush of only empty inlined tables drops them here
+		DropEmptySupersededInlinedTablesClientSide();
+	}
 }
 
 void DuckLakeTransaction::VerifyAttachedChain(optional_ptr<bool> check_failed) {
@@ -1912,7 +1916,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 			result = metadata_manager->Execute(snapshot, lock);
 			// the update of the version row fails after another commit updated it, or under READ COMMITTED waits
 			// for that commit and then sees its options
-			option_lock_failed = result->HasError() || ConfigOptionsWrittenByOthers();
+			option_lock_failed =
+			    result->HasError() || (metadata_manager->ShowsConcurrentCommits() && ConfigOptionsWrittenByOthers());
 			if (option_lock_failed && !result->HasError()) {
 				throw TransactionException("Another transaction wrote options that this transaction changed");
 			}

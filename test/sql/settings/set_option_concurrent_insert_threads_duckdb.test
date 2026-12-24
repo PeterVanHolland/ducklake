@@ -1,0 +1,36 @@
+# name: test/sql/settings/set_option_concurrent_insert_threads_duckdb.test
+# description: connections that set a new option at the same moment on a DuckDB catalog store it once
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}')
+
+loop i 0 10
+
+statement ok
+CREATE TABLE lake.t{i} (x INTEGER)
+
+endloop
+
+# a call can fail when another connection changes the option at that moment, as for an option that exists
+concurrentloop client 0 4
+
+loop i 0 10
+
+statement maybe
+CALL lake.set_option('parquet_row_group_size', 1000 + {client}, table_name => 't{i}')
+----
+onflict
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT scope_entry) FROM lake.options() WHERE option_name = 'parquet_row_group_size'
+----
+10	10

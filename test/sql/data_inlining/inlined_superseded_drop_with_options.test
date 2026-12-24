@@ -1,0 +1,79 @@
+# name: test/sql/data_inlining/inlined_superseded_drop_with_options.test
+# description: a transaction that sets an option and flushes nothing still drops an empty superseded inlined table
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+# a foreign key on the metadata table makes the drop after the first flush fail
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (x INT)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN y INT
+
+statement ok
+INSERT INTO dl.t VALUES (3, 3)
+
+statement ok
+ALTER TABLE __ducklake_metadata_dl.ducklake_inlined_data_1_1 ADD PRIMARY KEY (x)
+
+statement ok
+USE __ducklake_metadata_dl
+
+statement ok
+CREATE TABLE drop_blocker (r INT REFERENCES ducklake_inlined_data_1_1 (x))
+
+statement ok
+USE memory
+
+query I
+SELECT rows_flushed FROM ducklake_flush_inlined_data('dl')
+----
+3
+
+statement ok
+DROP TABLE __ducklake_metadata_dl.drop_blocker
+
+query I
+SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
+----
+ducklake_inlined_data_1_1
+ducklake_inlined_data_1_2
+
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_option('parquet_compression', 'zstd', table_name => 't')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+COMMIT
+
+query I
+SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY ALL
+----
+ducklake_inlined_data_1_2
+
+query II
+SELECT option_name, value FROM dl.options() WHERE scope = 'TABLE'
+----
+parquet_compression	zstd
+
+query II
+SELECT * FROM dl.t ORDER BY x
+----
+1	NULL
+2	NULL
+3	3

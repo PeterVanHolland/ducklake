@@ -1,0 +1,148 @@
+# name: test/sql/rest/rest_single_expression.test
+# description: A REST request with a text that holds more than one expression answers 400
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.base(i INTEGER, j INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+SET VARIABLE base_id = (SELECT table_id FROM ducklake_table_info('dl') WHERE table_name = 'base')
+
+# the status and the error of a commit with one request
+statement ok
+CREATE MACRO commit(request) AS TABLE
+SELECT status, response->>'$.error.type' AS error_type, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+                           json_object('requests', [request])::VARCHAR)
+
+# a create_table request for a table with the columns i and j
+statement ok
+CREATE MACRO create_table(table_name, members) AS json_object('create_table', json_merge_patch(json_object(
+    'placeholder_id', -1, 'schema_id', 0, 'table_name', table_name, 'columns', [
+        json_object('column_name', 'i', 'column_type', json_object('id', 'int64')),
+        json_object('column_name', 'j', 'column_type', json_object('id', 'int64'))
+    ]), members::JSON))
+
+statement ok
+CREATE MACRO alter_base(alteration) AS
+json_object('alter', json_object('entry_id', getvariable('base_id'), 'alter', alteration::JSON))
+
+# the default of a column, a partition key, a sort key and an option of a new table
+query III
+FROM commit(create_table('t', '{"columns": [{"column_name": "j", "column_type": {"id": "int64"}, "default": "1, 2"}]}'))
+----
+400	Parser	Expected a single expression
+
+# with an initial default only the column definition reads the default
+query III
+FROM commit(create_table('t', '{"columns": [{"column_name": "j", "column_type": {"id": "int64"}, ' ||
+                              '"default": "1, 2", "initial_default": "1"}]}'))
+----
+400	Parser	Expected a single expression
+
+query III
+FROM commit(create_table('t', '{"partitioned_by": ["i, j"]}'))
+----
+400	Parser	Expected a single expression
+
+query III
+FROM commit(create_table('t', '{"sorted_by": ["i, j"]}'))
+----
+400	Parser	Expected a single expression
+
+query III
+FROM commit(create_table('t', '{"options": {"k": "1, 2"}}'))
+----
+400	Parser	Expected a single expression
+
+# the alterations that carry an expression
+query III
+FROM commit(alter_base('{"set_default": {"column_path": ["i"], "expression": "1, 2"}}'))
+----
+400	Parser	Expected a single expression
+
+query III
+FROM commit(alter_base('{"set_partitioned_by": {"partitioned_by": ["i, j"]}}'))
+----
+400	Parser	Expected a single expression
+
+# an entry of the sort order is one sort key
+query III
+FROM commit(alter_base('{"set_sorted_by": {"sorted_by": ["i, j"]}}'))
+----
+400	Parser	Expected a single sort key
+
+query III
+FROM commit(alter_base('{"set_options": {"options": {"k": "1, 2"}}}'))
+----
+400	Parser	Expected a single expression
+
+query III
+FROM commit(alter_base('{"add_column": {"column": {"column_name": "k", "column_type": {"id": "int64"}, ' ||
+                       '"default": "1, 2"}}}'))
+----
+400	Parser	Expected a single expression
+
+query III
+FROM commit(alter_base('{"add_field": {"column_path": ["s"], "field": {"column_name": "b", ' ||
+                       '"column_type": {"id": "int64"}, "default": "1, 2"}}}'))
+----
+400	Parser	Expected a single expression
+
+# one expression in each place still works
+query III
+FROM commit(create_table('t', '{"columns": [{"column_name": "i", "column_type": {"id": "int64"}}, ' ||
+                              '{"column_name": "j", "column_type": {"id": "int64"}, "default": "1 + 2"}], ' ||
+                              '"partitioned_by": ["i"], "sorted_by": ["j"]}'))
+----
+200	NULL	NULL
+
+query III
+FROM commit(alter_base('{"set_default": {"column_path": ["i"], "expression": "40 + 2"}}'))
+----
+200	NULL	NULL
+
+query III
+FROM commit(alter_base('{"set_sorted_by": {"sorted_by": ["i DESC NULLS LAST", "j"]}}'))
+----
+200	NULL	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# the refused requests changed nothing
+query I
+SELECT list(table_name ORDER BY table_name) FROM ducklake_table_info('dl')
+----
+[base, t]
+
+query I
+SELECT list(column_name ORDER BY column_name) FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'base'
+----
+[i, j, s]
+
+statement ok
+INSERT INTO dl.t(i) VALUES (1)
+
+statement ok
+INSERT INTO dl.base(j) VALUES (1)
+
+query IIII
+SELECT t.i, t.j, base.i, base.j FROM dl.t, dl.base
+----
+1	3	42	1
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

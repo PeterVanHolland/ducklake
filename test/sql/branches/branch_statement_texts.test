@@ -735,7 +735,7 @@ ROLLBACK
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%FROM %ducklake_snapshot_tag tag%'),
     count(*) FILTER (WHERE regexp_matches(query, 'WHERE snapshot_id = \d+ AND snapshot_id <= \d+')),
-    count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ%')
+    count(*) FILTER (WHERE query LIKE '%snapshot_time::TIMESTAMPTZ <%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	2	0

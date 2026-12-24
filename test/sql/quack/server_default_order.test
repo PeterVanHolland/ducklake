@@ -33,6 +33,12 @@ SELECT * FROM lake.t ORDER BY a
 1	x	1.5
 2	y	2.5
 
+# changes from a time on start at the first snapshot behind it
+query I
+SELECT count(*) FROM ducklake_table_insertions('lake', 'main', 't', TIMESTAMPTZ '2020-01-01 00:00:00+00', now())
+----
+2
+
 query I
 SELECT column_name FROM information_schema.columns WHERE table_catalog = 'lake' AND table_name = 't' ORDER BY ordinal_position
 ----

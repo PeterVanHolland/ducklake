@@ -9512,8 +9512,6 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAt
 	auto &val = at_clause.GetValue();
 	DuckLakeTableFunctionUtil::VerifySnapshotIdentifier(val);
 	unique_ptr<QueryResult> result;
-	const string timestamp_order = bound == SnapshotBound::LOWER_BOUND ? "ASC" : "DESC";
-	const string timestamp_condition = bound == SnapshotBound::LOWER_BOUND ? ">" : "<";
 	const string visible_condition = StringUtil::Format(" AND snapshot_id <= %llu", newest_snapshot_id);
 	auto lineage_condition = BranchLineageFilter(chain);
 	// the version column of the head query is not read here, the branch follows it
@@ -9534,18 +9532,32 @@ WHERE snapshot_id = %llu%s%s;)",
 		if (!timestamp.IsNull() && timestamp.GetValue<timestamp_tz_t>() > current_time) {
 			throw InvalidInputException("Cannot time travel to a future timestamp: %s", val.ToString());
 		}
-		result = Query(StringUtil::Format(
-		    R"(
+		auto timestamp_literal = timestamp.DefaultCastAs(LogicalType::VARCHAR).ToSQLString();
+		// commits are ordered by snapshot id, a clock that was set back gives a later commit an earlier time
+		if (bound == SnapshotBound::LOWER_BOUND) {
+			// the first snapshot behind the newest one that was committed before the timestamp
+			result = Query(StringUtil::Format(R"(
 SELECT %s
 FROM {METADATA_CATALOG}.ducklake_snapshot
-WHERE snapshot_id = (
-	SELECT snapshot_id
+WHERE snapshot_id > COALESCE((
+	SELECT MAX(snapshot_id)
 	FROM {METADATA_CATALOG}.ducklake_snapshot
-	WHERE snapshot_time::TIMESTAMPTZ %s= %s%s%s
-	ORDER BY snapshot_time::TIMESTAMPTZ %s, snapshot_id %s
-	LIMIT 1)%s;)",
-		    snapshot_columns, timestamp_condition, timestamp.DefaultCastAs(LogicalType::VARCHAR).ToSQLString(),
-		    visible_condition, lineage_condition, timestamp_order, timestamp_order, lineage_condition));
+	WHERE snapshot_time::TIMESTAMPTZ < %s%s%s), -1)%s%s
+ORDER BY snapshot_id ASC
+LIMIT 1;)",
+			                                  snapshot_columns, timestamp_literal, visible_condition, lineage_condition,
+			                                  visible_condition, lineage_condition));
+		} else {
+			// the newest snapshot that was committed at or before the timestamp
+			result =
+			    Query(StringUtil::Format(R"(
+SELECT %s
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE snapshot_time::TIMESTAMPTZ <= %s%s%s
+ORDER BY snapshot_id DESC
+LIMIT 1;)",
+			                             snapshot_columns, timestamp_literal, visible_condition, lineage_condition));
+		}
 	} else {
 		throw InvalidInputException("Unsupported AT clause unit - %s", unit);
 	}

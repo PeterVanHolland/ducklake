@@ -34,8 +34,8 @@ void DuckLakeInitializer::ResolveDataPath() {
 	if (!data_path.empty() && data_path[0] == '~') {
 		data_path = FileSystem::GetFileSystem(context).ExpandPath(data_path);
 	}
-	// the transaction of the attach copied the data path before it was loaded and resolved
-	DuckLakeTransaction::Get(context, catalog).RefreshDataPath();
+	// the transaction of the attach copied the values of the catalog before they were loaded and resolved
+	DuckLakeTransaction::Get(context, catalog).RefreshCatalogValues();
 }
 
 string DuckLakeInitializer::GetAttachOptions() {

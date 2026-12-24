@@ -25,3 +25,22 @@ statement error
 ATTACH 'ducklake:{DATA_PATH}/ducklake_metadata_parametersxx.db' AS s (DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_TYPE 'DUCKDBXX')
 ----
 duckdbxx
+
+# a list or a struct reaches the metadata database as a text value does
+statement error
+ATTACH 'ducklake:{DATA_PATH}/ducklake_metadata_parameters_list.db' AS s
+(DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_FOO ['a'])
+----
+Unrecognized option for attach "foo"
+
+statement error
+ATTACH 'ducklake:{DATA_PATH}/ducklake_metadata_parameters_list.db' AS s
+(DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_FOO {'a': 1})
+----
+Unrecognized option for attach "foo"
+
+statement error
+ATTACH 'ducklake:{DATA_PATH}/ducklake_metadata_parameters_list.db' AS s
+(DATA_PATH '{DATA_PATH}/ducklake_metadata_parameters', META_FOO 'a')
+----
+Unrecognized option for attach "foo"

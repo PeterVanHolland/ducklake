@@ -162,9 +162,9 @@ public:
 	DuckLakeRESTServer();
 	~DuckLakeRESTServer();
 
-	//! Serves a catalog at its branch under the prefix, replacing the catalog that was served under it
+	//! Serves a catalog at its branch under a prefix, replacing the one served under it, a database it owns stays open
 	void AddCatalog(const string &prefix, shared_ptr<DatabaseInstance> db, string catalog_name, idx_t branch_id,
-	                string inlined_data_path);
+	                string inlined_data_path, bool owns_database);
 	//! Stops serving the catalog under the prefix, returns whether there was one
 	bool RemoveCatalog(const string &prefix);
 	//! The number of files of the first response of a scan, and of every other page of the scan
@@ -218,7 +218,10 @@ public:
 private:
 	struct ServedCatalog {
 		string prefix;
+		//! Set for a database that the server owns, and for the duration of a request
 		shared_ptr<DatabaseInstance> db;
+		//! The database of the catalog, which its owner can close
+		weak_ptr<DatabaseInstance> weak_db;
 		string catalog_name;
 		string inlined_data_path;
 		shared_ptr<DuckLakeRESTCommitQueue> commit_queue;

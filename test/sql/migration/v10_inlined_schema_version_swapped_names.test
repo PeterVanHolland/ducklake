@@ -1,0 +1,148 @@
+# name: test/sql/migration/v10_inlined_schema_version_swapped_names.test
+# description: a commit reads the bounds of an inlined table without a version row by the names of the row below
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, which exchanged the names of a and b in t (an INTEGER and a TINYINT) and in u (two INTEGER
+# columns) and wrote a data file each, DuckDB 1.5.6 migrated to DuckLake 1.0 and inlined two rows each, their inlined
+# tables are registered above the last version row
+unzip data/old_ducklake/inlined_schema_version_swapped_names.db.gz {TEST_DIR}/v10_swapped_names.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_swapped_names.db' AS lake (
+	DATA_PATH 'data/old_ducklake/inlined_schema_version_swapped_names/', OVERRIDE_DATA_PATH TRUE,
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10
+)
+
+query III
+SELECT table_id, schema_version, (SELECT max(schema_version) FROM meta.ducklake_schema_versions sv
+	WHERE sv.table_id = idt.table_id) FROM meta.ducklake_inlined_data_tables idt ORDER BY table_id
+----
+1	9	8
+2	10	8
+
+foreach tbl t u
+
+statement ok
+ALTER TABLE lake.{tbl} RENAME COLUMN c TO c2
+
+# the commit that drops the data file reads the bounds of the table again from its inlined rows
+query I
+DELETE FROM lake.{tbl} WHERE c2 = 0
+----
+1
+
+query III
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{tbl}') ORDER BY column_id
+----
+1	100	200
+2	1	2
+3	1	2
+
+query III
+SELECT a, b, c2 FROM lake.{tbl} ORDER BY c2
+----
+1	100	1
+2	200	2
+
+query IIII
+SELECT min(a), max(a), min(b), max(b) FROM lake.{tbl}
+----
+1	2	100	200
+
+query II
+SELECT (SELECT count(*) FROM lake.{tbl} WHERE a = 1), (SELECT count(*) FROM lake.{tbl} WHERE b = 100)
+----
+1	1
+
+query I
+UPDATE lake.{tbl} SET c2 = 20 WHERE b = 200
+----
+1
+
+query I
+UPDATE lake.{tbl} SET c2 = 10 WHERE a = 1
+----
+1
+
+query III
+SELECT a, b, c2 FROM lake.{tbl} ORDER BY a
+----
+1	100	10
+2	200	20
+
+query I
+DELETE FROM lake.{tbl} WHERE a = 2
+----
+1
+
+query I
+DELETE FROM lake.{tbl} WHERE b = 100
+----
+1
+
+query I
+SELECT count(*) FROM lake.{tbl}
+----
+0
+
+endloop
+
+statement ok
+DETACH lake
+
+# the migration to 1.1 adds no version row once the snapshot before the first inlined rows is expired
+unzip data/old_ducklake/inlined_schema_version_swapped_names.db.gz {TEST_DIR}/v10_swapped_names_expired.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_swapped_names_expired.db' AS lake (
+	DATA_PATH 'data/old_ducklake/inlined_schema_version_swapped_names/', OVERRIDE_DATA_PATH TRUE
+)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_swapped_names_expired.db' AS lake (
+	DATA_PATH 'data/old_ducklake/inlined_schema_version_swapped_names/', OVERRIDE_DATA_PATH TRUE,
+	METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE
+)
+
+query II
+SELECT (SELECT value FROM meta.ducklake_metadata WHERE key = 'version'),
+	(SELECT count(*) FROM meta.ducklake_schema_versions WHERE schema_version >= 9)
+----
+1.1	0
+
+foreach tbl t u
+
+statement ok
+ALTER TABLE lake.{tbl} RENAME COLUMN c TO c2
+
+query I
+DELETE FROM lake.{tbl} WHERE c2 = 0
+----
+1
+
+query III
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{tbl}') ORDER BY column_id
+----
+1	100	200
+2	1	2
+3	1	2
+
+query III
+SELECT a, b, c2 FROM lake.{tbl} ORDER BY c2
+----
+1	100	1
+2	200	2
+
+endloop

@@ -1,0 +1,39 @@
+# name: test/sql/migration/v10_inlined_schema_version_expired.test
+# description: a commit reads an inlined table of a schema version without a row as of the version row below
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 with DuckLake 1.0, p1 renamed c0 to c0r at schema version 2, a rolled back insert registered
+# its inlined table at version 3, and the expiry left only snapshot 3
+unzip data/old_ducklake/inlined_schema_version_expired.db.gz {TEST_DIR}/v10_inlined_schema_version_expired.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v10_inlined_schema_version_expired.db' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_schema_version_expired', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE lake.p1 RENAME COLUMN id TO id2
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0, table_name => 'p1')
+
+statement ok
+INSERT INTO lake.p1 VALUES (30, 1.5)
+
+# the commit that drops the data file reads the bounds of p1 again from its inlined rows
+statement ok
+DELETE FROM lake.p1 WHERE id2 = 30
+
+query II
+SELECT * FROM lake.p1
+----
+26	2.5
+
+query IIII
+SELECT column_id, contains_null, min_value, max_value FROM meta.ducklake_table_column_stats
+WHERE table_id = 1 ORDER BY column_id
+----
+1	false	26	26
+2	false	2.5	2.5

@@ -1,0 +1,60 @@
+# name: test/sql/migration/sqlite_v10_inlined_schema_version_decimal.test
+# description: a commit reads the bounds of an inlined table without a version row in the type of the row below
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# written by DuckDB 1.5.6 with DuckLake 1.0 on a SQLite catalog, d got a row in a data file as DECIMAL(4,1) and became
+# DECIMAL(6,3) while inlining was off, the inlined table of the later rows is registered above the last version row
+unzip data/old_ducklake/sqlite_inlined_schema_version_decimal.db.gz {TEST_DIR}/sqlite_v10_inlined_decimal.db
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_v10_inlined_decimal.db' AS lake (
+	DATA_PATH 'data/old_ducklake/sqlite_inlined_schema_version_decimal/', OVERRIDE_DATA_PATH TRUE,
+	METADATA_CATALOG 'meta'
+)
+
+query II
+SELECT (SELECT schema_version FROM meta.ducklake_inlined_data_tables),
+	(SELECT max(schema_version) FROM meta.ducklake_schema_versions)
+----
+3	2
+
+statement ok
+ALTER TABLE lake.p RENAME COLUMN id TO id2
+
+# the commit that drops the data file reads the bounds of p again from its inlined rows
+query I
+DELETE FROM lake.p WHERE id2 = 1
+----
+1
+
+query III
+SELECT column_id, min_value, max_value FROM meta.ducklake_table_column_stats WHERE table_id = 1 ORDER BY column_id
+----
+1	2	3
+2	5.278	5.934
+
+query II
+SELECT min(d), max(d) FROM lake.p
+----
+5.278	5.934
+
+query I
+SELECT count(*) FROM lake.p WHERE d < 5.29
+----
+1
+
+query I
+DELETE FROM lake.p WHERE d >= 5.3
+----
+1
+
+query II
+SELECT * FROM lake.p
+----
+3	5.278

@@ -967,6 +967,10 @@ static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType 
 		// the max rule prefers an aliased type to any other type, so JSON is checked as the VARCHAR it is
 		return source.id() == LogicalTypeId::VARCHAR || TypePromotionIsAllowed(source, LogicalType::VARCHAR);
 	}
+	if (target.IsNested() && source.id() != LogicalTypeId::SQLNULL) {
+		// the max rule takes a VARIANT or a UNION for the wider type
+		return false;
+	}
 	LogicalType result;
 	if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(source, target, result)) {
 		return false;
@@ -1141,7 +1145,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 		    "Cannot change type of column %s from %s to %s - only widening type promotions are allowed",
 		    source_id.Name(), source_type, target);
 	}
-	if (target.IsNested()) {
+	if (DuckLakeTypes::IsNested(target)) {
 		throw CatalogException(
 		    "Cannot change type of column %s from %s to %s - promoting a NULL column to a nested type is not supported",
 		    source_id.Name(), source_type, target);

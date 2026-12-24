@@ -1,0 +1,161 @@
+# name: test/sql/data_inlining/data_inlining_flush_without_creation_version.test
+# description: Inlined rows of a table without a creation row in ducklake_schema_versions are read as the table was
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/data_inlining_flush_without_creation_version', DATA_INLINING_ROW_LIMIT 0)
+
+foreach tbl changed twice unchanged added
+
+statement ok
+CREATE TABLE lake.{tbl} (id INTEGER, name VARCHAR)
+
+statement ok
+INSERT INTO lake.{tbl} VALUES (1, 'a')
+
+endloop
+
+statement ok
+CREATE TABLE lake.renamed (id INTEGER, name VARCHAR)
+
+statement ok
+INSERT INTO lake.renamed VALUES (1, NULL)
+
+# a writer that follows the queries of the specification records no schema version at the creation of a table
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_schema_versions WHERE table_id IN (
+	SELECT table_id FROM __ducklake_metadata_lake.ducklake_table)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/data_inlining_flush_without_creation_version', DATA_INLINING_ROW_LIMIT 0)
+
+# the only schema version row of each of these tables is the one of this change
+foreach tbl changed twice
+
+statement ok
+ALTER TABLE lake.{tbl} DROP COLUMN name
+
+endloop
+
+statement ok
+ALTER TABLE lake.renamed RENAME COLUMN name TO label
+
+statement ok
+ALTER TABLE lake.added ADD COLUMN z INTEGER
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/data_inlining_flush_without_creation_version', DATA_INLINING_ROW_LIMIT 10)
+
+# the inlined table of each of these tables gets a schema version without a row
+statement ok
+INSERT INTO lake.changed VALUES (2)
+
+statement ok
+INSERT INTO lake.twice VALUES (2)
+
+statement ok
+INSERT INTO lake.unchanged VALUES (2, 'b')
+
+statement ok
+INSERT INTO lake.renamed VALUES (2, NULL)
+
+statement ok
+INSERT INTO lake.added VALUES (2, 'b', 20)
+
+# the row of twice that is inlined so far belongs to an earlier schema version from here on
+statement ok
+ALTER TABLE lake.twice ADD COLUMN z INTEGER
+
+statement ok
+INSERT INTO lake.twice VALUES (3, 30)
+
+# the schema version of the lake moves on, so a new attach does not have the version of an inlined table cached
+statement ok
+CREATE TABLE lake.other (x INTEGER)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/data_inlining_flush_without_creation_version', DATA_INLINING_ROW_LIMIT 10)
+
+# an inlined row keeps the value of a column that the table did not have at its creation
+query II
+SELECT id, z FROM lake.added ORDER BY ALL
+----
+1	NULL
+2	20
+
+# the first value of a column is looked for in the inlined rows under the name the column has there
+statement ok
+INSERT INTO lake.renamed VALUES (3, 'c')
+
+query II
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 'changed')
+----
+changed	1
+
+# the other tables are flushed without a snapshot of the schema versions of their inlined tables
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+query II
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake') ORDER BY ALL
+----
+added	1
+renamed	2
+twice	2
+unchanged	1
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT id FROM lake.changed ORDER BY ALL
+----
+1
+2
+
+query II
+SELECT id, z FROM lake.twice ORDER BY ALL
+----
+1	NULL
+2	NULL
+3	30
+
+query II
+SELECT id, name FROM lake.unchanged ORDER BY ALL
+----
+1	a
+2	b
+
+query II
+SELECT id, z FROM lake.added ORDER BY ALL
+----
+1	NULL
+2	20
+
+query II
+SELECT id, label FROM lake.renamed ORDER BY ALL
+----
+1	NULL
+2	NULL
+3	c

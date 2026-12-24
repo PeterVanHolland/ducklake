@@ -571,7 +571,14 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          optional_idx begin_snapshot) {
+	if (begin_snapshot.IsValid()) {
+		// a file that no version row covers is read at the snapshot found for it
+		auto snapshot = DuckLakeSnapshot(begin_snapshot.GetIndex(), schema_version, 0, 0);
+		auto entry = GetEntryById(transaction, snapshot, table_id);
+		return entry ? &entry->Cast<DuckLakeTableEntry>() : nullptr;
+	}
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;

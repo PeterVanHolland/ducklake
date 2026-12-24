@@ -127,6 +127,8 @@ struct SnapshotChangeInformation {
 	static bool FindChangeNotPicked(const string &changes_made, string &entry);
 	//! The change list with every expired snapshot above the given one moved by the offset
 	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	//! A SQL condition on a changes_made column that holds when a user wrote rows or changed a table
+	static string TableWriteFilter(const string &column);
 };
 
 } // namespace duckdb

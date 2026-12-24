@@ -643,10 +643,12 @@ public:
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
-	//! The files in the data path that are not referenced by the metadata
-	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
+	//! The files in the data path that are not referenced by the metadata, on request only those from between the
+	//! first snapshot of the catalog and its last one in which a user wrote rows or changed a table
+	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
+	                                                                bool in_write_period = false);
 	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(ClientContext &context, const string &older_than,
-	                                                          CleanupType type);
+	                                                          CleanupType type, bool in_write_period = false);
 	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
 	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
@@ -1451,6 +1453,9 @@ protected:
 	FileSystem &GetFileSystem();
 
 private:
+	//! Limits a filter on the files of the data path to the time in which this catalog wrote
+	//! Returns false when no snapshot of a write is left
+	bool AddWritePeriodFilter(string &filter);
 	DuckLakeFileData ReadFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx, bool is_encrypted);
 	DuckLakeFileData ReadDataFile(DuckLakeTableEntry &table, const QueryResultRow &row, idx_t &col_idx,
 	                              bool is_encrypted);

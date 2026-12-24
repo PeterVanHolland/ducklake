@@ -10399,7 +10399,37 @@ unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, c
 	return known_files;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+//! The times of the snapshot that created the catalog and of the newest one in which a user wrote rows or changed a
+//! table, in epoch microseconds
+static string WritePeriodQuery(bool branching) {
+	return StringUtil::Format(R"(SELECT epoch_us(MAX(s.snapshot_time::TIMESTAMPTZ) FILTER (s.snapshot_id = 0%s)),
+    epoch_us(MAX(s.snapshot_time::TIMESTAMPTZ) FILTER (%s))
+FROM {METADATA_CATALOG}.ducklake_snapshot s
+LEFT JOIN {METADATA_CATALOG}.ducklake_snapshot_changes c ON c.snapshot_id = s.snapshot_id%s)",
+	                          branching ? " AND s.branch_id = 0" : "",
+	                          SnapshotChangeInformation::TableWriteFilter("c.changes_made"),
+	                          branching ? " AND c.branch_id = s.branch_id" : "");
+}
+
+bool DuckLakeMetadataManager::AddWritePeriodFilter(string &filter) {
+	auto result = Query(WritePeriodQuery(transaction.GetCatalog().SupportsBranching()));
+	result->ThrowIfError("Failed to get the time of the last write of the catalog from DuckLake: ");
+	for (auto &row : *result) {
+		if (row.IsNull(1)) {
+			continue;
+		}
+		// a file time can have whole seconds only, so the file can be up to a second younger
+		filter += " AND epoch_us(last_modified::TIMESTAMPTZ) + 1000000 < " + to_string(row.GetValue<int64_t>(1));
+		if (!row.IsNull(0)) {
+			filter += " AND epoch_us(last_modified::TIMESTAMPTZ) > " + to_string(row.GetValue<int64_t>(0));
+		}
+		return true;
+	}
+	return false;
+}
+
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than,
+                                                                                 bool in_write_period) {
 	string filter;
 	if (!older_than.empty()) {
 		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
@@ -10409,6 +10439,11 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
+	// without an argument only a file from the time in which this catalog wrote can be one of its orphans
+	// a remote catalog refuses below, where its known files are asked
+	if (in_write_period && !IsRemote() && !AddWritePeriodFilter(filter)) {
+		return {};
+	}
 
 	auto query = StringUtil::Format(R"(SELECT filename
 FROM read_blob({DATA_PATH} || '**') files
@@ -10437,12 +10472,13 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context,
-                                                                           const string &older_than, CleanupType type) {
+                                                                           const string &older_than, CleanupType type,
+                                                                           bool in_write_period) {
 	switch (type) {
 	case CleanupType::OLD_FILES:
 		return GetOldFilesForCleanup(context, older_than);
 	case CleanupType::ORPHANED_FILES:
-		return GetOrphanFilesForCleanup(older_than);
+		return GetOrphanFilesForCleanup(older_than, in_write_period);
 	default:
 		throw InternalException("CleanupType in DuckLakeMetadataManager::GetFilesForCleanup is not valid");
 	}

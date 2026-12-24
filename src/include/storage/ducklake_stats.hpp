@@ -19,6 +19,11 @@ class BaseStatistics;
 struct DuckLakeDataFile;
 struct DuckLakeGlobalStatsInfo;
 
+//! The text of an infinite date or timestamp bound
+inline bool IsInfinityLiteral(const string &value) {
+	return value == "infinity" || value == "-infinity";
+}
+
 //! Returns true for types that require value-based (not lexicographic string) comparison for min/max stats
 inline bool RequiresValueComparison(const LogicalType &type) {
 	return type.IsNumeric() || type.IsTemporal() || type.id() == LogicalTypeId::BOOLEAN;

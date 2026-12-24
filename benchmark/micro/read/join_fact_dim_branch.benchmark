@@ -1,0 +1,26 @@
+# name: benchmark/micro/read/join_fact_dim_branch.benchmark
+# description: Join a dimension table of 1,000 rows with a fact table of 30,000,000 rows at a branch without commits
+# group: [read]
+
+name Join Fact Dim Branch
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work join_fact_dim_branch_work
+
+include benchmark/micro/fixtures/fact_dim_branch.benchmark.in
+
+# The scans at the branch have to be estimated, or the hash join builds on the 30,000,000 rows of the fact table
+run
+@attach ${work} AS dev (METADATA_CATALOG '__ducklake_metadata_lake', BRANCH 'dev')
+SELECT d.name, count(*) AS n, sum(f.v) AS s FROM dev.dim d JOIN dev.fact f ON f.k = d.k GROUP BY d.name;
+DETACH dev;
+
+result_query III
+SELECT count(*), sum(n), sum(s) FROM __answer
+----
+1000	30000000	14985000000

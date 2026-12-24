@@ -4403,9 +4403,13 @@ string DuckLakeMetadataManager::GetFileSelectList(const string &prefix) {
 	return result;
 }
 
+bool DuckLakeMetadataManager::ReadsFileCounts() const {
+	return read_file_counts || transaction.GetCatalog().OnBranch();
+}
+
 //! The row count and the row group count of a file, the row group count only exists in the metadata of DuckLake 1.1
 string DuckLakeMetadataManager::GetFileCountsSelectList(const string &prefix, const string &row_count_column) {
-	if (!read_file_counts) {
+	if (!ReadsFileCounts()) {
 		return string();
 	}
 	auto row_group_count =
@@ -4454,7 +4458,7 @@ DuckLakeFileData DuckLakeMetadataManager::ReadFile(DuckLakeTableEntry &table, co
 }
 
 void DuckLakeMetadataManager::ReadFileCounts(const QueryResultRow &row, idx_t &col_idx, DuckLakeFileData &data) {
-	if (!read_file_counts) {
+	if (!ReadsFileCounts()) {
 		return;
 	}
 	data.row_count = OptIdx(row, col_idx++);
@@ -5946,11 +5950,11 @@ SELECT %s, data.end_snapshot, true%s FROM (
 	// the row group count only exists in the metadata of DuckLake 1.1
 	string row_group_count =
 	    transaction.GetCatalog().SupportsV1_1Metadata() ? "row_group_count" : "CAST(NULL AS BIGINT) AS row_group_count";
-	query =
-	    StringUtil::Replace(query, "{FILE_COUNTS}", read_file_counts ? ", delete_count, " + row_group_count : string());
+	query = StringUtil::Replace(query, "{FILE_COUNTS}",
+	                            ReadsFileCounts() ? ", delete_count, " + row_group_count : string());
 	query = StringUtil::Replace(
 	    query, "{NULL_FILE_COUNTS}",
-	    read_file_counts ? ", CAST(NULL AS BIGINT) AS delete_count, CAST(NULL AS BIGINT) AS row_group_count" : "");
+	    ReadsFileCounts() ? ", CAST(NULL AS BIGINT) AS delete_count, CAST(NULL AS BIGINT) AS row_group_count" : "");
 
 	if (has_inlined_table) {
 		string null_file_cols = "CAST(NULL AS VARCHAR) AS path, CAST(NULL AS BOOLEAN) AS path_is_relative, CAST(NULL "
@@ -5959,7 +5963,7 @@ SELECT %s, data.end_snapshot, true%s FROM (
 			null_file_cols += ", CAST(NULL AS VARCHAR) AS encryption_key";
 		}
 		null_file_cols += ", NULL format";
-		if (read_file_counts) {
+		if (ReadsFileCounts()) {
 			null_file_cols += ", CAST(NULL AS BIGINT) AS row_count, CAST(NULL AS BIGINT) AS row_group_count";
 		}
 		query += StringUtil::Format(R"(

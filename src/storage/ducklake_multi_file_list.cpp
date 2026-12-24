@@ -444,7 +444,7 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
 		if (!stats || stats->record_count_unknown) {
-			return nullptr;
+			return GetListedCardinality();
 		}
 		return make_uniq<NodeStatistics>(stats->record_count);
 	}
@@ -453,14 +453,38 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	if (!record_count.IsValid()) {
 		return nullptr;
 	}
-	idx_t cardinality = record_count.GetIndex();
+	return make_uniq<NodeStatistics>(record_count.GetIndex() + GetLocalRowCount());
+}
+
+idx_t DuckLakeMultiFileList::GetLocalRowCount() const {
+	idx_t row_count = 0;
 	for (auto &file : transaction_local_files) {
-		cardinality += file.AddedRowCount();
+		row_count += file.AddedRowCount();
 	}
 	if (transaction_local_data) {
-		cardinality += transaction_local_data->Count();
+		row_count += transaction_local_data->Count();
 	}
-	return make_uniq<NodeStatistics>(cardinality);
+	return row_count;
+}
+
+unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetListedCardinality() const {
+	if (read_info.scan_type != DuckLakeScanType::SCAN_TABLE) {
+		return nullptr;
+	}
+	// the lists of a branch and of a REST catalog hold the rows of each committed file
+	idx_t row_count = 0;
+	bool listed_rows = false;
+	for (auto &file : GetFiles()) {
+		if (!file.file.row_count.IsValid()) {
+			continue;
+		}
+		row_count += file.file.row_count.GetIndex();
+		listed_rows = true;
+	}
+	if (!listed_rows) {
+		return nullptr;
+	}
+	return make_uniq<NodeStatistics>(row_count + GetLocalRowCount());
 }
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {

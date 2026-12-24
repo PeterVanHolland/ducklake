@@ -67,6 +67,9 @@ protected:
 	OpenFileInfo GetFile(idx_t i) const override;
 
 private:
+	idx_t GetLocalRowCount() const;
+	//! The rows of the files a table scan lists, nullptr when the list does not hold them
+	unique_ptr<NodeStatistics> GetListedCardinality() const;
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
 	void GetFilesForTable() const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits

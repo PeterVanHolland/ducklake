@@ -12,6 +12,8 @@ static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &conte
                                                             vector<LogicalType> &return_types,
                                                             vector<Identifier> &names) {
 	auto result = make_uniq<DuckLakeDataFilesBindData>(context, input, DatabaseModificationType::DELETE_DATA);
+	// the call would take a file from a cherry pick of its statement between the check and the delete of the pick
+	DuckLakeTransaction::Get(context, result->catalog).BindWithoutPick(context, "ducklake_remove_data_files");
 	result->BindPaths(input.inputs[2]);
 	names.emplace_back("filename");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -30,6 +32,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		auto &metadata_manager = transaction.GetMetadataManager();
 		committed_files = metadata_manager.GetExtendedFilesForTable(table, transaction.GetSnapshot());
 	}
+	transaction.VerifyAttachedBranchRow();
 	auto local_files = transaction.GetTransactionLocalFiles(table_id);
 	// paths are matched with the separators of the platform, a registered path keeps the separators it was given
 	auto &fs = FileSystem::GetFileSystem(context);

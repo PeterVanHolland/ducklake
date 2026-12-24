@@ -376,6 +376,8 @@ public:
 	bool CanInlineColumns(const vector<DuckLakeColumnInfo> &columns);
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
+	//! Whether an inlined column of this type is stored as a blob that a read decodes
+	bool DecodesInlinedColumn(const LogicalType &type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
 	//! The inlined rows to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table);
@@ -608,12 +610,20 @@ public:
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
 	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
+	//! The last of several rows with one begin is read at the end of its range
 	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The snapshots that ended columns of the table, in order
+	vector<idx_t> GetColumnEndSnapshots(TableIndex table_id);
+	//! The snapshot whose table has the columns of the inlined table of a schema version, the one that created the
+	//! table, else the one of its first row, else the first of that schema version, invalid when none has them
+	DuckLakeSnapshot GetInlinedTableSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot created);
+	//! The newest snapshot the transaction sees the table at, invalid when there is none
+	DuckLakeSnapshot GetNewestTableSnapshot(TableIndex table_id);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);

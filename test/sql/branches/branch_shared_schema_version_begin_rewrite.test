@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_shared_schema_version_begin_rewrite.test
+# description: a rewrite on a branch ignores the columns main ends above the fork when its schema versions share a begin
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+# the schema versions of main share the begin of the table, as DuckDB 1.5.1 migrated them
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE schema_version = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (1, 10), (2, 20)
+
+# main drops a column at its snapshot 4, dev writes its second file at its own snapshot 4
+statement ok
+ALTER TABLE dl.t DROP COLUMN a
+
+statement ok
+INSERT INTO dev.t VALUES (3, 30), (4, 40)
+
+statement ok
+DELETE FROM dev.t WHERE a IN (1, 3)
+
+# the column main ended is no column end of dev, so its two files are one group
+query IIII
+CALL ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+main	t	2	1
+
+query II
+SELECT a, b FROM dev.t ORDER BY a
+----
+2	20
+4	40
+
+query I
+SELECT b FROM dl.t
+----

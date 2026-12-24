@@ -1,5 +1,5 @@
 # name: test/sql/deletion_inlining/inlined_delete_ends_without_probe.test
-# description: a delete of inlined rows ends the latest version of each row id with one statement per chunk that probes no companion
+# description: a delete of inlined rows ends the latest version of each row id with one scan of the payload per chunk
 # group: [deletion_inlining]
 
 require ducklake
@@ -28,13 +28,14 @@ DELETE FROM lake.t WHERE i IN (2, 4)
 statement ok
 CALL disable_logging()
 
-# the ends come from the payload rows of the deleted ids alone
-query II
-SELECT count(*) FILTER (WHERE query LIKE '%deleted_row_list%' AND query LIKE '%ducklake_inlined_data_visibility%'),
-       count(*) FILTER (WHERE query LIKE '%deleted_row_list%' AND query LIKE '%NOT EXISTS%')
+# each batch references the payload once
+query III
+SELECT count(*), count(*) FILTER (WHERE len(regexp_extract_all(query, 'ducklake_inlined_data_[0-9]+_[0-9]+')) = 1),
+       count(*) FILTER (WHERE query LIKE '%JOIN%' OR query LIKE '%NOT EXISTS%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO %ducklake_inlined_data_visibility%'
 ----
-1	0
+1	1	0
 
 query III
 SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility ORDER BY row_id
@@ -107,3 +108,66 @@ SELECT i FROM lake.t AT (VERSION => 5) ORDER BY i
 ----
 3
 11
+
+# one delete ends rows whose latest versions differ
+statement ok
+INSERT INTO lake.t VALUES (7)
+
+statement ok
+UPDATE lake.t SET i = i + 10 WHERE i = 3
+
+statement ok
+UPDATE lake.t SET i = i + 10 WHERE i = 13
+
+statement ok
+DELETE FROM lake.t
+
+query III
+SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility WHERE end_snapshot > 6
+ORDER BY row_id, row_snapshot
+----
+2	2	8
+2	8	9
+2	9	10
+5	7	10
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+query I
+SELECT i FROM lake.t AT (VERSION => 8) ORDER BY i
+----
+7
+13
+
+query I
+SELECT i FROM lake.t AT (VERSION => 9) ORDER BY i
+----
+7
+23
+
+# main deletes ignore newer versions on other branches
+statement ok
+INSERT INTO lake.t VALUES (8)
+
+statement ok
+INSERT INTO lake.t VALUES (9)
+
+statement ok
+INSERT INTO meta.ducklake_inlined_data_1_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
+VALUES (6, 12, 80, 1)
+
+statement ok
+DELETE FROM lake.t WHERE i = 8
+
+query III
+SELECT row_id, row_snapshot, end_snapshot FROM meta.ducklake_inlined_data_visibility WHERE end_snapshot > 10
+----
+6	11	13
+
+query I
+SELECT i FROM lake.t
+----
+9

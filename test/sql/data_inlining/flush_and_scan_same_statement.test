@@ -83,3 +83,37 @@ query IIII
 SELECT (SELECT count(*) FROM dl.d), (SELECT max(i) FROM dl.d), (SELECT count(*) FROM dl.p), (SELECT max(i) FROM dl.p)
 ----
 100	99	100	99
+
+# a flush in the filter query of a file runs while the statement executes, behind the read of its plan
+statement ok
+CREATE TABLE dl.f AS SELECT i FROM range(1000) t(i)
+
+statement ok
+DELETE FROM dl.f WHERE i < 3
+
+statement ok
+COPY (SELECT 1 AS x) TO '{TEST_DIR}/{BASE_TEST_NAME}_one.parquet'
+
+statement ok
+CREATE TABLE keys AS SELECT i AS k FROM range(100000) t(i)
+
+statement ok
+CREATE MACRO flush_f() AS (SELECT count(*) FROM read_parquet([{
+    'filename': '{TEST_DIR}/{BASE_TEST_NAME}_one.parquet', 'filter_query':
+    'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM ducklake_flush_inlined_data(''dl'', table_name => ''f'')'}]))
+
+# the delete file of the flush holds the earlier deletes, the one of the statement would replace it without them
+statement error
+DELETE FROM dl.f USING keys WHERE f.i = keys.k + 0 * flush_f() AND k >= 400
+----
+in the statement that flushes its inlined data
+
+statement error
+UPDATE dl.f SET i = i + 1000 FROM keys WHERE f.i = keys.k + 0 * flush_f() AND k >= 400
+----
+in the statement that flushes its inlined data
+
+query III
+SELECT count(*), min(i), max(i) FROM dl.f
+----
+997	3	999

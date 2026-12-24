@@ -580,13 +580,17 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		transaction.DeleteFromLocalInlinedData(context, table, std::move(sorted_deletes));
 		return;
 	}
+	// a flush of this statement holds rows or deletes that the statement did not read
+	auto refuse_flushed = [&]() {
+		throw NotImplementedException("Cannot delete or update rows of table %s in the statement that flushes its "
+		                              "inlined data. Call ducklake_flush_inlined_data in a statement of its own",
+		                              table.name);
+	};
 	if (data_file_info.data_type == DuckLakeDataType::INLINED_DATA) {
 		Identifier inlined_table(data_file_info.file.path);
 		if (transaction.InlinedTableFlushed(inlined_table)) {
 			// the flush moved the rows to a file after the statement read them, where these deletes would be lost
-			throw NotImplementedException("Cannot delete or update rows of table %s in the statement that flushes its "
-			                              "inlined data. Call ducklake_flush_inlined_data in a statement of its own",
-			                              table.name);
+			refuse_flushed();
 		}
 		// deletes from inlined data are not written to a file but pushed directly into the metadata manager
 		transaction.AddNewInlinedDeletes(table.GetTableId(), inlined_table, std::move(sorted_deletes));
@@ -625,6 +629,14 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 			                                     std::move(sorted_deletes));
 			return;
 		}
+	}
+
+	DuckLakeDeleteFile flushed_file;
+	if (transaction.InlinedFileDeletionsFlushed(table.GetTableId()) &&
+	    transaction.GetLocalDeleteFile(table.GetTableId(), filename, flushed_file) &&
+	    flushed_file.file_name != data_file_info.delete_file.path) {
+		// the flush wrote its delete file after the statement was planned, replacing it would lose its deletes
+		refuse_flushed();
 	}
 
 	bool write_with_snapshots = existing_delete_data && existing_delete_data->HasEmbeddedSnapshots();

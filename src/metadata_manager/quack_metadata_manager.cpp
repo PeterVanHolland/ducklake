@@ -137,6 +137,12 @@ static bool HasNewInlinedFileDeletes(DuckLakeTransaction &transaction) {
 	return false;
 }
 
+//! Whether the commit loop of the server gave the commit up without publishing it
+static bool CommitLoopGaveUp(const ErrorData &error) {
+	return StringUtil::StartsWith(error.RawMessage(), "Failed to commit DuckLake transaction.") &&
+	       !DuckLakeTransactionState::CommitMayHaveBeenPublished(error);
+}
+
 bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const {
 	if (RequiresClientSideCommit(transaction)) {
 		return false;
@@ -191,6 +197,13 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 			if (error.Type() != ExceptionType::INTERNAL) {
 				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
 			}
+		}
+	}
+	if (result->HasError() && CommitLoopGaveUp(result->GetErrorObject())) {
+		// the server may not reach the files under the paths of this client
+		try {
+			flush_transaction.CleanupFiles();
+		} catch (std::exception &) { // NOLINT
 		}
 	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");

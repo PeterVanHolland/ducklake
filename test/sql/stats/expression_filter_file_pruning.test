@@ -147,9 +147,9 @@ SELECT t FROM dl.times ORDER BY t LIMIT 1
 01:00:00
 
 query I
-SELECT z FROM dl.times ORDER BY z DESC LIMIT 1
+SELECT t FROM dl.times ORDER BY z DESC LIMIT 1
 ----
-02:00:00+00
+03:00:00
 
 # more filtered columns than the statistics budget of the file list query, the first ones still prune
 statement ok

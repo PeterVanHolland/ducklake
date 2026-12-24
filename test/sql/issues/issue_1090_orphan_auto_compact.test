@@ -19,7 +19,7 @@ CREATE TABLE ducklake.t AS SELECT range i FROM range(10)
 statement ok
 CALL ducklake.set_option('delete_older_than', '1 millisecond')
 
-# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+# without an argument an orphan goes once the lake has written after it, a file time can have whole seconds only
 statement ok
 SELECT sleep_ms(1100)
 

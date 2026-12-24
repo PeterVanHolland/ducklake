@@ -10418,7 +10418,7 @@ bool DuckLakeMetadataManager::AddWritePeriodFilter(string &filter) {
 		if (row.IsNull(1)) {
 			continue;
 		}
-		// a file time has the precision of a second, so the file can be up to a second younger
+		// a file time can have whole seconds only, so the file can be up to a second younger
 		filter += " AND epoch_us(last_modified::TIMESTAMPTZ) + 1000000 < " + to_string(row.GetValue<int64_t>(1));
 		if (!row.IsNull(0)) {
 			filter += " AND epoch_us(last_modified::TIMESTAMPTZ) > " + to_string(row.GetValue<int64_t>(0));

@@ -40,7 +40,7 @@ SELECT table_name, files_processed, files_created FROM ducklake_merge_adjacent_f
 test	2	1
 
 # Add orphaned file
-# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+# without an argument an orphan goes once the lake has written after it, a file time can have whole seconds only
 statement ok
 SELECT sleep_ms(1100)
 

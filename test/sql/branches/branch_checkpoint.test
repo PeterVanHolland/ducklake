@@ -172,7 +172,7 @@ SELECT COUNT(*) > 0 FROM scheduled_before
 ----
 true
 
-# without an argument an orphan goes once the lake has written after it, a file time has the precision of a second
+# without an argument an orphan goes once the lake has written after it, a file time can have whole seconds only
 sleep 1100 milliseconds
 
 statement ok

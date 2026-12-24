@@ -3655,15 +3655,65 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetSnapshotForSchemaVersion(TableIndex
 SELECT begin_snapshot, schema_version
 FROM {METADATA_CATALOG}.ducklake_schema_versions
 WHERE table_id = %d AND schema_version <= %d AND branch_id = 0%s
-ORDER BY schema_version DESC
-LIMIT 1)",
+ORDER BY schema_version DESC, begin_snapshot DESC
+LIMIT 2)",
 	                                table_id.index, schema_version, SchemaVersionsLineageFilter(""));
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get the version row of main of a schema version from DuckLake: ");
+	vector<DuckLakeSnapshot> versions;
+	for (auto &row : *result) {
+		versions.emplace_back(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+	}
+	if (versions.empty()) {
+		return GetTableCreationSnapshot(table_id, schema_version);
+	}
+	if (versions.size() > 1 && (versions[0].schema_version == versions[1].schema_version ||
+	                            versions[0].snapshot_id <= versions[1].snapshot_id)) {
+		// a begin of its own is after the begin of the version before, which a second row of the version hides
+		return GetMainSnapshotAtSchemaVersion(table_id, versions[0]);
+	}
+	return versions[0];
+}
+
+DuckLakeSnapshot DuckLakeMetadataManager::GetMainSnapshotAtSchemaVersion(TableIndex table_id,
+                                                                         DuckLakeSnapshot version_begin) {
+	auto next_query = StringUtil::Format(R"(
+SELECT begin_snapshot, schema_version
+FROM {METADATA_CATALOG}.ducklake_schema_versions
+WHERE table_id = %d AND schema_version > %d AND branch_id = 0%s
+ORDER BY schema_version, begin_snapshot DESC
+LIMIT 1)",
+	                                     table_id.index, version_begin.schema_version, SchemaVersionsLineageFilter(""));
+	auto next_result = Query(next_query);
+	next_result->ThrowIfError("Failed to get the next version row of main of a schema version from DuckLake: ");
+	optional_idx next_begin;
+	optional_idx next_version;
+	for (auto &row : *next_result) {
+		next_begin = row.GetValue<idx_t>(0);
+		next_version = row.GetValue<idx_t>(1);
+	}
+	// the table has the version at every snapshot of main from that schema version up to its next version
+	string next_filter;
+	if (next_version.IsValid()) {
+		next_filter = StringUtil::Format(" AND schema_version < %d", next_version.GetIndex());
+	}
+	auto query = StringUtil::Format(R"(
+SELECT snapshot_id, schema_version
+FROM {METADATA_CATALOG}.ducklake_snapshot
+WHERE branch_id = 0%s AND schema_version >= %d%s
+ORDER BY snapshot_id
+LIMIT 1)",
+	                                BranchLineageFilter(), version_begin.schema_version, next_filter);
+	auto result = Query(query);
+	result->ThrowIfError("Failed to get the snapshot of main of a schema version from DuckLake: ");
 	for (auto &row : *result) {
 		return DuckLakeSnapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
 	}
-	return GetTableCreationSnapshot(table_id, schema_version);
+	if (next_begin.IsValid() && next_begin.GetIndex() > version_begin.snapshot_id) {
+		// with none left the last of them came right before the next version, which has a begin of its own
+		return DuckLakeSnapshot(next_begin.GetIndex() - 1, next_version.GetIndex() - 1, 0, 0);
+	}
+	return version_begin;
 }
 
 string DuckLakeMetadataManager::GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,

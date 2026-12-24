@@ -620,6 +620,8 @@ public:
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The snapshot of main to load the table at for a version row whose begin is not known to be its own
+	DuckLakeSnapshot GetMainSnapshotAtSchemaVersion(TableIndex table_id, DuckLakeSnapshot version_begin);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);

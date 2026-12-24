@@ -1,0 +1,121 @@
+# name: test/sql/branches/branch_rewrite_shared_version_begin.test
+# description: a rewrite and a CHECKPOINT on a branch keep a column whose schema version has no begin of its own
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL dl.set_option('rewrite_delete_threshold', 0)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b INTEGER
+
+# both schema versions of t begin with the table, as DuckDB 1.5.1 migrated a column added before the migration
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1 AND schema_version = 2
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10), (2, 20)
+
+# another table, so the branch continues from a later schema version than the last change of t
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (7, 70), (9, 90)
+
+statement ok
+INSERT INTO dev.t VALUES (8, 80), (6, 60)
+
+statement ok
+DELETE FROM dev.t WHERE a IN (7, 8)
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dev', 't', delete_threshold => 0)
+----
+main	t	2	1
+
+# the rewritten file keeps the values of b
+query II
+SELECT a, b FROM dev.t ORDER BY a
+----
+1	10
+2	20
+6	60
+9	90
+
+# the file of main and the rewritten file hold both columns
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('dev', 't'))
+
+query TI
+SELECT name, COUNT(*) FROM parquet_schema(getvariable('files')) WHERE name IN ('a', 'b') GROUP BY name ORDER BY name
+----
+a	2
+b	2
+
+# a new attach of the branch has not loaded the table of that schema version
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (17, 170), (19, 190)
+
+statement ok
+INSERT INTO dev.t VALUES (18, 180), (16, 160)
+
+statement ok
+DELETE FROM dev.t WHERE a IN (17, 18)
+
+# with the threshold main set before the fork the checkpoint rewrites the two files
+statement ok
+CHECKPOINT dev
+
+query T
+SELECT regexp_replace(changes_made, ':.*', '') FROM meta.ducklake_snapshot_changes
+WHERE branch_id = 1 ORDER BY snapshot_id DESC LIMIT 1
+----
+rewrite_delete
+
+query II
+SELECT a, b FROM dev.t ORDER BY a
+----
+1	10
+2	20
+6	60
+9	90
+16	160
+19	190
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('dev', 't'))
+
+query TI
+SELECT name, COUNT(*) FROM parquet_schema(getvariable('files')) WHERE name IN ('a', 'b') GROUP BY name ORDER BY name
+----
+a	3
+b	3

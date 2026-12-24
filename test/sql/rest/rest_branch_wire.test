@@ -170,7 +170,7 @@ SELECT dev.status, json_keys(dev.response), dev.response->>'$.overrides.prefix',
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', '') dev,
     ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake', '') main
 ----
-200	[defaults, overrides, endpoints, branch_name]	rest_lake_dev	true
+200	[defaults, overrides, endpoints, branch_name, snapshot_token]	rest_lake_dev	true
 
 # the name is compared without case and returned as the catalog was attached, a slash is a character of the name
 query II
@@ -228,11 +228,11 @@ FROM ducklake_rest_request('{rest_server}', 'GET',
 200	{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6}	2	NULL
 
 query II
-SELECT status, response
+SELECT status, regexp_replace(response::VARCHAR, '("snapshot_token":"\d+:)\d+', '\1TIME')
 FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_dev/snapshots/latest?cached_metadata_version=3&cached_data_version=0', '')
 ----
-200	{"snapshot":{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6}}
+200	{"snapshot":{"snapshot_id":11,"schema_version":3,"next_catalog_id":4,"next_file_id":6},"snapshot_token":"11:TIME","cached_snapshot_unknown":false}
 
 query II
 SELECT response->>'$.snapshot.snapshot_id', json_array_length(response->'$.stats')
@@ -242,11 +242,11 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake/snapshots/late
 
 # a version is a snapshot of the chain, the 9 of dev is not the 9 of main and the 12 of main is no snapshot of dev
 query II
-SELECT status, response
+SELECT status, regexp_replace(response::VARCHAR, '("snapshot_token":"\d+:)\d+', '\1TIME')
 FROM ducklake_rest_request('{rest_server}', 'GET',
     '/v1/rest_lake_dev/snapshots/at?unit=version&value=9&include_stats=true', '')
 ----
-200	{"snapshot":{"snapshot_id":9,"schema_version":3,"next_catalog_id":4,"next_file_id":6}}
+200	{"snapshot":{"snapshot_id":9,"schema_version":3,"next_catalog_id":4,"next_file_id":6},"snapshot_token":"9:TIME","cached_snapshot_unknown":false}
 
 query II
 SELECT status, response->'$.snapshot'

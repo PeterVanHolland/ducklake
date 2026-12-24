@@ -111,12 +111,17 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/rest_lake_
 statement ok rest_db:rest_server_con
 CALL disable_logging()
 
+# the head read of a config names ducklake_metadata first, the config of dev also reads the token of its head
 query I rest_db:rest_server_con
 SELECT regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) FROM duckdb_logs_parsed('DuckLakeMetadata') ORDER BY timestamp
 ----
 ducklake_metadata
 ducklake_metadata
+ducklake_metadata
+ducklake_metadata
+ducklake_metadata
 ducklake_branch
+ducklake_snapshot
 ducklake_metadata
 ducklake_branch
 ducklake_branch
@@ -255,7 +260,7 @@ SELECT changes FROM ducklake_snapshots('dev') WHERE snapshot_id = 3
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The Arrow stream has 14 columns instead of 15
+Snapshot 3 of the request is not a snapshot of this catalog
 
 statement ok
 COMMIT

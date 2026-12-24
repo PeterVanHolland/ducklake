@@ -1,0 +1,64 @@
+# name: test/sql/rest/rest_view_unreadable_aliases.test
+# description: Column aliases in the catalog of a REST server as another writer spells them, and ones nobody can read
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 2)
+
+statement ok
+CREATE VIEW dl.w (x, y) AS SELECT a, b FROM t
+
+statement ok
+CREATE VIEW dl.u (x, y) AS SELECT a, b FROM t
+
+statement ok
+DETACH dl
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_view
+SET column_aliases = CASE view_name WHEN 'w' THEN 'x, y' ELSE '"x' END
+
+# a new attach of the server loads the catalog again
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT x, y FROM dl.w
+----
+1	2
+
+# the server passes the view on as one that DuckDB cannot run
+statement error
+SELECT * FROM dl.u
+----
+one of the dialect duckdb, but its column aliases cannot be read: "x
+
+query I
+SELECT count(*) FROM dl.t
+----
+1
+
+statement ok
+DROP VIEW dl.u
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'dl'
+----
+1
+
+include test/template/rest_teardown.test_template

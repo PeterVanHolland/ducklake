@@ -3,6 +3,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/storage_extension.hpp"
@@ -193,7 +194,8 @@ DuckLakeMetadataProfiles &DuckLakeMetadataProfiles::Get(DatabaseInstance &db) {
 	return static_cast<DuckLakeStorageExtension &>(*extension).metadata_profiles;
 }
 
-void DuckLakeMetadataProfiles::Register(const string &name, const string &json, bool replace) {
+void DuckLakeMetadataProfiles::Register(const string &name, const string &json, bool replace,
+                                        bool is_extension_profile) {
 	try {
 		if (DuckLakeMetadataManager::HasBuiltInManager(name)) {
 			throw InvalidInputException("DuckLake has a built-in metadata manager of this name");
@@ -213,7 +215,7 @@ void DuckLakeMetadataProfiles::Register(const string &name, const string &json, 
 			if (!base.IsString()) {
 				throw InvalidInputException("\"base\" must be a string");
 			}
-			auto base_profile = Find(base.GetString());
+			auto base_profile = FindRegistered(base.GetString());
 			if (!base_profile) {
 				throw InvalidInputException("base \"%s\" is not a registered metadata profile", base.GetString());
 			}
@@ -221,6 +223,12 @@ void DuckLakeMetadataProfiles::Register(const string &name, const string &json, 
 		}
 		DuckLakeProfileParser(*profile).ParseProfile(root);
 		lock_guard<mutex> guard(lock);
+		if (is_extension_profile) {
+			auto &extension_entry = extension_profiles[name];
+			if (!extension_entry) {
+				extension_entry = profile;
+			}
+		}
 		auto &entry = profiles[name];
 		if (entry && !replace) {
 			return;
@@ -237,6 +245,33 @@ void DuckLakeMetadataProfiles::Register(const string &name, const string &json, 
 }
 
 shared_ptr<const DuckLakeMetadataProfile> DuckLakeMetadataProfiles::Find(const string &name) {
+	lock_guard<mutex> guard(lock);
+	auto entry = profiles.find(name);
+	if (entry == profiles.end()) {
+		return nullptr;
+	}
+	auto extension_entry = extension_profiles.find(name);
+	if (extension_entry == extension_profiles.end() || extension_entry->second == entry->second) {
+		return entry->second;
+	}
+	auto &extension_profile = *extension_entry->second;
+	auto profile = make_shared_ptr<DuckLakeMetadataProfile>(*entry->second);
+	for (auto &type : extension_profile.natively_unsupported_types) {
+		// a type that the registered profile overrides with its own name is stored as it is
+		auto type_override = profile->column_type_overrides.find(type);
+		if (type_override == profile->column_type_overrides.end() ||
+		    !StringUtil::CIEquals(type_override->second, EnumUtil::ToString(type))) {
+			profile->natively_unsupported_types.insert(type);
+		}
+	}
+	profile->column_type_overrides.insert(extension_profile.column_type_overrides.begin(),
+	                                      extension_profile.column_type_overrides.end());
+	profile->reset_settings.insert(profile->reset_settings.end(), extension_profile.reset_settings.begin(),
+	                               extension_profile.reset_settings.end());
+	return profile;
+}
+
+shared_ptr<const DuckLakeMetadataProfile> DuckLakeMetadataProfiles::FindRegistered(const string &name) {
 	lock_guard<mutex> guard(lock);
 	auto entry = profiles.find(name);
 	if (entry == profiles.end()) {

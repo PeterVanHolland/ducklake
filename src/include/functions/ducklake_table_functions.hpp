@@ -17,6 +17,7 @@ namespace duckdb {
 class BoundAtClause;
 class DuckLakeCatalog;
 class DuckLakeTableEntry;
+class FileSystem;
 struct DuckLakeBranchSide;
 struct DuckLakeSnapshotInfo;
 
@@ -97,6 +98,8 @@ struct DuckLakeDataFilesBindData : public TableFunctionData {
 	                          DatabaseModificationType modification);
 	//! Reads a path or a list of paths
 	void BindPaths(const Value &input);
+	//! The path that ducklake_add_data_files stores for the canonical path of a file
+	static string GetPersistedPath(FileSystem &fs, const string &data_path, const string &canonical_filepath);
 	//! The overloads of a function for a path and for a list of paths
 	static TableFunctionSet GetFunctions(const char *name, table_function_t function, table_function_bind_t bind,
 	                                     const std::function<void(TypedKwargs &)> &add_options);

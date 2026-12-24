@@ -382,6 +382,24 @@ void DuckLakeDataFilesBindData::BindPaths(const Value &input) {
 	}
 }
 
+string DuckLakeDataFilesBindData::GetPersistedPath(FileSystem &fs, const string &data_path,
+                                                   const string &canonical_filepath) {
+	// Keep paths inside the DuckLake data directory in the configured path namespace. Canonicalization can rewrite
+	// a symlinked prefix (for example /tmp to /private/tmp), while orphan cleanup scans the configured data path.
+	if (data_path.empty()) {
+		return canonical_filepath;
+	}
+	auto canonical_data_path = fs.CanonicalizePath(data_path);
+	auto path_separator = fs.PathSeparator(data_path);
+	if (!StringUtil::EndsWith(canonical_data_path, path_separator)) {
+		canonical_data_path += path_separator;
+	}
+	if (!StringUtil::StartsWith(canonical_filepath, canonical_data_path)) {
+		return canonical_filepath;
+	}
+	return data_path + canonical_filepath.substr(canonical_data_path.size());
+}
+
 TableFunctionSet DuckLakeDataFilesBindData::GetFunctions(const char *name, table_function_t function,
                                                          table_function_bind_t bind,
                                                          const std::function<void(TypedKwargs &)> &add_options) {

@@ -648,6 +648,22 @@ struct DuckLakeEarlierDeleteFile {
 	idx_t snapshot_max;
 };
 
+//! The snapshots of a range that rewrote data files of a table and still exist, as the change feed reads them
+struct DuckLakeRewriteSnapshots {
+	//! The rewrites that only moved rows, the change feed skips them
+	set<idx_t> skipped;
+	//! The files that the other rewrites ended, with the snapshot that dates the deletion of their rows
+	map<idx_t, idx_t> lost_files;
+};
+
+//! The verdict on a rewrite whose previous snapshot is expired
+struct DuckLakeLostFiles {
+	//! Whether an expiry removed files that the rewrite ended
+	bool lost = false;
+	//! The files it ended that are left, with the snapshot that dates the deletion of their rows
+	map<idx_t, idx_t> ended_files;
+};
+
 struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;

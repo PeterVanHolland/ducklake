@@ -1,0 +1,202 @@
+# name: test/sql/table_changes/table_changes_rewrite_after_expired_snapshot.test
+# description: a rewrite that follows an expired snapshot stays out of the change feed while its files are complete
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/table_changes_rewrite_after_expired_snapshot', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+# snapshot 2 inserts a file, 3 and 4 delete a row each as inlined deletions, 5 rewrites and 6 inserts
+statement ok
+CREATE TABLE t(a INT)
+
+statement ok
+INSERT INTO t SELECT range FROM range(100)
+
+statement ok
+DELETE FROM t WHERE a = 3
+
+statement ok
+DELETE FROM t WHERE a = 4
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+
+statement ok
+INSERT INTO t SELECT range FROM range(100, 200)
+
+# the same with delete files from snapshot 7 on, 9 and 10 delete and 11 rewrites
+statement ok
+CREATE TABLE f(a INT)
+
+statement ok
+INSERT INTO f SELECT range FROM range(100)
+
+statement ok
+DELETE FROM f WHERE a < 20
+
+statement ok
+DELETE FROM f WHERE a >= 80
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'f', delete_threshold => 0)
+
+# a merge puts the rows that the rewrite of snapshot 15 wrote into a file of several snapshots
+statement ok
+CREATE TABLE m(a INT)
+
+statement ok
+INSERT INTO m SELECT range FROM range(100)
+
+statement ok
+DELETE FROM m WHERE a < 20
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'm', delete_threshold => 0)
+
+statement ok
+INSERT INTO m SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'm')
+
+# a flush after the rewrite of snapshot 22 writes the inlined deletions of the files that the rewrites ended
+statement ok
+CREATE TABLE s(a INT)
+
+statement ok
+INSERT INTO s SELECT range FROM range(100)
+
+statement ok
+DELETE FROM s WHERE a = 2
+
+statement ok
+DELETE FROM s WHERE a = 3
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 's', delete_threshold => 0)
+
+statement ok
+DELETE FROM s WHERE a = 5
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+# the rewrite of snapshot 30 ends a merged file of the snapshots 26 and 27
+statement ok
+CREATE TABLE p(a INT)
+
+statement ok
+INSERT INTO p SELECT range FROM range(100)
+
+statement ok
+INSERT INTO p SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'p')
+
+statement ok
+DELETE FROM p WHERE a < 20
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'p', delete_threshold => 0)
+
+# the file that the rewrite of snapshot 35 ends has a delete file and an inlined deletion
+statement ok
+CREATE TABLE x(a INT)
+
+statement ok
+INSERT INTO x SELECT range FROM range(100)
+
+statement ok
+DELETE FROM x WHERE a < 20
+
+statement ok
+DELETE FROM x WHERE a = 50
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'x', delete_threshold => 0)
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake.snapshots() WHERE changes::VARCHAR LIKE '%rewrite_delete%'
+----
+[5, 11, 15, 22, 30, 35]
+
+# the expiry of the snapshot before a rewrite keeps the files that the rewrite ended and their deletions
+statement ok
+CALL ducklake_expire_snapshots('ducklake', versions => [4, 10, 14, 21, 29, 34])
+
+query IIII
+SELECT snapshot_id, rowid, change_type, a FROM table_changes('t', 2, 6) WHERE snapshot_id > 2 AND snapshot_id < 6
+ORDER BY ALL
+----
+3	3	delete	3
+4	4	delete	4
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM table_changes('f', 8, 11) WHERE snapshot_id > 8 GROUP BY ALL ORDER BY ALL
+----
+9	delete	20
+10	delete	20
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM table_changes('m', 13, 17) WHERE snapshot_id > 13 GROUP BY ALL
+ORDER BY ALL
+----
+14	delete	20
+16	insert	100
+
+query IIII
+SELECT snapshot_id, rowid, change_type, a FROM table_changes('s', 19, 24) WHERE snapshot_id > 19 ORDER BY ALL
+----
+20	2	delete	2
+21	3	delete	3
+23	5	delete	5
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM table_changes('p', 28, 30) WHERE snapshot_id > 28 GROUP BY ALL
+ORDER BY ALL
+----
+29	delete	20
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM table_changes('x', 32, 35) WHERE snapshot_id > 32 GROUP BY ALL
+ORDER BY ALL
+----
+33	delete	20
+34	delete	1
+
+# a flush of the transaction leaves the committed deletions where the check counts them
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+query III
+SELECT snapshot_id, change_type, count(*) FROM table_changes('x', 32, 35) WHERE snapshot_id > 32 GROUP BY ALL
+ORDER BY ALL
+----
+33	delete	20
+34	delete	1
+
+statement ok
+ROLLBACK
+
+# a range that begins at the snapshot before the rewrite has no change
+query II
+SELECT (SELECT count(*) FROM table_changes('t', 3, 5) WHERE snapshot_id > 4),
+	(SELECT count(*) FROM table_changes('f', 9, 11) WHERE snapshot_id > 10)
+----
+0	0

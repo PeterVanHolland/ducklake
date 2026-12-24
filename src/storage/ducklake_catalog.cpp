@@ -329,6 +329,13 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t q
 	return query_entries.emplace(schema_version, std::move(entry)).first->second;
 }
 
+void DuckLakeSchemaPinState::Keep(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	D_ASSERT(entry);
+	lock_guard<mutex> guard(lock);
+	auto *raw = entry.get();
+	pins.emplace(raw, std::move(entry));
+}
+
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
 	DuckLakeTransactionState::EnsureCommitInfoProvided(IsCommitInfoRequired(), commit_info);
 }
@@ -571,8 +578,10 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
-	if (!OnBranch()) {
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          bool require_columns) {
+	// a catalog opened at a snapshot can predate the version asked for
+	if (!OnBranch() && !CatalogSnapshot()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
@@ -582,7 +591,8 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
+	auto snapshot =
+	    transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, require_columns);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		// LCOV_EXCL_START
@@ -594,13 +604,16 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
-	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
-	auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
-	if (query_entry) {
-		return query_entry;
+	bool has_schema_version = snapshot.schema_version != DConstants::INVALID_INDEX;
+	if (has_schema_version) {
+		// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
+		auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
+		if (query_entry) {
+			return query_entry;
+		}
 	}
 	auto &cache = GetObjectCacheInstance();
-	auto key = SchemaCacheKey(snapshot.schema_version);
+	auto key = SchemaCacheKey(snapshot);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (!cached) {
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
@@ -613,6 +626,11 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 			                                                     GetNewUncommittedCatalogVersion());
 			TrackCacheEntry(key, cached);
 		}
+	}
+	if (!has_schema_version) {
+		// a set cached by its snapshot is not the set that a query reads for a schema version
+		transaction.KeepSchemaCacheEntry(cached);
+		return cached;
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
@@ -1562,8 +1580,23 @@ idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeO
 	return GetConfigOption<idx_t>("target_file_size", scope, DEFAULT_TARGET_FILE_SIZE);
 }
 
+static void LogInliningObstacle(ClientContext &context, const Identifier &table_name, const string &obstacle) {
+	DUCKDB_LOG_WARNING(context, "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
+	                   table_name, obstacle);
+}
+
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table) {
-	return GetInliningLimit(context, table.name, table, table.GetColumns());
+	auto limit = GetInliningLimit(context, table.name, table, table.GetColumns());
+	if (limit == 0) {
+		return 0;
+	}
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto obstacle = transaction.GetMetadataManager().GetInlinedTableObstacle(table);
+	if (!obstacle.empty()) {
+		LogInliningObstacle(context, table.name, obstacle);
+		return 0;
+	}
+	return limit;
 }
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name,
@@ -1580,9 +1613,7 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
 	}
 	if (!obstacle.empty()) {
-		DUCKDB_LOG_WARNING(context,
-		                   "DuckLake writes the rows of table %s to files instead of inlining them, because %s",
-		                   table_name, obstacle);
+		LogInliningObstacle(context, table_name, obstacle);
 		return 0;
 	}
 	return limit;
@@ -1831,6 +1862,14 @@ string DuckLakeCatalog::NetRowCountCacheKey(TableIndex table_id) const {
 string DuckLakeCatalog::SchemaCacheKey(idx_t schema_version) const {
 	// a loaded schema holds the name of the DuckLake, its macros for one, so a new name loads it again
 	return StringUtil::Format("ducklake:%s:%s:schema:%llu", instance_id, GetName(), schema_version);
+}
+
+string DuckLakeCatalog::SchemaCacheKey(const DuckLakeSnapshot &snapshot) const {
+	if (snapshot.schema_version != DConstants::INVALID_INDEX) {
+		return SchemaCacheKey(snapshot.schema_version);
+	}
+	// a snapshot without a known schema version has its schema cached by the snapshot
+	return StringUtil::Format("ducklake:%s:%s:snapshot_schema:%llu", instance_id, GetName(), snapshot.snapshot_id);
 }
 
 void DuckLakeCatalog::InvalidateTableStatsCache(idx_t next_file_id, TableIndex table_id) {

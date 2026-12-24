@@ -957,7 +957,7 @@ static DuckLakeColumnInfo FieldColumnInfo(const DuckLakeFieldId &field_id, const
 	return result;
 }
 
-static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
+bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
 	if (source == target) {
 		// LCOV_EXCL_START
 		return false;

@@ -1,0 +1,39 @@
+# name: test/sql/rest/rest_commit_unconfirmed.test
+# description: A commit that the server neither confirms nor rejects reports that it can be published
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+----
+1
+
+# the server is gone when the commit is sent
+include test/template/rest_teardown.test_template
+
+statement error
+COMMIT
+----
+It is unknown whether the transaction was committed, the server did not confirm or reject its commit: Failed to send
+
+# the client did not remove its file
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+----
+1
+
+statement ok
+DETACH dl

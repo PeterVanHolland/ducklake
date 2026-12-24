@@ -1094,6 +1094,10 @@ struct RESTSnapshotData {
 	unique_ptr<DuckLakeCatalogInfo> catalog;
 	//! The statistics of the tables of the snapshot.
 	RESTOptional<vector<DuckLakeGlobalStatsInfo>> stats;
+	//! The options of the DuckLake as `GetMetadata` returns them, if they differ from those the client has loaded.
+	unique_ptr<DuckLakeMetadata> options;
+	//! The hash of these options, which a client passes as `cached_options_hash` from then on.
+	string options_hash;
 };
 
 //! What a request for a snapshot returns besides the snapshot.
@@ -1126,7 +1130,10 @@ struct RESTConfigResponse {
 	string branch_name;
 };
 
-struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
+struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {
+	//! The hash of the options the client has loaded, or any other text while it has none.
+	string cached_options_hash;
+};
 
 struct RESTGetMetadataRequest {};
 

@@ -1,0 +1,117 @@
+# name: test/sql/rest/rest_options_set_by_other_client.test
+# description: A REST client applies the options that another writer of the lake set after it attached
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS early
+
+statement ok
+CALL early.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE early.t (i INTEGER)
+
+statement ok
+INSERT INTO early.t VALUES (1), (2)
+
+query I
+SELECT count(*) FROM ducklake_list_files('early', 't')
+----
+0
+
+# another client sets the inlining limit
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS late
+
+statement ok
+CALL late.set_option('data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO early.t VALUES (3), (4)
+
+query I
+SELECT count(*) FROM ducklake_list_files('early', 't')
+----
+1
+
+# the client got the options with that snapshot, the server reads its metadata rows for none of its later transactions
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO early.t VALUES (5), (6)
+
+statement ok
+INSERT INTO early.t VALUES (7), (8)
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+query II rest_db:rest_server_con
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%SELECT key, value, scope, scope_id%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true	0
+
+# a catalog of the lake in the database of the server sets the compression
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS other (METADATA_CATALOG '__ducklake_metadata_rest_lake')
+
+statement ok rest_db:rest_server_con
+CALL other.set_option('parquet_compression', 'zstd')
+
+statement ok
+INSERT INTO early.t VALUES (9), (10)
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('early', 't'))
+
+query II
+SELECT compression, count(DISTINCT file_name) FROM parquet_metadata(getvariable('files')) GROUP BY ALL ORDER BY ALL
+----
+SNAPPY	3
+ZSTD	1
+
+# the served catalog applies the retention that the other catalog sets
+statement ok rest_db:rest_server_con
+CALL other.set_option('expire_older_than', '0 seconds')
+
+query I rest_db:rest_server_con
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('rest_lake')
+----
+true
+
+# and every client the commit message that a commit needs
+statement ok rest_db:rest_server_con
+CALL other.set_option('require_commit_message', true)
+
+statement error
+INSERT INTO early.t VALUES (11)
+----
+Commit Information for the snapshot is required but has not been provided
+
+statement error
+INSERT INTO late.t VALUES (11)
+----
+Commit Information for the snapshot is required but has not been provided
+
+statement ok
+BEGIN
+
+statement ok
+CALL early.set_commit_message('author', 'the row 11')
+
+statement ok
+INSERT INTO early.t VALUES (11)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM late.t
+----
+11
+
+include test/template/rest_teardown.test_template

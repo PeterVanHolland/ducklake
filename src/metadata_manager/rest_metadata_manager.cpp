@@ -186,8 +186,21 @@ unique_ptr<DuckLakeSnapshot> RESTMetadataManager::GetSnapshot() {
 	} else {
 		request.cached_data_version = loaded_data_version;
 	}
+	// the server sends the options whose hash differs, any other text stands for no hash
+	auto &catalog = transaction.GetCatalog();
+	auto options_hash = catalog.StoredOptionsHash();
+	auto metadata_view = transaction.MetadataView();
+	request.cached_options_hash = options_hash.empty() ? "none" : options_hash;
 	auto response = client.GetLatestSnapshot(request);
 	auto &snapshot = response.snapshot;
+	head_options_hash = options_hash;
+	if (response.options) {
+		head_options_hash = response.options_hash;
+		response.options->metadata_hash = response.options_hash;
+		catalog.ApplyStoredOptions(*response.options, metadata_view);
+	} else {
+		catalog.HasStoredOptions(options_hash, metadata_view);
+	}
 	lock_guard<mutex> guard(cache_lock);
 	if (response.catalog) {
 		prefetched_catalog = std::move(response.catalog);

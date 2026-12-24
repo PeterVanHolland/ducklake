@@ -1,0 +1,226 @@
+# name: test/sql/settings/options_set_by_other_catalog.test
+# description: A catalog applies the options that another catalog of the lake set after it attached
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/options_set_by_other_catalog.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/options_set_by_other_catalog')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.t (i INTEGER);
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG '__ducklake_metadata_ducklake')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# the inlining limit
+statement ok
+CALL other.set_option('data_inlining_row_limit', 0)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1), (2), (3)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# the catalog loaded the options once, in the first transaction behind the change
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'ducklake' AND query LIKE '%SELECT key, value, scope, scope_id%'
+----
+1
+
+# the compression of the next file
+statement ok
+CALL other.set_option('parquet_compression', 'zstd')
+
+statement ok
+INSERT INTO ducklake.t VALUES (4), (5), (6)
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't'))
+
+query II
+SELECT compression, count(DISTINCT file_name) FROM parquet_metadata(getvariable('files')) GROUP BY ALL ORDER BY ALL
+----
+SNAPPY	1
+ZSTD	1
+
+# an option of a table, set and reset
+statement ok
+CALL other.set_option('auto_compact', false, table_name => 't')
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+2
+
+statement ok
+ALTER TABLE other.t RESET (auto_compact)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1
+
+# an option of a schema
+statement ok
+CALL other.set_option('data_inlining_row_limit', 100, schema => 'main')
+
+statement ok
+INSERT INTO ducklake.t VALUES (7), (8), (9)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1
+
+# an option that this catalog set and the other one set back
+statement ok
+CALL ducklake.set_option('parquet_compression', 'gzip')
+
+statement ok
+CALL other.set_option('parquet_compression', 'zstd')
+
+statement ok
+INSERT INTO ducklake.t SELECT i FROM range(1000, 1200) r(i)
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't'))
+
+query II
+SELECT compression, count(DISTINCT file_name) FROM parquet_metadata(getvariable('files')) GROUP BY ALL ORDER BY ALL
+----
+ZSTD	2
+
+# options that are gone from the metadata catalog, the limit of the schema among them
+statement ok
+DELETE FROM __ducklake_metadata_ducklake.ducklake_metadata WHERE key = 'data_inlining_row_limit'
+
+statement ok
+INSERT INTO ducklake.t SELECT i FROM range(2000, 2020) r(i)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+3
+
+# an option of the ATTACH that the metadata catalog does not hold stays in use behind a change of another option
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS third
+    (METADATA_CATALOG '__ducklake_metadata_ducklake', DATA_INLINING_ROW_LIMIT 50)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO third.t SELECT i FROM range(3000, 3020) r(i)
+
+statement ok
+CALL disable_logging()
+
+# an attach knows the hash of the options it loaded, only a Postgres catalog gives it with the first head read
+query I
+SELECT count(*) = (SELECT catalog_type = 'postgres' FROM ducklake_settings('third'))::INTEGER
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'third' AND query LIKE '%SELECT key, value, scope, scope_id%'
+----
+true
+
+statement ok
+CALL other.set_option('target_file_size', '100MB')
+
+statement ok
+INSERT INTO third.t SELECT i FROM range(3020, 3040) r(i)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+3
+
+# the retention of snapshots, read by the first statement behind the change
+statement ok
+CALL other.set_option('expire_older_than', '0 seconds')
+
+query I
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('ducklake')
+----
+true
+
+# the retention of the files that the merge replaced
+statement ok
+CALL other.set_option('delete_older_than', '0 seconds')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake')
+----
+2
+
+# the cleanup of orphans, which the global option turns off
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/options_set_by_other_catalog/main/t/orphan.parquet'
+
+statement ok
+CALL other.set_option('auto_compact', false)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+----
+0
+
+statement ok
+CALL other.set_option('auto_compact', true)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true)
+----
+1
+
+# the commit message that a commit needs
+statement ok
+CALL other.set_option('require_commit_message', true)
+
+statement error
+INSERT INTO ducklake.t VALUES (4000)
+----
+Commit Information for the snapshot is required but has not been provided
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake.set_commit_message('author', 'the row 4000')
+
+statement ok
+INSERT INTO ducklake.t VALUES (4000)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+270

@@ -544,16 +544,17 @@ public:
 	//! Pure SQL templates (use `{METADATA_CATALOG}` placeholder) — caller substitutes + executes.
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
-	static string LatestSnapshotQuery();
+	//! The fifth column is the catalog version, or the hash of the metadata rows when their subquery is given
+	static string LatestSnapshotQuery(const string &metadata_hash = string());
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
 	//! The head of the snapshots the predicate selects with the catalog version and its branch
-	static string HeadSnapshotQuery(const string &head_predicate);
+	static string HeadSnapshotQuery(const string &head_predicate, const string &metadata_hash = string());
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
-	                                                  optional_ptr<string> catalog_version = nullptr);
+	                                                  optional_ptr<string> metadata_hash = nullptr);
 	static vector<DuckLakeGlobalStatsInfo> ParseGlobalTableStats(QueryResult &result);
 	//! Take the table sizes that stats rows lack from the live data files of the source
 	static void FillMissingTableSizes(vector<DuckLakeGlobalStatsInfo> &stats,
@@ -891,6 +892,10 @@ public:
 	static SnapshotChangeInfo ParseSnapshotAndStatsAndChanges(QueryResult &result, SnapshotAndStats &current_snapshot,
 	                                                          const DuckLakeBranchChain &chain);
 	virtual unique_ptr<DuckLakeSnapshot> GetSnapshot();
+	//! The hash of the options that the last read of the latest snapshot found
+	const string &HeadOptionsHash() const {
+		return head_options_hash;
+	}
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer
@@ -1390,8 +1395,14 @@ protected:
 	enum class FileListType : uint8_t { SCAN, EXTENDED };
 	enum class StatsCastType : uint8_t { ORDERING, MIN, MAX };
 
-	//! The query for the newest snapshot a chain reads
-	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	//! The query for the newest snapshot a chain reads, with the hash of the metadata rows when asked for
+	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain, bool hash_metadata = false) const;
+	//! The query for the rows of ducklake_metadata with their hash
+	virtual string GetLoadMetadataQuery() const;
+	//! A subquery that hashes the rows of ducklake_metadata, the catalog version and every option
+	virtual string MetadataHashQuery() const {
+		return "(SELECT sum(hash(key, value, scope, scope_id)) FROM {METADATA_CATALOG}.ducklake_metadata)";
+	}
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
@@ -1581,6 +1592,7 @@ private:
 
 protected:
 	DuckLakeTransaction &transaction;
+	string head_options_hash;
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;

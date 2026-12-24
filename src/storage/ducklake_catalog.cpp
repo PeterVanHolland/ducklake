@@ -411,6 +411,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
+	attach_config_options = options.config_options;
 	RegisterCatalog(*context);
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
@@ -1477,6 +1478,84 @@ void DuckLakeCatalog::UndoConfigOption(const DuckLakeConfigOptionUndo &undo) {
 	} else {
 		scope.erase(entry);
 	}
+}
+
+void DuckLakeCatalog::RefreshOptions(ClientContext &context) {
+	DuckLakeTransaction::Get(context, *this).GetSnapshot();
+}
+
+string DuckLakeCatalog::StoredOptionsHash() const {
+	lock_guard<mutex> guard(config_lock);
+	return stored_options_hash;
+}
+
+bool DuckLakeCatalog::HasStoredOptions(const string &metadata_hash, optional_idx metadata_view) {
+	lock_guard<mutex> guard(config_lock);
+	if (stored_options_hash != metadata_hash) {
+		return false;
+	}
+	if (metadata_view.IsValid()) {
+		stored_options_view = MaxValue<idx_t>(stored_options_view, metadata_view.GetIndex());
+	}
+	return true;
+}
+
+void DuckLakeCatalog::ApplyStoredOptions(const DuckLakeMetadata &metadata, optional_idx metadata_view) {
+	lock_guard<mutex> guard(config_lock);
+	if (metadata_view.IsValid()) {
+		if (metadata_view.GetIndex() < stored_options_view) {
+			// a metadata transaction that began earlier read these rows
+			return;
+		}
+		stored_options_view = metadata_view.GetIndex();
+	}
+	// the rows that others read do not hold what an open transaction has set
+	vector<DuckLakeConfigOptionUndo> pending;
+	for (auto &option : pending_options) {
+		pending.push_back(GetConfigOptionUndo(GetOptionScope(options, option), option));
+	}
+	options.config_options = attach_config_options;
+	options.schema_options.clear();
+	options.table_options.clear();
+	for (auto &tag : metadata.tags) {
+		options.config_options[tag.key] = tag.value;
+	}
+	for (auto &entry : metadata.schema_settings) {
+		options.schema_options[entry.schema_id][entry.tag.key] = entry.tag.value;
+	}
+	for (auto &entry : metadata.table_settings) {
+		options.table_options[entry.table_id][entry.tag.key] = entry.tag.value;
+	}
+	for (auto &kept : pending) {
+		auto &scope = GetOptionScope(options, kept.option);
+		if (kept.was_set) {
+			scope[kept.option.option.key] = kept.previous_value;
+		} else {
+			scope.erase(kept.option.option.key);
+		}
+	}
+	stored_options_hash = metadata.metadata_hash;
+}
+
+void DuckLakeCatalog::BeginOptionChange(const DuckLakeConfigOption &option) {
+	lock_guard<mutex> guard(config_lock);
+	pending_options.push_back(option);
+}
+
+void DuckLakeCatalog::EndOptionChanges(const vector<DuckLakeConfigOptionUndo> &changes) {
+	lock_guard<mutex> guard(config_lock);
+	for (auto &change : changes) {
+		for (auto entry = pending_options.begin(); entry != pending_options.end(); ++entry) {
+			if (entry->IsSameOption(change.option)) {
+				pending_options.erase(entry);
+				break;
+			}
+		}
+	}
+	// their rows were written or put back, the next head read that is no older loads the options
+	stored_options_hash.clear();
+	auto &manager = DatabaseManager::Get(GetDatabase());
+	stored_options_view = IsREST() ? manager.ActiveQueryNumber() : manager.ActiveTransactionNumber();
 }
 
 template <class SCOPE_MAP, class SCOPE_ID>

@@ -90,6 +90,13 @@ maps the paths between its data path and the data path of the server (`DataPath`
 sees its own data path. Paths outside of the data path are not mapped. Data files are read and written by the
 client directly, so the data path has to be accessible from both the client and the server.
 
+The client raises the error of a response (see [`ErrorResponse`](#errorresponse)) with the type that the server names.
+Three types are errors of the server process that DuckDB would read as a condition of the client, so the client raises
+them as an HTTP error that names the type: `INTERNAL` and `FATAL`, for which DuckDB invalidates the database of the
+process that raises them, and `Parameter Not Resolved`, which the planner takes for the parameters of the statement it
+binds. The type `Invalid` and a type that the client does not know are raised in the same way, which keeps the name
+of an unknown type.
+
 ### Branches
 
 A server serves the `main` branch of its DuckLake. A catalog that is attached at a branch is not served, and when

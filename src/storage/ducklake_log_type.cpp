@@ -1,5 +1,7 @@
 #include "storage/ducklake_log_type.hpp"
 
+#include "common/ducklake_util.hpp"
+
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
@@ -22,7 +24,7 @@ string DuckLakeMetadataLogType::ConstructLogMessage(const string &catalog_name, 
                                                     int64_t elapsed_ms) {
 	child_list_t<Value> child_list = {
 	    {"catalog", Value(catalog_name)},
-	    {"query", Value(query)},
+	    {"query", Value(DuckLakeUtil::MaskEncryptionKeys(query))},
 	    {"elapsed_ms", Value::BIGINT(elapsed_ms)},
 	};
 	return Value::STRUCT(std::move(child_list)).ToString();

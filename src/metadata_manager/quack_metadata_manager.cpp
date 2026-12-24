@@ -58,8 +58,7 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 
 unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
                                                                 optional_idx start_snapshot) {
-	// the server commits each statement on its own, so another connection can expire a snapshot between the
-	// statements of this transaction, and the server transaction of the read checks that its snapshots remain
+	// the read and the lookup of its snapshots share one server transaction
 	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
 	if (snapshot_ids.empty()) {
 		return DuckLakeMetadataManager::Query(snapshot, query);

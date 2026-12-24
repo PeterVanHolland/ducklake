@@ -6782,7 +6782,7 @@ vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot sn
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
 		// a snapshot beyond the newest visible one is being committed or starts an empty change feed
 		bool visible = snapshot_id > 0 && snapshot_id <= newest_snapshot_id;
-		// a branch keeps its own snapshots until its row goes, an expiry takes those of main
+		// only the snapshots of main are looked up, not those of a branch
 		if (visible && chain.OwnerOf(snapshot_id) == 0 && fork != optional_idx(snapshot_id)) {
 			snapshot_ids.push_back(snapshot_id);
 		}

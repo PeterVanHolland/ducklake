@@ -159,10 +159,7 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		batch = staged.Build(context, flush_transaction, transaction_snapshot, retry_config);
 	} catch (std::exception &) {
 		// the server never sees this commit, so its files are only removed here
-		try {
-			flush_transaction.CleanupFiles();
-		} catch (std::exception &) { // NOLINT
-		}
+		flush_transaction.CleanupFiles();
 		throw;
 	}
 	unique_ptr<QueryResult> result;

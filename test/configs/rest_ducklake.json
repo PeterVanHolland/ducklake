@@ -1167,6 +1167,7 @@
         "test/sql/branches/branch_insertions_delete_choice.test",
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_listing_after_main_flush.test",
+        "test/sql/branches/branch_macro_attach_name.test",
         "test/sql/branches/branch_macro_rows.test",
         "test/sql/branches/branch_merge_adjacent.test",
         "test/sql/branches/branch_merge_maintained_branch.test",

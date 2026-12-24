@@ -299,6 +299,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	const idx_t latest_schema_version = snapshot.schema_version;
 	// how the fields of a schema version read in the latest schema
 	struct SchemaVersionChanges {
+		optional_ptr<DuckLakeTableEntry> table;
 		bool fields_preserved = false;
 		bool timestamps_retyped = false;
 	};
@@ -308,6 +309,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (entry == version_changes.end()) {
 			SchemaVersionChanges changes;
 			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+			changes.table = version_table;
 			if (version_table) {
 				auto &field_ids = version_table->GetFieldData().GetFieldIds();
 				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
@@ -338,6 +340,53 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 
 	// iterate over the files and split into separate compaction groups
 	compaction_map_t<vector<idx_t>> candidates;
+	// a field that a file holds without the time zone of its schema version is converted in the session time zone
+	unordered_map<idx_t, vector<pair<FieldIndex, string>>> mapped_hive_columns;
+	auto converts_time_zone = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
+		// only added files have a name mapping, they can take a field from their hive path
+		bool added_file = candidate.file.mapping_id.IsValid();
+		optional_ptr<vector<pair<FieldIndex, string>>> hive_columns;
+		if (added_file) {
+			auto mapping = mapped_hive_columns.find(candidate.file.mapping_id.index);
+			if (mapping == mapped_hive_columns.end()) {
+				auto name_map = transaction.GetMappingById(candidate.file.mapping_id);
+				mapping =
+				    mapped_hive_columns.emplace(candidate.file.mapping_id.index, name_map->GetHiveColumns()).first;
+			}
+			hive_columns = mapping->second;
+		}
+		bool has_hive_columns = hive_columns && !hive_columns->empty();
+		if (candidate.zoneless_fields.empty() && !has_hive_columns) {
+			return false;
+		}
+		auto version_table = get_version_changes(candidate.schema_version).table;
+		if (!version_table) {
+			// LCOV_EXCL_START
+			return false;
+			// LCOV_EXCL_STOP
+		}
+		auto &version_fields = version_table->GetFieldData();
+		for (auto &field_index : candidate.zoneless_fields) {
+			auto field = version_fields.GetByFieldIndex(field_index);
+			if (field && CastUsesSessionTimeZone(field->Type(), added_file)) {
+				return true;
+			}
+		}
+		if (!has_hive_columns) {
+			return false;
+		}
+		// every scan parses a hive value again, in its own time zone when the value names none
+		auto hive_values = HivePartitioning::Parse(candidate.file.data.path);
+		for (auto &hive_column : *hive_columns) {
+			auto field = version_fields.GetByFieldIndex(hive_column.first);
+			auto hive_value = hive_values.find(hive_column.second);
+			if (field && hive_value != hive_values.end() &&
+			    DuckLakeNameMap::HiveValueUsesSessionTimeZone(field->Type(), hive_value->second)) {
+				return true;
+			}
+		}
+		return false;
+	};
 	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
 		auto &candidate = files[file_idx];
 		if (candidate.file.data.file_size_bytes >= target_file_size && type != CompactionType::REWRITE_DELETES) {
@@ -352,6 +401,9 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			continue;
 		}
 		if (files_compacted_in_transaction.count(candidate.file.id)) {
+			continue;
+		}
+		if (converts_time_zone(candidate)) {
 			continue;
 		}
 		// only added files have a name mapping

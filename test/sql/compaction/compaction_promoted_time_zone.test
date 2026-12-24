@@ -1,0 +1,619 @@
+# name: test/sql/compaction/compaction_promoted_time_zone.test
+# description: a compaction leaves out a file that holds a column without the time zone of its schema version
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/promoted_time_zone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+# a rewritten file begins at the rewrite, its columns are still the ones its rows were written with
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, ts TIMESTAMP, d DATE)
+
+statement ok
+INSERT INTO ducklake.t VALUES
+	(1, TIMESTAMP '2024-01-01 00:00:00', DATE '2024-01-01'),
+	(2, TIMESTAMP '2024-01-01 00:00:00', DATE '2024-01-01'),
+	(3, TIMESTAMP '2024-01-01 00:00:00', DATE '2024-01-01')
+
+statement ok
+ALTER TABLE ducklake.t ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE ducklake.t ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+INSERT INTO ducklake.t VALUES (4, TIMESTAMPTZ '2024-06-01 00:00:00-07', TIMESTAMPTZ '2024-06-01 00:00:00-07')
+
+statement ok
+DELETE FROM ducklake.t WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+statement ok
+INSERT INTO ducklake.t VALUES (5, TIMESTAMPTZ '2024-06-02 00:00:00-07', TIMESTAMPTZ '2024-06-02 00:00:00-07')
+
+# a merge would write the rewritten file with the time zone of its session, so it only merges the files around it
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+main	t	2	1
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query III
+SELECT id, ts::VARCHAR, d::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+4	2024-06-01 00:00:00-07	2024-06-01 00:00:00-07
+5	2024-06-02 00:00:00-07	2024-06-02 00:00:00-07
+
+query I
+SELECT count(*) FROM ducklake.t WHERE ts = TIMESTAMPTZ '2024-01-01 00:00:00-08'
+----
+2
+
+# and so would a second rewrite
+statement ok
+DELETE FROM ducklake.t WHERE id = 2
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query III
+SELECT id, ts::VARCHAR, d::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+4	2024-06-01 00:00:00-07	2024-06-01 00:00:00-07
+5	2024-06-02 00:00:00-07	2024-06-02 00:00:00-07
+
+# a reader of another time zone still reads the stored local time as its own
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+query II
+SELECT ts::VARCHAR, d::VARCHAR FROM ducklake.t WHERE id = 1
+----
+2024-01-01 00:00:00+09	2024-01-01 00:00:00+09
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+# a file inserted in the transaction of the promotion begins at the promotion
+statement ok
+CREATE TABLE ducklake.i (id INTEGER, ts TIMESTAMP)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.i VALUES
+	(1, TIMESTAMP '-infinity'),
+	(2, TIMESTAMP '2024-01-01 00:00:00'),
+	(3, TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+ALTER TABLE ducklake.i ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM ducklake.i WHERE id = 3
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'i', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.i ORDER BY id
+----
+1	-infinity
+2	2024-01-01 00:00:00-08
+
+# a column added and promoted in one transaction leaves no version without the time zone in the catalog
+statement ok
+CREATE TABLE ducklake.p (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.p ADD COLUMN ts TIMESTAMP
+
+statement ok
+INSERT INTO ducklake.p VALUES
+	(1, TIMESTAMP '2024-01-01 00:00:00'),
+	(2, TIMESTAMP '2024-01-01 00:00:00'),
+	(3, TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+ALTER TABLE ducklake.p ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM ducklake.p WHERE id = 3
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'p', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.p ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+# a column promoted and dropped in one transaction is not in the table that the file is bound to
+statement ok
+CREATE TABLE ducklake.g (id INTEGER, ts TIMESTAMP, other TIMESTAMPTZ)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.g VALUES
+	(1, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07'),
+	(2, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07'),
+	(3, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07')
+
+statement ok
+ALTER TABLE ducklake.g ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE ducklake.g DROP COLUMN ts
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM ducklake.g WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'g', delete_threshold => 0)
+----
+main	g	1	1
+
+query II
+SELECT id, other::VARCHAR FROM ducklake.g ORDER BY id
+----
+1	2024-06-01 00:00:00-07
+2	2024-06-01 00:00:00-07
+
+# a promoted column that was dropped later still has its time zone in the table that the files are bound to
+statement ok
+CREATE TABLE ducklake.h (id INTEGER, ts TIMESTAMP, other TIMESTAMPTZ)
+
+statement ok
+INSERT INTO ducklake.h VALUES
+	(1, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07'),
+	(2, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07')
+
+statement ok
+INSERT INTO ducklake.h VALUES
+	(3, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07'),
+	(4, TIMESTAMP '2024-01-01 00:00:00', TIMESTAMPTZ '2024-06-01 00:00:00-07')
+
+statement ok
+ALTER TABLE ducklake.h ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+DELETE FROM ducklake.h WHERE id = 2
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'h', delete_threshold => 0)
+----
+main	h	1	1
+
+statement ok
+DELETE FROM ducklake.h WHERE id = 4
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'h', delete_threshold => 0)
+----
+main	h	1	1
+
+statement ok
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+ALTER TABLE ducklake.h DROP COLUMN ts
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('ducklake', 'h')
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.h AT (VERSION => getvariable('before_drop')) ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+3	2024-01-01 00:00:00-08
+
+# a file from before the column was added does not hold it
+statement ok
+CREATE TABLE ducklake.a (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.a VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE ducklake.a ADD COLUMN ts TIMESTAMP
+
+statement ok
+ALTER TABLE ducklake.a ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+DELETE FROM ducklake.a WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'a', delete_threshold => 0)
+----
+main	a	1	1
+
+statement ok
+DELETE FROM ducklake.a WHERE id = 2
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'a', delete_threshold => 0)
+----
+main	a	1	1
+
+query II
+SELECT id, ts FROM ducklake.a
+----
+1	NULL
+
+# the files from before the promotion are bound to their own schema version and merge as before
+statement ok
+CREATE TABLE ducklake.m (id INTEGER, ts TIMESTAMP)
+
+statement ok
+INSERT INTO ducklake.m VALUES (1, TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+INSERT INTO ducklake.m VALUES (2, TIMESTAMP '2024-01-02 00:00:00')
+
+statement ok
+ALTER TABLE ducklake.m ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('ducklake', 'm')
+----
+main	m	2	1
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.m ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-02 00:00:00-08
+
+# a file written between two promotions is bound to the schema version in which the second column has no time zone
+statement ok
+CREATE TABLE ducklake.b (id INTEGER, ts TIMESTAMP, d DATE)
+
+statement ok
+ALTER TABLE ducklake.b ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+INSERT INTO ducklake.b VALUES
+	(1, TIMESTAMPTZ '2024-06-01 00:00:00-07', DATE '2024-01-01'),
+	(2, TIMESTAMPTZ '2024-06-01 00:00:00-07', DATE '2024-01-01'),
+	(3, TIMESTAMPTZ '2024-06-01 00:00:00-07', DATE '2024-01-01')
+
+statement ok
+ALTER TABLE ducklake.b ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+DELETE FROM ducklake.b WHERE id = 3
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'b', delete_threshold => 0)
+----
+main	b	1	1
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query III
+SELECT id, ts::VARCHAR, d::VARCHAR FROM ducklake.b ORDER BY id
+----
+1	2024-06-01 00:00:00-07	2024-01-01 00:00:00-08
+2	2024-06-01 00:00:00-07	2024-01-01 00:00:00-08
+
+# the rewritten file begins after the second promotion and holds the DATE
+statement ok
+DELETE FROM ducklake.b WHERE id = 2
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'b', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query III
+SELECT id, ts::VARCHAR, d::VARCHAR FROM ducklake.b ORDER BY id
+----
+1	2024-06-01 00:00:00-07	2024-01-01 00:00:00-08
+
+# rows inlined before the promotion are flushed into a file of their own schema version
+statement ok
+CREATE TABLE ducklake.f (id INTEGER, ts TIMESTAMP)
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10, table_name => 'f')
+
+statement ok
+INSERT INTO ducklake.f VALUES
+	(1, TIMESTAMP '2024-01-01 00:00:00'),
+	(2, TIMESTAMP '2024-01-01 00:00:00'),
+	(3, TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+ALTER TABLE ducklake.f ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'f')
+
+statement ok
+DELETE FROM ducklake.f WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'f', delete_threshold => 0)
+----
+main	f	1	1
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.f ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+# a column of seconds and one of milliseconds
+foreach type TIMESTAMP_S TIMESTAMP_MS
+
+statement ok
+CREATE TABLE ducklake.u_{type} (id INTEGER, ts {type})
+
+statement ok
+INSERT INTO ducklake.u_{type} VALUES (1, '2024-01-01 00:00:00'), (2, '2024-01-01 00:00:00'), (3, '2024-01-01 00:00:00')
+
+statement ok
+ALTER TABLE ducklake.u_{type} ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+DELETE FROM ducklake.u_{type} WHERE id = 3
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 'u_{type}', delete_threshold => 0)
+----
+1	1
+
+statement ok
+DELETE FROM ducklake.u_{type} WHERE id = 2
+
+statement ok
+SET TimeZone = 'UTC'
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 'u_{type}', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.u_{type}
+----
+1	2024-01-01 00:00:00-08
+
+endloop
+
+# a struct field
+statement ok
+CREATE TABLE ducklake.s (id INTEGER, s STRUCT(x TIMESTAMP, y INTEGER))
+
+statement ok
+INSERT INTO ducklake.s VALUES
+	(1, {'x': TIMESTAMP '2024-01-01 00:00:00', 'y': 1}),
+	(2, {'x': TIMESTAMP '2024-01-01 00:00:00', 'y': 2}),
+	(3, {'x': TIMESTAMP '2024-01-01 00:00:00', 'y': 3})
+
+statement ok
+ALTER TABLE ducklake.s ALTER COLUMN s TYPE STRUCT(x TIMESTAMPTZ, y INTEGER)
+
+statement ok
+DELETE FROM ducklake.s WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 's', delete_threshold => 0)
+----
+main	s	1	1
+
+statement ok
+DELETE FROM ducklake.s WHERE id = 2
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 's', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, s.x::VARCHAR FROM ducklake.s ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+
+# a file that was written with the time zone is rewritten and merged as before
+statement ok
+CREATE TABLE ducklake.z (id INTEGER, ts TIMESTAMP)
+
+statement ok
+INSERT INTO ducklake.z VALUES (0, TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+ALTER TABLE ducklake.z ALTER COLUMN ts TYPE TIMESTAMPTZ
+
+statement ok
+INSERT INTO ducklake.z VALUES
+	(1, TIMESTAMPTZ '-infinity'),
+	(2, TIMESTAMPTZ '2024-06-01 00:00:00-07'),
+	(3, TIMESTAMPTZ '2024-06-01 00:00:00-07')
+
+statement ok
+DELETE FROM ducklake.z WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'z', delete_threshold => 0)
+----
+main	z	1	1
+
+# and so is one that only holds one of the infinities, which no time zone changes
+statement ok
+INSERT INTO ducklake.z VALUES (4, TIMESTAMPTZ 'infinity'), (5, TIMESTAMPTZ 'infinity')
+
+statement ok
+DELETE FROM ducklake.z WHERE id = 5
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'z', delete_threshold => 0)
+----
+main	z	1	1
+
+statement ok
+INSERT INTO ducklake.z VALUES (6, TIMESTAMPTZ '-infinity'), (7, TIMESTAMPTZ '-infinity')
+
+statement ok
+DELETE FROM ducklake.z WHERE id = 7
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'z', delete_threshold => 0)
+----
+main	z	1	1
+
+statement ok
+SET TimeZone = 'UTC'
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('ducklake', 'z')
+----
+main	z	3	1
+
+# the bounds of the merged file are the two infinities, which do not show how it holds the column
+statement ok
+DELETE FROM ducklake.z WHERE id = 6
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'z', delete_threshold => 0)
+----
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.z ORDER BY id
+----
+0	2024-01-01 00:00:00-08
+1	-infinity
+2	2024-06-01 00:00:00-07
+4	infinity
+
+# a column that had its time zone from the start is written with it in the transaction that creates it
+statement ok
+CREATE TABLE ducklake.c AS
+SELECT i AS id, CASE WHEN i = 1 THEN TIMESTAMPTZ '-infinity' ELSE TIMESTAMPTZ '2024-06-01 00:00:00-07' END AS ts
+FROM range(1, 4) r(i)
+
+statement ok
+INSERT INTO ducklake.c VALUES (4, TIMESTAMPTZ 'infinity')
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('ducklake', 'c')
+----
+main	c	2	1
+
+# the merged file begins with that transaction, its schema version is the one of its newest row
+statement ok
+DELETE FROM ducklake.c WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'c', delete_threshold => 0)
+----
+main	c	1	1
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.c ORDER BY id
+----
+1	-infinity
+2	2024-06-01 00:00:00-07
+4	infinity

@@ -229,7 +229,12 @@ string_t Str(const string &value) {
 void WriteFileMembers(const DuckLakeFileData &file, VectorWriter<string_t> &path, VectorWriter<string_t> &key,
                       VectorWriter<uint64_t> &size, VectorWriter<uint64_t> &footer, VectorWriter<string_t> &format,
                       VectorWriter<uint64_t> &row_count, VectorWriter<uint64_t> &row_group_count) {
-	path.WriteValue(Str(file.path));
+	auto mapper = RESTPathScope::Current();
+	if (mapper) {
+		path.WriteValue(Str(mapper->ToServer(file.path)));
+	} else {
+		path.WriteValue(Str(file.path));
+	}
 	if (file.encryption_key.empty()) {
 		key.WriteNull();
 	} else {

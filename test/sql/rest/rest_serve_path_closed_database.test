@@ -1,0 +1,106 @@
+# name: test/sql/rest/rest_serve_path_closed_database.test
+# description: Closing the database that serves a DuckLake by path checkpoints its catalog file
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the database of the test serves two DuckLakes by path and writes to them through the server
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db',
+prefix := 'srv', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+set variable served <variable:listen_uri>
+
+statement ok
+SET VARIABLE address = regexp_extract(getvariable('listen_uri'), '^(.*://[^/]+)', 1)
+
+set variable address <variable:address>
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db',
+port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'second',
+attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_second_files''')
+
+# a DuckLake that is stopped before the database is closed
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_stopped.db',
+port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'stopped',
+attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_stopped_files''')
+
+statement ok
+SELECT * FROM ducklake_rest_stop('{address}/stopped')
+
+statement ok
+ATTACH 'ducklake:rest:{served}' AS lake
+
+statement ok
+ATTACH 'ducklake:rest:{address}/second' AS second
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+statement ok
+CREATE TABLE second.t (j INTEGER)
+
+# the commits are in the WAL of the catalog files
+query I
+SELECT count(*) FROM glob(['{TEST_DIR}/{BASE_TEST_NAME}.db.wal', '{TEST_DIR}/{BASE_TEST_NAME}_second.db.wal',
+'{TEST_DIR}/{BASE_TEST_NAME}_stopped.db.wal'])
+----
+2
+
+# closing the database of the caller checkpoints the catalog files
+restart
+
+query I
+SELECT count(*) FROM glob(['{TEST_DIR}/{BASE_TEST_NAME}.db.wal', '{TEST_DIR}/{BASE_TEST_NAME}_second.db.wal',
+'{TEST_DIR}/{BASE_TEST_NAME}_stopped.db.wal'])
+----
+0
+
+# the DuckLakes are still served
+statement ok
+ATTACH 'ducklake:rest:{served}' AS lake
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT count(*) FROM glob(['{TEST_DIR}/{BASE_TEST_NAME}.db.wal', '{TEST_DIR}/{BASE_TEST_NAME}_second.db.wal',
+'{TEST_DIR}/{BASE_TEST_NAME}_stopped.db.wal'])
+----
+1
+
+statement ok
+DETACH lake
+
+# stopping the server closes the DuckLakes
+statement ok
+SELECT * FROM ducklake_rest_stop('{address}')
+
+query I
+SELECT count(*) FROM glob(['{TEST_DIR}/{BASE_TEST_NAME}.db.wal', '{TEST_DIR}/{BASE_TEST_NAME}_second.db.wal',
+'{TEST_DIR}/{BASE_TEST_NAME}_stopped.db.wal'])
+----
+0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS direct
+
+query I
+SELECT i FROM direct.t ORDER BY i
+----
+1
+2
+3

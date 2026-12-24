@@ -6656,9 +6656,13 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteInTransaction(string &qu
 	auto result = Query(batch);
 	if (result->HasError()) {
 		// a failed statement keeps the transaction open until it is rolled back
-		Query("ROLLBACK;");
+		RollbackFailedTransaction();
 	}
 	return result;
+}
+
+void DuckLakeMetadataManager::RollbackFailedTransaction() {
+	Query("ROLLBACK;");
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::Query(DuckLakeSnapshot snapshot, string &query) {

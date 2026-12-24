@@ -25,6 +25,7 @@
 #include "metadata_manager/rest_metadata_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "storage/ducklake_partition_data.hpp"
@@ -320,10 +321,35 @@ string DuckLakeMetadataManager::ListAggregation(const vector<pair<string, string
 	return "LIST({" + fields_part + "}" + order_part + ")";
 }
 
+bool DuckLakeMetadataManager::FailedOnSQLiteFile(const string &error) {
+	if (!transaction.GetCatalog().MetadataType().empty()) {
+		return false;
+	}
+	if (StringUtil::Contains(error, "Unsupported parameter for SQLite Attach: storage_version")) {
+		// DuckDB opened the file as SQLite, the scanner refused the options of a DuckDB file
+		return true;
+	}
+	if (!StringUtil::Contains(error, "is not a valid DuckDB database file")) {
+		return false;
+	}
+	// DuckDB has opened and closed the file, reading its header again releases no lock that this process still has
+	auto &context = *transaction.GetConnection().context;
+	string path = transaction.GetCatalog().MetadataPath();
+	string type;
+	DBPathAndType::CheckMagicBytes(context, FileSystem::GetFileSystem(context), path, type);
+	return type == "sqlite";
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::AttachMetadata(const string &attach_query) {
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);
-	return transaction.ExecuteRaw(query);
+	auto result = transaction.ExecuteRaw(query);
+	if (result->HasError() && FailedOnSQLiteFile(result->GetError())) {
+		result->SetError(ErrorData(ExceptionType::INVALID_INPUT,
+		                           "The file is a SQLite database. Attach it with the sqlite: prefix "
+		                           "(ducklake:sqlite:<path>) or with META_TYPE 'sqlite'"));
+	}
+	return result;
 }
 
 string DuckLakeMetadataManager::MetadataExistsQuery() const {

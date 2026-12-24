@@ -383,6 +383,8 @@ public:
 	string InlinedFlushOrder(const string &sort_order_sql) const;
 
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
+	//! Whether the attach of a metadata path without a type failed over a SQLite file
+	bool FailedOnSQLiteFile(const string &error);
 
 	virtual bool MetadataExists();
 

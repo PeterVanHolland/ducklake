@@ -2407,8 +2407,14 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		VerifyV2_0InlinedStep(layout, from_version);
 	}
 	rebuilds_snapshots = !HasMetadataColumn("ducklake_snapshot", "snapshot_id");
-	auto migrate_query = V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
-	                     V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
+	string migrate_query;
+	// the bounds of older releases are compared once, when a catalog below 2.0 migrates
+	if (!from_dev1) {
+		// first, the events step drops the ranges that tell the live files
+		migrate_query += V2_0TextOrderedBoundsSql(layout.ranges);
+	}
+	migrate_query += V2_0SnapshotAdditionsSql(layout.additions) + V2_0FileEventsSql(layout.ranges) +
+	                 V2_0RowCompanionsSql(layout.rows) + V2_0InlinedCompanionSql(layout.inlined);
 	migrate_query += V2_0SnapshotRemapSql(layout.remap);
 	migrate_query += V2_0LineageColumnsSql(layout.lineage);
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
@@ -2467,6 +2473,45 @@ string DuckLakeMetadataManager::V2_0FileEventsSql(const V2_0FileRanges &ranges) 
 		query += StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", range_table, table.name);
 	}
 	return query;
+}
+
+string DuckLakeMetadataManager::V2_0TextOrderedBoundsSql(const V2_0FileRanges &ranges) {
+	for (auto &table : ranges.tables_to_convert) {
+		if (table.name != "ducklake_data_file" || !table.has_end) {
+			continue;
+		}
+		// the types whose text order differs from the order of their values
+		vector<LogicalType> types {LogicalType::DATE, LogicalType::TIMESTAMP, LogicalType::TIMESTAMP_MS,
+		                           LogicalType::TIMESTAMP_S, LogicalType::TIMESTAMP_TZ};
+		string type_names, exceeds;
+		for (auto &type : types) {
+			auto name = SQLString::ToString(DuckLakeTypes::ToString(type));
+			auto cast = type.ToString();
+			type_names += (type_names.empty() ? "" : ", ") + name;
+			exceeds += StringUtil::Format("\n\t\tWHEN %s THEN TRY_CAST(file_stats.min_value AS %s) < "
+			                              "TRY_CAST(stats.min_value AS %s) OR TRY_CAST(file_stats.max_value AS %s) > "
+			                              "TRY_CAST(stats.max_value AS %s)",
+			                              name, cast, cast, cast, cast);
+		}
+		return StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_table_column_stats AS stats SET min_value = NULL, max_value = NULL
+WHERE (stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL) AND EXISTS (
+	SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats AS file_stats
+	JOIN {METADATA_CATALOG}.%s AS file ON file.data_file_id = file_stats.data_file_id
+	JOIN (
+		SELECT table_id, column_id, arg_max(column_type, begin_snapshot) AS column_type
+		FROM {METADATA_CATALOG}.ducklake_column GROUP BY table_id, column_id
+		HAVING arg_max(column_type, begin_snapshot) IN (%s)
+	) AS col ON col.table_id = file_stats.table_id AND col.column_id = file_stats.column_id
+	WHERE file_stats.table_id = stats.table_id AND file_stats.column_id = stats.column_id
+	AND file.end_snapshot IS NULL AND CASE col.column_type%s
+	END
+);
+)",
+		                          RangeTableName(table.name), type_names, exceeds);
+	}
+	// an attempt that dropped the ranges ran the statement before
+	return string();
 }
 
 DuckLakeMetadataManager::V2_0FileRanges DuckLakeMetadataManager::ProbeV2_0FileRanges() {

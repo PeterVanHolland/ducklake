@@ -1,0 +1,52 @@
+# name: benchmark/micro/maintenance/migrate_v11_temporal_bounds.benchmark
+# description: Attach a v1.1 lake of 100 tables with ten data files each, migrating it to v2.0
+# group: [maintenance]
+
+name Migrate v1.1 Temporal Bounds
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake migrate_v11_bounds_v1
+
+argument work migrate_v11_bounds_work
+
+cache_file ${lake}_ready.marker
+
+# Every table has ten files with bounds of a timestamp and a date, the migration compares them with the table bounds
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.1')
+CALL lake.set_option('data_inlining_row_limit', 0);
+@for k in range(100)
+CREATE TABLE lake.t@{k} (id INTEGER, ts TIMESTAMP, dt DATE);
+@for f in range(10)
+INSERT INTO lake.t@{k} VALUES (@{f}, TIMESTAMP '2020-01-01 00:00:00' + INTERVAL @{f} DAY, DATE '2020-01-01' + @{f});
+@end
+@end
+SELECT CASE WHEN (SELECT count(*) <> 3000 FROM __ducklake_metadata_lake.ducklake_file_column_stats)
+THEN error('unexpected migration fixture') END;
+DETACH lake;
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@copy ${lake}_pristine TO ${work}
+
+reload
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+cleanup
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+run
+@attach ${work} AS lake (DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE)
+
+result_query III
+SELECT (SELECT value FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'version'), count(*), sum(id)
+FROM lake.t99
+----
+2.0-dev1	10	45

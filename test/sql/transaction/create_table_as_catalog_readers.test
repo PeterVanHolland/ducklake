@@ -1,0 +1,57 @@
+# name: test/sql/transaction/create_table_as_catalog_readers.test
+# description: The query of a CREATE TABLE AS reads the tables of its transaction after the new table is created
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+CALL lake.set_option('parquet_compression', 'zstd', table_name => 't')
+
+statement ok
+SET threads = 8
+
+# the scans of the catalog run in pipelines below the insert
+loop k 0 100
+
+# the new table is the first one of its schema in the transaction, the option of t is read beside it
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.o AS SELECT count(*) AS n FROM ducklake_options('lake')
+WHERE option_name = 'parquet_compression' AND value = 'zstd' AND scope = 'TABLE' AND scope_entry = 'main.t'
+
+query I
+SELECT n FROM lake.o
+----
+1
+
+statement ok
+ROLLBACK
+
+# the scan finds the new table in every statement
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.r AS SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'r'
+
+query I
+SELECT n FROM lake.r
+----
+1
+
+statement ok
+ROLLBACK
+
+endloop

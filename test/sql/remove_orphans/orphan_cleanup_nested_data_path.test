@@ -83,8 +83,18 @@ statement ok con1
 ROLLBACK
 
 # the cleanup of a CHECKPOINT deletes an orphan of the first lake and keeps them too
+# the first lake writes more than a second before the orphan and more than a second after it
+statement ok
+SELECT sleep_ms(1100)
+
 statement ok
 COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/before_checkpoint.parquet'
+
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+CREATE TABLE outer_lake.written_after (i INTEGER)
 
 statement ok
 CALL outer_lake.set_option('delete_older_than', '1 millisecond')

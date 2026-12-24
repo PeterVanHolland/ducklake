@@ -21,7 +21,7 @@ SELECT count(*) AS orphans FROM ducklake_delete_orphaned_files('lake', dry_run =
 # Without an argument they count when the lake was created before them and wrote after them: the snapshot times say so
 # The negative age lets every file pass the age guard, file times have whole seconds
 cleanup
-COPY (SELECT i, 1 AS v FROM range(100) t(i)) TO '${BENCHMARK_DIR}/${lake}_files/orphans'
+COPY (SELECT i, 1 AS v FROM range(100) t(i)) TO '${BENCHMARK_DIR}/${lake}_files/main/orphans'
 (FORMAT PARQUET, PARTITION_BY (i), OVERWRITE);
 CALL lake.set_option('delete_older_than', '-1 second');
 UPDATE __ducklake_metadata_lake.ducklake_snapshot

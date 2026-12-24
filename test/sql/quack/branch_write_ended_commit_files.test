@@ -97,6 +97,16 @@ CALL quack_query_by_name('m{threadid}', 'ROLLBACK')
 
 endloop
 
+# a thread that is done sends the ROLLBACK again, the commits of the others can end the one of its last round
+loop attempt 0 3
+
+statement maybe
+CALL quack_query_by_name('m{threadid}', 'ROLLBACK')
+----
+<REGEX>:.*(no transaction is active|superseded by a new query|query failed).*
+
+endloop
+
 endloop
 
 # an ended statement can leave its session inside a transaction, so the lake is read through attaches made new

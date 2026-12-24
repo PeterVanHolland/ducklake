@@ -265,7 +265,7 @@ query II
 SELECT regexp_extract_all(query, '(?:DELETE FROM|INSERT INTO) \S+ducklake_(data_file|file_column_stats|' ||
                                  'file_variant_stats|file_partition_value|delete_file|files_scheduled_for_deletion)\b',
                           1),
-       len(regexp_extract_all(query, ', NOW\(\)\)'))
+       len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)'))
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 ----
 [files_scheduled_for_deletion, data_file, file_column_stats, file_variant_stats, file_partition_value, files_scheduled_for_deletion, delete_file]	8
@@ -410,7 +410,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (3)%branch_id NOT IN (3)%'),
        count(*) FILTER (WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -569,7 +569,7 @@ CALL disable_logging()
 
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (9, 5)%branch_id NOT IN (9, 5)%'),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -783,7 +783,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (15)%branch_id NOT IN (15)%'),
        count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -877,7 +877,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (16, 14)%branch_id NOT IN (16, 14)%'),
        count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -997,7 +997,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (18, 17)%branch_id NOT IN (18, 17)%'),
        count(*) FILTER (WHERE regexp_matches(query, 'UPDATE \S+ducklake_branch SET branch_name = NULL')),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -1137,7 +1137,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 # the creation lists the files of the swept row as a drop does and schedules the three in its batch
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (20)%branch_id NOT IN (20)%'),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----

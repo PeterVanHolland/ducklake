@@ -22,5 +22,5 @@ endloop
 statement ok rest_db:rest_server_con
 CREATE MACRO logged_statements(lake) AS (
     SELECT list_sort(list(regexp_replace(replace(query, 'native_lake', 'rest_lake'),
-        '''[^'']+''::TIMESTAMP WITH TIME ZONE', 'now')))
+        '''[^'']+''::TIMESTAMP WITH TIME ZONE|''\d{4}-\d\d-\d\d [0-9:.]+\+00''', 'now')))
     FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake)

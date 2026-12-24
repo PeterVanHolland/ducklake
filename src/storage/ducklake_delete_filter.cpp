@@ -89,7 +89,8 @@ DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext 
 	auto file_size = NumericCast<idx_t>(file_handle->GetFileSize());
 
 	auto buffer = make_unsafe_uniq_array<data_t>(file_size);
-	file_handle->Read(buffer.get(), file_size);
+	// the read at a position reads every byte or throws
+	file_handle->Read(buffer.get(), file_size, 0);
 
 	DuckLakePuffinReader reader(buffer.get(), file_size, delete_file.path);
 	auto &blobs = reader.Blobs();

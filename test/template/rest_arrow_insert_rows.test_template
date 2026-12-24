@@ -1,0 +1,19 @@
+# The macros of the tests that send an Arrow stream of rows to a REST server by hand
+
+# a stream with the bytes at a position replaced
+statement ok
+CREATE MACRO patch(stream, pos, bytes) AS stream[:pos * 2] || bytes || stream[pos * 2 + length(bytes) + 1:]
+
+# the answer to a commit that inserts the rows of a stream into a table
+statement ok
+CREATE MACRO insert_rows(table_id, stream) AS TABLE
+SELECT status, response->'error'->>'type' AS type, response->'error'->>'message' AS message
+FROM ducklake_rest_request(
+    '{rest_server}', 'POST', '/v1/transactions/commit',
+    encode(E'--part\r\nContent-Type: application/json\r\n' ||
+           E'Content-Disposition: form-data; name="request"\r\n\r\n' ||
+           '{"requests": [{"insert_rows": {"table_id": ' || table_id || E'}}]}\r\n' ||
+           E'--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\n' ||
+           E'Content-Disposition: form-data; name="rows.0"\r\n\r\n') ||
+    from_hex(stream) || encode(E'\r\n--part--\r\n'),
+    content_type := 'multipart/mixed; boundary=part')

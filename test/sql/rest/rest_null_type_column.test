@@ -5,7 +5,7 @@
 include test/template/rest_setup.test_template
 
 statement ok
-ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 5000)
 
 statement ok
 CREATE TABLE dl.n AS SELECT NULL AS x
@@ -14,6 +14,18 @@ query I
 SELECT x FROM dl.n
 ----
 NULL
+
+# arrays of the NULL type have no buffers, their rows count against the allowance of a stream
+statement ok
+INSERT INTO dl.n SELECT NULL FROM range(3000)
+
+statement ok
+CREATE TABLE dl.l AS SELECT list_resize([NULL], 100000) AS l
+
+query III
+SELECT (SELECT count(*) FROM dl.n), (SELECT count(x) FROM dl.n), (SELECT sum(len(l)) FROM dl.l)
+----
+3001	0	100000
 
 statement ok
 DETACH dl

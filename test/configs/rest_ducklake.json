@@ -814,6 +814,7 @@
         "test/sql/deletion_inlining/postgres_expire_file_deletions_after_failed_cleanup.test",
         "test/sql/data_inlining/postgres_expire_after_flush_without_tags.test",
         "test/sql/data_inlining/postgres_system_column_names.test",
+        "test/sql/rest/rest_inlining_limits_postgres.test",
         "test/sql/general/postgres_nul_byte_text.test",
         "test/sql/issues/inlined_reader_empty_read.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",

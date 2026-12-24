@@ -163,14 +163,14 @@ SELECT (SELECT list(v ORDER BY v) FROM rest_lake.p), (SELECT list(v ORDER BY v) 
 ----
 [a, b, c, d, e]	[a]	[a, c]	[a, c]
 
-# a config that names the branch of the catalog returns the name, behind the members a catalog at main returns
+# a config that names the branch of the catalog returns the name, beside the members a catalog at main returns
 query IIII
 SELECT dev.status, json_keys(dev.response), dev.response->>'$.overrides.prefix',
     (dev.response->'$.endpoints') = (main.response->'$.endpoints')
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', '') dev,
     ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake', '') main
 ----
-200	[defaults, overrides, endpoints, branch_name]	rest_lake_dev	true
+200	[defaults, overrides, endpoints, branch_name, inlining_limits]	rest_lake_dev	true
 
 # the name is compared without case and returned as the catalog was attached, a slash is a character of the name
 query II

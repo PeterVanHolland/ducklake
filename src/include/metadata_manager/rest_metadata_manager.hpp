@@ -39,6 +39,12 @@ public:
 		return true;
 	}
 	bool HasPendingChanges() const override;
+	//! The inlined rows are in the metadata database of the server, which has these limits
+	vector<LogicalType> GetNonInlinableTypes() override;
+	idx_t MaxIdentifierLength() const override;
+	idx_t MaxColumnCount() const override;
+	vector<string> SystemColumnNames() const override;
+	bool NestedTextHoldsNulByte() const override;
 	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
 	                            DuckLakeSnapshot transaction_snapshot,
 	                            const TransactionChangeInformation &transaction_changes,
@@ -119,6 +125,7 @@ public:
 
 private:
 	DuckLakeRESTClient &GetClient();
+	const RESTInliningLimits &GetInliningLimits() const;
 	unique_ptr<QueryResult> ToQueryResult(RESTRowSet rows);
 	//! Whether a scan has to ask the server for the inlined rows, and for which columns: other scans of the table at
 	//! the snapshot can have the rows already, and scans that need other columns ask for all columns

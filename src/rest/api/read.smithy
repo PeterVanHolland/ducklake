@@ -18,6 +18,9 @@ use ducklake.rest.codegen#noPrefix
 /// A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
 /// a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
 /// at a branch fails a request that names another branch or none.
+///
+/// The `inlining_limits` say which rows the metadata database of the catalog cannot hold in an inlined data table. A
+/// client writes such rows to files, the server refuses them in `insert_rows`.
 @http(method: "GET", uri: "/v1/config")
 @readonly
 @noPrefix
@@ -47,7 +50,29 @@ operation Config {
         /// The name of the branch that the catalog is attached at, absent for `main`.
         /// A client that named a branch does not connect unless the response has it.
         branch_name: String
+
+        /// The limits of the metadata database of the catalog for inlined rows, no limits if absent.
+        inlining_limits: InliningLimits
     }
+}
+
+/// What the metadata database of a catalog cannot hold in an inlined data table.
+structure InliningLimits {
+    /// The longest name of a column in bytes, any length if absent.
+    max_identifier_length: UInt64
+
+    /// The most columns of a table of the metadata database, any number if absent.
+    /// An inlined data table has three columns besides the columns of its table.
+    max_column_count: UInt64
+
+    /// The names that a column of an inlined data table cannot have.
+    system_column_names: StringList = []
+
+    /// The types that cannot be inlined, also as a part of a nested type.
+    unsupported_types: LogicalTypeList = []
+
+    /// Whether a string in a nested value can hold a NUL byte.
+    nested_text_holds_nul: Boolean = true
 }
 
 /// Returns the global metadata of the DuckLake (the contents of `ducklake_metadata`).

@@ -48,10 +48,16 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
+	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
+	bool IsLockTimeout(const ErrorData &error) const override;
+	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
+	using DuckLakeMetadataManager::Query;
+	unique_ptr<QueryResult> Query(string &query) override;
 	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
 	                                          optional_idx start_snapshot = optional_idx()) override;
 	void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx()) override;

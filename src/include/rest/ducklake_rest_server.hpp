@@ -25,6 +25,7 @@
 
 namespace duckdb_httplib {
 class Server;
+class TaskQueue;
 } // namespace duckdb_httplib
 
 namespace duckdb {
@@ -195,7 +196,7 @@ public:
 	}
 
 	//! Binds the socket and starts serving in the background, returns the bound port
-	idx_t Start(const string &host, idx_t port);
+	idx_t Start(DatabaseInstance &db, const string &host, idx_t port);
 	//! Requests have to carry the token as a bearer token, if it is set
 	void SetToken(string token_p) {
 		token = std::move(token_p);
@@ -247,6 +248,8 @@ private:
 	map<string, string> client_overrides;
 	string token;
 	unique_ptr<duckdb_httplib::Server> server;
+	//! The threads that run the requests. They start before the server thread, which hands them its connections
+	unique_ptr<duckdb_httplib::TaskQueue> workers;
 	std::thread server_thread;
 	string listen_uri;
 };
@@ -257,7 +260,8 @@ public:
 	static DuckLakeRESTServerRegistry &Get();
 
 	//! Starts a server, which serves no catalogs yet
-	DuckLakeRESTServer &Start(unique_ptr<DuckLakeRESTServer> server, const string &host, idx_t port);
+	DuckLakeRESTServer &Start(DatabaseInstance &db, unique_ptr<DuckLakeRESTServer> server, const string &host,
+	                          idx_t port);
 	//! Stops the server, or stops serving a catalog if the URI has a prefix
 	bool Stop(const string &listen_uri);
 	//! The server that listens on the address of a URI, which can have a prefix

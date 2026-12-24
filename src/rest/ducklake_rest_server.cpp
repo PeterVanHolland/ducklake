@@ -499,7 +499,29 @@ static string ListenAddress(const string &host) {
 	return host;
 }
 
-idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
+//! Hands the connections of the server thread to the workers of the server
+class RESTTaskQueue : public duckdb_httplib::TaskQueue {
+public:
+	explicit RESTTaskQueue(duckdb_httplib::TaskQueue &workers) : workers(workers) {
+	}
+
+	bool enqueue(std::function<void()> fn) override {
+		try {
+			return workers.enqueue(std::move(fn));
+		} catch (std::system_error &) { // LCOV_EXCL_START
+			// the process cannot start another worker: the connection is queued and waits for a worker that runs
+			return true;
+		} // LCOV_EXCL_STOP
+	}
+	void shutdown() override {
+		workers.shutdown();
+	}
+
+private:
+	duckdb_httplib::TaskQueue &workers;
+};
+
+idx_t DuckLakeRESTServer::Start(DatabaseInstance &db, const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
 #ifdef _WIN32
@@ -574,7 +596,19 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 		                  host, port);
 	}
 	listen_uri = StringUtil::Format("http://%s:%d", host, bound_port);
-	server_thread = std::thread([this]() { server->listen_after_bind(); });
+	try {
+		// the workers start here: in the server thread a thread that cannot be started would end the process
+		DuckLakeUtil::CheckThreadStart(db, 0);
+		workers.reset(server->new_task_queue());
+		server->new_task_queue = [this]() {
+			return new RESTTaskQueue(*workers);
+		};
+		DuckLakeUtil::CheckThreadStart(db, 1);
+		server_thread = std::thread([this]() { server->listen_after_bind(); });
+	} catch (std::system_error &ex) {
+		throw IOException("Failed to start the threads of the DuckLake REST server on %s:%llu: %s", host, port,
+		                  ex.what());
+	}
 	return NumericCast<idx_t>(bound_port);
 }
 
@@ -584,6 +618,10 @@ void DuckLakeRESTServer::Stop() {
 	}
 	if (server_thread.joinable()) {
 		server_thread.join();
+	}
+	if (workers) {
+		// the server thread stops the workers when it ends, if it has started
+		workers->shutdown();
 	}
 }
 
@@ -673,9 +711,9 @@ static string UriPrefix(const string &uri) {
 	return prefix;
 }
 
-DuckLakeRESTServer &DuckLakeRESTServerRegistry::Start(unique_ptr<DuckLakeRESTServer> server, const string &host,
-                                                      idx_t port) {
-	server->Start(host, port);
+DuckLakeRESTServer &DuckLakeRESTServerRegistry::Start(DatabaseInstance &db, unique_ptr<DuckLakeRESTServer> server,
+                                                      const string &host, idx_t port) {
+	server->Start(db, host, port);
 	auto listen_uri = server->ListenURI();
 	lock_guard<mutex> guard(lock);
 	auto &result = *server;
@@ -832,7 +870,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		db = context.db;
 	}
 	if (!server) {
-		server = registry.Start(make_uniq<DuckLakeRESTServer>(), host, port);
+		server = registry.Start(*context.db, make_uniq<DuckLakeRESTServer>(), host, port);
 	}
 	if (!token_val.IsNull()) {
 		server->SetToken(StringValue::Get(token_val));

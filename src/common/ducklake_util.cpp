@@ -624,6 +624,14 @@ vector<string> DuckLakeUtil::InlinedDataToSQL(ClientContext &context, DuckLakeTr
 	return rows;
 }
 
+void DuckLakeUtil::CheckThreadStart(DatabaseInstance &db, idx_t started_threads) {
+	Value limit;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_thread_start_limit"), limit);
+	if (!limit.IsNull() && started_threads >= limit.GetValue<idx_t>()) {
+		throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+	}
+}
+
 vector<pair<idx_t, Value>> DuckLakeUtil::GetExtensionSettings(Context &from) {
 	vector<pair<idx_t, Value>> result;
 	auto &db_config = DBConfig::GetConfig(from.GetDatabase());

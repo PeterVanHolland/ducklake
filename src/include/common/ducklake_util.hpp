@@ -123,6 +123,8 @@ public:
 	static vector<pair<idx_t, Value>> GetExtensionSettings(Context &from);
 	static void ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to);
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
+	//! Throws the error of a failed thread start when a test allows no more than the started threads
+	static void CheckThreadStart(DatabaseInstance &db, idx_t started_threads);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
 	//! Sets an extension setting of the session, if the extension that defines it is loaded

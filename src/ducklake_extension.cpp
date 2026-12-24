@@ -6,6 +6,7 @@
 #include "storage/ducklake_storage.hpp"
 #include "common/ducklake_version.hpp"
 #include "storage/ducklake_scan.hpp"
+#include "functions/ducklake_stored_arrow.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_secret.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -169,6 +170,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// Register murmur3_32 scalar function for Iceberg-compatible bucket partitioning
 	loader.RegisterFunction(DuckLakeMurmur3Function());
 	loader.RegisterFunction(DuckLakeUnreadableMacroDefaultFunction());
+	loader.RegisterFunction(StoredArrowExpression::GetFunction());
 }
 
 // LCOV_EXCL_START

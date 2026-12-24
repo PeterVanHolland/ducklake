@@ -1,0 +1,263 @@
+# name: test/sql/add_files/add_files_bucket_of_rows.test
+# description: A file is only added from a bucket directory when that is the bucket of all its rows
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/add_files_bucket_of_rows', DATA_INLINING_ROW_LIMIT 0
+)
+
+# 0 is the bucket of id 1
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (bucket(4, id))
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'lake')
+
+statement ok
+COPY (SELECT 1 AS id, 'file' AS s, unnest([0, 2]) AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_t' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_bucket_of_rows_t/bucket=2/*.parquet')
+----
+has a value of column "id" that is not in bucket 2
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_bucket_of_rows_t/bucket=0/*.parquet')
+
+query IT
+SELECT * FROM dl.t WHERE id = 1 ORDER BY s
+----
+1	file
+1	lake
+
+query IT
+SELECT * FROM dl.t WHERE id IN (1, 7) ORDER BY s
+----
+1	file
+1	lake
+
+statement ok
+DELETE FROM dl.t WHERE id = 1
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+# one row of the file is in another bucket, and a row without a key is in none
+statement ok
+COPY (SELECT unnest([3, 4, 6, NULL]) AS id, 'file' AS s, unnest([3, 3, 1, 1]) AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_mixed' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_bucket_of_rows_mixed/bucket=3/*.parquet')
+----
+has a value of column "id" that is not in bucket 3
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_bucket_of_rows_mixed/bucket=1/*.parquet')
+----
+has a value of column "id" that is not in bucket 1
+
+# the directory of the rows without a key
+statement ok
+COPY (SELECT unnest([NULL, 1]) AS id, 'file' AS s, NULL::INTEGER AS bucket, unnest(['none', 'one']) AS dir)
+TO '{DATA_PATH}/add_files_bucket_of_rows_null' (FORMAT parquet, PARTITION_BY (dir, bucket))
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_bucket_of_rows_null/dir=one/*/*.parquet')
+----
+has a value of column "id" that is not in bucket NULL
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_bucket_of_rows_null/dir=none/*/*.parquet')
+
+query IT
+SELECT * FROM dl.t
+----
+NULL	file
+
+# a column that hashes by another rule in the table than in the file
+statement ok
+CREATE TABLE dl.typed (c SMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE dl.typed SET PARTITIONED BY (bucket(16, c))
+
+statement ok
+COPY (SELECT 5::UTINYINT AS c, unnest([4, 7]) AS k, unnest([4, 7]) AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_typed' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement error
+CALL ducklake_add_data_files('dl', 'typed', '{DATA_PATH}/add_files_bucket_of_rows_typed/bucket=4/*.parquet')
+----
+has a value of column "c" that is not in bucket 4
+
+statement ok
+CALL ducklake_add_data_files('dl', 'typed', '{DATA_PATH}/add_files_bucket_of_rows_typed/bucket=7/*.parquet')
+
+query II
+SELECT * FROM dl.typed WHERE c = 5
+----
+5	7
+
+# a file without the column reads it as NULL
+statement ok
+COPY (SELECT unnest([1, 2]) AS k, unnest([7, NULL]) AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_missing' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement error
+CALL ducklake_add_data_files(
+	'dl', 'typed', '{DATA_PATH}/add_files_bucket_of_rows_missing/bucket=7/*.parquet', allow_missing => true
+)
+----
+has a value of column "c" that is not in bucket 7
+
+statement ok
+CALL ducklake_add_data_files(
+	'dl', 'typed', '{DATA_PATH}/add_files_bucket_of_rows_missing/bucket=__HIVE_DEFAULT_PARTITION__/*.parquet',
+	allow_missing => true
+)
+
+query II
+SELECT * FROM dl.typed WHERE c IS NULL
+----
+NULL	2
+
+# a file without rows has no key to check
+statement ok
+COPY (SELECT 1 AS k WHERE false) TO '{DATA_PATH}/add_files_bucket_of_rows_missing/bucket=7/empty.parquet'
+
+statement ok
+CALL ducklake_add_data_files(
+	'dl', 'typed', '{DATA_PATH}/add_files_bucket_of_rows_missing/bucket=7/empty.parquet', allow_missing => true
+)
+
+# a nested key is checked when the file has the fields of the column, also with narrower types
+statement ok
+CREATE TABLE dl.nested (s STRUCT(a INTEGER, b INTEGER), k INTEGER)
+
+statement ok
+ALTER TABLE dl.nested SET PARTITIONED BY (bucket(4, s))
+
+statement ok
+COPY (
+	SELECT s, k, (murmur3_32(s) & 2147483647) % 4 AS bucket
+	FROM (SELECT {'a': range::INTEGER, 'b': 7} AS s, range::INTEGER AS k FROM range(20))
+) TO '{DATA_PATH}/add_files_bucket_of_rows_nested' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'nested', '{DATA_PATH}/add_files_bucket_of_rows_nested/*/*.parquet')
+
+query I
+SELECT k FROM dl.nested WHERE s = {'a': 5, 'b': 7}
+----
+5
+
+statement ok
+COPY (
+	SELECT s, k, (murmur3_32(s::STRUCT(a INTEGER, b INTEGER)) & 2147483647) % 4 AS bucket
+	FROM (SELECT {'a': range::TINYINT, 'b': 8::SMALLINT} AS s, range::INTEGER AS k FROM range(20))
+) TO '{DATA_PATH}/add_files_bucket_of_rows_narrow' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'nested', '{DATA_PATH}/add_files_bucket_of_rows_narrow/*/*.parquet')
+
+query I
+SELECT k FROM dl.nested WHERE s = {'a': 5, 'b': 8}
+----
+5
+
+statement ok
+COPY (SELECT {'a': 1} AS s, 1 AS k, 0 AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_field' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement error
+CALL ducklake_add_data_files(
+	'dl', 'nested', '{DATA_PATH}/add_files_bucket_of_rows_field/bucket=0/*.parquet', allow_missing => true
+)
+----
+Cannot check the bucket of column "s"
+
+# a field in another spelling changes the text that is hashed
+statement ok
+COPY (SELECT {'A': 1, 'b': 7} AS s, 1 AS k, 0 AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_cased' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement error
+CALL ducklake_add_data_files('dl', 'nested', '{DATA_PATH}/add_files_bucket_of_rows_cased/bucket=0/*.parquet')
+----
+Cannot check the bucket of column "s"
+
+# a column that is also its own hive key
+statement ok
+CREATE TABLE dl.keyed (id INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE dl.keyed SET PARTITIONED BY (id, bucket(4, id))
+
+statement ok
+COPY (SELECT 1 AS id, 'file' AS s, unnest([0, 2]) AS bucket)
+TO '{DATA_PATH}/add_files_bucket_of_rows_keyed' (FORMAT parquet, PARTITION_BY (id, bucket))
+
+statement error
+CALL ducklake_add_data_files('dl', 'keyed', '{DATA_PATH}/add_files_bucket_of_rows_keyed/id=1/bucket=2/*.parquet')
+----
+has a value of column "id" that is not in bucket 2
+
+statement ok
+CALL ducklake_add_data_files('dl', 'keyed', '{DATA_PATH}/add_files_bucket_of_rows_keyed/id=1/bucket=0/*.parquet')
+
+query IT
+SELECT * FROM dl.keyed WHERE id = 1
+----
+1	file
+
+# files in the directories of their buckets are added for every hash rule
+foreach type INTEGER VARCHAR DOUBLE USMALLINT UBIGINT
+
+statement ok
+CREATE TABLE dl.bucketed_{type} (c {type}, k INTEGER)
+
+statement ok
+ALTER TABLE dl.bucketed_{type} SET PARTITIONED BY (bucket(8, c))
+
+statement ok
+COPY (
+	SELECT c, k, (murmur3_32(c) & 2147483647) % 8 AS bucket
+	FROM (SELECT CASE WHEN range % 50 = 7 THEN NULL ELSE range END::{type} AS c, range::INTEGER AS k FROM range(200))
+) TO '{DATA_PATH}/add_files_bucket_of_rows_{type}' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'bucketed_{type}', '{DATA_PATH}/add_files_bucket_of_rows_{type}/*/*.parquet')
+
+query II
+SELECT count(*), count(c) FROM dl.bucketed_{type}
+----
+200	196
+
+query I
+SELECT k FROM dl.bucketed_{type} WHERE c = '42'::{type}
+----
+42
+
+query I
+SELECT k FROM dl.bucketed_{type} WHERE c IN ('3'::{type}, '150'::{type}) ORDER BY k
+----
+3
+150
+
+endloop

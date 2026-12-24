@@ -10440,12 +10440,12 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
 
+	auto data_path_glob = DuckLakeUtil::EscapeGlob(transaction.GetCatalog().DataPath()) + "**";
 	auto query = StringUtil::Format(R"(SELECT filename
-FROM read_blob({DATA_PATH} || '**') files
+FROM read_blob(%s) files
 WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 %s)",
-	                                filter);
-	SubstituteCatalogPlaceholders(query);
+	                                SQLString::ToString(data_path_glob), filter);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);

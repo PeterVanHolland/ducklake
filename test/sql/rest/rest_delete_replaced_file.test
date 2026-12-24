@@ -1,0 +1,209 @@
+# name: test/sql/rest/rest_delete_replaced_file.test
+# description: A REST commit that deletes from a data file the table does not have is refused
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.f(i INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (1), (2), (3)
+
+statement ok
+INSERT INTO dl.f VALUES (4), (5), (6)
+
+statement ok
+CREATE TABLE dl.other(i INTEGER)
+
+statement ok
+INSERT INTO dl.other VALUES (1)
+
+# the first data file of f and the data file of the other table
+statement ok rest_db:rest_server_con
+SET VARIABLE f_table = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'f')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE f_id = (SELECT min(data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE f_path = (SELECT path FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE data_file_id = getvariable('f_id'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE f_size = (SELECT file_size_bytes FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE data_file_id = getvariable('f_id'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE other_table = (SELECT table_id FROM __ducklake_metadata_rest_lake.ducklake_table WHERE table_name = 'other')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE other_id = (SELECT data_file_id FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE table_id = getvariable('other_table'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE other_path = (SELECT path FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE data_file_id = getvariable('other_id'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE other_size = (SELECT file_size_bytes FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE data_file_id = getvariable('other_id'))
+
+set variable f_table <variable:rest_server_con:f_table>
+
+set variable f_id <variable:rest_server_con:f_id>
+
+set variable f_path <variable:rest_server_con:f_path>
+
+set variable f_size <variable:rest_server_con:f_size>
+
+set variable other_table <variable:rest_server_con:other_table>
+
+set variable other_id <variable:rest_server_con:other_id>
+
+set variable other_path <variable:rest_server_con:other_path>
+
+set variable other_size <variable:rest_server_con:other_size>
+
+# a merge replaces the two files of f
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_adjacent_files('rest_lake')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE merged_id = (SELECT max(data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE table_id = getvariable('f_table'))
+
+set variable merged_id <variable:rest_server_con:merged_id>
+
+statement ok
+SET VARIABLE snapshots_after_merge = (SELECT count(*) FROM dl.snapshots())
+
+# a commit without a snapshot is based on the latest one, which does not have the first file any more
+query II
+SELECT status, response->>'$.error.message' LIKE '%compacted or dropped it%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "file_row_deletes": [{"data_file_id": {f_id}, "row_ids": [0]}]}}]}')
+----
+409	true
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%compacted or dropped it%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "dropped_files": [{"data_file_id": {f_id}, "path": "{f_path}", "record_count": 3, "file_size_bytes": {f_size}}]}}]}')
+----
+409	true
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%compacted or dropped it%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "delete_files": [{"data_file_id": {f_id}, "data_file_path": "{f_path}", "path": "deletes.parquet", "delete_count": 1, "file_size_bytes": 100}]}}]}')
+----
+409	true
+
+# a file of another table, and an id from the range of the files of a transaction
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "file_row_deletes": [{"data_file_id": {other_id}, "row_ids": [0]}]}}]}')
+----
+409
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "dropped_files": [{"data_file_id": 9223372036854775808, "path": "x.parquet", "record_count": 6, "file_size_bytes": 0}]}}]}')
+----
+409
+
+# nothing was committed
+query I
+SELECT count(*) = getvariable('snapshots_after_merge') FROM dl.snapshots()
+----
+true
+
+query II rest_db:rest_server_con
+SELECT record_count, (SELECT count(*) FROM rest_lake.f) FROM __ducklake_metadata_rest_lake.ducklake_table_stats WHERE table_id = getvariable('f_table')
+----
+6	6
+
+# the statistics still fit the rows
+statement ok
+SET VARIABLE old_snapshot = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+INSERT INTO dl.f VALUES (7)
+
+query III
+SELECT (SELECT count(*) FROM dl.f WHERE i = 2), (SELECT count(*) FROM dl.f WHERE i < 7), (SELECT count(*) FROM dl.f WHERE i >= 7)
+----
+1	6	1
+
+statement ok rest_db:rest_server_con
+SET VARIABLE late_id = (SELECT max(data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE table_id = getvariable('f_table'))
+
+set variable late_id <variable:rest_server_con:late_id>
+
+# a file that the table got after the snapshot of the request
+query II
+SELECT status, response->>'$.error.message' LIKE '%compacted or dropped it%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"snapshot_id": ' || getvariable('old_snapshot') || ', "requests": [{"delete_data": {"table_id": {f_table}, "file_row_deletes": [{"data_file_id": {late_id}, "row_ids": [0]}]}}]}')
+----
+409	true
+
+# a file that a delete dropped since, the catalog still has its rows
+statement ok
+DELETE FROM dl.f WHERE i = 7
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%compacted or dropped it%' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "file_row_deletes": [{"data_file_id": {late_id}, "row_ids": [0]}]}}]}')
+----
+409	true
+
+# a server that passes commits on leaves the check to the server that holds the metadata
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%compacted or dropped it%' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "file_row_deletes": [{"data_file_id": {f_id}, "row_ids": [0]}]}}]}')
+----
+409	true
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {f_table}, "file_row_deletes": [{"data_file_id": {merged_id}, "row_ids": [0]}]}}]}')
+----
+200
+
+query I
+SELECT i FROM dl.f ORDER BY i
+----
+2
+3
+4
+5
+6
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": {other_table}, "dropped_files": [{"data_file_id": {other_id}, "path": "{other_path}", "record_count": 1, "file_size_bytes": {other_size}}]}}]}')
+----
+200
+
+query I
+SELECT count(*) FROM dl.other
+----
+0
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+TRUNCATE dl.f
+
+query I
+SELECT count(*) FROM dl.f
+----
+0
+
+include test/template/rest_teardown.test_template

@@ -7690,6 +7690,37 @@ WHERE del.table_id=%d AND del.data_file_id IN (%s) AND {SNAPSHOT_ID} >= del.begi
 	return result;
 }
 
+set<idx_t> DuckLakeMetadataManager::GetLiveDataFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                                     const set<idx_t> &data_file_ids) {
+	set<idx_t> result;
+	vector<string> ids;
+	for (auto id : data_file_ids) {
+		// the catalog has no file with an id of the range of a transaction
+		if (!DuckLakeTransaction::IsTransactionLocal(id)) {
+			ids.push_back(to_string(id));
+		}
+	}
+	if (ids.empty()) {
+		return result;
+	}
+	auto id_list = StringUtil::Join(ids, ", ");
+	auto table_id = table.GetTableId().index;
+	// the ids limit the events that are aggregated and the rows that are read of the file table
+	auto data_files = DataFileSource(WritesFileVisibilityEvents(), "{METADATA_CATALOG}", table_id, id_list);
+	auto query = StringUtil::Format(R"(
+SELECT data.data_file_id
+FROM %s data
+WHERE data.table_id=%d AND data.data_file_id IN (%s) AND {SNAPSHOT_ID} >= data.begin_snapshot
+  AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
+	                                data_files, table_id, id_list);
+	auto query_result = Query(snapshot, query);
+	query_result->ThrowIfError("Failed to get the data files of the table from DuckLake: ");
+	for (auto &row : *query_result) {
+		result.insert(row.GetValue<idx_t>(0));
+	}
+	return result;
+}
+
 void DuckLakeMetadataManager::ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot,
                                                  vector<DuckLakeFileListEntry> &files) {
 	if (files.empty()) {

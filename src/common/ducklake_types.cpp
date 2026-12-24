@@ -184,6 +184,21 @@ LogicalType DuckLakeTypes::FromColumnInfo(const DuckLakeColumnInfo &col) {
 	}
 }
 
+const Identifier &DuckLakeTypes::ChildName(const LogicalType &parent_type, idx_t child_index,
+                                           const Identifier &row_name) {
+	static const auto list_children = LogicalType::GetNamedChildTypes(LogicalType::LIST(LogicalType::SQLNULL));
+	static const auto map_children =
+	    LogicalType::GetNamedChildTypes(LogicalType::MAP(LogicalType::SQLNULL, LogicalType::SQLNULL));
+	switch (parent_type.id()) {
+	case LogicalTypeId::LIST:
+		return list_children[0].first;
+	case LogicalTypeId::MAP:
+		return map_children[child_index == 0 ? 0 : 1].first;
+	default:
+		return row_name;
+	}
+}
+
 string DuckLakeTypes::ToString(const LogicalType &type) {
 	if (type.HasAlias()) {
 		if (type.IsJSONType()) {

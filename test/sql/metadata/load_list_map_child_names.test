@@ -1,0 +1,110 @@
+# name: test/sql/metadata/load_list_map_child_names.test
+# description: A list or map whose child rows another writer named takes writes, field changes and the flush of the lake
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/load_list_map_child_names',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, c INTEGER[], m MAP(VARCHAR, INTEGER), s STRUCT(a INTEGER, l STRUCT(x INTEGER)[]))
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok
+INSERT INTO lake.u VALUES (1)
+
+# the specification names no child of a list or map, here the first child of a map is its key
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_column
+SET column_name = CASE column_name WHEN 'element' THEN 'item' WHEN 'key' THEN 'value' ELSE 'key' END
+WHERE column_name IN ('element', 'key', 'value')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/load_list_map_child_names',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT column_type FROM (DESCRIBE lake.t) ORDER BY column_name
+----
+INTEGER[]
+INTEGER
+MAP(VARCHAR, INTEGER)
+STRUCT(a INTEGER, l STRUCT(x INTEGER)[])
+
+statement ok
+INSERT INTO lake.t VALUES (1, [1, 2], MAP {'a': 1}, {'a': 1, 'l': [{'x': 1}]})
+
+statement ok
+INSERT INTO lake.t SELECT i, [i], MAP {'a': i}, {'a': i, 'l': [{'x': i}]} FROM range(100, 120) r(i)
+
+statement ok
+UPDATE lake.t SET c = [7] WHERE id = 100
+
+statement ok
+DELETE FROM lake.t WHERE id = 101
+
+query IIII
+SELECT count(*), sum(c[1]), sum(m['a']), sum(s.l[1].x) FROM lake.t WHERE m['a'] >= 1
+----
+20	1997	2090	2090
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN e INTEGER
+
+statement ok
+INSERT INTO lake.u VALUES (2)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'u')
+----
+1
+
+# the path of a field leads through the name the type gives the child
+statement ok
+ALTER TABLE lake.t ADD COLUMN s.l.element.y INTEGER
+
+statement ok
+INSERT INTO lake.t VALUES (2, [3], MAP {'b': 2}, {'a': 2, 'l': [{'x': 2, 'y': 5}]}, 9)
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN s.l.element.x TO z
+
+query III
+SELECT count(*), sum(s.l[1].z), sum(s.l[1].y) FROM lake.t
+----
+21	2092	5
+
+# a row that DuckLake writes for the child of a list carries the name of the type
+statement ok
+ALTER TABLE lake.t ALTER COLUMN c TYPE BIGINT[]
+
+query T
+SELECT column_name FROM __ducklake_metadata_lake.ducklake_column
+WHERE parent_column = (SELECT min(column_id) FROM __ducklake_metadata_lake.ducklake_column WHERE column_name = 'c')
+ORDER BY begin_snapshot DESC LIMIT 1
+----
+element
+
+query II
+SELECT count(*), sum(c[1]) FROM lake.t
+----
+21	2000

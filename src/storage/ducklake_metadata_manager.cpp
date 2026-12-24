@@ -9538,6 +9538,7 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 	auto result = Query(snapshot, GetTableColumnSchemaSql(table_id, row_visibility, chain, true));
 	result->ThrowIfError("Failed to read the columns of a table from DuckLake: ");
 	map<idx_t, DuckLakeColumnRow> columns;
+	vector<idx_t> fields;
 	for (auto &row : *result) {
 		DuckLakeColumnRow column;
 		column.name = row.GetValue<Identifier>(1);
@@ -9547,7 +9548,19 @@ map<idx_t, DuckLakeColumnRow> DuckLakeMetadataManager::GetTableColumnRows(TableI
 			// the catalog stores the default as text and casts it to the type of a column that holds no fields
 			column.initial_default = Value(row.GetValue<string>(4)).DefaultCastAs(column.type);
 		}
+		if (column.parent_column.IsValid()) {
+			fields.push_back(row.GetValue<idx_t>(0));
+		}
 		columns.emplace(row.GetValue<idx_t>(0), std::move(column));
+	}
+	// lists and maps name their children, in the order of the rows
+	map<idx_t, idx_t> child_counts;
+	for (auto &field : fields) {
+		auto &column = columns[field];
+		auto parent = columns.find(column.parent_column.GetIndex());
+		if (parent != columns.end()) {
+			column.name = DuckLakeTypes::ChildName(parent->second.type, child_counts[parent->first]++, column.name);
+		}
 	}
 	return columns;
 }

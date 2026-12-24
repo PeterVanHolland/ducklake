@@ -10381,7 +10381,21 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	auto path_start = parsed.GetScheme().size();
 	auto query_start = normalized.find('?', path_start);
 	auto path_end = query_start == string::npos ? normalized.size() : query_start;
-	return normalized.substr(path_start, path_end - path_start);
+	auto key = normalized.substr(path_start, path_end - path_start);
+	auto scheme = StringUtil::Lower(parsed.GetScheme());
+	if (scheme != "abfs://" && scheme != "abfss://" && scheme != "az://" && scheme != "azure://") {
+		return key;
+	}
+	// abfs[s]://<container>@<account>.<endpoint>/<path> gets the key of
+	// abfs[s]://<account>.<endpoint>/<container>/<path>
+	auto at_position = key.find('@');
+	auto slash_position = key.find('/');
+	if (at_position == string::npos || (slash_position != string::npos && slash_position < at_position)) {
+		return key;
+	}
+	idx_t host_end = slash_position == string::npos ? key.size() : slash_position;
+	return key.substr(at_position + 1, host_end - at_position - 1) + "/" + key.substr(0, at_position) +
+	       key.substr(host_end);
 }
 
 unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
@@ -10409,6 +10423,16 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
+	// a listed file whose key is not under the data path is spelled in a form this key does not know, and is left alone
+	auto &data_path = transaction.GetCatalog().DataPath();
+	auto data_path_key = CanonicalFilePath(data_path);
+	// a canonical local key has the separators of the file system, a remote key has slashes
+	auto separator = Path::FromString(StringUtil::Replace(data_path, "\\", "/")).IsLocal()
+	                     ? GetFileSystem().PathSeparator(data_path_key)
+	                     : string("/");
+	if (!StringUtil::EndsWith(data_path_key, separator)) {
+		data_path_key += separator;
+	}
 
 	auto query = StringUtil::Format(R"(SELECT filename
 FROM read_blob({DATA_PATH} || '**') files
@@ -10426,7 +10450,8 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
-		if (known_files.count(CanonicalFilePath(path))) {
+		auto key = CanonicalFilePath(path);
+		if (!StringUtil::StartsWith(key, data_path_key) || known_files.count(key)) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;

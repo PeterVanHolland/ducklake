@@ -1450,8 +1450,10 @@ protected:
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
 	//! The canonical paths of the files the metadata or an open transaction refers to
+	//! On request the unresolved paths of the files of the metadata are returned as they are stored
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
-	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	                                    optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                                    optional_ptr<vector<string>> unresolved_paths = nullptr);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,

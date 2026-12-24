@@ -1,0 +1,70 @@
+# name: test/sql/add_files/relative_data_path_stored_paths.test
+# description: A DuckLake with a relative data path depends on the working directory as a whole, its relative file paths stay as they are
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the test directory by a path that leads to it from the working directory, and that path without its parent segments
+statement ok
+SET VARIABLE nested_dir = regexp_replace('{TEST_DIR}', '^(\.{0,2}/)+', '')
+
+statement ok
+SET VARIABLE relative_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+    THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || getvariable('nested_dir')
+    ELSE '{TEST_DIR}' END
+
+set variable relative_dir <variable:relative_dir>
+
+set variable nested_dir <variable:nested_dir>
+
+# the writer keeps the path of a new file without the leading segment of this data path, so it is stored as it is
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH './{relative_dir}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+3
+
+# a file below the data path whose path ends with the relative path of a file of the DuckLake is an orphan
+statement ok
+SET VARIABLE file_name = (SELECT parse_filename(data_file) FROM ducklake_list_files('lake', 't'))
+
+set variable file_name <variable:file_name>
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_copy.db' AS copy (DATA_PATH '{relative_dir}/{BASE_TEST_NAME}_files/archive/{nested_dir}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE copy.t (i BIGINT)
+
+statement ok
+INSERT INTO copy.t VALUES (9)
+
+statement ok
+DETACH copy
+
+statement ok
+COPY (SELECT 9 AS i) TO '{relative_dir}/{BASE_TEST_NAME}_files/archive/{nested_dir}/{BASE_TEST_NAME}_files/main/t/{file_name}'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+2
+
+query I
+SELECT sum(i) FROM lake.t
+----
+3

@@ -265,9 +265,16 @@ public:
 	void VerifyCheckpointStep(ClientContext &context) const;
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
+	//! Whether a file path depends on the working directory while the data path does not
+	bool IsUnresolvedPath(const string &path) const;
+	//! Throws for a data file of a table with an unresolved path
+	void VerifyResolvedPath(const string &path, const Identifier &table_name) const;
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
+	}
+	bool &DataPathInWorkingDirectory() {
+		return data_path_in_working_directory;
 	}
 	//! Sets a config option, returning what it held before so a rollback can put it back
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
@@ -634,6 +641,8 @@ private:
 	DuckLakeOptions options;
 	//! The path separator
 	string separator = "/";
+	//! Whether the working directory decides where the data path leads, as it does without a data path
+	bool data_path_in_working_directory = true;
 	//! A unique tracker for catalog changes in uncommitted transactions.
 	atomic<idx_t> last_uncommitted_catalog_version;
 	//! The metadata server type

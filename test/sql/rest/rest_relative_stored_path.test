@@ -1,0 +1,84 @@
+# name: test/sql/rest/rest_relative_stored_path.test
+# description: A REST client does not open a data file with a relative path in its working directory
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+require notwindows
+
+# a REST server over a DuckLake with an absolute data path
+statement ok rest_db:rest_server_con
+SET VARIABLE data_path = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '' ELSE '{WORKING_DIRECTORY}/' END || '{TEST_DIR}/{BASE_TEST_NAME}_rest_files'
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH getvariable('data_path'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.people (id BIGINT, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+COPY (SELECT range AS id, 'a' || range AS s FROM range(100)) TO '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet'
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake', 'people', '{TEST_DIR}/{BASE_TEST_NAME}_people.parquet')
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.people WHERE id = 3
+
+# the catalog as DuckLake 1.0 left it: the path as it was given, relative to the working directory of that process
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_data_file SET path = 'relative_people.parquet' WHERE NOT path_is_relative
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement error
+SELECT sum(id) FROM lake.people
+----
+Data file "relative_people.parquet" of table "people" has a relative path
+
+statement ok
+SET VARIABLE latest = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement error
+SELECT sum(id) FROM lake.table_insertions('people', 0, getvariable('latest'))
+----
+has a relative path
+
+statement error
+SELECT count(*) FROM lake.table_deletions('people', 0, getvariable('latest'))
+----
+has a relative path
+
+statement error
+DELETE FROM lake.people WHERE id = 7
+----
+has a relative path
+
+# the client lists the file and takes it out by the path that the catalog has
+query I
+SELECT data_file FROM ducklake_list_files('lake', 'people')
+----
+relative_people.parquet
+
+statement ok
+CALL ducklake_remove_data_files('lake', 'people', 'relative_people.parquet')
+
+query I
+SELECT count(*) FROM lake.people
+----
+0
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

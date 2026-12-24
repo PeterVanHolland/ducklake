@@ -111,6 +111,8 @@ public:
 
 private:
 	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file);
+	//! Throws for a file whose path the working directory would decide
+	void VerifyResolvedPath(const OpenFileInfo &file) const;
 	//! Gather per-row snapshot_id values using the file positions of the scanned rows
 	void GatherDeletionScanSnapshots(BaseFileReader &reader, const Vector &file_row_numbers, Vector &snapshot_vector,
 	                                 idx_t count) const;

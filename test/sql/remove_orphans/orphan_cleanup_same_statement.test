@@ -1,0 +1,56 @@
+# name: test/sql/remove_orphans/orphan_cleanup_same_statement.test
+# description: The orphan cleanup keeps the file that the statement which runs it is writing
+# group: [remove_orphans]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/orphan_cleanup_same_statement', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 100 AS k) TO '{TEST_DIR}/orphan_cleanup_same_statement.parquet'
+
+# the filter query runs the cleanup while the statement writes its file, and selects the row if no path is returned
+statement ok
+CREATE TABLE lake.t AS
+SELECT i AS k FROM range(100) r(i)
+UNION ALL
+SELECT k FROM read_parquet([{'filename': '{TEST_DIR}/orphan_cleanup_same_statement.parquet', 'filter_query': '
+	SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT
+	FROM (SELECT count(*) AS n FROM ducklake_delete_orphaned_files(''lake'', cleanup_all => true))
+	WHERE n = 0'}])
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+101	5050
+
+# an INSERT into a table that has rows
+statement ok
+CREATE TABLE lake.u (k BIGINT)
+
+statement ok
+INSERT INTO lake.u SELECT i FROM range(100) r(i)
+
+statement ok
+INSERT INTO lake.u
+SELECT i AS k FROM range(100, 200) r(i)
+UNION ALL
+SELECT k FROM read_parquet([{'filename': '{TEST_DIR}/orphan_cleanup_same_statement.parquet', 'filter_query': '
+	SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT
+	FROM (SELECT count(*) AS n FROM ducklake_delete_orphaned_files(''lake'', cleanup_all => true))
+	WHERE n = 0'}])
+
+query II
+SELECT count(*), sum(k) FROM lake.u
+----
+201	20000

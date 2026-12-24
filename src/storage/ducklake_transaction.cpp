@@ -929,6 +929,16 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 			throw;
 		}
 	}
+	pair<string, string> written_directories;
+	try {
+		// the commit checks the row of the attached branch itself
+		branch_checked_query = GetActiveQuery();
+		written_directories = ducklake_catalog.VerifyWrittenDataPath(context, *this);
+	} catch (...) {
+		// the rollback removes the files of the transaction
+		Rollback();
+		throw;
+	}
 	try {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges(context);
@@ -976,6 +986,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	}
 	FlushNameMapCacheInvalidations();
 	connection.reset();
+	ducklake_catalog.ConfirmDataPath(written_directories);
 	state->local_changes.Clear();
 	config_option_undo.clear();
 	SetRequiresNewInlinedTable(false);

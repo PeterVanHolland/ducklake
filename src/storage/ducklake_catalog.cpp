@@ -47,6 +47,8 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/path.hpp"
 
 namespace duckdb {
 
@@ -1613,6 +1615,85 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	if (writes_branch || (origin.OnBranch() && !origin.GetAttached().IsReadOnly())) {
 		throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
 	}
+}
+
+bool DuckLakeCatalog::ChecksDataPath() const {
+	auto &data_path = DataPath();
+	// only a relative path names another directory in a process with another working or home directory
+	return !data_path.empty() && !IsREST() && !options.override_data_path && !Path::FromString(data_path).IsAbsolute();
+}
+
+void DuckLakeCatalog::VerifyDataPath(DuckLakeTransaction &transaction, FileSystem &fs) {
+	if (!ChecksDataPath()) {
+		return;
+	}
+	auto data_files = transaction.GetMetadataManager().GetRelativeDataFiles();
+	if (data_files.empty()) {
+		// the first file of a DuckLake decides where its files are
+		return;
+	}
+	for (auto &data_file : data_files) {
+		if (fs.FileExists(data_file)) {
+			return;
+		}
+	}
+	throw InvalidConfigurationException(
+	    "DuckLake %s cannot write or delete files: its data path \"%s\" is relative and does not lead to its data "
+	    "file \"%s\".\nUse the working directory, or for \"~\" the home directory, in which its data files were "
+	    "written. Files whose paths inherit the data path are also found with OVERRIDE_DATA_PATH and their directory.",
+	    GetName(), DataPath(), data_files[0]);
+}
+
+string DuckLakeCatalog::WrittenRelativeFile(DuckLakeTransaction &transaction) const {
+	if (!ChecksDataPath() || transaction.FilesOwnedByClient()) {
+		return string();
+	}
+	vector<string> written_files;
+	// without the pending files of a flush, a later statement can have removed one
+	for (auto &entry : transaction.GetLocalChanges().Changes()) {
+		entry.second.AddWrittenFiles(written_files, written_files, true);
+	}
+	for (auto &file : written_files) {
+		if (!Path::FromString(file).IsAbsolute()) {
+			return file;
+		}
+	}
+	return string();
+}
+
+pair<string, string> DuckLakeCatalog::VerifyWrittenDataPath(ClientContext &context, DuckLakeTransaction &transaction) {
+	auto written_file = WrittenRelativeFile(transaction);
+	if (written_file.empty()) {
+		return pair<string, string>();
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (!fs.FileExists(written_file)) {
+		throw InvalidConfigurationException(
+		    "DuckLake %s cannot commit: its data path \"%s\" is relative and does not lead to the file \"%s\" of "
+		    "the transaction any more, the working directory or the home directory may have changed.",
+		    GetName(), DataPath(), written_file);
+	}
+	// these two decide where a relative path leads
+	auto directories = make_pair(FileSystem::GetWorkingDirectory(), fs.GetHomeDirectory());
+	{
+		lock_guard<mutex> guard(verified_directories_lock);
+		if (directories == verified_directories) {
+			return directories;
+		}
+	}
+	// a DuckLake that never had a file has none to look for
+	if (transaction.GetSnapshot().next_file_id > 0) {
+		VerifyDataPath(transaction, fs);
+	}
+	return directories;
+}
+
+void DuckLakeCatalog::ConfirmDataPath(const pair<string, string> &directories) {
+	if (directories.first.empty()) {
+		return;
+	}
+	lock_guard<mutex> guard(verified_directories_lock);
+	verified_directories = directories;
 }
 
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {

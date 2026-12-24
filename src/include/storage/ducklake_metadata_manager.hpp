@@ -545,6 +545,7 @@ public:
 	//! Both used by the regular metadata-manager methods and by server-side commit, which runs the
 	//! SQL on a fresh Connection without going through the metadata-manager wrapper.
 	static string LatestSnapshotQuery();
+	static string RelativeDataFilesQuery();
 	//! With table ids only those tables' stats are read
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
@@ -667,6 +668,8 @@ public:
 	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
+	//! A few data files of the catalog whose path depends on the working or home directory
+	vector<string> GetRelativeDataFiles();
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
 	//! The contents of a table of the metadata catalog
@@ -1392,6 +1395,7 @@ protected:
 
 	//! The query for the newest snapshot a chain reads
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	virtual string GetRelativeDataFilesQuery() const;
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

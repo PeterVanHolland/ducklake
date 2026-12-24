@@ -1441,7 +1441,9 @@ public:
 	static string StorePath(string path, const string &separator);
 	static string LoadPath(string path, const string &separator);
 	static string FromRelativePath(const DuckLakePath &path, const string &base_path, const string &separator);
-	static DuckLakePath GetRelativePath(const string &path, const string &data_path, const string &separator);
+	//! Without a file system a data path with a parent segment matches in its own spelling only
+	static DuckLakePath GetRelativePath(const string &path, const string &data_path, const string &separator,
+	                                    optional_ptr<FileSystem> fs = nullptr);
 	static string GetPathForSchema(SchemaIndex schema_id, const vector<DuckLakeSchemaInfo> &new_schemas_result,
 	                               const std::function<unique_ptr<QueryResult>(string)> &query_executor,
 	                               const string &base_data_path, const string &separator);

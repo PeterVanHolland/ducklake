@@ -4453,6 +4453,8 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		return entry->second;
 	};
 	unordered_map<idx_t, string> table_paths;
+	// a server does not see the directories of the client that wrote the files
+	optional_ptr<FileSystem> fs = files_owned_by_client ? nullptr : &FileSystem::GetFileSystem(db);
 	auto table_relative_paths = [&](const auto &files, auto path_member) {
 		set<TableIndex> unresolved;
 		for (auto &file : files) {
@@ -4466,7 +4468,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		result.reserve(files.size());
 		for (auto &file : files) {
 			result.push_back(DuckLakeMetadataManager::GetRelativePath(file.*path_member,
-			                                                          table_paths[file.table_id.index], separator));
+			                                                          table_paths[file.table_id.index], separator, fs));
 		}
 		return result;
 	};

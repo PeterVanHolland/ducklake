@@ -117,15 +117,12 @@ DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
 	state->AddDataChanges(transaction_changes);
 	commit_tables = transaction_changes.GetChangedTables();
 
-	idx_t committed_snapshot_id = 0;
-	idx_t committed_schema_version = static_cast<idx_t>(schema_version);
+	DuckLakeServerSideCommitResult result;
+	result.committed_snapshot = DuckLakeSnapshot(0, static_cast<idx_t>(schema_version), 0, 0);
 	// Run the whole commit batch (snapshot + data/stats + changes) in one transaction
 	fresh_conn.BeginTransaction();
-	state->Commit(transaction_changes, retry_config, BuildContext(committed_snapshot_id, committed_schema_version));
+	state->Commit(transaction_changes, retry_config, BuildContext(result.committed_snapshot));
 
-	DuckLakeServerSideCommitResult result;
-	result.committed_snapshot_id = static_cast<int64_t>(committed_snapshot_id);
-	result.committed_schema_version = static_cast<int64_t>(committed_schema_version);
 	result.had_flushes = !state->flushed_inlined_tables.empty();
 	return result;
 }
@@ -649,8 +646,7 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 	return batch;
 }
 
-DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_snapshot_id,
-                                                             idx_t &committed_schema_version) {
+DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(DuckLakeSnapshot &committed_snapshot) {
 	DuckLakeCommitContext ctx;
 	ctx.skip_drop_empty_inlined = true;
 	ctx.catalog_version = catalog_version;
@@ -734,11 +730,14 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 		return 0;
 		// LCOV_EXCL_STOP
 	};
-	ctx.set_catalog_version = [&committed_schema_version](idx_t v) {
-		committed_schema_version = v;
+	ctx.set_catalog_version = [&committed_snapshot](idx_t schema_version) {
+		committed_snapshot.schema_version = schema_version;
 	};
-	ctx.set_committed_snapshot_id = [&committed_snapshot_id](idx_t v, idx_t, idx_t) {
-		committed_snapshot_id = v;
+	ctx.set_committed_snapshot_id = [&committed_snapshot](idx_t snapshot_id, idx_t next_catalog_id,
+	                                                      idx_t next_file_id) {
+		committed_snapshot.snapshot_id = snapshot_id;
+		committed_snapshot.next_catalog_id = next_catalog_id;
+		committed_snapshot.next_file_id = next_file_id;
 	};
 	return ctx;
 }

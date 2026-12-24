@@ -393,6 +393,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			}
 			if (catalog_version < target_version) {
 				VerifyCanChangeLayout();
+				if (target_version >= DuckLakeVersion::V2_0_DEV1) {
+					metadata_manager.VerifyV2_0SnapshotTables();
+				}
 				metadata_cache_stale = true;
 			}
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
@@ -406,6 +409,7 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				}
 				if (!missing_step.empty()) {
 					VerifyCanChangeLayout();
+					metadata_manager.VerifyV2_0SnapshotTables();
 					metadata_cache_stale = true;
 				}
 			}

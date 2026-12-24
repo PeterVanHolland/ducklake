@@ -1207,6 +1207,8 @@ public:
 		bool has_branch_column = false;
 		bool has_rebuild = false;
 		bool has_old = false;
+		//! User tables under the names of the rebuild
+		vector<string> foreign_tables;
 	};
 	//! The snapshot additions of 2.0 a catalog is missing, probed so an interrupted migration resumes
 	struct V2_0SnapshotAdditions {
@@ -1340,7 +1342,14 @@ public:
 	void VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();
+	//! Rejects user tables under the names of the snapshot rebuild
+	void VerifyV2_0SnapshotTables();
+	//! The columns of a table of the metadata schema, none when the table is missing
+	const vector<Identifier> &MetadataColumns(const string &table);
 	bool HasMetadataColumn(const string &table, const string &column);
+	bool HasMetadataTable(const string &table);
+	//! Whether a table has the columns of another table and the branch key
+	bool IsBranchedCopy(const string &copy, const string &source);
 	//! The inlined deletion tables of the catalog that hold the snapshot of their rows, named by the probe
 	vector<string> ProbedInlinedDeletionTables();
 	//! Scans the metadata schema into the memo, once per probe pass

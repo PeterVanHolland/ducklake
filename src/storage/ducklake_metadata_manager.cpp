@@ -2965,10 +2965,7 @@ static string SnapshotTableRebuildSql(const DuckLakeMetadataManager::V2_0Snapsho
 	auto rebuild_table = table.name + "_rebuild";
 	auto old_table = table.name + "_old";
 	if (table.has_table && table.has_branch_column) {
-		// the rebuilt table is in place, only the leftovers remain
-		if (table.has_rebuild) {
-			result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", rebuild_table);
-		}
+		// the rebuilt table is in place, only the renamed original remains
 		if (table.has_old) {
 			result += StringUtil::Format("DROP TABLE {METADATA_CATALOG}.%s;\n", old_table);
 		}
@@ -3042,12 +3039,39 @@ DuckLakeMetadataManager::V2_0SnapshotAdditions DuckLakeMetadataManager::ProbeV2_
 		table.has_branch_column = HasMetadataColumn(name, "branch_id");
 		table.has_rebuild = HasMetadataColumn(name + "_rebuild", "branch_id");
 		table.has_old = HasMetadataColumn(name + "_old", "snapshot_id");
+		bool original_in_place = table.has_table && !table.has_branch_column;
+		bool rebuilt_in_place = table.has_table && table.has_branch_column;
+		// the rebuild table copies the original with the branch key and is renamed into place
+		auto source = original_in_place ? name : name + "_old";
+		if (HasMetadataTable(name + "_rebuild") &&
+		    (rebuilt_in_place || (HasMetadataTable(source) && !IsBranchedCopy(name + "_rebuild", source)))) {
+			table.foreign_tables.push_back(name + "_rebuild");
+		}
+		// the old table is the renamed original, which the rebuilt table copies with the branch key
+		if (HasMetadataTable(name + "_old") &&
+		    (original_in_place || (rebuilt_in_place && !IsBranchedCopy(name, name + "_old")))) {
+			table.foreign_tables.push_back(name + "_old");
+		}
 		// each table rebuilds on its own probes, a missing table reads as a missing branch column
 		if (!table.has_branch_column || table.has_rebuild || table.has_old) {
 			missing.tables_to_rebuild.push_back(std::move(table));
 		}
 	}
 	return missing;
+}
+
+void DuckLakeMetadataManager::VerifyV2_0SnapshotTables() {
+	ResetProbedColumns();
+	vector<string> foreign_tables;
+	for (auto &table : ProbeV2_0SnapshotAdditions().tables_to_rebuild) {
+		foreign_tables.insert(foreign_tables.end(), table.foreign_tables.begin(), table.foreign_tables.end());
+	}
+	if (!foreign_tables.empty()) {
+		throw InvalidInputException("Cannot migrate this DuckLake catalog: the metadata catalog holds tables that are "
+		                            "not part of DuckLake under names that the migration to 2.0 uses: %s. Rename or "
+		                            "drop them before migrating",
+		                            StringUtil::Join(foreign_tables, ", "));
+	}
 }
 
 DuckLakeMetadataManager::V2_0Layout DuckLakeMetadataManager::ProbeV2_0Layout() {
@@ -3152,7 +3176,8 @@ bool DuckLakeMetadataManager::ProbeMetadataColumns() {
 				for (auto &column : entry.Cast<TableCatalogEntry>().GetColumns().Logical()) {
 					columns.push_back(column.Name());
 				}
-				probed_columns[entry.name.GetIdentifierName()] = std::move(columns);
+				// the names of a local catalog match in any case, the probes ask in lower case
+				probed_columns[StringUtil::Lower(entry.name.GetIdentifierName())] = std::move(columns);
 			});
 		});
 	} catch (std::exception &) {
@@ -3203,7 +3228,7 @@ void DuckLakeMetadataManager::ProbeMetadataSchema() {
 	probed_all_columns = ProbeMetadataColumns();
 }
 
-bool DuckLakeMetadataManager::HasMetadataColumn(const string &table, const string &column) {
+const vector<Identifier> &DuckLakeMetadataManager::MetadataColumns(const string &table) {
 	ProbeMetadataSchema();
 	auto entry = probed_columns.find(table);
 	if (entry == probed_columns.end()) {
@@ -3219,12 +3244,33 @@ bool DuckLakeMetadataManager::HasMetadataColumn(const string &table, const strin
 		}
 		entry = probed_columns.emplace(table, std::move(columns)).first;
 	}
-	for (auto &name : entry->second) {
+	return entry->second;
+}
+
+bool DuckLakeMetadataManager::HasMetadataColumn(const string &table, const string &column) {
+	for (auto &name : MetadataColumns(table)) {
 		if (name == column) {
 			return true;
 		}
 	}
 	return false;
+}
+
+bool DuckLakeMetadataManager::HasMetadataTable(const string &table) {
+	return !MetadataColumns(table).empty();
+}
+
+bool DuckLakeMetadataManager::IsBranchedCopy(const string &copy, const string &source) {
+	auto &source_columns = MetadataColumns(source);
+	if (MetadataColumns(copy).size() != source_columns.size() + 1 || !HasMetadataColumn(copy, "branch_id")) {
+		return false;
+	}
+	for (auto &column : source_columns) {
+		if (!HasMetadataColumn(copy, column.GetIdentifierName())) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void DuckLakeMetadataManager::MigrateInlinedColumnNames(bool probe_renamed) {

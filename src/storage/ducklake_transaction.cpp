@@ -2132,7 +2132,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		ducklake_catalog.AdvanceColumnsWithValues(snapshot_id);
 	};
 	context.set_entry_oids = [&](const ducklake_entry_oids_t &oids) {
-		ducklake_catalog.SetEntryOids(oids);
+		ducklake_catalog.SetEntryOids(*this, oids);
 	};
 	context.set_table_options = [&](const vector<DuckLakeConfigOption> &options) {
 		for (auto &option : options) {
@@ -4215,10 +4215,25 @@ DuckLakeViewEntry &DuckLakeTransaction::GetTransactionView(DuckLakeViewEntry &vi
 
 idx_t DuckLakeTransaction::GetCatalogVersion() {
 	if (catalog_version > 0) {
+		// a plan that DuckDB kept has entries of the forgotten catalog
+		VerifyLoadedCatalog();
 		return catalog_version;
 	}
 	// a statement that was prepared in an earlier transaction runs with the entries of this set
 	return ducklake_catalog.GetSchemaCatalogVersion(*this, GetSnapshot());
+}
+
+bool DuckLakeTransaction::ReadsLoadedCatalog() const {
+	idx_t epoch = loaded_catalog_epoch;
+	return epoch == DConstants::INVALID_INDEX || epoch == ducklake_catalog.LoadedCatalogEpoch();
+}
+
+void DuckLakeTransaction::VerifyLoadedCatalog() const {
+	if (!ReadsLoadedCatalog()) {
+		throw TransactionException("The metadata server of DuckLake \"%s\" serves another catalog than the one "
+		                           "this transaction started on: run the transaction again",
+		                           ducklake_catalog.GetName().GetIdentifierName());
+	}
 }
 
 } // namespace duckdb

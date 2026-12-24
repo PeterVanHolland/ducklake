@@ -500,6 +500,18 @@ public:
 	//! If there are no uncommitted changes, this is the catalog version of the loaded schema set of the snapshot.
 	//! Otherwise, it is an id that is incremented whenever the schema changes (not stored between restarts)
 	idx_t GetCatalogVersion();
+	//! The epoch of the loaded catalog that the transaction reads, set by a metadata manager whose server can serve
+	//! another catalog
+	void SetLoadedCatalogEpoch(idx_t epoch) {
+		loaded_catalog_epoch = epoch;
+	}
+	bool HasLoadedCatalogEpoch() const {
+		return loaded_catalog_epoch != DConstants::INVALID_INDEX;
+	}
+	//! Whether the DuckLake still has the loaded catalog that the transaction reads
+	bool ReadsLoadedCatalog() const;
+	//! Throws if the DuckLake forgot its loaded catalog since the transaction read its snapshot
+	void VerifyLoadedCatalog() const;
 	//! The committed view, or a copy of it with its own binding once this transaction changed the schema
 	DuckLakeViewEntry &GetTransactionView(DuckLakeViewEntry &view);
 
@@ -718,6 +730,7 @@ private:
 	Value initial_default;
 
 	atomic<idx_t> catalog_version;
+	atomic<idx_t> loaded_catalog_epoch {DConstants::INVALID_INDEX};
 	mutex transaction_views_lock;
 	//! The catalog version that the copies in transaction_views were made at
 	idx_t transaction_views_version = 0;

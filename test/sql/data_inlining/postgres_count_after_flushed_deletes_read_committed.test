@@ -1,0 +1,81 @@
+# name: test/sql/data_inlining/postgres_count_after_flushed_deletes_read_committed.test
+# description: A transaction open under READ COMMITTED counts its snapshot after a flush of deleted inlined rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok con1
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}
+
+statement ok
+CREATE TABLE dl.h AS SELECT 42 AS x
+
+statement ok
+CREATE TABLE dl.g (id BIGINT)
+
+statement ok
+INSERT INTO dl.g VALUES (1), (2), (3), (4), (5), (6)
+
+statement ok
+DELETE FROM dl.g WHERE id = 1
+
+# the transaction begins at the snapshot of the first delete by reading the other table
+statement ok con1
+BEGIN
+
+query I con1
+SELECT x FROM dl.h
+----
+42
+
+statement ok
+DELETE FROM dl.g WHERE id IN (2, 3)
+
+# one delete file holds the deletes of both snapshots and begins at the first
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'g')
+
+# the open transaction reads the files of the flush and counts the table for the first time
+query I con1
+SELECT count(*) FROM dl.g
+----
+5
+
+# the count of the older snapshot reads the files
+query II con1
+EXPLAIN ANALYZE SELECT count(*) FROM dl.g
+----
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*
+
+query I con1
+SELECT list(id ORDER BY id) FROM dl.g
+----
+[2, 3, 4, 5, 6]
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT count(*) FROM dl.g
+----
+3
+
+# the count of the newest snapshot is still answered without reading the files
+query II con1
+EXPLAIN ANALYZE SELECT count(*) FROM dl.g
+----
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*

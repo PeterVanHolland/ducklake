@@ -181,7 +181,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (6)%branch_id NOT IN (6)%'),
        count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
@@ -278,7 +278,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id IN (5, 1)%branch_id NOT IN (5, 1)%'),
        count(*) FILTER (WHERE query LIKE '%f.path_is_relative%branch_id NOT IN (%'),
-       sum(len(regexp_extract_all(query, ', NOW\(\)\)')))
+       sum(len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')))
            FILTER (WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b'))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----

@@ -1,0 +1,49 @@
+# name: test/sql/general/snapshot_time_calendar.test
+# description: Snapshots that a session with another calendar and time zone commits have the time of their commit
+# group: [general]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET Calendar = 'hebrew'
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/snapshot_time_calendar')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+SET Calendar = 'gregorian'
+
+query I
+SELECT count(*) FROM ducklake_snapshots('dl') WHERE snapshot_time <= now() - INTERVAL 1 DAY OR snapshot_time > now()
+----
+0
+
+statement error
+SELECT count(*) FROM dl.t AT (TIMESTAMP => now() - INTERVAL 1 YEAR)
+----
+No snapshot found
+
+query I
+SELECT count(*) FROM dl.t AT (TIMESTAMP => now())
+----
+2

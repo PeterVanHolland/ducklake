@@ -272,7 +272,7 @@ CREATE MACRO drop_file_statements() AS TABLE
 SELECT regexp_extract_all(query, '(?:DELETE FROM|INSERT INTO) \S+ducklake_(data_file|file_column_stats|' ||
                                  'file_variant_stats|file_partition_value|delete_file|files_scheduled_for_deletion)\b',
                           1) AS targets,
-       len(regexp_extract_all(query, ', NOW\(\)\)')) AS scheduled
+       len(regexp_extract_all(query, ', (?:''\d{4}-\d\d-\d\d [0-9:.]+\+00''|clock_timestamp\(\)|NOW\(\))\)')) AS scheduled
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'DELETE FROM \S+ducklake_branch\b')
 
 query I

@@ -344,6 +344,12 @@ bool DuckLakeMetadataManager::MetadataExists() {
 	return true;
 }
 
+//! The current time as the text of the default cast: the cast of the metadata connection to the text column of a
+//! catalog without the type would write it in the time zone and calendar of the session
+static string CurrentTimeLiteral() {
+	return DuckLakeUtil::TextLiteralOrNull(Value::TIMESTAMPTZ(timestamp_tz_t(Timestamp::GetCurrentTimestamp())));
+}
+
 void DuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, DuckLakeEncryption encryption) {
 	string initialize_query;
 	if (has_explicit_schema) {
@@ -362,13 +368,15 @@ void DuckLakeMetadataManager::InitializeDuckLake(bool has_explicit_schema, DuckL
 		// the seed rows name their branch, a backend may drop the default of the column
 		initialize_query += R"(
 INSERT INTO {METADATA_CATALOG}.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id,
-	next_file_id, branch_id) VALUES (0, NOW(), 0, 1, 0, 0);
+	next_file_id, branch_id) VALUES (0, )" +
+		                    CurrentTimeLiteral() + R"(, 0, 1, 0, 0);
 INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
 	commit_extra_info, branch_id) VALUES (0, 'created_schema:"main"', NULL, NULL, NULL, 0);
 INSERT INTO {METADATA_CATALOG}.ducklake_id_counter (next_catalog_id, next_file_id) VALUES (1, 0);)";
 	} else {
 		initialize_query += R"(
-INSERT INTO {METADATA_CATALOG}.ducklake_snapshot VALUES (0, NOW(), 0, 1, 0);
+INSERT INTO {METADATA_CATALOG}.ducklake_snapshot VALUES (0, )" +
+		                    CurrentTimeLiteral() + R"(, 0, 1, 0);
 INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_changes VALUES (0, 'created_schema:"main"',  NULL, NULL, NULL);)";
 	}
 	initialize_query +=
@@ -6676,10 +6684,6 @@ static vector<pair<string, string>> SnapshotReplacements(const DuckLakeSnapshot 
 	        {"{BRANCH_ID}", to_string(snapshot.branch_id)}};
 }
 
-static string CurrentTimeLiteral() {
-	return Value::TIMESTAMPTZ(timestamp_tz_t(Timestamp::GetCurrentTimestamp())).ToSQLString();
-}
-
 void DuckLakeMetadataManager::SubstituteSnapshotPlaceholders(const DuckLakeSnapshot &snapshot, string &query) {
 	auto replacements = SnapshotReplacements(snapshot);
 	if (query.find("{SNAPSHOT_TIME}") != string::npos) {
@@ -8993,14 +8997,17 @@ SELECT
 	                          id_list, inlined_deletions);
 }
 
-static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path) {
-	return StringUtil::Format("(%d, %s, %s, NOW())", file_id, SQLString(path.path),
-	                          DuckLakeUtil::BoolLiteral(path.path_is_relative));
+//! The row of a file that is scheduled for deletion, at the snapshot time of the commit unless a time is given
+static string ScheduledDeletionTuple(idx_t file_id, const DuckLakePath &path,
+                                     const string &schedule_start = "{SNAPSHOT_TIME}") {
+	return StringUtil::Format("(%d, %s, %s, %s)", file_id, SQLString(path.path),
+	                          DuckLakeUtil::BoolLiteral(path.path_is_relative), schedule_start);
 }
 
-static string ScheduledDeletionTupleWithSize(idx_t file_id, const DuckLakePath &path, optional_idx file_size_bytes) {
-	return StringUtil::Format("(%d, %s, %s, NOW(), %s)", file_id, SQLString(path.path),
-	                          DuckLakeUtil::BoolLiteral(path.path_is_relative),
+static string ScheduledDeletionTupleWithSize(idx_t file_id, const DuckLakePath &path, optional_idx file_size_bytes,
+                                             const string &schedule_start = "{SNAPSHOT_TIME}") {
+	return StringUtil::Format("(%d, %s, %s, %s, %s)", file_id, SQLString(path.path),
+	                          DuckLakeUtil::BoolLiteral(path.path_is_relative), schedule_start,
 	                          DuckLakeUtil::OptionalIdxOrNull(file_size_bytes));
 }
 
@@ -11034,7 +11041,8 @@ string DuckLakeMetadataManager::WriteSnapshotTagChanges(const case_insensitive_m
 	}
 	for (auto &entry : created) {
 		auto &tag = entry.second;
-		auto expires_at = tag.expires_at.IsNull() ? string("NULL") : tag.expires_at.ToSQLString();
+		// as text, like the snapshot time
+		auto expires_at = DuckLakeUtil::TextLiteralOrNull(tag.expires_at);
 		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.ducklake_snapshot_tag (tag_name, snapshot_id, "
 		                             "snapshot_branch_id, begin_snapshot, expires_at, branch_id) VALUES (%s, %d, %d, "
 		                             "{SNAPSHOT_ID}, %s, {BRANCH_ID});\n",
@@ -11350,8 +11358,9 @@ AND NOT EXISTS (
 		for (auto &file : files) {
 			auto path = GetRelativePath(file.path);
 			scheduled_deletions.push_back(
-			    schedule_file_size ? ScheduledDeletionTupleWithSize(file.id.index, path, file.file_size_bytes)
-			                       : ScheduledDeletionTuple(file.id.index, path));
+			    schedule_file_size
+			        ? ScheduledDeletionTupleWithSize(file.id.index, path, file.file_size_bytes, CurrentTimeLiteral())
+			        : ScheduledDeletionTuple(file.id.index, path, CurrentTimeLiteral()));
 		}
 		auto result = Execute(InsertValuesSql("ducklake_files_scheduled_for_deletion", scheduled_deletions));
 		result->ThrowIfError("Failed to schedule files for clean-up in DuckLake: ");

@@ -1,0 +1,28 @@
+# name: test/sql/rest/rest_url_port_suffix.test
+# description: The URL of a REST server whose port is a number followed by letters is refused like any other port that is not a number
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+statement ok
+SET VARIABLE host_port = regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1)
+
+statement error
+ATTACH 'ducklake:rest:' || getvariable('host_port') || 'abc/dl' AS remote
+----
+the port has to be a number from 1 to 65535
+
+statement ok
+SELECT * FROM ducklake_rest_stop(getvariable('host_port'))

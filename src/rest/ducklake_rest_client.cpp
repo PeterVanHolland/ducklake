@@ -11,7 +11,13 @@ namespace duckdb {
 
 DuckLakeRESTClient::DuckLakeRESTClient(DatabaseInstance &db_p, string base_url, string token_p)
     : token(std::move(token_p)), db(db_p.shared_from_this()) {
-	StringUtil::RTrim(base_url, "/");
+	// a scheme has no slash in front of it
+	auto scheme_end = base_url.find("://");
+	auto host_start = scheme_end < base_url.find('/') ? scheme_end + 3 : 0;
+	// the slashes of the scheme stay when nothing follows them
+	while (base_url.size() > host_start && base_url.back() == '/') {
+		base_url.pop_back();
+	}
 	server_url = ServerAddress(base_url);
 	// the path of the URL is the prefix of the catalog on the server
 	if (server_url.size() < base_url.size()) {
@@ -42,6 +48,31 @@ shared_ptr<ClientContext> DuckLakeRESTClient::GetContext() {
 //! been idle for most of that time is not used anymore
 static constexpr int64_t MAX_IDLE_SECONDS = 3;
 
+static InvalidInputException InvalidServerURL(const string &server_url, const string &reason) {
+	return InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server: %s", server_url, reason);
+}
+
+//! Fails where httplib would read another host or port than the server URL names
+static void VerifyServerURL(const string &server_url) {
+	duckdb_httplib::detail::UrlComponents url;
+	if (!duckdb_httplib::detail::parse_url(server_url, url) || url.host.empty()) {
+		// httplib takes such a text for the name of a host
+		return;
+	}
+	auto authority = server_url.substr(0, server_url.find_first_of("?#"));
+	if (authority.find('@') != string::npos) {
+		throw InvalidServerURL(server_url, "user information is not supported");
+	}
+	if (url.port.empty() && !StringUtil::EndsWith(authority, ":")) {
+		return;
+	}
+	// httplib takes a number in front of other text for the port
+	int32_t port = 0;
+	if (!duckdb_httplib::detail::is_numeric(url.port) || !duckdb_httplib::detail::parse_port(url.port, port)) {
+		throw InvalidServerURL(server_url, "the port has to be a number from 1 to 65535");
+	}
+}
+
 unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reused) {
 	{
 		lock_guard<mutex> guard(lock);
@@ -59,12 +90,10 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 		}
 	}
 	reused = false;
+	VerifyServerURL(server_url);
 	auto connection = make_uniq<duckdb_httplib::Client>(server_url);
 	if (!connection->is_valid()) {
-		// httplib creates a client that cannot be used when the port of the URL is not one
-		throw InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server: the port has to be a number "
-		                            "from 1 to 65535",
-		                            server_url);
+		throw InvalidInputException("Failed to create a client for the DuckLake REST server \"%s\"", server_url);
 	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);

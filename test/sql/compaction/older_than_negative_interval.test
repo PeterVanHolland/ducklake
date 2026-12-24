@@ -1,0 +1,126 @@
+# name: test/sql/compaction/older_than_negative_interval.test
+# description: A negative expire_older_than or delete_older_than is refused
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/older_than_negative_interval.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/older_than_negative_interval')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0, table_name => 't')
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement error
+CALL lake.set_option('expire_older_than', '-1 day')
+----
+Invalid Input Error: The expire_older_than option '-1 day' is negative, it reaches into the future
+
+statement error
+CALL lake.set_option('delete_older_than', '-1 year')
+----
+Invalid Input Error: The delete_older_than option '-1 year' is negative, it reaches into the future
+
+# DuckDB reads ago as a minus sign
+statement error
+CALL lake.set_option('expire_older_than', '1 week ago')
+----
+Invalid Input Error: The expire_older_than option '1 week ago' is negative, it reaches into the future
+
+statement error
+CALL lake.set_option('delete_older_than', '1 day ago')
+----
+Invalid Input Error: The delete_older_than option '1 day ago' is negative, it reaches into the future
+
+# the days outweigh the month
+statement error
+CALL lake.set_option('expire_older_than', '1 month -40 days')
+----
+Invalid Input Error: The expire_older_than option '1 month -40 days' is negative, it reaches into the future
+
+query I
+SELECT count(*) FROM lake.options() WHERE option_name IN ('expire_older_than', 'delete_older_than') AND value <> ''
+----
+0
+
+# an age with a negative part that reaches back
+statement ok
+CALL lake.set_option('expire_older_than', '1 day -1 hour')
+
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok
+CALL lake.set_option('delete_older_than', '1 day')
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM ducklake_snapshots('lake'))
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*) >= getvariable('snapshots'), min(snapshot_id) FROM ducklake_snapshots('lake')
+----
+true	0
+
+# an age stored by an older DuckLake fails where it is used
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = '-1 day'
+WHERE key IN ('expire_older_than', 'delete_older_than')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/older_than_negative_interval')
+
+statement error
+CHECKPOINT lake
+----
+<REGEX>:Invalid Input Error: .*The expire_older_than option '-1 day' is negative, it reaches into the future.*
+
+statement error
+CALL ducklake_expire_snapshots('lake')
+----
+Invalid Input Error: The expire_older_than option '-1 day' is negative, it reaches into the future
+
+statement error
+CALL ducklake_cleanup_old_files('lake')
+----
+Invalid Input Error: The delete_older_than option '-1 day' is negative, it reaches into the future
+
+statement ok
+CALL lake.set_option('expire_older_than', '1 day')
+
+statement error
+CHECKPOINT lake
+----
+<REGEX>:Invalid Input Error: .*The delete_older_than option '-1 day' is negative, it reaches into the future.*
+
+statement ok
+CALL lake.set_option('delete_older_than', '1 day')
+
+statement ok
+CHECKPOINT lake
+
+# no snapshot was expired
+query III
+SELECT count(*) >= getvariable('snapshots'), min(snapshot_id), (SELECT count(*) FROM lake.t)
+FROM ducklake_snapshots('lake')
+----
+true	0	2

@@ -159,6 +159,8 @@ public:
 	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Pins an entry that no query reads for its schema version
+	void Keep(shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 
@@ -500,8 +502,9 @@ public:
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
+	//! With require_columns, throws when the columns of the rows inlined at that schema version cannot be told
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
-	                                                         idx_t schema_version);
+	                                                         idx_t schema_version, bool require_columns = false);
 
 	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
 	                                                   DuckLakeCatalogSet &schema);
@@ -579,6 +582,7 @@ private:
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
+	string SchemaCacheKey(const DuckLakeSnapshot &snapshot) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for
 	struct SharedLoad {
@@ -675,7 +679,7 @@ private:
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
-	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the latest version row at or below
+	//! Cache of (table_id, schema_version) -> (snapshot_id, schema_version) that GetSchemaVersionRowSnapshot found for
 	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;

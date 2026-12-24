@@ -47,6 +47,9 @@ public:
 	}
 	unordered_set<string> ListInlinedDeletionTables() override;
 	void MigrateInlinedDataTypes() override;
+	vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
+	                                          const vector<LogicalType> &types) override;
+	bool InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) override;
 	bool IsRetryableCommitError(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	bool IsLockTimeout(const ErrorData &error) const override;
@@ -82,6 +85,10 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! The types an inlined table stores its columns as, without the ones of the layout, empty when it is not found
+	vector<LogicalType> GetStoredInlinedTypes(const Identifier &inlined_table_name);
 };
 
 } // namespace duckdb

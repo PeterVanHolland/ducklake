@@ -1,0 +1,253 @@
+# name: test/sql/data_inlining/data_inlining_shared_begin_time_travel.test
+# description: a row inlined at a schema version that shares its begin reads the same by time travel and at the head
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the row of added is behind two added columns
+statement ok
+CREATE TABLE dl.added (a INTEGER)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN b VARCHAR
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN d DATE
+
+statement ok
+INSERT INTO dl.added VALUES (1, 'text', DATE '2026-01-02')
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN c INTEGER
+
+# the row of renamed is behind a renamed column
+statement ok
+CREATE TABLE dl.renamed (a INTEGER, b INTEGER)
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN b TO c
+
+statement ok
+INSERT INTO dl.renamed VALUES (1, 2)
+
+statement ok
+ALTER TABLE dl.renamed ADD COLUMN d INTEGER
+
+# the row of retyped holds a value that the first type of b cannot
+statement ok
+CREATE TABLE dl.retyped (a INTEGER, b INTEGER)
+
+statement ok
+ALTER TABLE dl.retyped ALTER COLUMN b TYPE BIGINT
+
+statement ok
+INSERT INTO dl.retyped VALUES (1, 5000000000)
+
+statement ok
+ALTER TABLE dl.retyped ADD COLUMN d INTEGER
+
+# the column b of replaced is replaced by another one of its name
+statement ok
+CREATE TABLE dl.replaced (a INTEGER, b INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.replaced DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.replaced ADD COLUMN b INTEGER
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.replaced VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.replaced ADD COLUMN c INTEGER
+
+query III
+SELECT table_id, begin_snapshot, schema_version FROM __ducklake_metadata_dl.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1
+1	2	2
+1	3	3
+1	5	4
+2	6	5
+2	7	6
+2	9	7
+3	10	8
+3	11	9
+3	13	10
+4	14	11
+4	15	12
+4	17	13
+
+# the migration of DuckDB 1.5.1 gave every schema version of a table the begin of its creation
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 1 WHERE table_id = 1
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 6 WHERE table_id = 2
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 10 WHERE table_id = 3
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 14 WHERE table_id = 4
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the time travel to the row of added is the first read of an attach
+query ITT
+SELECT * FROM dl.added AT (VERSION => 4)
+----
+1	text	2026-01-02
+
+query ITTI
+SELECT * FROM dl.added
+----
+1	text	2026-01-02	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the head of added is the first read of an attach
+query ITTI
+SELECT * FROM dl.added
+----
+1	text	2026-01-02	NULL
+
+query ITT
+SELECT * FROM dl.added AT (VERSION => 4)
+----
+1	text	2026-01-02
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the time travel to the row of renamed is the first read of an attach
+query II
+SELECT * FROM dl.renamed AT (VERSION => 8)
+----
+1	2
+
+query III
+SELECT * FROM dl.renamed
+----
+1	2	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the head of renamed is the first read of an attach
+query III
+SELECT * FROM dl.renamed
+----
+1	2	NULL
+
+query II
+SELECT * FROM dl.renamed AT (VERSION => 8)
+----
+1	2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the time travel to the row of retyped is the first read of an attach
+query IIT
+SELECT *, typeof(b) FROM dl.retyped AT (VERSION => 12)
+----
+1	5000000000	BIGINT
+
+query IIIT
+SELECT *, typeof(b) FROM dl.retyped
+----
+1	5000000000	NULL	BIGINT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the head of retyped is the first read of an attach
+query IIIT
+SELECT *, typeof(b) FROM dl.retyped
+----
+1	5000000000	NULL	BIGINT
+
+query IIT
+SELECT *, typeof(b) FROM dl.retyped AT (VERSION => 12)
+----
+1	5000000000	BIGINT
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the time travel to the row of replaced is the first read of an attach
+query II
+SELECT * FROM dl.replaced AT (VERSION => 16)
+----
+2	20
+
+query III
+SELECT * FROM dl.replaced
+----
+2	20	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the head of replaced is the first read of an attach
+query III
+SELECT * FROM dl.replaced
+----
+2	20	NULL
+
+query II
+SELECT * FROM dl.replaced AT (VERSION => 16)
+----
+2	20

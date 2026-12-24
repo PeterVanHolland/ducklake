@@ -117,3 +117,50 @@ query III
 SELECT count(*), min(i), max(i) FROM dl.f
 ----
 997	3	999
+
+# a table on the build side of a join is read before the flush of its statement moves its rows to a file
+foreach tbl a b
+
+statement ok
+CREATE TABLE dl.{tbl} AS SELECT i FROM range(8) t(i)
+
+endloop
+
+foreach tbl m n
+
+statement ok
+CREATE TABLE dl.{tbl} AS SELECT i FROM range(100) t(i)
+
+endloop
+
+statement error
+UPDATE dl.a SET i = i + 1000 FROM keys
+WHERE a.i = keys.k + 0 * (SELECT count(*) FROM ducklake_flush_inlined_data('dl', table_name => 'a')) AND k >= 4
+----
+in the statement that flushes its inlined data
+
+statement error
+DELETE FROM dl.b USING keys
+WHERE b.i = keys.k + 0 * (SELECT count(*) FROM ducklake_flush_inlined_data('dl', table_name => 'b')) AND k >= 4
+----
+in the statement that flushes its inlined data
+
+statement error
+MERGE INTO dl.m USING keys
+ON m.i = keys.k + 0 * (SELECT count(*) FROM ducklake_flush_inlined_data('dl', table_name => 'm')) AND k >= 50
+WHEN MATCHED THEN DELETE
+----
+in the statement that flushes its inlined data
+
+statement error
+MERGE INTO dl.n USING (SELECT k FROM keys WHERE k >= 50 AND k < 150) src
+ON n.i = src.k + 0 * (SELECT count(*) FROM ducklake_flush_inlined_data('dl', table_name => 'n'))
+WHEN MATCHED THEN UPDATE SET i = i + 1000 WHEN NOT MATCHED THEN INSERT VALUES (src.k)
+----
+in the statement that flushes its inlined data
+
+query IIII
+SELECT (SELECT count(*) FROM dl.a), (SELECT count(*) FROM dl.b), (SELECT count(*) FROM dl.m),
+    (SELECT count(*) FROM dl.n)
+----
+8	8	100	100

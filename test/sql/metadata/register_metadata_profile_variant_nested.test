@@ -1,0 +1,169 @@
+# name: test/sql/metadata/register_metadata_profile_variant_nested.test
+# description: A profile without native VARIANT support stores a VARIANT as its bytes, at the top level and inside LIST, STRUCT and MAP
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_nested.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_nested', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+# at the top level the column holds the bytes and is read back as a VARIANT
+statement ok
+CREATE TABLE dl.v (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.v VALUES (1, 42::INTEGER::VARIANT), (2, 'text'::VARIANT), (3, NULL)
+
+query T
+SELECT typeof(v) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+BLOB
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.v ORDER BY id
+----
+1	INT32	42
+2	VARCHAR	text
+3	VARIANT_NULL	NULL
+
+# inside a nested type the column has the type of the bytes too: a VARIANT column would keep them as a BLOB value
+statement ok
+CREATE TABLE dl.l (id INTEGER, l VARIANT[])
+
+statement ok
+INSERT INTO dl.l VALUES (1, [42::INTEGER::VARIANT, 'text'::VARIANT, NULL]), (2, NULL), (3, [])
+
+query T
+SELECT typeof(l) FROM __ducklake_metadata_dl.ducklake_inlined_data_2_2 LIMIT 1
+----
+BLOB[]
+
+query ITTT
+SELECT id, variant_typeof(l[1]), variant_typeof(l[2]), l::VARCHAR FROM dl.l ORDER BY id
+----
+1	INT32	VARCHAR	[42, text, NULL]
+2	VARIANT_NULL	VARIANT_NULL	NULL
+3	VARIANT_NULL	VARIANT_NULL	[]
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s STRUCT(v VARIANT, n INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7}), (2, NULL), (3, {'v': NULL, 'n': NULL})
+
+query T
+SELECT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_3_3 LIMIT 1
+----
+STRUCT(v BLOB, n INTEGER)
+
+query ITT
+SELECT id, variant_typeof(s.v), s::VARCHAR FROM dl.t ORDER BY id
+----
+1	INT32	{'v': 42, 'n': 7}
+2	VARIANT_NULL	NULL
+3	VARIANT_NULL	{'v': NULL, 'n': NULL}
+
+statement ok
+CREATE TABLE dl.m (id INTEGER, m MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.m VALUES (1, MAP {'k': 42::INTEGER::VARIANT}), (2, NULL)
+
+query ITT
+SELECT id, variant_typeof(m['k']), m::VARCHAR FROM dl.m ORDER BY id
+----
+1	INT32	{k=42}
+2	VARIANT_NULL	NULL
+
+statement ok
+CREATE TABLE dl.n (id INTEGER, n STRUCT(l VARIANT[])[])
+
+statement ok
+INSERT INTO dl.n VALUES (1, [{'l': [42::INTEGER::VARIANT]}])
+
+query ITT
+SELECT id, variant_typeof(n[1].l[1]), n::VARCHAR FROM dl.n ORDER BY id
+----
+1	INT32	[{'l': [42]}]
+
+# rows that are written again keep their values
+statement ok
+UPDATE dl.l SET id = 11 WHERE id = 1
+
+statement ok
+UPDATE dl.t SET id = 11 WHERE id = 1
+
+statement ok
+DELETE FROM dl.m WHERE id = 2
+
+query ITT
+SELECT id, variant_typeof(l[1]), l::VARCHAR FROM dl.l ORDER BY id
+----
+2	VARIANT_NULL	NULL
+3	VARIANT_NULL	[]
+11	INT32	[42, text, NULL]
+
+query ITT
+SELECT id, variant_typeof(s.v), s::VARCHAR FROM dl.t ORDER BY id
+----
+2	VARIANT_NULL	NULL
+3	VARIANT_NULL	{'v': NULL, 'n': NULL}
+11	INT32	{'v': 42, 'n': 7}
+
+query ITT
+SELECT id, variant_typeof(m['k']), m::VARCHAR FROM dl.m ORDER BY id
+----
+1	INT32	{k=42}
+
+# a flush writes the values of the top level column
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name := 'v')
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.v ORDER BY id
+----
+1	INT32	42
+2	VARCHAR	text
+3	VARIANT_NULL	NULL
+
+statement ok
+DETACH dl
+
+# with a column type for BLOB the top level column has that type, a nested type keeps the bytes
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"], "column_type_overrides": {"BLOB": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_nested_override.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_nested_override', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.v (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.v VALUES (1, 42::INTEGER::VARIANT)
+
+statement ok
+CREATE TABLE dl.l (id INTEGER, l VARIANT[])
+
+statement ok
+INSERT INTO dl.l VALUES (1, [42::INTEGER::VARIANT, 'text'::VARIANT])
+
+query TT
+SELECT (SELECT typeof(v) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1), (SELECT typeof(l) FROM __ducklake_metadata_dl.ducklake_inlined_data_2_2 LIMIT 1)
+----
+VARCHAR	BLOB[]
+
+query TT
+SELECT variant_typeof(v), v::VARCHAR FROM dl.v
+----
+INT32	42
+
+query TTT
+SELECT variant_typeof(l[1]), variant_typeof(l[2]), l::VARCHAR FROM dl.l
+----
+INT32	VARCHAR	[42, text]

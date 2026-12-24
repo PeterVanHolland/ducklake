@@ -21,6 +21,7 @@
 #include "fmt/format.h"
 
 #include "functions/ducklake_compaction_functions.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
@@ -50,6 +51,7 @@ vector<OrderByNode> DuckLakeCompactor::ParseSortOrders(const DuckLakeSort &sort_
 			continue;
 		}
 		auto parsed_expression = Parser::GetBuiltinParser().ParseExpressionList(field.expression);
+		DuckLakeUtil::RestoreArrowChains(parsed_expression[0]);
 		pre_bound_orders.emplace_back(field.sort_direction, field.null_order, std::move(parsed_expression[0]));
 	}
 	return pre_bound_orders;

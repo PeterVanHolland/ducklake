@@ -875,6 +875,12 @@ transaction_t DuckLakeTransaction::GetActiveQuery() const {
 	return query == MAXIMUM_QUERY_ID ? RunningQuery(base_context) : query;
 }
 
+void DuckLakeTransaction::RefreshCatalogValues() {
+	state->data_path = ducklake_catalog.DataPath();
+	state->separator = ducklake_catalog.Separator();
+	state->require_commit_message = ducklake_catalog.IsCommitInfoRequired();
+}
+
 shared_ptr<DuckLakeSchemaCacheEntry>
 DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLakeSchemaCacheEntry> entry) {
 	if (!entry) {

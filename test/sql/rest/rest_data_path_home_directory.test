@@ -1,0 +1,64 @@
+# name: test/sql/rest/rest_data_path_home_directory.test
+# description: A client with another home directory reads and writes a served DuckLake whose data path is below a home
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# the database of the client has another home directory than the server
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/rest_home_client'
+
+statement ok rest_db:rest_server_con
+SET GLOBAL home_directory = '{TEST_DIR}/rest_home_server'
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (
+	DATA_PATH '~/rest_home_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+# the server answers the directory below its own home
+query II
+SELECT status, (response->>'$.tags[*].value')::VARCHAR LIKE '%rest_home_server/rest_home_files%'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/metadata', '')
+----
+200	true
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# the client writes its file there, not below its own home
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/rest_home_server/rest_home_files/**/*.parquet')),
+       (SELECT count(*) FROM glob('{TEST_DIR}/rest_home_client/**'))
+----
+1	0
+
+# each side reads the table that the other one wrote
+query I rest_db:rest_server_con
+SELECT sum(i) FROM rest_lake.t
+----
+4950
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.s AS SELECT range AS j FROM range(50)
+
+query I
+SELECT sum(j) FROM dl.s
+----
+1225
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

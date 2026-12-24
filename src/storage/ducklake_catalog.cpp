@@ -415,6 +415,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
+		initializer.ResolveDataPath();
 	} catch (...) {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);

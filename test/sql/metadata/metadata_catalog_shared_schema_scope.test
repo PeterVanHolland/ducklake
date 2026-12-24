@@ -1,0 +1,466 @@
+# name: test/sql/metadata/metadata_catalog_shared_schema_scope.test
+# description: DuckLakes that share a Postgres metadata catalog attach it with the same SCHEMA option
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS shared_scope_a CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS shared_scope_b CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS shared_scope_c CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "[shared_scope_q]" CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (DATA_PATH '{DATA_PATH}/shared_scope_a', METADATA_CATALOG 'shared_meta',
+    METADATA_SCHEMA 'shared_scope_a')
+
+statement ok
+CREATE TABLE a.t AS SELECT 1 AS i
+
+# the metadata catalog is limited to the schema of a, and DuckDB keeps it for a DuckLake in another schema
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/shared_scope_b', METADATA_CATALOG 'shared_meta',
+    METADATA_SCHEMA 'shared_scope_b')
+----
+<REGEX>:Binder Error: Failed to attach database: metadata catalog "shared_meta" is already used by database "a" and .*
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'b'
+----
+0
+
+# the refused attach created nothing
+query I
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_namespace WHERE nspname = ''shared_scope_b''')
+----
+0
+
+statement ok
+INSERT INTO a.t VALUES (2)
+
+query I
+SELECT i FROM a.t ORDER BY i
+----
+1
+2
+
+# a metadata catalog of its own serves the other schema
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (DATA_PATH '{DATA_PATH}/shared_scope_b', METADATA_CATALOG 'shared_meta_b',
+    METADATA_SCHEMA 'shared_scope_b')
+
+statement ok
+CREATE TABLE b.t AS SELECT 7 AS i
+
+statement ok
+DETACH b
+
+# the DuckLake that exists in the other schema is refused as well
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+----
+<REGEX>:.* limited to SCHEMA 'shared_scope_a' - the METADATA_SCHEMA "shared_scope_b" needs another METADATA_CATALOG\s*
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b',
+    META_SCHEMA 'shared_scope_b')
+----
+and limited to SCHEMA 'shared_scope_a' - the METADATA_SCHEMA "shared_scope_b" needs another METADATA_CATALOG
+
+# without a METADATA_SCHEMA the attach would take the default schema of the limited catalog, the one of a
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta')
+----
+<REGEX>:.*used by database "a" and attached with SCHEMA 'shared_scope_a' - an attach without METADATA_SCHEMA .*
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta')
+----
+<REGEX>:.* - an attach without METADATA_SCHEMA needs the same default schema or another METADATA_CATALOG\s*
+
+# attaches that ask for the schema of a share its metadata catalog, as a name or as a list
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a2 (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a3 (METADATA_CATALOG 'shared_meta', META_SCHEMA 'shared_scope_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a4 (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a',
+    META_SCHEMA ['shared_scope_a'])
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a5 (METADATA_CATALOG 'shared_meta', META_SCHEMA ['shared_scope_a'])
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a7 (METADATA_CATALOG 'shared_meta',
+    META_SCHEMA ['shared_scope_a']::VARCHAR[1])
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a8 (METADATA_CATALOG 'shared_meta',
+    META_SCHEMA 'shared_scope_a'::ENUM('shared_scope_a'))
+
+statement ok
+INSERT INTO a2.t VALUES (3)
+
+query IIIII
+SELECT (SELECT list(i ORDER BY i) FROM a3.t), (SELECT list(i ORDER BY i) FROM a4.t), (SELECT count(*) FROM a5.t),
+    (SELECT count(*) FROM a7.t), (SELECT count(*) FROM a8.t)
+----
+[1, 2, 3]	[1, 2, 3]	3	3	3
+
+statement ok
+DETACH a7
+
+statement ok
+DETACH a8
+
+# a list that begins with another schema has another default schema
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta',
+    META_SCHEMA ['shared_scope_b', 'shared_scope_a'])
+----
+and attached with SCHEMA 'shared_scope_a' - an attach without METADATA_SCHEMA needs the same default schema
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a6 (METADATA_CATALOG 'shared_meta',
+    META_SCHEMA ['shared_scope_a', 'shared_scope_b'])
+
+query I
+SELECT count(*) FROM a6.t
+----
+3
+
+statement ok
+DETACH a6
+
+# a list without a schema name is compared as no option
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta', META_SCHEMA [NULL::VARCHAR])
+----
+and attached with SCHEMA 'shared_scope_a' - an attach without METADATA_SCHEMA needs the same default schema
+
+# DuckDB refuses NULL as the option
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta',
+    METADATA_PARAMETERS MAP {'schema': NULL::VARCHAR})
+----
+NULL is not supported as a valid option for ATTACH option "schema"
+
+# the catalog keeps its option while one of them is attached
+statement ok
+DETACH a
+
+statement ok
+DETACH a3
+
+statement ok
+DETACH a4
+
+statement ok
+DETACH a5
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+----
+is already used by database "a2" and limited to SCHEMA 'shared_scope_a'
+
+statement ok
+DETACH a2
+
+# the last detach released the name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+
+query I
+SELECT i FROM b.t
+----
+7
+
+statement ok
+DETACH b
+
+# a metadata catalog that is not limited shows every schema, a DuckLake that names its schema joins without a limit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (DATA_PATH '{DATA_PATH}/shared_scope_d', METADATA_CATALOG 'shared_meta')
+
+statement ok
+CREATE TABLE d.t AS SELECT 4 AS i
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b2 (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b',
+    META_SCHEMA 'shared_scope_b')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (DATA_PATH '{DATA_PATH}/shared_scope_c', METADATA_CATALOG 'shared_meta',
+    METADATA_SCHEMA 'shared_scope_c')
+
+# public is the default schema of d, with and without a limit to it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d2 (METADATA_CATALOG 'shared_meta', META_SCHEMA 'public')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (contains(lower(query), 'schema ')) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE starts_with(query, 'ATTACH OR REPLACE ')
+----
+4	0
+
+query I
+SELECT i FROM d2.t
+----
+4
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS e (METADATA_CATALOG 'shared_meta',
+    METADATA_PARAMETERS MAP {'schema': NULL::VARCHAR})
+----
+NULL is not supported as a valid option for ATTACH option "schema"
+
+statement ok
+CREATE TABLE c.t AS SELECT 9 AS i
+
+statement ok
+INSERT INTO b2.t VALUES (8)
+
+query III
+SELECT (SELECT list(i ORDER BY i) FROM b.t), (SELECT list(i ORDER BY i) FROM c.t), (SELECT list(i ORDER BY i) FROM d.t)
+----
+[7, 8]	[9]	[4]
+
+# a limit without a METADATA_SCHEMA would move the default schema, which is the one of d in the catalog as attached
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS e (METADATA_CATALOG 'shared_meta', META_SCHEMA 'shared_scope_b')
+----
+is already used by database "d" and attached with no SCHEMA option - an attach without METADATA_SCHEMA needs
+
+statement ok
+DETACH b
+
+statement ok
+DETACH b2
+
+statement ok
+DETACH c
+
+statement ok
+DETACH d2
+
+# an attach without METADATA_SCHEMA shares a catalog that is limited to its default schema
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS p (METADATA_CATALOG 'shared_meta_p', METADATA_SCHEMA 'public')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS p2 (METADATA_CATALOG 'shared_meta_p')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS p3 (METADATA_CATALOG 'shared_meta_p',
+    META_SCHEMA ['public', 'shared_scope_b'])
+
+query II
+SELECT (SELECT i FROM p2.t), (SELECT i FROM p3.t)
+----
+4	4
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS p4 (METADATA_CATALOG 'shared_meta_p',
+    META_SCHEMA ['shared_scope_b', 'public'])
+----
+and attached with SCHEMA 'public' - an attach without METADATA_SCHEMA needs the same default schema
+
+statement ok
+DETACH p
+
+statement ok
+DETACH p2
+
+statement ok
+DETACH p3
+
+# a metadata type in another case has the same default schema
+statement ok
+SET VARIABLE lake = replace('{DUCKLAKE_CONNECTION}', 'postgres:', '')
+
+statement ok
+ATTACH 'ducklake:' || getvariable('lake') AS u (METADATA_CATALOG 'shared_meta_u', META_TYPE 'POSTGRES',
+    META_SCHEMA 'public')
+
+statement ok
+ATTACH 'ducklake:' || getvariable('lake') AS u2 (METADATA_CATALOG 'shared_meta_u', META_TYPE 'POSTGRES')
+
+query I
+SELECT i FROM u2.t
+----
+4
+
+statement ok
+DETACH u
+
+statement ok
+DETACH u2
+
+statement ok
+DETACH d
+
+# a name is a name, also when it reads like a list
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS q (DATA_PATH '{DATA_PATH}/shared_scope_q', METADATA_CATALOG 'shared_meta',
+    METADATA_SCHEMA '[shared_scope_q]')
+
+statement ok
+CREATE TABLE q.t AS SELECT 5 AS i
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS q2 (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA '[shared_scope_q]')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS q3 (METADATA_CATALOG 'shared_meta',
+    META_SCHEMA '[shared_scope_q]'::ENUM('[shared_scope_q]'))
+
+query II
+SELECT (SELECT i FROM q2.t), (SELECT i FROM q3.t)
+----
+5	5
+
+statement ok
+DETACH q
+
+statement ok
+DETACH q2
+
+statement ok
+DETACH q3
+
+# DuckDB also keeps a database that the user attached under the name, the DuckLakes share it with its own option
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t)
+----
+[1, 2, 3]	[7, 8]
+
+statement ok
+DETACH a
+
+statement ok
+DETACH b
+
+statement ok
+DETACH DATABASE IF EXISTS shared_meta
+
+# an empty list is no limit
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_meta (SCHEMA []::VARCHAR[])
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*), count(*) FILTER (contains(lower(query), 'schema ')) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE starts_with(query, 'ATTACH OR REPLACE ')
+----
+1	0
+
+query II
+SELECT (SELECT count(*) FROM a.t), (SELECT count(*) FROM b.t)
+----
+3	2
+
+statement ok
+DETACH a
+
+statement ok
+DETACH b
+
+statement ok
+DETACH DATABASE IF EXISTS shared_meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_meta (SCHEMA ['shared_scope_a', 'shared_scope_b'])
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t)
+----
+[1, 2, 3]	[7, 8]
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_c')
+----
+and limited to SCHEMA ['shared_scope_a', 'shared_scope_b'] - the METADATA_SCHEMA "shared_scope_c" needs another
+
+statement ok
+DETACH a
+
+statement ok
+DETACH b
+
+statement ok
+DETACH DATABASE IF EXISTS shared_meta
+
+# the metadata database is shared between tests, leave no schemas behind
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA shared_scope_a CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA shared_scope_b CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA shared_scope_c CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA "[shared_scope_q]" CASCADE')
+
+statement ok
+DETACH pg

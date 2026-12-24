@@ -346,6 +346,9 @@ DuckLakeCatalog::DuckLakeCatalog(AttachedDatabase &db_p, DuckLakeOptions options
 		string path = options.metadata_path;
 		DBPathAndType::ExtractExtensionPrefix(path, metadata_type);
 	}
+	// the DuckLakes of one metadata catalog share the option
+	metadata_schema_scope = RequestedMetadataSchemaScope();
+	options.metadata_parameters.erase("schema");
 }
 
 const DuckLakeMetadataProfile &DuckLakeCatalog::MetadataProfile() const {
@@ -354,6 +357,97 @@ const DuckLakeMetadataProfile &DuckLakeCatalog::MetadataProfile() const {
 
 void DuckLakeCatalog::SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile) {
 	metadata_profile = std::move(profile);
+}
+
+unique_ptr<Value> DuckLakeCatalog::RequestedMetadataSchemaScope() const {
+	// an explicit META_SCHEMA (or metadata_parameters 'schema') takes precedence
+	auto entry = options.metadata_parameters.find("schema");
+	if (entry != options.metadata_parameters.end()) {
+		return make_uniq<Value>(entry->second);
+	}
+	// the Postgres scanner reads every schema of the database unless the attach names the ones to load
+	bool is_postgres = metadata_type == "postgres" || metadata_type == "postgres_scanner";
+	if (is_postgres && !options.metadata_schema.empty()) {
+		return make_uniq<Value>(options.metadata_schema.GetIdentifierName());
+	}
+	return nullptr;
+}
+
+//! The schemas of a SCHEMA option, a name or a list of names, empty when the option does not limit the database
+static vector<string> GetSchemaScopeNames(const unique_ptr<Value> &scope) {
+	vector<string> names;
+	if (!scope || scope->IsNull()) {
+		return names;
+	}
+	auto type = scope->type().id();
+	optional<Value> list;
+	if (type == LogicalTypeId::LIST || type == LogicalTypeId::ARRAY) {
+		list = scope->DefaultTryCastAs(LogicalType::LIST(LogicalType::VARCHAR));
+	}
+	if (!list) {
+		// the ATTACH statement has the value as a string
+		names.push_back(scope->ToString());
+		return names;
+	}
+	for (auto &name : ListValue::GetChildren(*list)) {
+		if (!name.IsNull()) {
+			names.push_back(StringValue::Get(name));
+		}
+	}
+	return names;
+}
+
+//! The default schema of a Postgres database with these schemas, the scanner takes the first one or else public
+static string GetPostgresDefaultSchema(const vector<string> &names) {
+	return names.empty() ? "public" : names[0];
+}
+
+static string SchemaScopeText(const unique_ptr<Value> &scope) {
+	return scope ? "SCHEMA " + scope->ToSQLString() : "no SCHEMA option";
+}
+
+void DuckLakeCatalog::SetAttachedMetadataSchemaScope(AttachedDatabase &metadata_database) {
+	// DuckDB keeps a metadata database that is attached, with the schemas that its attach is limited to
+	unique_ptr<Value> attached_scope;
+	for (auto &option : metadata_database.GetAttachOptions()) {
+		if (StringUtil::CIEquals(option.first, "schema")) {
+			attached_scope = make_uniq<Value>(option.second);
+		}
+	}
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	metadata_schema_scope = std::move(attached_scope);
+}
+
+void DuckLakeCatalog::ShareMetadataSchemaScope(const DuckLakeCatalog &other) {
+	if (metadata_schema_scope && metadata_schema_scope->IsNull()) {
+		// DuckDB refuses the option
+		return;
+	}
+	auto &shared_scope = other.metadata_schema_scope;
+	auto &other_name = other.GetAttached().GetName();
+	auto shared_names = GetSchemaScopeNames(shared_scope);
+	if (options.metadata_schema.empty()) {
+		auto names = GetSchemaScopeNames(metadata_schema_scope);
+		bool is_postgres =
+		    StringUtil::CIEquals(metadata_type, "postgres") || StringUtil::CIEquals(metadata_type, "postgres_scanner");
+		bool same_default = is_postgres && GetPostgresDefaultSchema(names) == GetPostgresDefaultSchema(shared_names);
+		if (names != shared_names && !same_default) {
+			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s "
+			                      "and attached with %s - an attach without METADATA_SCHEMA needs the same default "
+			                      "schema or another METADATA_CATALOG",
+			                      MetadataDatabaseName(), other_name, SchemaScopeText(shared_scope));
+		}
+	} else if (!shared_names.empty()) {
+		auto &schema_name = options.metadata_schema.GetIdentifierName();
+		if (std::find(shared_names.begin(), shared_names.end(), schema_name) == shared_names.end()) {
+			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s "
+			                      "and limited to %s - the METADATA_SCHEMA %s needs another METADATA_CATALOG",
+			                      MetadataDatabaseName(), other_name, SchemaScopeText(shared_scope),
+			                      options.metadata_schema);
+		}
+	}
+	// an option without a schema name limits nothing
+	metadata_schema_scope = shared_names.empty() ? nullptr : make_uniq<Value>(*shared_scope);
 }
 
 DuckLakeCatalog::~DuckLakeCatalog() {
@@ -1995,13 +2089,16 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			}
 			continue;
 		}
+		if (!OwnsMetadataDatabase() || !other.OwnsMetadataDatabase() ||
+		    !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
+			continue;
+		}
 		// only DuckLakes with the same metadata database share their metadata catalog
-		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
-		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
+		if (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath()) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
 		}
+		ShareMetadataSchemaScope(other);
 	}
 	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
 		// such a DuckLake would read its metadata from itself

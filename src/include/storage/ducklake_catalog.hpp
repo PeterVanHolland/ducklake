@@ -229,6 +229,9 @@ public:
 	const string &MetadataType() const {
 		return metadata_type;
 	}
+	optional_ptr<const Value> MetadataSchemaScope() const {
+		return metadata_schema_scope.get();
+	}
 	//! The catalog type of the attached metadata database, set when it is attached
 	const string &MetadataCatalogType() const {
 		return metadata_catalog_type;
@@ -236,6 +239,8 @@ public:
 	void SetMetadataCatalogType(string catalog_type) {
 		metadata_catalog_type = std::move(catalog_type);
 	}
+	//! Takes the SCHEMA option of the metadata database as attached, which other DuckLakes share
+	void SetAttachedMetadataSchemaScope(AttachedDatabase &metadata_database);
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);
@@ -610,6 +615,10 @@ private:
 	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
 	//! Requires cache_entries_lock
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
+	//! The SCHEMA option of a metadata attach that no other DuckLake shares
+	unique_ptr<Value> RequestedMetadataSchemaScope() const;
+	//! Takes the SCHEMA option of a DuckLake with the same metadata catalog, fails when it cannot serve this one
+	void ShareMetadataSchemaScope(const DuckLakeCatalog &other);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
@@ -638,6 +647,8 @@ private:
 	atomic<idx_t> last_uncommitted_catalog_version;
 	//! The metadata server type
 	string metadata_type;
+	//! The SCHEMA option of the metadata attach, empty without one
+	unique_ptr<Value> metadata_schema_scope;
 	string metadata_catalog_type;
 	//! The profile of the metadata database, nullptr if it has none
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;

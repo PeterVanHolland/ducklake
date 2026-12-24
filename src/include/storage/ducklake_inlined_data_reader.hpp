@@ -51,8 +51,8 @@ public:
 
 private:
 	static void GetColumnToRead(const DuckLakeFunctionInfo &read_info, DuckLakeMetadataManager &metadata_manager,
-	                            const DuckLakeInlinedColNames &col_names, const MultiFileColumnDefinition &col,
-	                            string &column, LogicalType &type);
+	                            const DuckLakeInlinedColNames &col_names, const Identifier &table_name,
+	                            const MultiFileColumnDefinition &col, string &column, LogicalType &type);
 	bool TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx, Vector &input_vector,
 	                           const LogicalType &input_type, Vector &output_vector);
 

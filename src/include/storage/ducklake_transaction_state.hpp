@@ -157,11 +157,11 @@ struct DuckLakeCommitContext {
 		return vector<DuckLakeColumnSchemaEntry> {};
 	};
 	// LCOV_EXCL_STOP
-	//! Reads an inlined data column as its type, for catalogs that store some types differently.
-	std::function<string(const string &, const LogicalType &)> cast_inlined_column = [](const string &column,
-	                                                                                    const LogicalType &) {
-		return column;
-	};
+	//! Reads a column of an inlined data table as its type, for catalogs that store some types differently.
+	std::function<string(const Identifier &, const Identifier &, const LogicalType &)> cast_inlined_column =
+	    [](const Identifier &, const Identifier &column_name, const LogicalType &) {
+		    return SQLQuotedIdentifier::ToString(column_name);
+	    };
 	//! Names of the inlined-data tables associated with a table id at the commit snapshot.
 	// LCOV_EXCL_START
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {

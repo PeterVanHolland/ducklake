@@ -32,6 +32,7 @@ public:
 	void ProbeServerCapabilities() override;
 	bool ProbeMetadataColumns() override;
 	bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const override;
+	void KeepInlinedTableColumns(DuckLakeTableEntry &table) override;
 	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
 	                            DuckLakeSnapshot transaction_snapshot,
 	                            const TransactionChangeInformation &transaction_changes,

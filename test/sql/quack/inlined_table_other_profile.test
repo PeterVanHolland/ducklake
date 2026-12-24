@@ -1,0 +1,148 @@
+# name: test/sql/quack/inlined_table_other_profile.test
+# description: A Quack attachment does not inline rows into columns that a metadata profile created with another type
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.r (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 'plain'), (2, 'it''s')
+
+statement ok
+CREATE TABLE dl.own (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.own VALUES (1, 'plain')
+
+statement ok
+CREATE TABLE dl.altered (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.altered VALUES (1, 'plain')
+
+# the column of the first and the third table as a direct attach creates it under a profile that stores strings as
+# bytes
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_3_3 ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.r VALUES (4, 'a\x41b')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "r" to files instead of inlining them, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+# the row is in a file, the inlined data table has the two rows from before
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'r')
+----
+1
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_1_1')
+----
+2
+
+# a table whose inlined data table has the columns of this attachment is inlined as before
+statement ok
+INSERT INTO dl.own VALUES (4, 'a\x41b')
+
+# the rows of a REST client do not pass the planning of this attachment, they are refused
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest_dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+INSERT INTO rest_dl.r VALUES (5, 'b\x42c')
+----
+Cannot inline a row, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_1_1')
+----
+2
+
+statement ok
+INSERT INTO rest_dl.own VALUES (5, 'b\x42c')
+
+# a table that the transaction of the REST client alters gets a new inlined data table, its rows are not refused
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE rest_dl.altered DROP COLUMN s
+
+statement ok
+INSERT INTO rest_dl.altered VALUES (5)
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM rest_dl.altered ORDER BY id
+----
+1
+5
+
+statement ok
+DETACH rest_dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'own')
+----
+0
+
+query ITI
+SELECT id, s, len(s) FROM dl.own ORDER BY id
+----
+1	plain	5
+4	a\x41b	6
+5	b\x42c	6
+
+# with the column as this attachment creates it, every string of the first table is as it was written
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE VARCHAR USING decode(s)')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.r ORDER BY id
+----
+1	plain	5
+2	it's	4
+4	a\x41b	6

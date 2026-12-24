@@ -7,6 +7,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_stats.hpp"
+#include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
@@ -135,6 +136,18 @@ static bool HasNewInlinedFileDeletes(DuckLakeTransaction &transaction) {
 		}
 	}
 	return false;
+}
+
+void QuackMetadataManager::KeepInlinedTableColumns(DuckLakeTableEntry &table) {
+	// compares the columns for rows that skipped the planning, as those of a REST client
+	// a REST server hands over the committed entry of a table that its transaction has altered
+	auto local_entry = transaction.GetLocalEntryById(table.GetTableId());
+	auto &current_table = local_entry ? local_entry->Cast<DuckLakeTableEntry>() : table;
+	auto obstacle = GetInlinedTableObstacle(current_table);
+	if (!obstacle.empty()) {
+		throw InvalidInputException("Cannot inline a row, because %s", obstacle);
+	}
+	DuckLakeMetadataManager::KeepInlinedTableColumns(table);
 }
 
 bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const {

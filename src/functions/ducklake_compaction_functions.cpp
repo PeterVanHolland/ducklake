@@ -802,11 +802,19 @@ static optional_idx GetUnsignedOption(const TableFunctionBindInput &input, const
 	return NumericCast<idx_t>(number);
 }
 
+//! Parse a stored threshold whose decimal separator is a comma or the Arabic one of a locale
+static double ParseStoredDeleteThreshold(string text) {
+	for (auto separator : {",", "\xD9\xAB"}) {
+		text = StringUtil::Replace(std::move(text), separator, ".");
+	}
+	return Value(text).GetValue<double>();
+}
+
 static double GetDeleteThreshold(DuckLakeTableEntry &table_entry, const DuckLakeCatalog &ducklake_catalog,
                                  const TableFunctionBindInput &input) {
 	// By default, our delete threshold is 0.95 unless it was set in the global rewrite_delete_threshold
-	double delete_threshold = ducklake_catalog.GetConfigOption<double>(
-	    "rewrite_delete_threshold", {table_entry.GetSchemaId(), table_entry.GetTableId()}, 0.95);
+	double delete_threshold = ParseStoredDeleteThreshold(ducklake_catalog.GetConfigOption<string>(
+	    "rewrite_delete_threshold", {table_entry.GetSchemaId(), table_entry.GetTableId()}, "0.95"));
 	Value delete_threshold_value;
 	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "delete_threshold", "double", delete_threshold_value)) {
 		// If the user manually sets the parameter, this has priority

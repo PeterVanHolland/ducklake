@@ -1406,13 +1406,25 @@ optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
 	return options.at_clause.get();
 }
 
+static bool IsDuckLake(const shared_ptr<AttachedDatabase> &database) {
+	return database && database->GetCatalog().GetCatalogType() == "ducklake";
+}
+
 void DuckLakeCatalog::OnDetach(ClientContext &context) {
 	EvictCacheEntries();
+	unique_lock<std::recursive_mutex> detach_guard;
+	if (attached_catalogs) {
+		// a DuckLake that attaches registers after this, its metadata database cannot take the name before the detach
+		detach_guard = unique_lock<std::recursive_mutex>(attached_catalogs->detach_lock);
+	}
 	// the metadata database stays attached while another DuckLake uses it
 	if (!UnregisterCatalog() || !OwnsMetadataDatabase()) {
 		return;
 	}
 	auto &db_manager = DatabaseManager::Get(context);
+	if (IsDuckLake(db_manager.GetDatabase(MetadataDatabaseName()))) {
+		return;
+	}
 	db_manager.DetachDatabase(context, MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
 }
 
@@ -1608,10 +1620,10 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	if (!checkpoint || RefersToSameObject(checkpoint->catalog, *this)) {
 		return;
 	}
-	auto &origin = checkpoint->catalog;
-	bool writes_branch = OnBranch() && !GetAttached().IsReadOnly();
-	if (writes_branch || (origin.OnBranch() && !origin.GetAttached().IsReadOnly())) {
-		throw InvalidInputException("%s no longer stands for the attach that this CHECKPOINT was called on", GetName());
+	// a step that reads another DuckLake finds it under that one's name
+	if (checkpoint->catalog.GetName() == GetName()) {
+		throw InvalidInputException("%s no longer stands for the attach that this %s was called on", GetName(),
+		                            checkpoint->caller);
 	}
 }
 
@@ -1985,6 +1997,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	lock_guard<std::recursive_mutex> detach_guard(attached_catalogs->detach_lock);
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();

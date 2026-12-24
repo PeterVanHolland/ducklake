@@ -745,6 +745,11 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 	// the compaction runs in transactions of its own
 	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	auto &db = DatabaseInstance::GetDatabase(*request.connection.context);
+	// the transaction of the request keeps the DuckLake until here, the compaction finds it by its name
+	auto served = request.catalog->GetAttached().shared_from_this();
+	Connection con(db);
+	con.context->registered_state->GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, *request.catalog,
+	                                                                    "compaction");
 	request.connection.Rollback();
 	bool flush = parameters.type == "flush_inlined_data";
 	const char *function = "ducklake_flush_inlined_data";
@@ -788,7 +793,6 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 		auto threshold = Value::DOUBLE(parameters.delete_threshold.value).ToSQLString();
 		arguments.push_back(StringUtil::Format("delete_threshold => %s", threshold));
 	}
-	Connection con(db);
 	auto columns =
 	    flush ? "schema_name, table_name, rows_flushed" : "schema_name, table_name, files_processed, files_created";
 	auto result =

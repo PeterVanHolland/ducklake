@@ -329,6 +329,16 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t q
 	return query_entries.emplace(schema_version, std::move(entry)).first->second;
 }
 
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetOwner(const DuckLakeTableEntry &table) {
+	lock_guard<mutex> guard(lock);
+	for (auto &pin : pins) {
+		if (pin.second->catalog_set.GetEntryById(table.GetTableId()).get() == &table) {
+			return pin.second;
+		}
+	}
+	return nullptr;
+}
+
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
 	DuckLakeTransactionState::EnsureCommitInfoProvided(IsCommitInfoRequired(), commit_info);
 }

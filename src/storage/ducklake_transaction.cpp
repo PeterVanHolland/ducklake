@@ -904,6 +904,14 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEnt
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }
 
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetSchemaCachePin(const DuckLakeTableEntry &table) {
+	auto pin = schema_pins->GetOwner(table);
+	if (!pin) {
+		keeps_dropped_entries = true;
+	}
+	return pin;
+}
+
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
 }
@@ -3746,7 +3754,10 @@ void DuckLakeTransaction::DropSchema(DuckLakeSchemaEntry &schema) {
 		if (!new_schemas) {
 			throw InternalException("Dropping a transaction local table that does not exist?");
 		}
-		new_schemas->DropEntry(schema.PathKey());
+		auto dropped = new_schemas->DropEntry(schema.PathKey());
+		if (keeps_dropped_entries) {
+			dropped_local_entries.push_back(std::move(dropped));
+		}
 		if (new_schemas->GetEntries().empty()) {
 			// we have dropped all schemas created in this transaction - clear it
 			new_schemas.reset();
@@ -3756,23 +3767,27 @@ void DuckLakeTransaction::DropSchema(DuckLakeSchemaEntry &schema) {
 	}
 }
 
-static void DropLocalEntry(map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &local_entries, SchemaIndex schema_id,
-                           const Identifier &name) {
+static unique_ptr<CatalogEntry> DropLocalEntry(map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &local_entries,
+                                               SchemaIndex schema_id, const Identifier &name) {
 	auto schema_entry = local_entries.find(schema_id);
 	if (schema_entry == local_entries.end()) {
 		throw InternalException("Dropping a transaction local entry %s that does not exist", name);
 	}
-	schema_entry->second->DropEntry(name);
+	auto dropped = schema_entry->second->DropEntry(name);
 	if (schema_entry->second->GetEntries().empty()) {
 		local_entries.erase(schema_entry);
 	}
+	return dropped;
 }
 
 void DuckLakeTransaction::DropTable(ClientContext &context, DuckLakeTableEntry &table) {
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	auto table_id = table.GetTableId();
 	if (table.IsTransactionLocal()) {
-		DropLocalEntry(state->new_tables, table.GetSchemaId(), table.name);
+		auto dropped = DropLocalEntry(state->new_tables, table.GetSchemaId(), table.name);
+		if (keeps_dropped_entries) {
+			dropped_local_entries.push_back(std::move(dropped));
+		}
 		// if we have written any files for this table - clean them up
 		if (state->files_owned_by_client) {
 			state->local_changes.Forget(table_id);

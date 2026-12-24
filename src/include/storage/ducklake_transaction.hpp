@@ -255,6 +255,8 @@ public:
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! The entry that the running query reads for the schema version, if it has pinned one
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
+	//! The pinned entry that holds the table, none for a table of the transaction, whose drops are then kept
+	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCachePin(const DuckLakeTableEntry &table);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -722,6 +724,10 @@ private:
 	unordered_map<const DuckLakeViewEntry *, unique_ptr<DuckLakeViewEntry>> transaction_views;
 	//! Copies of an earlier catalog version, kept alive for the references to them
 	vector<unique_ptr<DuckLakeViewEntry>> outdated_transaction_views;
+	//! Tables and schemas of this transaction that it dropped again, kept alive for the plans that reference them
+	vector<unique_ptr<CatalogEntry>> dropped_local_entries;
+	//! Whether a plan has referenced a table of this transaction
+	atomic<bool> keeps_dropped_entries {false};
 };
 
 } // namespace duckdb

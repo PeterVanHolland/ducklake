@@ -1,0 +1,229 @@
+# name: test/sql/remove_orphans/orphan_cleanup_catalog_spelling.test
+# description: ducklake_delete_orphaned_files keeps a file that the catalog names in another spelling than the listing
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env LOCAL_DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling', DATA_INLINING_ROW_LIMIT 0)
+
+# the catalog names the files of a table in upper case, as after a copy from a file system that ignores letter case
+statement ok
+CREATE TABLE ducklake.t(id INTEGER);
+
+statement ok
+INSERT INTO ducklake.t VALUES (1);
+
+statement ok
+INSERT INTO ducklake.t VALUES (2);
+
+statement ok
+COPY (SELECT 3 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/t/orphan.parquet';
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file SET path = upper(path);
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true);
+----
+1
+
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true);
+
+query I
+SELECT count(*) FROM glob('{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/t/*.parquet');
+----
+2
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file SET path = lower(path);
+
+query I
+SELECT sum(id) FROM ducklake.t;
+----
+3
+
+statement ok
+CREATE TABLE ducklake.found(id INTEGER);
+
+statement ok
+INSERT INTO ducklake.found VALUES (0);
+
+# only a file system that ignores the difference finds a file under another spelling than the stored one
+statement ok
+COPY (SELECT 1 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/found/First.parquet';
+
+statement maybe
+CALL ducklake_add_data_files('ducklake', 'found', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/found/first.parquet');
+----
+No files found that match the pattern
+
+statement ok
+COPY (SELECT 2 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/found/ZoÉ.parquet';
+
+statement maybe
+CALL ducklake_add_data_files('ducklake', 'found', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/found/zoé.parquet');
+----
+No files found that match the pattern
+
+# the stored name has the composed letter, the added path the letter and a combining accent
+statement ok
+COPY (SELECT 3 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/found/rené.parquet';
+
+statement maybe
+CALL ducklake_add_data_files('ducklake', 'found', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/main/found/rene' || chr(769) || '.parquet');
+----
+No files found that match the pattern
+
+statement ok
+SET VARIABLE found_ids = (SELECT list(id ORDER BY id) FROM ducklake.found);
+
+# a copied file is either a file of the table or an orphan
+query I
+SELECT count(*) = 4 - len(getvariable('found_ids'))
+FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true);
+----
+true
+
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true);
+
+query I
+SELECT list(id ORDER BY id) = getvariable('found_ids') FROM ducklake.found;
+----
+true
+
+# other spellings of one name for a file system, an accent is another letter
+statement ok
+CREATE TABLE ducklake.added(id INTEGER);
+
+statement ok
+COPY (SELECT 10 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/Batch.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/Batch.parquet');
+
+statement ok
+COPY (SELECT 11 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/Été.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/Été.parquet');
+
+statement ok
+COPY (SELECT 12 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/café.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/café.parquet');
+
+statement ok
+COPY (SELECT 13 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ǰ.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ǰ.parquet');
+
+statement ok
+COPY (SELECT 14 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/Ⱥ.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/Ⱥ.parquet');
+
+statement ok
+COPY (SELECT 15 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/straße.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/straße.parquet');
+
+statement ok
+COPY (SELECT 16 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ς.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ς.parquet');
+
+statement ok
+COPY (SELECT 17 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ab.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ab.parquet');
+
+statement ok
+COPY (SELECT 18 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ᾴ.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/ᾴ.parquet');
+
+statement ok
+COPY (SELECT 19 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/á͏̣.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/á͏̣.parquet');
+
+statement ok
+COPY (SELECT 20 AS id) TO '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/naive.parquet';
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added', '{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/naive.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'Batch.parquet', 'batch' || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'Été.parquet', 'étÉ' || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'café.parquet', 'cafe' || chr(769) || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'ǰ.parquet', 'J' || chr(780) || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'Ⱥ.parquet', chr(11365) || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'straße.parquet', 'STRASSE' || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'ς.parquet', 'Σ' || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'ab.parquet', 'a' || chr(8205) || 'b' || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'ᾴ.parquet', chr(945) || chr(837) || chr(847) || chr(769) || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'á͏̣.parquet', 'a' || chr(803) || chr(769) || '.parquet');
+
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_data_file
+SET path = replace(path, 'naive.parquet', 'naïve' || '.parquet');
+
+query I
+SELECT path LIKE '%naive.parquet'
+FROM ducklake_delete_orphaned_files('ducklake', cleanup_all => true, dry_run => true);
+----
+true
+
+statement ok
+CALL ducklake_delete_orphaned_files('ducklake', cleanup_all => true);
+
+query I
+SELECT sum(id) FROM read_parquet('{LOCAL_DATA_PATH}/orphan_cleanup_catalog_spelling/*.parquet');
+----
+145

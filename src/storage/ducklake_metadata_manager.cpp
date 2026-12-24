@@ -43,6 +43,8 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "utf8proc.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include <numeric>
 
@@ -10498,6 +10500,32 @@ unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, c
 	return known_files;
 }
 
+//! Maps a UTF-8 string with utf8proc, false when the library refuses the string
+static bool TryMapUnicode(const string &input, int32_t options, string &result) {
+	utf8proc_uint8_t *mapped = nullptr;
+	auto size = utf8proc_map(const_data_ptr_cast(input.c_str()), UnsafeNumericCast<utf8proc_ssize_t>(input.size()),
+	                         &mapped, static_cast<utf8proc_option_t>(options));
+	unique_ptr<utf8proc_uint8_t, void (*)(void *)> owner(mapped, free);
+	if (size < 0) {
+		return false;
+	}
+	result.assign(const_char_ptr_cast(mapped), UnsafeNumericCast<idx_t>(size));
+	return true;
+}
+
+//! The path as a file system compares it that ignores letter case, Unicode form and ignorable characters
+static string FoldPathSpelling(const string &path) {
+	string folded;
+	// the canonical order without ignorable characters first, a mark can fold to a letter that other marks do not pass
+	if (Utf8Proc::Analyze(path.c_str(), path.size()) == UnicodeType::UTF8 &&
+	    TryMapUnicode(path, UTF8PROC_STABLE | UTF8PROC_DECOMPOSE | UTF8PROC_IGNORE, folded) &&
+	    TryMapUnicode(folded, UTF8PROC_STABLE | UTF8PROC_DECOMPOSE | UTF8PROC_CASEFOLD, folded)) {
+		return folded;
+	}
+	// ASCII, bytes that are no UTF-8, or a string that the library refuses
+	return StringUtil::Lower(path);
+}
+
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
 	string filter;
 	if (!older_than.empty()) {
@@ -10521,18 +10549,52 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path));
 	}
+	// the known paths, and whether a listed file has the path
+	unordered_map<string, bool> known_listed;
+	for (auto &known_file : known_files) {
+		known_listed.emplace(known_file, false);
+	}
 
 	vector<DuckLakeFileForCleanup> result;
+	vector<string> folded_paths;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
-		if (known_files.count(CanonicalFilePath(path))) {
+		auto canonical = CanonicalFilePath(path);
+		auto known_file = known_listed.find(canonical);
+		if (known_file != known_listed.end()) {
+			known_file->second = true;
 			continue;
 		}
 		DuckLakeFileForCleanup info;
 		info.path = std::move(path);
 		result.push_back(std::move(info));
+		folded_paths.push_back(FoldPathSpelling(canonical));
 	}
-	return result;
+	if (result.empty()) {
+		return result;
+	}
+	// a known path that no listed file has can be the path of a file that is listed in another spelling
+	unordered_set<string> candidate_spellings(folded_paths.begin(), folded_paths.end());
+	unordered_set<string> known_spellings;
+	for (auto &known_file : known_listed) {
+		if (known_file.second) {
+			continue;
+		}
+		auto folded = FoldPathSpelling(known_file.first);
+		if (candidate_spellings.count(folded)) {
+			known_spellings.insert(std::move(folded));
+		}
+	}
+	if (known_spellings.empty()) {
+		return result;
+	}
+	vector<DuckLakeFileForCleanup> orphans;
+	for (idx_t i = 0; i < result.size(); i++) {
+		if (!known_spellings.count(folded_paths[i])) {
+			orphans.push_back(std::move(result[i]));
+		}
+	}
+	return orphans;
 }
 
 vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context,

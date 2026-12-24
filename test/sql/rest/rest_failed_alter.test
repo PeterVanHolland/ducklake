@@ -1,0 +1,144 @@
+# name: test/sql/rest/rest_failed_alter.test
+# description: An ALTER that fails in a transaction is not sent to the DuckLake REST server with the commit
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, j VARCHAR)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+CREATE VIEW dl.v AS SELECT 42 AS x
+
+statement ok
+CREATE VIEW dl.w AS SELECT 43 AS x
+
+# errors of the binder and of the catalog leave the transaction open
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.keep (i INTEGER)
+
+statement error
+ALTER TABLE dl.t SET SORTED BY (nope)
+----
+Columns in the SET SORTED BY statement were not found
+
+statement ok
+COMMIT
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+keep
+other
+t
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.keep
+----
+0
+
+# the alters around a failed one are sent in their order
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement error
+ALTER TABLE dl.t SET PARTITIONED BY (nope)
+----
+Unexpected partition key
+
+statement error
+ALTER TABLE dl.t RENAME TO other
+----
+another entry with this name already exists
+
+statement error
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+----
+already exists
+
+statement error
+ALTER TABLE dl.t DROP COLUMN nope
+----
+does not have a column with name "nope"
+
+statement error
+ALTER TABLE dl.t RENAME COLUMN nope TO l
+----
+Failed to rename column
+
+statement error
+ALTER VIEW dl.v RENAME TO w
+----
+another entry with this name already exists
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN k TO kk
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (kk)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 2)
+
+statement ok
+COMMIT
+
+query III
+SELECT * FROM dl.t
+----
+1	a	2
+
+query III rest_db:rest_server_con
+SELECT i, j, kk FROM rest_lake.t
+----
+1	a	2
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'rest_lake' AND view_name IN ('v', 'w')
+----
+2
+
+# a failed alter of a table of the transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.fresh (i INTEGER)
+
+statement error
+ALTER TABLE dl.fresh SET SORTED BY (nope)
+----
+Columns in the SET SORTED BY statement were not found
+
+statement ok
+ALTER TABLE dl.fresh ADD COLUMN j INTEGER
+
+statement ok
+COMMIT
+
+query II rest_db:rest_server_con
+SELECT column_name, data_type FROM duckdb_columns()
+WHERE database_name = 'rest_lake' AND table_name = 'fresh' ORDER BY column_index
+----
+i	INTEGER
+j	INTEGER
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

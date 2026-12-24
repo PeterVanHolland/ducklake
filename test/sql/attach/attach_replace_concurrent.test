@@ -1,0 +1,84 @@
+# name: test/sql/attach/attach_replace_concurrent.test
+# description: two connections replace a DuckLake with different DuckLakes at the same time
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+CREATE TABLE claims (j INTEGER, path VARCHAR)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_concurrent_b.db' AS other (DATA_PATH '{TEST_DIR}/replace_concurrent_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_concurrent_c.db' AS other (DATA_PATH '{TEST_DIR}/replace_concurrent_c/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 3 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_concurrent_a.db' AS lake (DATA_PATH '{TEST_DIR}/replace_concurrent_a/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+loop j 0 20
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_concurrent_a.db' AS lake
+
+# both attach their metadata database under the same name before one of them gets the name lake
+concurrentloop k 0 2
+
+onlyif k=0
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_concurrent_b.db' AS lake
+
+onlyif k=1
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_concurrent_c.db' AS lake
+
+endloop
+
+# the DuckLake that has the name is B exactly when its table has the row of B
+query I
+SELECT (SELECT path LIKE '%replace_concurrent_b.db' FROM duckdb_databases() WHERE database_name = 'lake')
+    = ((SELECT min(i) FROM lake.t) = 2)
+----
+true
+
+statement ok
+INSERT INTO claims SELECT {j}, path FROM duckdb_databases() WHERE database_name = 'lake'
+
+statement ok
+INSERT INTO lake.t VALUES (100 + {j})
+
+endloop
+
+# every row went into the DuckLake that had the name when it was inserted
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_concurrent_b.db' AS lb
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_concurrent_c.db' AS lc
+
+query II
+SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (
+	SELECT 1 FROM (SELECT 'b' AS l, i FROM lb.t UNION ALL SELECT 'c', i FROM lc.t) x
+	WHERE x.i = 100 + claims.j AND claims.path LIKE '%replace_concurrent_' || x.l || '.db')) FROM claims
+----
+20	0

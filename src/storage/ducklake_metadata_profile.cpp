@@ -1,6 +1,7 @@
 #include "storage/ducklake_metadata_profile.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/main/config.hpp"
@@ -24,6 +25,42 @@ optional_ptr<const DuckLakeCommitErrorRule> DuckLakeMetadataProfile::FindCommitE
 const DuckLakeMetadataProfile &DuckLakeMetadataProfile::Default() {
 	static const DuckLakeMetadataProfile DEFAULT_PROFILE;
 	return DEFAULT_PROFILE;
+}
+
+shared_ptr<const DuckLakeMetadataProfile>
+DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profile, ClientContext &metadata_context) {
+	if (!profile || profile->natively_unsupported_types.count(LogicalTypeId::VARCHAR)) {
+		return profile;
+	}
+	auto entry = profile->column_type_overrides.find(LogicalTypeId::VARCHAR);
+	if (entry == profile->column_type_overrides.end()) {
+		return profile;
+	}
+	LogicalType column_type;
+	try {
+		column_type = TransformStringToLogicalType(entry->second, metadata_context);
+	} catch (std::exception &ex) {
+		// the column type is no type of the metadata database
+		ErrorData error(ex);
+		throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is no type of "
+		                            "the metadata database: %s",
+		                            entry->second, error.RawMessage());
+	}
+	bool is_binary = column_type.id() == LogicalTypeId::BLOB;
+	if (!is_binary && column_type.id() != LogicalTypeId::VARCHAR) {
+		throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is %s in the "
+		                            "metadata database: \"types.column_type_overrides\" must name a text or a "
+		                            "binary column type for VARCHAR",
+		                            entry->second, column_type.ToString());
+	}
+	auto resolved = make_shared_ptr<DuckLakeMetadataProfile>(*profile);
+	// the columns get the type that was looked at
+	resolved->column_type_overrides[LogicalTypeId::VARCHAR] = LogicalType(column_type.id()).ToString();
+	if (is_binary) {
+		// a cast to a binary column and back changes strings
+		resolved->natively_unsupported_types.insert(LogicalTypeId::VARCHAR);
+	}
+	return std::move(resolved);
 }
 
 namespace {

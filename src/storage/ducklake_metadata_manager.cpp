@@ -10518,10 +10518,9 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	return normalized.substr(path_start, path_end - path_start);
 }
 
-unordered_set<string>
-DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
-                                       optional_ptr<unordered_map<string, string>> directories,
-                                       optional_ptr<unordered_set<string>> file_directories) {
+unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
+                                                             optional_ptr<unordered_map<string, string>> directories,
+                                                             optional_ptr<unordered_set<string>> file_directories) {
 	vector<string> written_files;
 	transaction.manager.Cast<DuckLakeTransactionManager>().GetWrittenFiles(written_files);
 	// collected first, a writer that commits meanwhile is found at the head of the catalog

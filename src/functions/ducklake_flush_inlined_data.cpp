@@ -212,10 +212,11 @@ static set<PositionWithSnapshot> GetWrittenFileDeletes(ClientContext &context, c
 }
 
 static void RemoveWrittenFiles(ClientContext &context, const vector<DuckLakeDataFile> &written_files) {
-	auto &fs = FileSystem::GetFileSystem(context);
+	vector<string> paths;
 	for (auto &file : written_files) {
-		fs.RemoveFile(file.file_name);
+		paths.push_back(file.file_name);
 	}
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), paths);
 }
 
 SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,

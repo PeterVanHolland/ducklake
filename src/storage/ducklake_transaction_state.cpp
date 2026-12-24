@@ -323,6 +323,26 @@ static set<TableIndex> GetRenamedAfterSnapshot(const string &kind, const set<Tab
 	return renamed_by_others;
 }
 
+//! The tables with a column whose type other transactions changed after the snapshot of this one
+static set<TableIndex> GetRetypedAfterSnapshot(const set<TableIndex> &ids, const DuckLakeCommitContext &context) {
+	set<TableIndex> result;
+	if (ids.empty()) {
+		return result;
+	}
+	auto query_result = context.conflict_query_executor(DuckLakeMetadataManager::GetRetypedAfterSnapshotSql(
+	    ids, context.SupportsRowVisibility(), context.commit_chain));
+	query_result->ThrowIfError("Failed to commit DuckLake transaction - failed to get changed column types for "
+	                           "conflict resolution:");
+	for (auto &row : *query_result) {
+		// two names of one type are no change
+		auto old_type = DuckLakeTypes::FromString(row.GetValue<string>(1));
+		if (old_type != DuckLakeTypes::FromString(row.GetValue<string>(2))) {
+			result.insert(TableIndex(row.GetValue<idx_t>(0)));
+		}
+	}
+	return result;
+}
+
 void DuckLakeTransactionState::CheckSchemaConflicts(const TransactionChangeInformation &changes,
                                                     const SnapshotChangeInformation &other_changes) {
 	// check if we are dropping the same schema as another transaction
@@ -423,6 +443,7 @@ void DuckLakeTransactionState::CheckChangeConflicts(const TransactionChangeInfor
 		}
 	}
 	ConflictCheck(changes.tables_rewrite_delete, "compact table", {{other_changes.dropped_tables, "dropped it"}});
+	checks.retypes();
 	ConflictCheck(changes.altered_tables, "alter table",
 	              {{other_changes.dropped_tables, "dropped it"}, {other_changes.altered_tables, "altered it"}});
 	// the rows checked for NULL values do not include rows inserted by others since the snapshot
@@ -453,6 +474,20 @@ void DuckLakeTransactionState::CheckForConflicts(const TransactionChangeInformat
 	};
 	checks.files = [&]() {
 		CheckFileConflicts(changes, other_changes, context);
+	};
+	checks.retypes = [&]() {
+		// a type change since the snapshot changes how the values a compaction wrote are read
+		set<TableIndex> compacted_altered_tables;
+		for (auto compacted_tables : {&changes.tables_merge_adjacent, &changes.tables_rewrite_delete}) {
+			for (auto &table_id : *compacted_tables) {
+				if (other_changes.altered_tables.find(table_id) != other_changes.altered_tables.end()) {
+					compacted_altered_tables.insert(table_id);
+				}
+			}
+		}
+		auto tables_retyped_by_others = GetRetypedAfterSnapshot(compacted_altered_tables, context);
+		ConflictCheck(compacted_altered_tables, "compact table",
+		              {{tables_retyped_by_others, "changed the type of a column"}});
 	};
 	checks.renames = [&]() {
 		CheckRenameConflicts("table", renamed_tables, changes.dropped_tables, other_changes.dropped_tables,
@@ -1765,6 +1800,9 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 				CheckMergedSchemaConflicts(snapshot.changes, other.changes, schema_keys);
 			};
 			checks.files = []() {
+			};
+			// a branch compacts files of its own inserts, which conflict with every type change of main on their table
+			checks.retypes = []() {
 			};
 			checks.renames = [&]() {
 				CheckRenameConflicts("table", snapshot.renamed_tables, changes.dropped_tables,

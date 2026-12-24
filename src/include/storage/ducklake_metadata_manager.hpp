@@ -827,6 +827,9 @@ public:
 	//! Selects the given tables or views a commit of the branch renamed after the snapshot
 	static string GetRenamedAfterSnapshotSql(const string &metadata_table_name, const string &id_name,
 	                                         const set<TableIndex> &ids, bool row_visibility, idx_t branch_id);
+	//! Selects the columns of the given tables whose type name a commit of the branch changed after the snapshot
+	static string GetRetypedAfterSnapshotSql(const set<TableIndex> &table_ids, bool row_visibility,
+	                                         const DuckLakeBranchChain &chain);
 	//! Caller supplies one resolved path per overwritten file, in the same order.
 	static string DeleteOverwrittenDeleteFiles(const vector<DuckLakeOverwrittenDeleteFile> &overwritten_files,
 	                                           const vector<DuckLakePath> &resolved_paths, bool file_events);

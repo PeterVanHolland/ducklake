@@ -240,6 +240,7 @@ struct DuckLakeCommitContext {
 struct DuckLakeConflictChecks {
 	std::function<void()> schemas;
 	std::function<void()> files;
+	std::function<void()> retypes;
 	std::function<void()> renames;
 	//! The tables whose inlined rows the commit deleted
 	set<TableIndex> tables_deleted_inlined_rows;

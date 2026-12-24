@@ -1,0 +1,32 @@
+# name: benchmark/micro/read/read_behind_schema_change.benchmark
+# description: 200 reads of a table of a 510-table lake, each behind a CREATE OR REPLACE of another table
+# group: [read]
+
+name Read Behind Schema Change
+group micro
+subgroup read
+
+require ducklake
+
+argument work read_behind_schema_change_work
+
+argument warm_table lake.main.ins_0
+
+include benchmark/micro/fixtures/commit.benchmark.in
+
+# Each read finds a new schema version and loads the catalog
+run
+@for k in range(200)
+CREATE OR REPLACE TABLE lake.main.bg_0 (id INTEGER);
+SELECT count(*) FROM lake.main.ins_0;
+@end
+
+include benchmark/micro/fixtures/restore_cleanup_warm.benchmark.in
+
+# The replaced table has one column, one snapshot created it and 200 replaced it
+result_query III
+SELECT (SELECT * FROM __answer),
+(SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'bg_0'),
+(SELECT count(*) FROM lake.snapshots() WHERE changes::VARCHAR LIKE '%bg_0%')
+----
+0	1	201

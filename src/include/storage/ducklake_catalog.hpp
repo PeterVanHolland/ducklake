@@ -447,6 +447,10 @@ public:
 	idx_t GetNewUncommittedCatalogVersion() {
 		return ++last_uncommitted_catalog_version;
 	}
+	//! The optional metadata tables that a catalog load found rows in
+	atomic<idx_t> &NonEmptyCatalogTables() {
+		return non_empty_catalog_tables;
+	}
 
 	void SetCommittedSnapshotId(idx_t value) {
 		lock_guard<mutex> guard(commit_lock);
@@ -636,6 +640,7 @@ private:
 	string separator = "/";
 	//! A unique tracker for catalog changes in uncommitted transactions.
 	atomic<idx_t> last_uncommitted_catalog_version;
+	atomic<idx_t> non_empty_catalog_tables {0};
 	//! The metadata server type
 	string metadata_type;
 	string metadata_catalog_type;

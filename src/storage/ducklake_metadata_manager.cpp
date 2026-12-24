@@ -11,6 +11,8 @@
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "common/ducklake_util.hpp"
+#include "common/parquet_file_scanner.hpp"
+#include "storage/ducklake_multi_file_reader.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -5986,6 +5988,7 @@ FROM main_results
 	vector<DuckLakeDeleteScanEntry> files;
 	vector<idx_t> undated_entries;
 	vector<idx_t> undated_ends;
+	vector<DuckLakeLostRowDates> row_dates;
 	for (auto &row : *result) {
 		DuckLakeDeleteScanEntry entry;
 		idx_t col_idx = 0;
@@ -6004,7 +6007,10 @@ FROM main_results
 		auto lost_file = rewrite_snapshots.lost_files.find(file_id);
 		if (entry.file_deleted && lost_file != rewrite_snapshots.lost_files.end()) {
 			// the delete files that dated the rows are gone
-			entry.snapshot_id = lost_file->second;
+			entry.snapshot_id = lost_file->second.file_snapshot;
+			if (!entry.insert_snapshot.IsValid() && lost_file->second.first_snapshot < entry.snapshot_id.GetIndex()) {
+				row_dates.push_back({files.size(), lost_file->second.first_snapshot, optional_idx()});
+			}
 		} else if (undated_end) {
 			undated_ends.push_back(files.size());
 		}
@@ -6050,7 +6056,10 @@ FROM main_results
 		ReadEarlierDeleteFiles(table, end_snapshot, files, undated_entries, chain);
 	}
 	if (!undated_ends.empty() && !read_chain) {
-		DateExpiredEnds(table, end_snapshot, files, undated_ends);
+		DateExpiredEnds(table, end_snapshot, files, undated_ends, row_dates);
+	}
+	if (!row_dates.empty()) {
+		DateLostRows(files, row_dates);
 	}
 	if (!has_inlined_table) {
 		return files;
@@ -6318,15 +6327,18 @@ GROUP BY data.data_file_id, data.begin_snapshot, data.end_snapshot, data.record_
 		lost_files.lost = true;
 		for (auto &ended : ended_files[snapshot_id]) {
 			// the earliest date that the lost deletes can have, the new version of an updated row follows it
-			lost_files.ended_files.emplace(ended.first, MaxValue(after_previous, ended.second + 1));
+			DuckLakeLostDeletes lost_deletes;
+			lost_deletes.first_snapshot = after_previous;
+			lost_deletes.file_snapshot = MaxValue(after_previous, ended.second + 1);
+			lost_files.ended_files.emplace(ended.first, lost_deletes);
 		}
 		lost_files_memo.emplace(make_pair(table_id.index, snapshot_id), std::move(lost_files));
 	}
 }
 
 void DuckLakeMetadataManager::DateExpiredEnds(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-                                              vector<DuckLakeDeleteScanEntry> &files,
-                                              const vector<idx_t> &undated_ends) {
+                                              vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_ends,
+                                              vector<DuckLakeLostRowDates> &row_dates) {
 	auto table_id = table.GetTableId();
 	lock_guard<mutex> guard(rewrite_snapshots_memo_lock);
 	set<idx_t> snapshots;
@@ -6365,9 +6377,52 @@ void DuckLakeMetadataManager::DateExpiredEnds(DuckLakeTableEntry &table, DuckLak
 		if (first_delete == lost_files.ended_files.end()) {
 			continue;
 		}
-		if (last_inserts_memo.at(key).GetIndex() >= first_delete->second) {
+		auto &lost_deletes = first_delete->second;
+		auto last_insert = last_inserts_memo.at(key).GetIndex();
+		if (last_insert >= lost_deletes.file_snapshot) {
 			// a later row of the table can be the new version of a row of the file
-			file.snapshot_id = MinValue(first_delete->second, file.snapshot_id.GetIndex());
+			file.snapshot_id = MinValue(lost_deletes.file_snapshot, file.snapshot_id.GetIndex());
+		}
+		if (!file.insert_snapshot.IsValid() && lost_deletes.first_snapshot < lost_deletes.file_snapshot) {
+			// a row of an earlier insert of the file can have its new version before the last insert
+			row_dates.push_back({file_idx, lost_deletes.first_snapshot, last_insert});
+		}
+	}
+}
+
+void DuckLakeMetadataManager::DateLostRows(vector<DuckLakeDeleteScanEntry> &files,
+                                           const vector<DuckLakeLostRowDates> &row_dates) {
+	auto &context = transaction.GetStartingContext();
+	for (auto &dates : row_dates) {
+		auto &entry = files[dates.entry_idx];
+		ParquetFileScanner scanner(context, entry.file, true);
+		auto snapshot_column = DuckLakeMultiFileReader::FindColumnByFieldId(
+		    scanner.GetColumns(), MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
+		if (!snapshot_column.IsValid()) {
+			throw InvalidInputException("Data file %s holds no snapshot of its rows", entry.file.path);
+		}
+		scanner.SetColumnIds({snapshot_column.GetIndex()});
+		DataChunk chunk;
+		chunk.Initialize(context, {LogicalType::BIGINT});
+		// the rows of the snapshots that are left go first, the file gets their date
+		auto later_snapshot = entry.snapshot_id.GetIndex();
+		entry.snapshot_id = dates.first_snapshot;
+		idx_t position = 0;
+		while (scanner.Scan(chunk)) {
+			auto insert_snapshots = chunk.data[0].Values<int64_t>();
+			for (idx_t i = 0; i < chunk.size(); i++, position++) {
+				// the new version of an updated row follows its own insert
+				auto row_snapshot = NumericCast<idx_t>(insert_snapshots[i].GetValue()) + 1;
+				if (row_snapshot <= dates.first_snapshot) {
+					continue;
+				}
+				if (dates.last_snapshot.IsValid() && row_snapshot > dates.last_snapshot.GetIndex()) {
+					// no later row of the table can replace this one
+					row_snapshot = later_snapshot;
+				}
+				// a row with an inlined deletion keeps the date of that
+				entry.inlined_file_deletions.emplace(position, row_snapshot);
+			}
 		}
 	}
 }

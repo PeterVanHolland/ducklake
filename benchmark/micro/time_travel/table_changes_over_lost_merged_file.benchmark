@@ -1,0 +1,33 @@
+# name: benchmark/micro/time_travel/table_changes_over_lost_merged_file.benchmark
+# description: A table_changes window over a merged file that lost its deletes to an expiry, with a date per row
+# group: [time_travel]
+
+name Table Changes Over Lost Merged File
+group micro
+subgroup time_travel
+
+require ducklake
+
+argument lake rewritten_history_lost_merged_file
+
+argument rows 200000
+
+# The ten files become one at snapshot 12, the rewrite of it is snapshot 23
+argument merge_below 1000000000
+
+argument rewrite 23
+
+# Half of the rows of the merged file are of expired inserts, and the delete file that dated its deletes is gone
+argument expired 7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23
+
+include benchmark/micro/fixtures/rewritten_history.benchmark.in
+
+# The run only reads, so the catalog stays attached and warm between runs
+run
+SELECT change_type, count(*) AS cnt, sum(v) AS sum_v FROM lake.table_changes('t', 6, 33) GROUP BY ALL ORDER BY ALL;
+
+result III
+delete	2020000	1857999090000
+insert	2820000	3138006690000
+update_postimage	180000	342000810000
+update_preimage	180000	342000810000

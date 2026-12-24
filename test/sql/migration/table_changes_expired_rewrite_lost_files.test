@@ -130,14 +130,14 @@ WHERE snapshot_id > 30 ORDER BY ALL
 32	2	delete	3	three
 33	4	insert	4	four
 
-# a merged file with rows of 35 and 36, its rows go after its last insert
+# a merged file with rows of 35 and 36, each row goes after its own insert
 query IIIII
 SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('merged', 35, 40) WHERE snapshot_id > 35
 ORDER BY ALL
 ----
+36	0	delete	1	one
+36	1	delete	2	two
 36	2	insert	3	three
-37	0	delete	1	one
-37	1	delete	2	two
 37	2	delete	3	three
 38	1	insert	2	TWO
 39	0	insert	1	one
@@ -175,9 +175,9 @@ query IIIII
 SELECT snapshot_id, rowid, change_type, a, v FROM dev.table_changes('merged', 35, 40) WHERE snapshot_id > 35
 ORDER BY ALL
 ----
+36	0	delete	1	one
+36	1	delete	2	two
 36	2	insert	3	three
-37	0	delete	1	one
-37	1	delete	2	two
 37	2	delete	3	three
 38	1	insert	2	TWO
 39	0	insert	1	one

@@ -1385,7 +1385,10 @@ protected:
 	                   bool expired = false);
 	//! Dates the rows of files that ended at expired snapshots before the rows that can replace them
 	void DateExpiredEnds(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                     vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_ends);
+	                     vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_ends,
+	                     vector<DuckLakeLostRowDates> &row_dates);
+	//! Dates the rows of files with several snapshots after their own inserts, read from the files
+	void DateLostRows(vector<DuckLakeDeleteScanEntry> &files, const vector<DuckLakeLostRowDates> &row_dates);
 	//! Reads the last insert of the table before each expired end into the memo
 	void ReadLastInserts(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const set<idx_t> &end_snapshots);
 	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes

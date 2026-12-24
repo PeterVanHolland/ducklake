@@ -860,7 +860,9 @@ structure DeleteScanEntry {
     /// The id of the data file.
     file_id: UInt64
 
-    /// The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them.
+    /// The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. For a file
+    /// that was deleted entirely after it lost its delete files, also the rows that were deleted at another snapshot
+    /// than `snapshot_id`.
     @cppMap(keyField: "row_id", valueField: "snapshot_id")
     inlined_file_deletions: InlinedFileDeletionsEntryList = []
 }

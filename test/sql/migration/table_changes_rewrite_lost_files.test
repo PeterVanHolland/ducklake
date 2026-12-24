@@ -186,14 +186,14 @@ ORDER BY ALL
 6	2	insert	3	three
 7	3	insert	4	four
 
-# the rows of the merged file go after the last insert of one of them
+# each row of the merged file goes after its own insert
 query IIIII
 SELECT snapshot_id, rowid, change_type, a, v FROM migrated.table_changes('several', 34, 39) WHERE snapshot_id > 34
 ORDER BY ALL
 ----
+35	0	delete	1	one
+35	1	delete	2	two
 35	2	insert	3	three
-36	0	delete	1	one
-36	1	delete	2	two
 36	2	delete	3	three
 37	1	insert	2	TWO
 38	0	insert	1	one

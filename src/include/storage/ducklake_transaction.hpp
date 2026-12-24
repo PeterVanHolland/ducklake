@@ -247,6 +247,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! The connection that started the transaction, files are read with its settings
+	ClientContext &GetStartingContext() const;
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 

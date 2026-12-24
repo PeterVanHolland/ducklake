@@ -69,6 +69,7 @@ benchmark/micro/time_travel/table_changes_inlined_deletes.benchmark
 benchmark/micro/time_travel/table_changes_poll_after_commit.benchmark
 benchmark/micro/time_travel/table_changes_over_rewrite_after_expiry.benchmark
 benchmark/micro/time_travel/table_changes_over_expired_rewrite.benchmark
+benchmark/micro/time_travel/table_changes_over_lost_merged_file.benchmark
 benchmark/micro/maintenance/flush_inlined_superseded.benchmark
 benchmark/micro/write/delete_commits_rewrite.benchmark
 benchmark/micro/write/delete_commits_rewrite_retry.benchmark

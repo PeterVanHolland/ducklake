@@ -323,3 +323,15 @@ query II
 SELECT count(*), sum(a) FROM old.t
 ----
 10	55
+
+# the number that the entry kept is the one that the next column takes
+statement ok
+ALTER TABLE old.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO old.t VALUES (100, 'new', 7)
+
+query III
+SELECT count(*), sum(a), sum(c) FROM old.t
+----
+11	155	7

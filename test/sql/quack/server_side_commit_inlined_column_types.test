@@ -1,0 +1,352 @@
+# name: test/sql/quack/server_side_commit_inlined_column_types.test
+# description: The server-side commit refuses rows for an inlined data table whose column has another type than the column of the table
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_server_column_types', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.r (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 'plain'), (2, 'it''s')
+
+statement ok
+CREATE TABLE dl.own (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.own VALUES (1, 'plain')
+
+statement ok
+CREATE TABLE dl.nested (id INTEGER, v STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+INSERT INTO dl.nested VALUES (1, {'a': 1, 'b': 'x'})
+
+statement ok
+CREATE TABLE dl.reordered (id INTEGER, v STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+INSERT INTO dl.reordered VALUES (1, {'a': 1, 'b': 'x'})
+
+statement ok
+CREATE TABLE dl.named (id INTEGER, unique_conflict VARCHAR)
+
+statement ok
+INSERT INTO dl.named VALUES (1, 'plain')
+
+statement ok
+CREATE TABLE dl.num (id INTEGER, d DECIMAL(9,2), l INTEGER[])
+
+statement ok
+INSERT INTO dl.num VALUES (1, 1.25, [1, 2])
+
+statement ok
+CREATE TABLE dl.elements (id INTEGER, l INTEGER[])
+
+statement ok
+INSERT INTO dl.elements VALUES (1, [1, 2])
+
+statement ok
+CREATE TABLE dl.maps (id INTEGER, m MAP(VARCHAR, INTEGER))
+
+statement ok
+INSERT INTO dl.maps VALUES (1, MAP {'k': 1})
+
+statement ok
+CREATE TABLE dl.fields (id INTEGER, v STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+INSERT INTO dl.fields VALUES (1, {'a': 1, 'b': 'x'})
+
+# the column of the first table as a direct attach creates it under a profile that stores strings as bytes; this
+# attachment still has it as VARCHAR
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement error
+INSERT INTO dl.r VALUES (4, 'a\x41b')
+----
+Cannot inline a row, because column "s" of type VARCHAR is BLOB in its inlined data table
+
+# nothing is stored, and no snapshot is added
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_1_1')
+----
+2
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT max(snapshot_id) FROM ducklake_snapshot')
+----
+18
+
+# a table whose inlined data table has the columns of the table is written as before
+statement ok
+INSERT INTO dl.own VALUES (4, 'a\x41b')
+
+query IIII
+SELECT id, s, len(s), count(*) OVER () FROM dl.own ORDER BY id
+----
+1	plain	5	2
+4	a\x41b	6	2
+
+# the type of a field counts
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_3_3 ALTER COLUMN v TYPE STRUCT(a INTEGER, b BLOB) USING {''a'': v.a, ''b'': encode(v.b)}')
+
+statement error
+INSERT INTO dl.nested VALUES (2, {'a': 2, 'b': 'a\x41b'})
+----
+Cannot inline a row, because column "v" of type STRUCT(a INTEGER, b VARCHAR) is STRUCT(a INTEGER, b BLOB) in its inlined data table
+
+# the order of the fields does not: older versions stored a field in the order of its ALTER
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_4_4 ALTER COLUMN v TYPE STRUCT(b VARCHAR, a INTEGER) USING {''b'': v.b, ''a'': v.a}')
+
+statement ok
+INSERT INTO dl.reordered VALUES (2, {'a': 2, 'b': 'a\x41b'})
+
+query IIII
+SELECT id, v.a, v.b, len(v.b) FROM dl.reordered ORDER BY id
+----
+1	1	x	1
+2	2	a\x41b	6
+
+# a struct with a field less is another type
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_4_4 ALTER COLUMN v TYPE STRUCT(a INTEGER) USING {''a'': v.a}')
+
+statement error
+INSERT INTO dl.reordered VALUES (3, {'a': 3, 'b': 'z'})
+----
+Cannot inline a row, because column "v" of type STRUCT(a INTEGER, b VARCHAR) is STRUCT(a INTEGER) in its inlined data table
+
+# a refusal is not retried, also when the name of the column holds a word of a conflict
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_5_5 ALTER COLUMN unique_conflict TYPE BLOB USING encode(unique_conflict)')
+
+statement error
+INSERT INTO dl.named VALUES (2, 'a\x41b')
+----
+Failed to commit DuckLake transaction.
+Cannot inline a row, because column "unique_conflict" of type VARCHAR is BLOB in its inlined data table
+
+# the width of a DECIMAL and the type of the elements of a list
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_6_6 ALTER COLUMN d TYPE DECIMAL(18,2)')
+
+statement error
+INSERT INTO dl.num VALUES (2, 2.5, [3])
+----
+Cannot inline a row, because column "d" of type DECIMAL(9,2) is DECIMAL(18,2) in its inlined data table
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_7_7 ALTER COLUMN l TYPE VARCHAR[]')
+
+statement error
+INSERT INTO dl.elements VALUES (2, [3])
+----
+Cannot inline a row, because column "l" of type INTEGER[] is VARCHAR[] in its inlined data table
+
+# the type of the values of a map and the number of the fields of a struct
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_8_8 ALTER COLUMN m TYPE MAP(VARCHAR, BIGINT)')
+
+statement error
+INSERT INTO dl.maps VALUES (2, MAP {'k': 2})
+----
+Cannot inline a row, because column "m" of type MAP(VARCHAR, INTEGER) is MAP(VARCHAR, BIGINT) in its inlined data table
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_9_9 ALTER COLUMN v TYPE STRUCT(a INTEGER, b VARCHAR, c INTEGER) USING {''a'': v.a, ''b'': v.b, ''c'': 0}')
+
+statement error
+INSERT INTO dl.fields VALUES (2, {'a': 2, 'b': 'y'})
+----
+Cannot inline a row, because column "v" of type STRUCT(a INTEGER, b VARCHAR) is STRUCT(a INTEGER, b VARCHAR, c INTEGER) in its inlined data table
+
+# the rows of a transaction that also writes a file are refused together with the file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.own SELECT range + 100, 'file' FROM range(20)
+
+statement ok
+INSERT INTO dl.r VALUES (5, 'a\x41b')
+
+statement error
+COMMIT
+----
+Cannot inline a row, because column "s" of type VARCHAR is BLOB in its inlined data table
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('dl', 'own')) FROM dl.own
+----
+2	0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/quack_server_column_types/**/*.parquet')
+----
+0
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_1_1')
+----
+2
+
+# a table that another transaction changes behind the snapshot of this one is a conflict, as before
+statement ok
+CREATE TABLE dl.changed (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.changed VALUES (1, 1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO dl.changed VALUES (2, 2)
+
+statement ok con2
+ALTER TABLE dl.changed ALTER v SET DATA TYPE BIGINT
+
+statement error con1
+COMMIT
+----
+Transaction conflict - attempting to insert into table with index "10" - but another transaction has altered it
+
+# the fields of a struct in a list are compared as well
+statement ok
+CREATE TABLE dl.deep (id INTEGER, v STRUCT(x INTEGER[], y STRUCT(z VARCHAR))[])
+
+statement ok
+INSERT INTO dl.deep VALUES (1, [{'x': [1], 'y': {'z': 'q'}}])
+
+statement ok
+INSERT INTO dl.deep VALUES (2, [{'x': [2], 'y': {'z': 'a\x41b'}}])
+
+query II
+SELECT id, v[1].y.z FROM dl.deep ORDER BY id
+----
+1	q
+2	a\x41b
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_11_12 ALTER COLUMN v TYPE STRUCT(x INTEGER[], y STRUCT(z BLOB))[] USING list_transform(v, lambda e: {''x'': e.x, ''y'': {''z'': encode(e.y.z)}})')
+
+statement error
+INSERT INTO dl.deep VALUES (3, [{'x': [3], 'y': {'z': 'a\x41b'}}])
+----
+Cannot inline a row, because column "v" of type STRUCT(x INTEGER[], y STRUCT(z VARCHAR))[] is STRUCT(x INTEGER[], y STRUCT(z BLOB))[] in its inlined data table
+
+# the rows are inserted by position: a column with another name, columns in another order, a column less and a column more
+statement ok
+CREATE TABLE dl.renamed (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.renamed VALUES (1, 'plain')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_12_13 RENAME COLUMN s TO payload')
+
+statement error
+INSERT INTO dl.renamed VALUES (2, 'x')
+----
+Cannot inline a row, because its inlined data table has column "payload" in the place of column "s"
+
+statement ok
+CREATE TABLE dl.swapped (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.swapped VALUES (1, '1')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_13_14 RENAME COLUMN id TO held; ALTER TABLE ducklake_inlined_data_13_14 RENAME COLUMN s TO id; ALTER TABLE ducklake_inlined_data_13_14 RENAME COLUMN held TO s; ALTER TABLE ducklake_inlined_data_13_14 ALTER COLUMN s TYPE VARCHAR USING CAST(s AS VARCHAR); ALTER TABLE ducklake_inlined_data_13_14 ALTER COLUMN id TYPE INTEGER USING 0')
+
+statement error
+INSERT INTO dl.swapped VALUES (2, '00123')
+----
+Cannot inline a row, because its inlined data table has column "s" in the place of column "id"
+
+statement ok
+CREATE TABLE dl.shorter (id INTEGER, s VARCHAR, t VARCHAR)
+
+statement ok
+INSERT INTO dl.shorter VALUES (1, 'a', 'b')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_14_15 DROP COLUMN t')
+
+statement error
+INSERT INTO dl.shorter VALUES (2, 'a', 'b')
+----
+Cannot inline a row, because its inlined data table has 5 columns, a row has 6
+
+statement ok
+CREATE TABLE dl.longer (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.longer VALUES (1, 'a')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_15_16 ADD COLUMN extra VARCHAR')
+
+statement error
+INSERT INTO dl.longer VALUES (2, 'a')
+----
+Cannot inline a row, because its inlined data table has 6 columns, a row has 5
+
+# the system columns of the inlined data table have their positions and their number as well
+statement ok
+CREATE TABLE dl.shifted (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.shifted VALUES (1, 'a')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'CREATE TABLE shifted_columns AS SELECT _ducklake_row_id, id, _ducklake_begin_snapshot, s, _ducklake_branch_id FROM ducklake_inlined_data_16_17; DROP TABLE ducklake_inlined_data_16_17; ALTER TABLE shifted_columns RENAME TO ducklake_inlined_data_16_17')
+
+statement error
+INSERT INTO dl.shifted VALUES (2, 'a')
+----
+Cannot inline a row, because its inlined data table has column "_ducklake_begin_snapshot" in the place of column "id"
+
+statement ok
+CREATE TABLE dl.cut (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.cut VALUES (1, 'a')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_17_18 DROP COLUMN _ducklake_branch_id')
+
+statement error
+INSERT INTO dl.cut VALUES (2, 'a')
+----
+Cannot inline a row, because its inlined data table has 4 columns, a row has 5
+
+# a column whose parent is no column of the table is not skipped
+statement ok
+CREATE TABLE dl.orphan (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.orphan VALUES (1, 'plain')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'UPDATE ducklake_column SET parent_column = 999999 WHERE table_id = 18 AND column_name = ''s''; ALTER TABLE ducklake_inlined_data_18_19 ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement error
+INSERT INTO dl.orphan VALUES (2, 'a\x41b')
+----
+Cannot inline a row, because a nested column of its table has no parent column

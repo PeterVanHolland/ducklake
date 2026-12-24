@@ -194,15 +194,43 @@ void DuckLakeServerSideCommit::ReadStagedDroppedFileEntries() {
 	staged_dropped_files_read = true;
 }
 
+unique_ptr<QueryResult> DuckLakeServerSideCommit::ScanColumns(const string &table_ids, const DuckLakeSnapshot &snapshot,
+                                                              bool with_names) {
+	// the server commits on main, so the live columns are those of main at the snapshot
+	string live = "col.end_snapshot IS NULL";
+	if (SupportsRowVisibility(catalog_version)) {
+		live =
+		    DuckLakeMetadataManager::RowVisibility("col", DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
+	}
+	string names = with_names ? ", col.column_name, col.parent_column" : "";
+	string order = with_names ? " ORDER BY col.table_id ASC, col.column_order ASC" : "";
+	return RunQuery(StringUtil::Format("SELECT col.table_id, col.column_id, col.column_type%s "
+	                                   "FROM {METADATA_CATALOG}.ducklake_column col "
+	                                   "WHERE %s AND col.table_id IN (%s)%s",
+	                                   names, live, table_ids, order),
+	                "read column types", snapshot);
+}
+
+//! Adds the column of a row that ScanColumns read with the names
+static void AddColumnRow(const QueryResultRow &row, vector<pair<DuckLakeColumnInfo, optional_idx>> &rows) {
+	DuckLakeColumnInfo column_info;
+	column_info.id = FieldIndex(AsIdx(row, 1));
+	column_info.type = row.GetValue<string>(2);
+	column_info.name = row.GetValue<Identifier>(3);
+	rows.emplace_back(std::move(column_info), OptIdx(row, 4));
+}
+
 void DuckLakeServerSideCommit::ReadColumnTypes() {
 	unordered_set<idx_t> table_ids;
 	auto data_files = ScanStagedTable(DuckLakeStagedTableType::DATA_FILE);
 	for (auto &row : *data_files) {
 		table_ids.insert(AsIdx(row, 1));
 	}
+	unordered_set<idx_t> inlined_table_ids;
 	auto inlined = ScanStagedTable(DuckLakeStagedTableType::INLINED_DATA);
 	for (auto &row : *inlined) {
 		table_ids.insert(AsIdx(row, 0));
+		inlined_table_ids.insert(AsIdx(row, 0));
 	}
 	ReadStagedDroppedFileEntries();
 	for (auto &entry : staged_dropped_file_stats) {
@@ -211,20 +239,118 @@ void DuckLakeServerSideCommit::ReadColumnTypes() {
 	if (table_ids.empty()) {
 		return;
 	}
-	// the server commits on main, so the live columns are those of main at the transaction snapshot
-	string live = "col.end_snapshot IS NULL";
-	if (SupportsRowVisibility(catalog_version)) {
-		live =
-		    DuckLakeMetadataManager::RowVisibility("col", DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");
-	}
-	auto result = RunQuery(StringUtil::Format("SELECT col.table_id, col.column_id, col.column_type "
-	                                          "FROM {METADATA_CATALOG}.ducklake_column col "
-	                                          "WHERE %s AND col.table_id IN (%s)",
-	                                          live, JoinIds(table_ids)),
-	                       "read column types", transaction_snapshot);
+	auto result = ScanColumns(JoinIds(table_ids), transaction_snapshot, !inlined_table_ids.empty());
 	for (auto &row : *result) {
-		column_types.emplace(make_pair(TableIndex(AsIdx(row, 0)), FieldIndex(AsIdx(row, 1))),
+		TableIndex table_id(AsIdx(row, 0));
+		column_types.emplace(make_pair(table_id, FieldIndex(AsIdx(row, 1))),
 		                     DuckLakeTypes::FromString(row.GetValue<string>(2)));
+		if (inlined_table_ids.count(table_id.index)) {
+			AddColumnRow(row, staged_column_rows[table_id]);
+		}
+	}
+}
+
+//! The column of a row with the columns that are nested in it
+static DuckLakeColumnInfo GetNestedColumn(const vector<pair<DuckLakeColumnInfo, optional_idx>> &rows,
+                                          const unordered_map<idx_t, vector<idx_t>> &children, idx_t row_idx,
+                                          idx_t &column_count) {
+	auto column = rows[row_idx].first;
+	column_count++;
+	auto nested = children.find(column.id.index);
+	if (nested != children.end()) {
+		for (auto child_idx : nested->second) {
+			column.children.push_back(GetNestedColumn(rows, children, child_idx, column_count));
+		}
+	}
+	return column;
+}
+
+//! The names and types of the columns of a table from its rows of ducklake_column
+static vector<pair<Identifier, LogicalType>>
+GetTableColumnTypes(const vector<pair<DuckLakeColumnInfo, optional_idx>> &rows) {
+	unordered_map<idx_t, vector<idx_t>> children;
+	for (idx_t row_idx = 0; row_idx < rows.size(); row_idx++) {
+		if (rows[row_idx].second.IsValid()) {
+			children[rows[row_idx].second.GetIndex()].push_back(row_idx);
+		}
+	}
+	vector<pair<Identifier, LogicalType>> result;
+	idx_t column_count = 0;
+	for (idx_t row_idx = 0; row_idx < rows.size(); row_idx++) {
+		if (!rows[row_idx].second.IsValid()) {
+			auto column = GetNestedColumn(rows, children, row_idx, column_count);
+			result.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
+		}
+	}
+	if (column_count != rows.size()) {
+		throw InvalidInputException("Cannot inline a row, because a nested column of its table has no parent column");
+	}
+	return result;
+}
+
+//! What an inlined data table has in the place of the columns of its table, as the text of an error
+static string GetInlinedColumnMismatch(const TableDescription &inlined_table, bool row_visibility,
+                                       const vector<pair<Identifier, LogicalType>> &columns) {
+	// FormatInlinedDataInsert writes the row id and the begin snapshot in front of the cells of a row, the end
+	// snapshot behind them before 2.0, and the branch behind the cells from 2.0 on
+	idx_t leading = row_visibility ? 2 : 3;
+	idx_t trailing = row_visibility ? 1 : 0;
+	auto &stored = inlined_table.columns;
+	if (stored.size() != leading + columns.size() + trailing) {
+		return StringUtil::Format("Cannot inline a row, because its inlined data table has %d columns, a row has %d",
+		                          stored.size(), leading + columns.size() + trailing);
+	}
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &column = stored[leading + i];
+		if (!(column.Name() == columns[i].first)) {
+			return StringUtil::Format("Cannot inline a row, because its inlined data table has column %s in the "
+			                          "place of column %s",
+			                          column.Name(), columns[i].first);
+		}
+		if (!DuckLakeTypes::SameColumnType(column.Type(), columns[i].second)) {
+			return StringUtil::Format("Cannot inline a row, because column %s of type %s is %s in its inlined "
+			                          "data table",
+			                          column.Name(), columns[i].second, column.Type());
+		}
+	}
+	return string();
+}
+
+void DuckLakeServerSideCommit::VerifyInlinedColumnTypes() {
+	if (staged_inlined_tuples.empty()) {
+		return;
+	}
+	auto database_name = DatabaseManager::GetDefaultDatabase(*fresh_conn.context);
+	if (!Catalog::GetCatalog(context, database_name).IsDuckCatalog()) {
+		// another database reports column types of its own
+		return;
+	}
+	bool row_visibility = SupportsRowVisibility(catalog_version);
+	for (auto &entry : staged_inlined_tuples) {
+		auto rows = staged_column_rows.find(entry.first);
+		auto &inlined_table_name = ResolveInlinedTableName(entry.first);
+		if (rows == staged_column_rows.end() || inlined_table_name.empty()) {
+			continue;
+		}
+		// the insert would cast the rows to the columns, which a client under a metadata profile has created
+		auto table_info = fresh_conn.TableInfo(database_name, metadata_schema_name, inlined_table_name);
+		if (!table_info) {
+			continue;
+		}
+		auto columns = GetTableColumnTypes(rows->second);
+		if (GetInlinedColumnMismatch(*table_info, row_visibility, columns).empty()) {
+			continue;
+		}
+		// a table that changed behind the snapshot of the transaction is left to the conflict check
+		vector<pair<DuckLakeColumnInfo, optional_idx>> latest_rows;
+		auto result = ScanColumns(to_string(entry.first.index), ReadLatestSnapshot(), true);
+		for (auto &row : *result) {
+			AddColumnRow(row, latest_rows);
+		}
+		auto mismatch = GetInlinedColumnMismatch(*table_info, row_visibility, GetTableColumnTypes(latest_rows));
+		if (!mismatch.empty()) {
+			throw InvalidInputException(mismatch);
+		}
 	}
 }
 
@@ -676,6 +802,9 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	};
 	ctx.prepare_retry = [this]() {
 		fresh_conn.BeginTransaction();
+	};
+	ctx.verify_commit_targets = [this]() {
+		VerifyInlinedColumnTypes();
 	};
 	ctx.query_metadata = [this](string q) {
 		// Snapshot-scoped placeholders are absent on this path; empty snapshot is a no-op.

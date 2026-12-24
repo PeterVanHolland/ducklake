@@ -1,0 +1,65 @@
+# name: test/sql/create_table_inline_partition_sort/table_sql_text_unknown_option.test
+# description: The SQL text of a table leaves out a stored option that this version cannot set
+# group: [create_table_inline_partition_sort]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/sql_text_unknown_option.db' AS lake (DATA_PATH '{TEST_DIR}/sql_text_unknown_option')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER) WITH (parquet_version = 2)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+# an option of the table that another writer stored
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata
+SELECT 'mykey', 'myvalue', 'table', table_id FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 't'
+
+# a name that only DuckLake sets, and the name of an option in another case
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata
+SELECT k, v, 'table', table_id
+FROM __ducklake_metadata_lake.ducklake_table, (VALUES ('created_by', 'x'), ('PARQUET_COMPRESSION', 'zstd')) stored(k, v)
+WHERE table_name = 't'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/sql_text_unknown_option.db' AS lake
+
+query III
+SELECT option_name, value, scope_entry FROM ducklake_options('lake') WHERE scope = 'TABLE' ORDER BY option_name
+----
+PARQUET_COMPRESSION	zstd	main.t
+created_by	x	main.t
+mykey	myvalue	main.t
+parquet_version	V2	main.t
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'lake'
+----
+CREATE TABLE t(i INTEGER) WITH ('parquet_version'='2');
+
+# the copy creates the table with the options that it can set
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/sql_text_unknown_option_2.db' AS lake2 (DATA_PATH '{TEST_DIR}/sql_text_unknown_option_2')
+
+statement ok
+COPY FROM DATABASE lake TO lake2
+
+query III
+SELECT option_name, value, scope_entry FROM ducklake_options('lake2') WHERE scope = 'TABLE' ORDER BY option_name
+----
+parquet_version	V2	main.t
+
+query I
+SELECT * FROM lake2.t ORDER BY i
+----
+1
+2

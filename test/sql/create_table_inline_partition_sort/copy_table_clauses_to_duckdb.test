@@ -1,0 +1,45 @@
+# name: test/sql/create_table_inline_partition_sort/copy_table_clauses_to_duckdb.test
+# description: A copy of a DuckLake into a DuckDB database leaves out the clauses that a DuckDB table does not have
+# group: [create_table_inline_partition_sort]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/copy_table_clauses_to_duckdb')
+
+statement ok
+CREATE TABLE lake.a (i INTEGER DEFAULT 5, s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY (year(d), i) SORTED BY (s) WITH (target_file_size = '1MB')
+
+statement ok
+INSERT INTO lake.a SELECT range % 3, 's' || range, DATE '2020-01-01' + (range * 100)::INTEGER FROM range(30)
+
+statement ok
+CREATE TABLE lake.b (i INTEGER)
+
+statement ok
+ATTACH ':memory:' AS plain
+
+statement ok
+COPY FROM DATABASE lake TO plain
+
+query I
+SELECT sql FROM duckdb_tables() WHERE database_name = 'plain' ORDER BY table_name
+----
+CREATE TABLE a(i INTEGER DEFAULT(5), s VARCHAR NOT NULL, d DATE);
+CREATE TABLE b(i INTEGER);
+
+query I
+SELECT count(*) FROM plain.a
+----
+30
+
+query III
+SELECT * FROM plain.a EXCEPT SELECT * FROM lake.a
+----

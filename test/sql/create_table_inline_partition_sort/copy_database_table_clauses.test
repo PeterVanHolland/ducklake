@@ -1,0 +1,166 @@
+# name: test/sql/create_table_inline_partition_sort/copy_database_table_clauses.test
+# description: A copy and an export of a DuckLake keep the partition key, the sort key and the options of a table
+# group: [create_table_inline_partition_sort]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DUCKLAKE_CONNECTION_2 {TEST_DIR}/{UUID}_2.db
+
+test-env DUCKLAKE_CONNECTION_3 {TEST_DIR}/{UUID}_3.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/copy_table_clauses')
+
+# the SQL text of a table, with every clause on a line of its own
+statement ok
+CREATE MACRO memory.main.sql_of(tbl, db := 'lake') AS TABLE
+SELECT unnest(string_split(regexp_replace(sql, ' (PARTITIONED BY|SORTED BY|WITH \()', chr(10) || '\1', 'g'), chr(10)))
+FROM duckdb_tables() WHERE database_name = db AND table_name = tbl
+
+statement ok
+CREATE TABLE lake.a (i INTEGER DEFAULT 5, s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY (year(d), i) SORTED BY (s) WITH (target_file_size = '1MB')
+
+statement ok
+INSERT INTO lake.a SELECT range % 3, 's' || range, DATE '2020-01-01' + (range * 100)::INTEGER FROM range(30)
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'a')
+----
+24
+
+# every option that a table can have
+statement ok
+CREATE TABLE lake.o (i INTEGER, s VARCHAR) WITH (target_file_size = '3MB', parquet_version = 1,
+parquet_compression = 'snappy', parquet_compression_level = 3, data_inlining_row_limit = 7,
+parquet_row_group_size = 1000, parquet_row_group_size_bytes = '2MB', hive_file_pattern = false,
+rewrite_delete_threshold = 0.5, auto_compact = false, per_thread_output = true, sort_on_insert = false,
+skip_stats_columns = ['s'])
+
+statement ok
+INSERT INTO lake.o SELECT range, 's' || range FROM range(30)
+
+statement ok
+CREATE TABLE source_options AS
+SELECT option_name, value FROM ducklake_options('lake') WHERE scope = 'TABLE' AND scope_entry = 'main.o'
+
+query I
+SELECT count(*) FROM source_options
+----
+13
+
+statement ok
+SET VARIABLE sql_of_o = (SELECT sql FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 'o')
+
+# a copy into another DuckLake
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION_2}' AS lake2 (DATA_PATH '{DATA_PATH}/copy_table_clauses_2')
+
+statement ok
+COPY FROM DATABASE lake TO lake2
+
+query I
+SELECT * FROM memory.main.sql_of('a', db := 'lake2')
+----
+CREATE TABLE a(i INTEGER DEFAULT(5), s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY ("year"(d),i)
+SORTED BY (s)
+WITH ('target_file_size'='1000000 bytes');
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake2', 'a')
+----
+24
+
+query II
+SELECT option_name, value FROM ducklake_options('lake2') WHERE scope = 'TABLE' AND scope_entry = 'main.a'
+----
+target_file_size	1000000
+
+query I
+SELECT sql = getvariable('sql_of_o') FROM duckdb_tables() WHERE database_name = 'lake2' AND table_name = 'o'
+----
+true
+
+query II
+SELECT option_name, value FROM ducklake_options('lake2') WHERE scope = 'TABLE' AND scope_entry = 'main.o'
+EXCEPT SELECT * FROM source_options
+----
+
+query I
+SELECT count(*) FROM ducklake_options('lake2') WHERE scope = 'TABLE' AND scope_entry = 'main.o'
+----
+13
+
+query II
+SELECT (SELECT count(*) FROM lake2.a), (SELECT count(*) FROM lake2.o)
+----
+30	30
+
+query III
+SELECT * FROM lake2.a EXCEPT SELECT * FROM lake.a
+----
+
+# an export, imported into another DuckLake
+statement ok
+USE lake
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/copy_table_clauses_export' (FORMAT parquet)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION_3}' AS lake3 (DATA_PATH '{DATA_PATH}/copy_table_clauses_3')
+
+statement ok
+USE lake3
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/copy_table_clauses_export'
+
+query I
+SELECT * FROM memory.main.sql_of('a', db := 'lake3')
+----
+CREATE TABLE a(i INTEGER DEFAULT(5), s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY ("year"(d),i)
+SORTED BY (s)
+WITH ('target_file_size'='1000000 bytes');
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake3', 'a')
+----
+24
+
+query II
+SELECT option_name, value FROM ducklake_options('lake3') WHERE scope = 'TABLE' AND scope_entry = 'main.a'
+----
+target_file_size	1000000
+
+query I
+SELECT sql = getvariable('sql_of_o') FROM duckdb_tables() WHERE database_name = 'lake3' AND table_name = 'o'
+----
+true
+
+query II
+SELECT option_name, value FROM ducklake_options('lake3') WHERE scope = 'TABLE' AND scope_entry = 'main.o'
+EXCEPT SELECT * FROM memory.source_options
+----
+
+query I
+SELECT count(*) FROM ducklake_options('lake3') WHERE scope = 'TABLE' AND scope_entry = 'main.o'
+----
+13
+
+query II
+SELECT (SELECT count(*) FROM lake3.a), (SELECT count(*) FROM lake3.o)
+----
+30	30
+
+query III
+SELECT * FROM lake3.a EXCEPT SELECT * FROM lake.a
+----

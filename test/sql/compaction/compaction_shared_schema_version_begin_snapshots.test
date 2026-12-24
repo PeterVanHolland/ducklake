@@ -1,0 +1,142 @@
+# name: test/sql/compaction/compaction_shared_schema_version_begin_snapshots.test
+# description: one statement reads tables whose schema versions share a begin at two snapshots
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+INSERT INTO dl.t VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (3, 300)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 400)
+
+statement ok
+ALTER TABLE dl.t DROP COLUMN a
+
+statement ok
+CREATE TABLE dl.i (a INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'i')
+
+statement ok
+ALTER TABLE dl.i ADD COLUMN b INTEGER
+
+statement ok
+CREATE TABLE dl.j (a INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'j')
+
+statement ok
+INSERT INTO dl.i VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.i DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.j ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.j VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.j ADD COLUMN c INTEGER
+
+query III
+SELECT begin_snapshot, schema_version, table_id FROM __ducklake_metadata_dl.ducklake_schema_versions ORDER BY ALL
+----
+1	1	1
+4	2	1
+5	3	1
+8	4	1
+9	5	2
+10	6	2
+11	7	3
+13	8	2
+14	9	3
+16	10	3
+
+# the schema versions of t share its begin and so do the first two of i and of j, as DuckDB 1.5.1 migrated them
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 1 WHERE schema_version <= 4
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 9 WHERE schema_version = 6
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 11 WHERE schema_version = 9
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+# the first two files of t are read before b ended and the last two before a ended
+query IIII
+CALL ducklake_merge_adjacent_files('dl', 't')
+----
+main	t	2	1
+main	t	2	1
+
+query I
+SELECT c FROM dl.t ORDER BY ALL
+----
+300
+400
+NULL
+NULL
+
+query II
+SELECT a, c FROM dl.t AT (VERSION => 7) ORDER BY ALL
+----
+1	NULL
+2	NULL
+3	300
+4	400
+
+query II
+SELECT a, b FROM dl.t AT (VERSION => 3) ORDER BY ALL
+----
+1	10
+2	20
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+# the row of i is read before i lost b and the row of j before j got c, three snapshots later
+query II
+SELECT (SELECT b FROM dl.i AT (VERSION => 12)), (SELECT b FROM dl.j)
+----
+10	20

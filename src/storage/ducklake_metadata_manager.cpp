@@ -5,6 +5,7 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "functions/ducklake_table_functions.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -10504,9 +10505,11 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
 	}
 
-	// files of the open transactions of every DuckLake, collected before the listing and again behind it
+	// files of running statements, then of the open transactions of every DuckLake, before the listing and behind it
 	auto &transaction_manager = transaction.manager.Cast<DuckLakeTransactionManager>();
+	auto &db = transaction.GetCatalog().GetDatabase();
 	vector<string> written_files;
+	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	transaction_manager.GetWrittenFiles(written_files);
 
 	auto query = StringUtil::Format(R"(SELECT filename
@@ -10517,6 +10520,7 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	DuckLakePendingFiles::GetPendingFiles(db, written_files);
 	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path));

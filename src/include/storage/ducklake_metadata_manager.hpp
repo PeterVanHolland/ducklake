@@ -599,6 +599,10 @@ public:
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
 	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	//! The snapshots at which a column of the table began or ended, in ascending order
+	vector<idx_t> GetColumnChangeSnapshots(TableIndex table_id);
+	//! Whether a column of the table began at a snapshot that begins none of its schema versions
+	bool HasColumnWithoutSchemaVersion(TableIndex table_id);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
@@ -608,12 +612,17 @@ public:
 	virtual idx_t GetBeginSnapshotForTable(TableIndex table_id);
 	//! The begin snapshot and schema version of the latest version row of the table at or below the schema version.
 	//! The table is the same at both versions, and the snapshot has the version, so it can load the cached schema
+	//! The last of several rows with one begin is read at the end of its range
 	virtual DuckLakeSnapshot GetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
+	//! The snapshots that ended columns of the table, in order
+	vector<idx_t> GetColumnEndSnapshots(TableIndex table_id);
+	//! The newest snapshot the transaction sees the table at, invalid when there is none
+	DuckLakeSnapshot GetNewestTableSnapshot(TableIndex table_id);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The net row count of the data files that were committed before the snapshot's next file id
 	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
@@ -1579,6 +1588,8 @@ protected:
 	bool probed_all_columns = false;
 	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
 	bool rebuilds_snapshots = false;
+	//! The tables with a column that began at a snapshot that begins none of their schema versions, once read
+	shared_ptr<const unordered_set<idx_t>> tables_without_schema_version;
 	bool read_file_counts = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;

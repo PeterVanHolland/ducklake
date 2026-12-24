@@ -159,6 +159,8 @@ public:
 	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Pins an entry that no query reads for its schema version
+	void Keep(shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 
@@ -537,6 +539,9 @@ public:
 	//! Cache the version row snapshot of a committed (table, schema version) pair. Version rows are written once
 	//! with a new schema version and never updated, so the latest row at or below a committed version is permanent.
 	void CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version, DuckLakeSnapshot snapshot);
+	//! The tables with a column that begins none of their schema versions, nullptr when not read at the schema version
+	shared_ptr<const unordered_set<idx_t>> TryGetTablesWithoutSchemaVersion(idx_t schema_version);
+	void CacheTablesWithoutSchemaVersion(idx_t schema_version, shared_ptr<const unordered_set<idx_t>> tables);
 	//! Whether a commit found values of the column at the snapshot, which then keeps its unknown table bounds
 	bool ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
 	void SetColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id);
@@ -579,6 +584,7 @@ private:
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
+	string SchemaCacheKey(const DuckLakeSnapshot &snapshot) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for
 	struct SharedLoad {
@@ -675,10 +681,14 @@ private:
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed
 	mutex inlined_deletion_listing_lock;
-	//! Cache of (table_id, schema_version) -> (begin_snapshot, schema_version) of the latest version row at or below
+	//! Cache of (table_id, schema_version) -> (snapshot_id, schema_version) that GetSchemaVersionRowSnapshot found for
 	//! it. Version rows are never updated, so entries are permanent (only committed rows are cached)
 	mutex schema_version_snapshot_lock;
 	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> schema_version_row_snapshots;
+	//! The tables with a column that begins none of their schema versions, as read at a schema version
+	mutex tables_without_schema_version_lock;
+	optional_idx tables_without_schema_version_at;
+	shared_ptr<const unordered_set<idx_t>> tables_without_schema_version;
 	mutex columns_with_values_lock;
 	optional_idx columns_with_values_snapshot;
 	set<pair<idx_t, idx_t>> columns_with_values;

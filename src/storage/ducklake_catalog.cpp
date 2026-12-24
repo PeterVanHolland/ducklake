@@ -329,6 +329,13 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t q
 	return query_entries.emplace(schema_version, std::move(entry)).first->second;
 }
 
+void DuckLakeSchemaPinState::Keep(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	D_ASSERT(entry);
+	lock_guard<mutex> guard(lock);
+	auto *raw = entry.get();
+	pins.emplace(raw, std::move(entry));
+}
+
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
 	DuckLakeTransactionState::EnsureCommitInfoProvided(IsCommitInfoRequired(), commit_info);
 }
@@ -572,7 +579,8 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version) {
-	if (!OnBranch()) {
+	// a catalog opened at a snapshot can predate the version asked for
+	if (!OnBranch() && !CatalogSnapshot()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
@@ -594,13 +602,16 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
-	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
-	auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
-	if (query_entry) {
-		return query_entry;
+	bool has_schema_version = snapshot.schema_version != DConstants::INVALID_INDEX;
+	if (has_schema_version) {
+		// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
+		auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
+		if (query_entry) {
+			return query_entry;
+		}
 	}
 	auto &cache = GetObjectCacheInstance();
-	auto key = SchemaCacheKey(snapshot.schema_version);
+	auto key = SchemaCacheKey(snapshot);
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (!cached) {
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
@@ -613,6 +624,11 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 			                                                     GetNewUncommittedCatalogVersion());
 			TrackCacheEntry(key, cached);
 		}
+	}
+	if (!has_schema_version) {
+		// a set cached by its snapshot is not the set that a query reads for a schema version
+		transaction.KeepSchemaCacheEntry(cached);
+		return cached;
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
@@ -1748,6 +1764,21 @@ void DuckLakeCatalog::CacheSchemaVersionRowSnapshot(TableIndex table_id, idx_t s
 	    make_pair(snapshot.snapshot_id, snapshot.schema_version);
 }
 
+shared_ptr<const unordered_set<idx_t>> DuckLakeCatalog::TryGetTablesWithoutSchemaVersion(idx_t schema_version) {
+	lock_guard<mutex> guard(tables_without_schema_version_lock);
+	if (!tables_without_schema_version_at.IsValid() || tables_without_schema_version_at.GetIndex() != schema_version) {
+		return nullptr;
+	}
+	return tables_without_schema_version;
+}
+
+void DuckLakeCatalog::CacheTablesWithoutSchemaVersion(idx_t schema_version,
+                                                      shared_ptr<const unordered_set<idx_t>> tables) {
+	lock_guard<mutex> guard(tables_without_schema_version_lock);
+	tables_without_schema_version_at = schema_version;
+	tables_without_schema_version = std::move(tables);
+}
+
 bool DuckLakeCatalog::ColumnHoldsValues(TableIndex table_id, FieldIndex column_id, idx_t snapshot_id) {
 	lock_guard<mutex> guard(columns_with_values_lock);
 	if (!columns_with_values_snapshot.IsValid() || columns_with_values_snapshot.GetIndex() != snapshot_id) {
@@ -1831,6 +1862,14 @@ string DuckLakeCatalog::NetRowCountCacheKey(TableIndex table_id) const {
 string DuckLakeCatalog::SchemaCacheKey(idx_t schema_version) const {
 	// a loaded schema holds the name of the DuckLake, its macros for one, so a new name loads it again
 	return StringUtil::Format("ducklake:%s:%s:schema:%llu", instance_id, GetName(), schema_version);
+}
+
+string DuckLakeCatalog::SchemaCacheKey(const DuckLakeSnapshot &snapshot) const {
+	if (snapshot.schema_version != DConstants::INVALID_INDEX) {
+		return SchemaCacheKey(snapshot.schema_version);
+	}
+	// a snapshot without a known schema version has its schema cached by the snapshot
+	return StringUtil::Format("ducklake:%s:%s:snapshot_schema:%llu", instance_id, GetName(), snapshot.snapshot_id);
 }
 
 void DuckLakeCatalog::InvalidateTableStatsCache(idx_t next_file_id, TableIndex table_id) {

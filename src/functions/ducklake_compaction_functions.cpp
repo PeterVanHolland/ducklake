@@ -205,6 +205,8 @@ struct DuckLakeCompactionGroup {
 	//! Unset when the file can be rewritten under the latest schema (compatible files then share one bucket);
 	//! otherwise the file's own schema_version, keeping incompatible files isolated.
 	optional_idx schema_version;
+	//! The schema snapshot of the file, for a file that has one
+	optional_idx schema_snapshot;
 	optional_idx partition_id;
 	vector<Value> partition_values;
 };
@@ -214,6 +216,9 @@ struct DuckLakeCompactionGroupHash {
 		uint64_t hash = 0;
 		if (group.schema_version.IsValid()) {
 			hash ^= std::hash<idx_t>()(group.schema_version.GetIndex());
+		}
+		if (group.schema_snapshot.IsValid()) {
+			hash ^= std::hash<idx_t>()(group.schema_snapshot.GetIndex());
 		}
 		if (group.partition_id.IsValid()) {
 			hash ^= std::hash<idx_t>()(group.partition_id.GetIndex());
@@ -231,7 +236,8 @@ struct DuckLakeCompactionGroupHash {
 
 struct DuckLakeCompactionGroupEquality {
 	bool operator()(const DuckLakeCompactionGroup &a, const DuckLakeCompactionGroup &b) const {
-		return a.schema_version == b.schema_version && a.partition_id == b.partition_id &&
+		return a.schema_version == b.schema_version && a.schema_snapshot == b.schema_snapshot &&
+		       a.partition_id == b.partition_id &&
 		       std::equal(a.partition_values.begin(), a.partition_values.end(), b.partition_values.begin(),
 		                  b.partition_values.end(), ValueEquality());
 	}
@@ -262,6 +268,12 @@ static bool FieldsPreservedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &o
 		}
 	}
 	return true;
+}
+
+//! The schema version of a file and its schema snapshot, invalid without one
+static pair<idx_t, idx_t> SchemaKey(const DuckLakeCompactionFileEntry &file) {
+	auto schema_snapshot = file.schema_snapshot.IsValid() ? file.schema_snapshot.GetIndex() : DConstants::INVALID_INDEX;
+	return make_pair(file.schema_version, schema_snapshot);
 }
 
 static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
@@ -302,38 +314,46 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		bool fields_preserved = false;
 		bool timestamps_retyped = false;
 	};
-	unordered_map<idx_t, SchemaVersionChanges> version_changes;
-	auto get_version_changes = [&](idx_t schema_version) -> const SchemaVersionChanges & {
-		auto entry = version_changes.find(schema_version);
+	map<pair<idx_t, idx_t>, SchemaVersionChanges> version_changes;
+	auto get_version_changes = [&](const DuckLakeCompactionFileEntry &file) -> const SchemaVersionChanges & {
+		auto key = SchemaKey(file);
+		auto entry = version_changes.find(key);
 		if (entry == version_changes.end()) {
 			SchemaVersionChanges changes;
-			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+			auto version_table = GetSchemaTable(file.schema_version, file.schema_snapshot);
 			if (version_table) {
 				auto &field_ids = version_table->GetFieldData().GetFieldIds();
 				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
 				changes.timestamps_retyped = TimestampRetypedInLatest(field_ids, latest_field_data);
 			}
-			entry = version_changes.emplace(schema_version, changes).first;
+			entry = version_changes.emplace(key, changes).first;
 		}
 		return entry->second;
 	};
-	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
+	auto can_merge_into_latest = [&](const DuckLakeCompactionFileEntry &file) -> bool {
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;
 		}
-		if (schema_version == latest_schema_version) {
+		if (file.after_late_column) {
+			// its group keeps the merged file apart from the files that a later compaction still takes
+			return false;
+		}
+		if (file.schema_version == latest_schema_version && !file.schema_snapshot.IsValid()) {
 			return true;
 		}
 		if (!catalog.SupportsV1_1Metadata()) {
 			// DuckLake 1.0 compaction derives the schema of a file from its begin snapshot
 			return false;
 		}
-		return get_version_changes(schema_version).fields_preserved;
+		return get_version_changes(file).fields_preserved;
 	};
 	// an added file can hold timestamps finer than its schema version, which reading at that version rounds
-	auto rounds_added_file = [&](idx_t schema_version) -> bool {
-		return schema_version != latest_schema_version && get_version_changes(schema_version).timestamps_retyped;
+	auto rounds_added_file = [&](const DuckLakeCompactionFileEntry &file) -> bool {
+		if (file.schema_version == latest_schema_version && !file.schema_snapshot.IsValid()) {
+			return false;
+		}
+		return get_version_changes(file).timestamps_retyped;
 	};
 
 	// iterate over the files and split into separate compaction groups
@@ -355,14 +375,15 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			continue;
 		}
 		// only added files have a name mapping
-		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate.schema_version)) {
+		if (candidate.file.mapping_id.IsValid() && rounds_added_file(candidate)) {
 			continue;
 		}
 		// construct the compaction group for this file - i.e. the set of candidate files we can compact it with
 		DuckLakeCompactionGroup group;
-		if (!can_merge_into_latest(candidate.schema_version)) {
+		if (!can_merge_into_latest(candidate)) {
 			// incompatible with the latest schema - keep this file isolated in its own schema_version group
 			group.schema_version = candidate.schema_version;
+			group.schema_snapshot = candidate.schema_snapshot;
 		}
 		group.partition_id = candidate.file.partition_id;
 		group.partition_values = candidate.file.partition_values;
@@ -537,6 +558,20 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::InsertSort(Binder &binder, unique
 	return LogicalProjection::CreateIdentity(binder.GenerateTableIndex(), std::move(order));
 }
 
+optional_ptr<DuckLakeTableEntry> DuckLakeCompactor::GetSchemaTable(idx_t schema_version, optional_idx schema_snapshot) {
+	if (!schema_snapshot.IsValid()) {
+		return catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+	}
+	DuckLakeSnapshot snapshot(schema_snapshot.GetIndex(), DConstants::INVALID_INDEX, 0, 0);
+	auto entry = catalog.GetEntryById(transaction, snapshot, table_id);
+	if (!entry) {
+		// LCOV_EXCL_START
+		return nullptr;
+		// LCOV_EXCL_STOP
+	}
+	return &entry->Cast<DuckLakeTableEntry>();
+}
+
 optional_ptr<DuckLakeTableEntry>
 DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const DuckLakeCompactionFileEntry &source_file,
                                              idx_t partition_id) {
@@ -548,7 +583,7 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 		return nullptr;
 	}
 	auto partition_table =
-	    catalog.GetTableAtSchemaVersion(transaction, table_id, source_file.partition_schema_version.GetIndex());
+	    GetSchemaTable(source_file.partition_schema_version.GetIndex(), source_file.partition_schema_snapshot);
 	if (!partition_table) {
 		throw InternalException("DuckLakeCompactor: failed to find table entry for partition schema");
 	}
@@ -619,7 +654,7 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
 unique_ptr<LogicalOperator>
 DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry> source_files,
                                              bool bind_to_latest_schema) {
-	// cross-schema groups bind to the latest snapshot and others to the start of their schema version
+	// cross-schema groups bind to the latest snapshot and others to the table of their schema version
 	optional_ptr<DuckLakeTableEntry> entry;
 	if (bind_to_latest_schema) {
 		auto latest_entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table_id);
@@ -627,7 +662,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 			entry = &latest_entry->Cast<DuckLakeTableEntry>();
 		}
 	} else {
-		entry = catalog.GetTableAtSchemaVersion(transaction, table_id, source_files[0].schema_version);
+		entry = GetSchemaTable(source_files[0].schema_version, source_files[0].schema_snapshot);
 	}
 	if (!entry) {
 		throw InternalException("DuckLakeCompactor: failed to find table entry for given snapshot id");

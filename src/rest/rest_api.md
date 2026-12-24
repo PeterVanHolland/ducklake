@@ -236,12 +236,14 @@ SELECT * FROM ducklake_rest_rows('http://localhost:8181', 'POST', '/v1/tables/1/
 ```
 
 The tables of files have one row per entry of the list, and a column for each member of the entry, with the name of the
-member. The members that only a catalog at a branch sets (`delete_snapshot_filter_max` of a file;
+member. The one exception is `record_count` of an entry of `extended_files` and of `deletions`, whose column is
+`row_count`. The members that only a catalog at a branch sets (`delete_snapshot_filter_max` of a file;
 `previous_delete_snapshot_max`, `row_snapshot_max` and `earlier_delete_files` of a deletion) are the last columns, and
 only the tables of a catalog at a branch have them.
 Members that have their default value are `NULL`, and the members of a file (`file`, `delete_file`,
-`previous_delete_file`) are structs with the members `path`, `encryption_key`, `file_size_bytes`, `footer_size` and
-`format`. `column_min_max` is a list of structs with the members `column_id`, `min`, `max` and `contains_nan`, and
+`previous_delete_file`) are structs with the members `path`, `encryption_key`, `file_size_bytes`, `footer_size`,
+`format`, `row_count` and `row_group_count`. `column_min_max` is a list of structs with the members `column_id`, `min`,
+`max` and `contains_nan`, and
 `inlined_file_deletions` of a deletion is a list of structs with the members `row_id` and `snapshot_id`, and
 `earlier_delete_files` is a list of structs with the members of a file, then `begin_snapshot` and `snapshot_max`.
 Lists that are empty are `NULL`.
@@ -250,8 +252,12 @@ The table of `inlined_data` has the row id, the begin and the end snapshot of th
 with the Arrow types of their DuckLake types. In the rows of a `scan` and of `insertions` of a catalog at a branch the
 end snapshot is `NULL`. Types that Arrow does not have are
 [extension types](https://arrow.apache.org/docs/format/Columnar.html#extension-types) of the Arrow implementation of
-DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
-inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
+DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). In the tables of a response a `boolean` is an extension
+type as well, `arrow.bool8` (an `int8` that is 0 or 1), and not the boolean type of Arrow, also inside a nested type and
+in the boolean members of the tables of files (`contains_nan` and `file_deleted`). The table is part of the response if
+the table has inlined data, also if it has no rows. The stream that a scan publishes (`publish_inlined_data`) has the
+columns and the types of this table. The table of an `insert_rows` request has the columns of the table, and a `boolean`
+column of it can have either of the two types.
 
 ## Specification
 

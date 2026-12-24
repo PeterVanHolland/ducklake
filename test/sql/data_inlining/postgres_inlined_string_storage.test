@@ -1,0 +1,277 @@
+# name: test/sql/data_inlining/postgres_inlined_string_storage.test
+# description: The Postgres metadata manager refuses to insert into an inlined table that stores strings as text
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_string_storage CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_string_storage_latin CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_string_storage_v10 CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=utf8' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_string_storage', METADATA_SCHEMA 'inlined_string_storage', DATA_INLINING_ROW_LIMIT 200)
+
+statement ok
+CREATE TABLE dl.t(id INTEGER, s VARCHAR, u VARCHAR, d DATE)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'a', 'b', DATE '2026-01-01')
+
+statement ok
+CREATE TABLE dl.j(id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO dl.j VALUES (1, '{"k": 1}')
+
+statement ok
+CREATE TABLE dl.v(id INTEGER, x VARIANT)
+
+statement ok
+INSERT INTO dl.v VALUES (1, 's'::VARIANT)
+
+statement ok
+CREATE TABLE dl.e(id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.e VALUES (1, 'a')
+
+statement ok
+CREATE TABLE dl.r(id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 'a')
+
+statement ok
+DETACH dl
+
+# the string columns of the generic metadata manager, which earlier versions used for a META_TYPE 'POSTGRES'
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage.ducklake_inlined_data_1_1
+ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8''), ALTER COLUMN u TYPE TEXT USING convert_from(u, ''UTF8'')')
+
+# and its column for JSON
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage.ducklake_inlined_data_2_2
+ALTER COLUMN v TYPE JSON USING convert_from(v, ''UTF8'')::JSON')
+
+# and its text for a VARIANT, here a text that is also the encoding of the string s
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage.ducklake_inlined_data_3_3
+ALTER COLUMN x TYPE VARCHAR USING ''\x01\x00\x00\x05s''')
+
+# a text column in front of a column that DuckLake does not know
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage.ducklake_inlined_data_4_4
+ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8''), ADD COLUMN unknown_column INTEGER')
+
+# a table that does not have the layout of the catalog version: an end snapshot in front of the values
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage.ducklake_inlined_data_5_5 RENAME TO rebuilt')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE inlined_string_storage.ducklake_inlined_data_5_5 AS
+SELECT _ducklake_row_id, _ducklake_begin_snapshot, NULL::BIGINT AS _ducklake_end_snapshot, id, s, _ducklake_branch_id
+FROM inlined_string_storage.rebuilt')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=utf8' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_string_storage', METADATA_SCHEMA 'inlined_string_storage', DATA_INLINING_ROW_LIMIT 200)
+
+# an insert would store the hex text of the bytes
+statement error
+INSERT INTO dl.t VALUES (2, 'é', '\x62', DATE '2026-01-02')
+----
+ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_1_1" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, 'UTF8'), ALTER COLUMN "u" TYPE BYTEA USING convert_to("u"::TEXT, 'UTF8')
+
+# also an insert that goes through the scanner
+statement error
+INSERT INTO dl.t SELECT range, 'é', '\x62', DATE '2026-01-02' FROM range(2, 152)
+----
+stores strings as text instead of BYTEA
+
+statement error
+UPDATE dl.t SET s = 'z', u = 'z'
+----
+stores strings as text instead of BYTEA
+
+statement error
+INSERT INTO dl.j VALUES (2, '[]')
+----
+ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_2_2" ALTER COLUMN "v" TYPE BYTEA USING convert_to("v"::TEXT, 'UTF8')
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT id, s FROM inlined_string_storage.ducklake_inlined_data_1_1')
+----
+1	a
+
+# the text of a VARIANT is neither decoded nor written
+statement error
+SELECT x FROM dl.v
+----
+variant_bytes_to_variant(VARCHAR)
+
+statement error
+INSERT INTO dl.v VALUES (2, 1::VARIANT)
+----
+stores the VARIANT column "x" as text instead of BYTEA
+
+statement error
+INSERT INTO dl.e VALUES (2, 'b')
+----
+ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_4_4" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, 'UTF8')
+
+# no statement for the table of another layout, its insert fails in PostgreSQL
+statement error
+INSERT INTO dl.r VALUES (2, 'b')
+----
+invalid input syntax for type integer
+
+# the statements of the error messages
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_1_1" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, ''UTF8''), ALTER COLUMN "u" TYPE BYTEA USING convert_to("u"::TEXT, ''UTF8'')')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_2_2" ALTER COLUMN "v" TYPE BYTEA USING convert_to("v"::TEXT, ''UTF8'')')
+
+statement ok
+INSERT INTO dl.t VALUES (2, 'é', '\x62', DATE '2026-01-02')
+
+statement ok
+INSERT INTO dl.t SELECT range, 'x' || range, 'y', DATE '2026-01-03' FROM range(3, 153)
+
+statement ok
+INSERT INTO dl.j VALUES (2, '[]')
+
+query IIII
+SELECT * FROM dl.t WHERE id < 4 ORDER BY id
+----
+1	a	b	2026-01-01
+2	é	\x62	2026-01-02
+3	x3	y	2026-01-03
+
+query II
+SELECT count(*), count(DISTINCT s) FROM dl.t
+----
+152	152
+
+query II
+SELECT * FROM dl.j ORDER BY id
+----
+1	{"k": 1}
+2	[]
+
+statement ok
+DETACH dl
+
+# the layout of DuckLake 1.0, where DuckLake 0.3 left its text columns
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=utf8' AS v10 (DATA_PATH '{DATA_PATH}/inlined_string_storage_v10',
+METADATA_SCHEMA 'inlined_string_storage_v10', DATA_INLINING_ROW_LIMIT 200, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE v10.t(id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO v10.t VALUES (1, 'a')
+
+statement ok
+DETACH v10
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage_v10.ducklake_inlined_data_1_1
+ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=utf8' AS v10 (DATA_PATH '{DATA_PATH}/inlined_string_storage_v10',
+METADATA_SCHEMA 'inlined_string_storage_v10', DATA_INLINING_ROW_LIMIT 200, DUCKLAKE_VERSION '1.0')
+
+statement error
+INSERT INTO v10.t VALUES (2, 'b')
+----
+ALTER TABLE "inlined_string_storage_v10"."ducklake_inlined_data_1_1" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, 'UTF8')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "inlined_string_storage_v10"."ducklake_inlined_data_1_1" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, ''UTF8'')')
+
+statement ok
+INSERT INTO v10.t VALUES (2, 'b')
+
+query II
+SELECT * FROM v10.t ORDER BY id
+----
+1	a
+2	b
+
+statement ok
+DETACH v10
+
+# the statement gives the bytes that the connection of the DuckLake reads, here a lake with another client encoding
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=latin1' AS latin
+(DATA_PATH '{DATA_PATH}/inlined_string_storage_latin', METADATA_SCHEMA 'inlined_string_storage_latin', DATA_INLINING_ROW_LIMIT 200)
+
+statement ok
+CREATE TABLE latin.l(id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO latin.l VALUES (1, 'é')
+
+statement ok
+DETACH latin
+
+# the text that the generic metadata manager stores through such a connection
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE inlined_string_storage_latin.ducklake_inlined_data_1_1
+ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''LATIN1'')')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=latin1' AS latin
+(DATA_PATH '{DATA_PATH}/inlined_string_storage_latin', METADATA_SCHEMA 'inlined_string_storage_latin', DATA_INLINING_ROW_LIMIT 200)
+
+statement error
+INSERT INTO latin.l VALUES (2, 'ü')
+----
+ALTER TABLE "inlined_string_storage_latin"."ducklake_inlined_data_1_1" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, 'LATIN1')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER TABLE "inlined_string_storage_latin"."ducklake_inlined_data_1_1" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, ''LATIN1'')')
+
+statement ok
+INSERT INTO latin.l VALUES (2, 'ü')
+
+query II
+SELECT * FROM latin.l ORDER BY id
+----
+1	é
+2	ü
+
+statement ok
+DETACH latin
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_string_storage CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_string_storage_latin CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_string_storage_v10 CASCADE')

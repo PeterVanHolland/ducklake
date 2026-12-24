@@ -1,0 +1,66 @@
+# name: test/sql/rest/rest_meta_type_case.test
+# description: The metadata type of a REST catalog is found in any case, as META_TYPE and as the prefix of the path
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (42)
+
+statement ok
+ATTACH 'ducklake:{rest_server}' AS by_option (META_TYPE 'REST')
+
+query I
+SELECT i FROM by_option.t
+----
+42
+
+statement ok
+ATTACH 'ducklake:REST:{rest_server}' AS by_prefix
+
+query I
+SELECT i FROM by_prefix.t
+----
+42
+
+statement ok
+INSERT INTO by_prefix.t VALUES (43)
+
+query I
+SELECT sum(i) FROM by_option.t
+----
+85
+
+# a path with the prefix in another case still has to be the URL of a server
+statement error
+ATTACH 'ducklake:Rest:somewhere' AS no_url
+----
+requires the URL of a DuckLake REST server
+
+statement error
+ATTACH 'ducklake:rest:somewhere' AS no_url (META_TYPE 'REST')
+----
+requires the URL of a DuckLake REST server
+
+# with the type of another database the path is the name of a file
+statement error
+ATTACH 'ducklake:REST:{TEST_DIR}/no_such_directory/file.db' AS file_name (META_TYPE 'duckdb')
+----
+Cannot open file
+
+statement ok
+DETACH by_option
+
+statement ok
+DETACH by_prefix
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -612,6 +612,9 @@ public:
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
+	//! The snapshot to read the table at for the files that are older than every schema version of the table, if
+	//! one is left
+	unique_ptr<DuckLakeSnapshot> GetSnapshotBeforeFirstSchemaVersion(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The snapshot that loads a table at a schema version, on a branch through the version rows of main alone
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);

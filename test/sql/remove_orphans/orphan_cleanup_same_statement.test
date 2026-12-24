@@ -12,6 +12,10 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 
 test-env DATA_PATH {TEST_DIR}
 
+# the copy opens its file at its first rows, before the scan of the second arm of the UNION ALL runs the cleanup
+statement ok
+SET async_threads = 0
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 (DATA_PATH '{DATA_PATH}/orphan_cleanup_same_statement', DATA_INLINING_ROW_LIMIT 0)

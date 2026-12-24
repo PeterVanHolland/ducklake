@@ -475,7 +475,8 @@ static unique_ptr<LogicalOperator> ScanPickedChanges(ClientContext &context, Bin
 		// a deletion scan takes no pushed filters, as the deletion feed function reads it
 		scan_function.filter_pushdown = false;
 	}
-	auto file_list = make_shared_ptr<DuckLakeMultiFileList>(read_info, vector<DuckLakeDataFile>(), nullptr);
+	auto file_list =
+	    make_shared_ptr<DuckLakeMultiFileList>(read_info, vector<DuckLakeDataFile>(), nullptr, identifier_set_t());
 	// a file added by name names a name map, which the attach loads by the file ids of its own snapshots
 	set<idx_t> mapping_ids;
 	for (auto &file : file_list->GetFiles()) {

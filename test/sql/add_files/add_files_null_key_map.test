@@ -1,0 +1,51 @@
+# name: test/sql/add_files/add_files_null_key_map.test
+# description: Add a parquet file with a MAP whose key has the type NULL
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_null_key_map')
+
+statement ok
+COPY (SELECT 1 AS i, MAP {} AS m, {'a': MAP {}, 'b': 1} AS s, [MAP {}] AS l) TO '{DATA_PATH}/null_key_map.parquet';
+
+# the field c is not in the file
+statement ok
+CREATE TABLE ducklake.t(
+	i INTEGER, m MAP("NULL", "NULL"), s STRUCT(a MAP("NULL", "NULL"), b INTEGER, c MAP("NULL", "NULL")),
+	l MAP("NULL", "NULL")[]
+);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/null_key_map.parquet', allow_missing => true)
+
+query IIII
+SELECT * FROM ducklake.t
+----
+1	{}	{'a': {}, 'b': 1, 'c': NULL}	[{}]
+
+# the added file keeps serving after the map gets a type
+statement ok
+ALTER TABLE ducklake.t ALTER m TYPE MAP(INTEGER, VARCHAR)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2, MAP {1: 'a'}, {'a': MAP {}, 'b': 2, 'c': MAP {}}, [MAP {}, NULL])
+
+query IIII
+SELECT * FROM ducklake.t ORDER BY i
+----
+1	{}	{'a': {}, 'b': 1, 'c': NULL}	[{}]
+2	{1=a}	{'a': {}, 'b': 2, 'c': {}}	[{}, NULL]
+
+query III
+SELECT s.a, s.c, m[1] FROM ducklake.t ORDER BY i
+----
+{}	NULL	NULL
+{}	{}	a

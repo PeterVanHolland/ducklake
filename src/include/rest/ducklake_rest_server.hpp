@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
+#include "duckdb/common/enums/access_mode.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/main/connection.hpp"
@@ -28,6 +29,7 @@ class Server;
 } // namespace duckdb_httplib
 
 namespace duckdb {
+class DatabaseFilePathManager;
 class DuckLakeCatalog;
 class DuckLakeTransaction;
 class DuckLakeMetadataManager;
@@ -254,6 +256,7 @@ private:
 //! The REST servers running in this process, by listen URI
 class DuckLakeRESTServerRegistry {
 public:
+	DuckLakeRESTServerRegistry();
 	static DuckLakeRESTServerRegistry &Get();
 
 	//! Starts a server, which serves no catalogs yet
@@ -264,8 +267,18 @@ public:
 	optional_ptr<DuckLakeRESTServer> GetServer(const string &listen_uri);
 	//! All prefixes and listeners serving the same attached catalog share its publication queue
 	shared_ptr<DuckLakeRESTCommitQueue> GetCommitQueue(DatabaseInstance &db, const string &catalog_name);
+	//! Holds the database files of the databases that servers open for themselves, two of them do not write one file
+	shared_ptr<DatabaseFilePathManager> IsolatedPathManager() {
+		return isolated_path_manager;
+	}
+	//! Registers a database file that a database of a server is about to attach. Throws if another database of a
+	//! server or the database that started the server has it and one of the two writes it. Does nothing for a
+	//! database that no server opened for itself
+	static void RegisterIsolatedFile(DatabaseInstance &db, const string &path, const Identifier &name,
+	                                 AccessMode access_mode);
 
 private:
+	shared_ptr<DatabaseFilePathManager> isolated_path_manager;
 	mutex lock;
 	unordered_map<string, unique_ptr<DuckLakeRESTServer>> servers;
 	map<pair<DatabaseInstance *, string>, weak_ptr<DuckLakeRESTCommitQueue>> commit_queues;

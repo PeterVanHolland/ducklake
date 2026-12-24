@@ -11,12 +11,16 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_attach.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "rest/ducklake_rest_client.hpp"
+#include "rest/ducklake_rest_server.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "common/ducklake_version.hpp"
@@ -280,13 +284,75 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 	metadata_cache_stale = true;
 }
 
+string DuckLakeInitializer::MetadataDatabaseFile(DuckLakeTransaction &transaction, const string &attach_query,
+                                                 AccessMode &access_mode) {
+	string path;
+	idx_t access_options = 0;
+	try {
+		// the path and the options of the ATTACH as DuckDB binds and reads them
+		auto query = transaction.GetMetadataManager().AttachMetadataQuery(attach_query);
+		auto &metadata_context = *transaction.GetConnection().context;
+		Parser parser(metadata_context);
+		parser.ParseQuery(query);
+		if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::ATTACH_STATEMENT) {
+			return string();
+		}
+		unique_ptr<LogicalOperator> plan;
+		metadata_context.RunFunctionInTransaction([&]() {
+			auto binder = Binder::CreateBinder(metadata_context);
+			auto bound_statement = binder->Bind(*parser.statements[0]);
+			plan = std::move(bound_statement.plan);
+		});
+		auto &info = *plan->Cast<LogicalAttach>().info;
+		AttachOptions attach_options(context.GetContext(), info.options,
+		                             DBConfig::GetConfig(context).options.access_mode);
+		path = info.path;
+		if (attach_options.db_type.empty()) {
+			DBPathAndType::ExtractExtensionPrefix(path, attach_options.db_type);
+		}
+		if (!attach_options.db_type.empty() && !StringUtil::CIEquals(attach_options.db_type, "duckdb")) {
+			return string();
+		}
+		access_mode = attach_options.access_mode;
+		for (auto &option : info.options) {
+			if (AttachOptions::OptionSetting(option.first) == "access_mode") {
+				access_options++;
+			}
+		}
+	} catch (std::exception &) {
+		// the ATTACH reports what is wrong with it
+		return string();
+	}
+	// DuckDB keeps the file of a DuckDB database in its path manager, under its canonical path
+	if (path.empty() || path == IN_MEMORY_PATH) {
+		return string();
+	}
+	if (access_options > 1) {
+		// DuckDB takes one of several access options, the file counts as written
+		access_mode = AccessMode::READ_WRITE;
+	} else if (access_mode == AccessMode::AUTOMATIC && FileSystem::IsRemoteFile(path)) {
+		// DuckDB attaches a remote file read-only
+		access_mode = AccessMode::READ_ONLY;
+	}
+	return FileSystem::GetFileSystem(*transaction.GetConnection().context).CanonicalizePath(path);
+}
+
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName(transaction);
 	const string attach_query =
 	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+	auto access_mode = AccessMode::AUTOMATIC;
+	auto metadata_file = MetadataDatabaseFile(transaction, attach_query, access_mode);
+	if (!metadata_file.empty()) {
+		// the database of a REST server does not open a file that the database that started the server writes
+		DuckLakeRESTServerRegistry::RegisterIsolatedFile(*context.db, metadata_file, catalog.MetadataDatabaseName(),
+		                                                 access_mode);
+	}
 	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
 	                     catalog.MetadataPath() + "\"");
+	D_ASSERT(transaction.GetMetadataCatalog().GetAttached().StoredPath() == metadata_file);
+	D_ASSERT(access_mode != AccessMode::READ_ONLY || transaction.GetMetadataCatalog().GetAttached().IsReadOnly());
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);

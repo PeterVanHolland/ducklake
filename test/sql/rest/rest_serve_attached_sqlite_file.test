@@ -1,0 +1,51 @@
+# name: test/sql/rest/rest_serve_attached_sqlite_file.test
+# description: A REST server with a database of its own serves a SQLite catalog that the session has attached
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_lake.sqlite' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t(i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+# SQLite coordinates the two connections to the file
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_lake.sqlite', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest_lake
+
+statement ok
+INSERT INTO rest_lake.t VALUES (2)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query II
+SELECT (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM lake.t), (SELECT string_agg(i::VARCHAR, ',' ORDER BY i) FROM rest_lake.t)
+----
+1,2,3	1,2,3
+
+# the file is not registered as a DuckDB database file
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_lake.sqlite' AS metadata
+
+statement ok
+DETACH metadata
+
+statement ok
+DETACH rest_lake
+
+query I
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+----
+true

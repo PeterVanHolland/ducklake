@@ -100,8 +100,7 @@ SELECT list(id ORDER BY id) = getvariable('found_ids') FROM ducklake.found;
 ----
 true
 
-# the spellings that a file system can take for one name: letter case, the Unicode form, a letter that folds to
-# two, an ignorable character, also between two marks, a mark that folds to a letter; an accent is another letter
+# other spellings of one name for a file system, an accent is another letter
 statement ok
 CREATE TABLE ducklake.added(id INTEGER);
 

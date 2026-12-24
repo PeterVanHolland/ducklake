@@ -1,0 +1,48 @@
+# name: test/sql/attach/attach_replace_home_directory.test
+# description: an ATTACH OR REPLACE through the home directory finds the metadata file of the attached DuckLake
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# the path is made canonical with the settings of the connection that attaches the metadata database
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_home.db' AS lake (
+	DATA_PATH '{TEST_DIR}/attach_replace_home/', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1',
+	DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok con1
+SET home_directory = '{TEST_DIR}/attach_replace_no_home'
+
+# the DuckLake is attached anew at the branch, its metadata database is the one that is attached
+statement ok con1
+ATTACH OR REPLACE 'ducklake:~/attach_replace_home.db' AS lake (METADATA_CATALOG 'meta', BRANCH 'dev')
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:~/attach_replace_home.db' AS lake (METADATA_CATALOG 'meta')
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]

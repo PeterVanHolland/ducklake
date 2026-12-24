@@ -60,6 +60,33 @@ SELECT count(*), sum(id) FROM lake.t
 ----
 150	18675
 
+# a flush writes a delete file, the drop of the renamed table removes it and the commit does not look for it
+statement ok
+CREATE TABLE lake.flushed WITH (data_inlining_row_limit = 10) AS SELECT range AS id FROM range(100)
+
+statement ok
+DELETE FROM lake.flushed WHERE id < 5
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'flushed')
+
+statement ok
+ALTER TABLE lake.flushed RENAME TO flushed_renamed
+
+statement ok
+DROP TABLE lake.flushed_renamed
+
+statement ok
+COMMIT
+
+statement error
+SELECT count(*) FROM lake.flushed
+----
+does not exist
+
 # another DuckLake keeps its files in another directory
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/relative_data_path_other.db' AS other (DATA_PATH '{TEST_DIR}/relative_data_path_other_files/')

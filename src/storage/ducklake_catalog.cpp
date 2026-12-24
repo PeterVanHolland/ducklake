@@ -1649,7 +1649,10 @@ string DuckLakeCatalog::WrittenRelativeFile(DuckLakeTransaction &transaction) co
 		return string();
 	}
 	vector<string> written_files;
-	transaction.GetWrittenFiles(written_files);
+	// without the pending files of a flush, a later statement can have removed one
+	for (auto &entry : transaction.GetLocalChanges().Changes()) {
+		entry.second.AddWrittenFiles(written_files, written_files, true);
+	}
 	for (auto &file : written_files) {
 		if (!Path::FromString(file).IsAbsolute()) {
 			return file;

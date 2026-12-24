@@ -11122,29 +11122,25 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 			auto table_id = row.GetValue<idx_t>(0);
 			VerifyInlinedTableName(inlined_table_name, TableIndex(table_id));
 			table_payloads[table_id].push_back(inlined_table_name);
+			continue;
 		}
-		unique_ptr<QueryResult> result;
-		if (row_visibility) {
-			// the versions of the branch no snapshot of it reads any more
-			result = Execute(StringUtil::Format(
-			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
-		} else {
-			result = Execute(StringUtil::Format(R"(
+		// each payload holds the ends of its own versions
+		auto result = Execute(StringUtil::Format(R"(
 DELETE FROM {METADATA_CATALOG}.%s
 WHERE %s IS NOT NULL AND NOT EXISTS(
     SELECT snapshot_id
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE snapshot_id >= %s AND snapshot_id < %s
 );)",
-			                                    inlined_table_name, col_names.end_snapshot, col_names.begin_snapshot,
-			                                    col_names.end_snapshot));
-		}
+		                                         inlined_table_name, col_names.end_snapshot, col_names.begin_snapshot,
+		                                         col_names.end_snapshot));
 		result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
 	}
-	if (row_visibility) {
-		// the tables with an end no snapshot of the branch spans any more, the range alone must not delete an end
-		auto ended = Query(StringUtil::Format(R"(
+	if (!row_visibility) {
+		return;
+	}
+	// the tables with an end no snapshot of the branch spans any more, the range alone must not delete an end
+	auto ended = Query(StringUtil::Format(R"(
 SELECT DISTINCT e.table_id
 FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
 WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
@@ -11152,16 +11148,27 @@ WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
     FROM {METADATA_CATALOG}.ducklake_snapshot
     WHERE snapshot_id >= e.row_snapshot AND snapshot_id < e.end_snapshot%s
 );)",
-		                                      branch_id, branch_id, snapshot_filter));
-		ended->ThrowIfError("Failed to list the tables with unreachable inlined ends for cleanup in DuckLake: ");
-		set<idx_t> ended_tables;
-		for (auto &row : *ended) {
-			ended_tables.insert(row.GetValue<idx_t>(0));
-		}
-		// an end goes once its version left every payload of its table, an end beside its version stays
-		// a table without a listed payload is gone, a cleanup that failed midway left its ends behind
-		DeleteOrphanInlinedRowEnds(ended_tables, table_payloads, listed_snapshot, branch_id);
+	                                      branch_id, branch_id, snapshot_filter));
+	ended->ThrowIfError("Failed to list the tables with unreachable inlined ends for cleanup in DuckLake: ");
+	set<idx_t> ended_tables;
+	for (auto &row : *ended) {
+		ended_tables.insert(row.GetValue<idx_t>(0));
 	}
+	for (auto &table_id : ended_tables) {
+		auto entry = table_payloads.find(table_id);
+		if (entry == table_payloads.end()) {
+			continue;
+		}
+		for (auto &inlined_table_name : entry->second) {
+			auto result = Execute(StringUtil::Format(
+			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
+			result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
+		}
+	}
+	// an end goes once its version left every payload of its table, an end beside its version stays
+	// a table without a listed payload is gone, a cleanup that failed midway left its ends behind
+	DeleteOrphanInlinedRowEnds(ended_tables, table_payloads, listed_snapshot, branch_id);
 }
 
 void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {

@@ -626,7 +626,8 @@ idx_t DuckLakeCatalog::GetSchemaCatalogVersion(DuckLakeTransaction &transaction,
 }
 
 //! `parent_path` is the quoted path of the enclosing column (e.g. "s"), empty for a top-level column
-static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo &col, const string &parent_path = "") {
+static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo &col, const Identifier &name,
+                                                       const string &parent_path = "") {
 	DuckLakeColumnData col_data;
 	col_data.id = col.id;
 	const auto quoted_name = "\"" + col.name.GetIdentifierName() + "\"";
@@ -647,14 +648,16 @@ static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo 
 				throw NotImplementedException("Column type %s is not supported", col.default_value_type);
 			}
 		}
-		return make_uniq<DuckLakeFieldId>(std::move(col_data), col.name, std::move(col_type));
+		return make_uniq<DuckLakeFieldId>(std::move(col_data), name, std::move(col_type));
 	}
 	auto type = DuckLakeTypes::FromColumnInfo(col);
 	vector<unique_ptr<DuckLakeFieldId>> child_fields;
-	for (auto &child_col : col.children) {
-		child_fields.push_back(TransformColumnType(child_col, path));
+	for (idx_t child_idx = 0; child_idx < col.children.size(); child_idx++) {
+		auto &child_col = col.children[child_idx];
+		auto &child_name = DuckLakeTypes::ChildName(type, child_idx, child_col.name);
+		child_fields.push_back(TransformColumnType(child_col, child_name, path));
 	}
-	return make_uniq<DuckLakeFieldId>(std::move(col_data), col.name, std::move(type), std::move(child_fields));
+	return make_uniq<DuckLakeFieldId>(std::move(col_data), name, std::move(type), std::move(child_fields));
 }
 
 static LogicalType ParseMacroParameterType(const string &type) {
@@ -977,7 +980,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		auto field_data = make_shared_ptr<DuckLakeFieldData>();
 		identifier_set_t not_null_columns;
 		for (auto &col_info : table.columns) {
-			auto field_id = TransformColumnType(col_info);
+			auto field_id = TransformColumnType(col_info, col_info.name);
 			if (!col_info.nulls_allowed) {
 				not_null_columns.insert(col_info.name);
 			}

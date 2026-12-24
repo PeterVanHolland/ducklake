@@ -717,7 +717,9 @@
         "test/sql/branches/branch_cherry_pick_shared_transaction.test",
         "test/sql/branches/branch_cherry_pick_rewrite_number.test",
         "test/sql/branches/branch_cherry_pick_merge_into.test",
-        "test/sql/catalog/schema_cache_failed_load.test"
+        "test/sql/catalog/schema_cache_failed_load.test",
+        "test/sql/metadata/load_list_map_child_names.test",
+        "test/sql/metadata/load_map_child_names_swapped.test"
       ]
     },
     {
@@ -1339,6 +1341,7 @@
         "test/sql/branches/branch_cherry_pick_failed_call_files.test",
         "test/sql/branches/branch_cherry_pick_from_branch.test",
         "test/sql/branches/branch_cherry_pick_from_branch_files.test",
+        "test/sql/branches/branch_cherry_pick_list_child_name.test",
         "test/sql/branches/branch_cherry_pick_maintained_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch.test",
         "test/sql/branches/branch_cherry_pick_onto_branch_added_file.test",

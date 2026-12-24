@@ -867,7 +867,7 @@ struct DuckLakePickedCommit {
 	DuckLakeSnapshotCommit commit_info;
 };
 
-//! A column or a nested field of a table as its column row holds it
+//! A column or a nested field of a table as its column row holds it, with the name it has in the table entry
 struct DuckLakeColumnRow {
 	Identifier name;
 	LogicalType type;

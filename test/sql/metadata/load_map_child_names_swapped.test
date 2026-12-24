@@ -1,0 +1,43 @@
+# name: test/sql/metadata/load_map_child_names_swapped.test
+# description: A map whose child rows are named value and key, in that order, reads back the keys that were written
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/load_map_child_names_swapped',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.p (id INTEGER, m MAP(INTEGER, INTEGER))
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_column
+SET column_name = CASE column_name WHEN 'key' THEN 'value' ELSE 'key' END
+WHERE column_name IN ('key', 'value')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/load_map_child_names_swapped',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# a data file, then a row within the inlining limit
+statement ok
+INSERT INTO lake.p SELECT i, MAP {i: i + 1000} FROM range(20) r(i)
+
+statement ok
+INSERT INTO lake.p VALUES (50, MAP {50: 1050})
+
+query IT
+SELECT id, m FROM lake.p WHERE id IN (3, 50) ORDER BY id
+----
+3	{3=1003}
+50	{50=1050}

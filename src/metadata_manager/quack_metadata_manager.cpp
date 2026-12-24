@@ -58,8 +58,7 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 
 unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
                                                                 optional_idx start_snapshot) {
-	// the server commits each statement on its own, so another connection can expire a snapshot between the
-	// statements of this transaction, and the server transaction of the read checks that its snapshots remain
+	// the read and the lookup of its snapshots share one server transaction
 	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
 	if (snapshot_ids.empty()) {
 		return DuckLakeMetadataManager::Query(snapshot, query);
@@ -195,7 +194,17 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		}
 		throw;
 	}
-	auto result = Query(batch);
+	unique_ptr<QueryResult> result;
+	{
+		annotated_shared_lock<StorageLock> attempt_guard(transaction.GetCatalog().GetCommitAttemptLock(),
+		                                                 std::defer_lock);
+		// a commit without retries does not wait, it can need the snapshot id that the expiry takes
+		if (retry_config.max_retry_count > 0) {
+			// the attempts of the server share the lock as well, no transaction is open there that the wait could block
+			attempt_guard.lock();
+		}
+		result = Query(batch);
+	}
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}

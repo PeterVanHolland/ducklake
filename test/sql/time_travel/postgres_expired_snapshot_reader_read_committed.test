@@ -402,3 +402,75 @@ ROLLBACK
 
 statement ok alter_con
 ROLLBACK
+
+# a transaction that expired its own snapshot keeps reading, no other connection took that snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS own (
+	DATA_PATH '{DATA_PATH}/expired_snapshot_reader_own', METADATA_SCHEMA 'metadata_s2', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE own.t AS SELECT range AS i FROM range(40)
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT count(*), sum(i) FROM own.t
+----
+40	780
+
+statement ok con2
+CREATE TABLE own.other (i INTEGER)
+
+query I con1
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('own', versions => [1])
+----
+[1]
+
+query II con1
+SELECT count(*), sum(i) FROM own.t
+----
+40	780
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('own')
+----
+[0, 2, 3]
+
+# its own expiry does not hide the expiry of another connection
+statement ok con1
+BEGIN
+
+query II con1
+SELECT count(*), sum(i) FROM own.t
+----
+40	780
+
+statement ok con2
+INSERT INTO own.other VALUES (1)
+
+query I con1
+SELECT list(snapshot_id) FROM ducklake_expire_snapshots('own', versions => [2])
+----
+[2]
+
+statement ok con2
+CALL ducklake_expire_snapshots('own', versions => [3])
+
+statement error con1
+SELECT count(*), sum(i) FROM own.t
+----
+Snapshot 3 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('own')
+----
+[0, 2, 4, 5]

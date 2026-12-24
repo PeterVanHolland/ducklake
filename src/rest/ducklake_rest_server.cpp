@@ -18,6 +18,7 @@
 #include "ducklake_extension.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 
@@ -649,6 +650,8 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	                       Value::BIGINT(NumericCast<int64_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())));
 	DuckDB db(nullptr, &config);
 	db.LoadStaticExtension<DucklakeExtension>();
+	// the lake is read and written under the metadata profiles of the session
+	DuckLakeMetadataProfiles::Get(*db.instance).CopyFrom(DuckLakeMetadataProfiles::Get(*context.db));
 	Connection con(db);
 	auto result = con.Query(query);
 	result->ThrowIfError("Failed to attach the DuckLake served over REST: ");

@@ -160,8 +160,8 @@ void DuckLakeMissingField::AddStats(idx_t count, map<FieldIndex, DuckLakeColumnS
 	DuckLakeColumnStats unknown_stats(field_type);
 	if (unknown_stats.extra_stats && unknown_stats.extra_stats->GetStatsType() == DuckLakeExtraStatsType::GEOMETRY) {
 		auto &geo_stats = unknown_stats.extra_stats->Cast<DuckLakeColumnGeoStats>();
-		geo_stats.SetUnknownExtent();
 		geo_stats.SetUnknownTypes();
+		geo_stats.SetMissingExtentUnknown();
 	}
 	result.emplace(field_index, std::move(unknown_stats));
 }

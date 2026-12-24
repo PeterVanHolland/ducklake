@@ -180,7 +180,7 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		db.SetReadOnlyDatabase();
 	}
 	CheckRESTPath(options);
-	attach_options.options["busy_timeout"] = Value::INTEGER(options.busy_timeout);
+	attach_options.options["busy_timeout"] = Value::UBIGINT(options.busy_timeout);
 	return make_uniq<DuckLakeCatalog>(db, std::move(options));
 }
 

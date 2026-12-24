@@ -11197,16 +11197,17 @@ JOIN {METADATA_CATALOG}.ducklake_snapshot snap ON snap.snapshot_id = changes.sna
 WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
 	                    BranchLineageFilter("changes") + BranchLineageFilter("snap") + ";");
 	result->ThrowIfError("Failed to get rewrite snapshots from DuckLake: ");
-	string filter;
+	vector<string> rewritten_tables;
 	for (auto &row : *result) {
 		auto changes = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(1));
-		if (changes.tables_rewrite_delete.empty()) {
-			continue;
+		for (auto &table_id : changes.tables_rewrite_delete) {
+			rewritten_tables.push_back(StringUtil::Format("(%d, %d)", row.GetValue<idx_t>(0), table_id.index));
 		}
-		filter += StringUtil::Format("\nAND NOT (f.end_snapshot = %d AND f.table_id IN (%s))", row.GetValue<idx_t>(0),
-		                             GenerateIDList(changes.tables_rewrite_delete));
 	}
-	return filter;
+	if (rewritten_tables.empty()) {
+		return string();
+	}
+	return "\nAND (f.end_snapshot, f.table_id) NOT IN (VALUES " + StringUtil::Join(rewritten_tables, ", ") + ")";
 }
 
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,

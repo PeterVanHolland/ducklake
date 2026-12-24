@@ -1,0 +1,40 @@
+# name: benchmark/micro/fixtures/rewrite_snapshots.benchmark.in
+# description: Lake with 500 rounds of a delete and a rewrite of the file of t in 1006 snapshots, restored for every run
+# group: [fixtures]
+
+argument lake rewrite_snapshots
+
+cache_file ${lake}_ready.marker
+
+# Snapshot 4 inserts into u, a table no rewrite touches. Each round leaves a rewrite snapshot and the file it ended
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.t (id INTEGER, v VARCHAR);
+INSERT INTO lake.t SELECT range, 'v' || range FROM range(6000);
+CREATE TABLE lake.u (i INTEGER);
+INSERT INTO lake.u VALUES (1);
+INSERT INTO lake.u VALUES (2);
+@for k in range(500)
+DELETE FROM lake.t WHERE id = @{k};
+CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0);
+@end
+SELECT CASE WHEN (SELECT count(*) <> 1006 FROM lake.snapshots())
+OR (SELECT count(*) <> 500 FROM lake.snapshots() WHERE changes::VARCHAR LIKE '%rewrite_delete%')
+THEN error('${lake}: expected 1006 snapshots, 500 of them rewrites') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in

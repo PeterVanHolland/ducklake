@@ -621,6 +621,7 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	                              catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change))) {
 		transaction.SetRequiresNewInlinedTable(true);
 	}
+	transaction.GetMetadataManager().KeepInlinedTableColumns(table);
 	transaction.AppendInlinedData(context, table.GetTableId(), std::move(result));
 	return OperatorFinalResultType::FINISHED;
 }

@@ -252,9 +252,9 @@ public:
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
-	//! Inlining limit for a table that does not exist yet (CTAS), given its scope and columns
+	//! Inlining limit for the scope and columns of a table, which does not exist yet for a CTAS
 	idx_t GetInliningLimit(ClientContext &context, const Identifier &table_name, const DuckLakeOptionScope &scope,
-	                       const ColumnList &columns);
+	                       const ColumnList &columns, optional_ptr<DuckLakeTableEntry> table = nullptr);
 	//! Whether inserts in this scope sort their data according to SORTED BY (the sort_on_insert option)
 	bool SortOnInsert(const DuckLakeOptionScope &scope) const;
 	//! Pending table options are not consulted

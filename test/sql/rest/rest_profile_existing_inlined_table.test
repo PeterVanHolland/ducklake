@@ -1,0 +1,150 @@
+# name: test/sql/rest/rest_profile_existing_inlined_table.test
+# description: A REST server refuses rows for an inlined data table that was created under another metadata profile
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the server creates a table without a profile, its inlined data table has a VARCHAR column
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, 'plain'), (2, 'it''s')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+# then it stores strings as bytes
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# the client does not know the columns of the server and sends the row to be inlined, as text with escapes there
+statement error
+INSERT INTO dl.t VALUES (4, 'it''s')
+----
+Cannot inline a row, because column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+# the rows that the table had before are not read as bytes
+statement error
+SELECT id, s FROM dl.t
+----
+column "s" is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+# rows that the client writes to a file are stored as they are
+statement ok
+INSERT INTO dl.t SELECT 100 + i, 'ü' FROM range(20) t(i)
+
+query I
+SELECT count(*) FROM dl.t
+----
+22
+
+statement ok
+DETACH dl
+
+# the other direction: a table that the server created with strings as bytes, served without the profile
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server_bytes.db' AS rest_bytes (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files_bytes', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_bytes.t (id INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_bytes.t VALUES (1, 'it''s'), (2, 'ü')
+
+statement ok rest_db:rest_server_con
+DETACH rest_bytes
+
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server_bytes.db' AS rest_bytes (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files_bytes')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_bytes_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_bytes'))
+
+set variable rest_bytes_server <variable:rest_server_con:rest_bytes_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_bytes_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# the client would cast the bytes that the server sends to a text with escapes
+statement error
+SELECT id, s FROM dl.t
+----
+column "s" is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+statement error
+INSERT INTO dl.t VALUES (4, 'a\x41b')
+----
+Cannot inline a row, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+query I
+SELECT count(*) FROM dl.t
+----
+2
+
+statement ok
+DETACH dl
+
+# a wider number column that the server made under a profile is sent as it is, the client casts the numbers back
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "BIGINT"}}}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server_wide.db' AS rest_wide (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files_wide', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_wide.t (id BIGINT, n INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_wide.t VALUES (1, 2), (2, 10), (3, 99)
+
+statement ok rest_db:rest_server_con
+DETACH rest_wide
+
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server_wide.db' AS rest_wide (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files_wide')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_wide_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_wide'))
+
+set variable rest_wide_server <variable:rest_server_con:rest_wide_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_wide_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+query IIT
+SELECT id, n, typeof(n) FROM dl.t ORDER BY id
+----
+1	2	INTEGER
+2	10	INTEGER
+3	99	INTEGER
+
+statement ok
+DETACH dl

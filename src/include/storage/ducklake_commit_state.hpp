@@ -78,6 +78,8 @@ struct DuckLakeCommitState {
 	map<TableIndex, set<FieldIndex>> float_widened_columns;
 	//! The widened columns with values that read as DOUBLE without FLOAT rounding
 	map<TableIndex, set<FieldIndex>> float_bounds_to_clear;
+	//! The columns another transaction widened from FLOAT to DOUBLE after the files of this commit were written
+	map<TableIndex, set<FieldIndex>> float_columns_widened_by_others;
 	//! The columns this commit retypes to a finer timestamp unit
 	map<TableIndex, set<FieldIndex>> refined_timestamp_columns;
 	//! The columns of a created table whose files hold a type the replaced version row no longer records

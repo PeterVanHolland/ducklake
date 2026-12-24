@@ -212,7 +212,8 @@ void DuckLakeServerSideCommit::ReadColumnTypes() {
 		return;
 	}
 	// the server commits on main, so the live columns are those of main at the transaction snapshot
-	string live = "col.end_snapshot IS NULL";
+	string live = "col.begin_snapshot <= {SNAPSHOT_ID} AND (col.end_snapshot IS NULL OR "
+	              "col.end_snapshot > {SNAPSHOT_ID})";
 	if (SupportsRowVisibility(catalog_version)) {
 		live =
 		    DuckLakeMetadataManager::RowVisibility("col", DuckLakeMetadataManager::RowKind("column"), "{SNAPSHOT_ID}");

@@ -1,0 +1,92 @@
+# name: test/sql/settings/attach_transaction_schema_path.test
+# description: A schema created in the transaction that attaches the lake without DATA_PATH stores a relative path
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+# a new lake, its data path is derived from the metadata file
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_schema_path_new.db' AS fresh
+
+statement ok
+CREATE SCHEMA fresh.s
+
+statement ok
+CREATE TABLE fresh.s.u AS SELECT range AS j FROM range(100)
+
+statement ok
+COMMIT
+
+query TT
+SELECT path, path_is_relative FROM __ducklake_metadata_fresh.ducklake_schema WHERE schema_name = 's'
+----
+s/	true
+
+query I
+SELECT sum(j) FROM fresh.s.u
+----
+4950
+
+# the data file of the table is no orphan
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('fresh', cleanup_all => true)
+----
+0
+
+# an existing lake, its data path comes from the catalog
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_schema_path.db' AS lake (
+	DATA_PATH '{TEST_DIR}/attach_transaction_schema_path_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DETACH lake
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_schema_path.db' AS lake
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.u AS SELECT range AS j FROM range(100)
+
+statement ok
+COMMIT
+
+query TT
+SELECT path, path_is_relative FROM __ducklake_metadata_lake.ducklake_schema WHERE schema_name = 's'
+----
+s/	true
+
+query I
+SELECT sum(j) FROM lake.s.u
+----
+4950
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0
+
+# both tables are read after a new attach too
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_schema_path.db' AS lake
+
+query II
+SELECT (SELECT sum(i) FROM lake.t), (SELECT sum(j) FROM lake.s.u)
+----
+4950	4950

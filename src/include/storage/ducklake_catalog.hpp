@@ -346,6 +346,7 @@ public:
 
 	bool InMemory() override;
 	string GetDBPath() override;
+	//! ATTACH OR REPLACE keeps the DuckLake for a statement that names only its options, with its schema and snapshot
 	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {

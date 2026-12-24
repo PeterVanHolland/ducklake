@@ -1,0 +1,51 @@
+# name: test/sql/attach/attach_or_replace_snapshot_version.test
+# description: ATTACH OR REPLACE with SNAPSHOT_VERSION attaches the snapshot on the metadata database of the config
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/attach_or_replace_snapshot_version.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_or_replace_snapshot_version')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+# the statement names the metadata database of the attached DuckLake and a snapshot
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (SNAPSHOT_VERSION 1)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement error
+INSERT INTO lake.t VALUES (3)
+----
+read-only
+
+# without the option the statement attaches the latest snapshot again
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3]

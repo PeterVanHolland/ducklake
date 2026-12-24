@@ -717,6 +717,7 @@
     {
       "reason": "Attaches the same connection string several times with other METADATA_SCHEMA or DATA_PATH options and expects separate DuckLakes, but they are served by one REST server",
       "paths": [
+        "test/sql/attach/attach_or_replace_metadata_schema.test",
         "test/sql/rewrite_data_files/test_rewrite_concurrency.test",
         "test/sql/transaction/transaction_schema.test"
       ]

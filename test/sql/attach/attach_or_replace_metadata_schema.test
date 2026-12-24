@@ -1,0 +1,55 @@
+# name: test/sql/attach/attach_or_replace_metadata_schema.test
+# description: ATTACH OR REPLACE with another METADATA_SCHEMA attaches the DuckLake of that schema
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/attach_or_replace_metadata_schema.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# two DuckLakes in two schemas of one metadata database
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/replace_schema_s1', METADATA_SCHEMA 'metadata_s1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/replace_schema_s2', METADATA_SCHEMA 'metadata_s2')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS i
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'metadata_s1')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+# a write goes to the DuckLake that the statement named
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'metadata_s2')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[7]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_SCHEMA 'metadata_s1')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]

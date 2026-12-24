@@ -1,4 +1,5 @@
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "rest/ducklake_rest_client.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -1398,6 +1399,34 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 	// a statement that names a branch resolves the name again
 	if (DuckLakeUtil::FindAttachOption(attach_options.options, "branch")) {
 		return true;
+	}
+	if (options.attached_with_secret || path.empty() || DuckLakeSecret::PathIsSecret(path)) {
+		// the options of a secret are not in the statement
+		return true;
+	}
+	// an option of the statement that the attached DuckLake was not given in this form is read again
+	for (auto &entry : attach_options.options) {
+		if (StringUtil::CIEquals(entry.first, "snapshot_time")) {
+			// a time is read in the time zone of the session
+			return true;
+		}
+		auto attached = options.attach_options.find(entry.first);
+		if (attached == options.attach_options.end()) {
+			return true;
+		}
+		// values that are equal can still be written differently, and the options are read from what is written
+		auto &attached_value = attached->second;
+		auto &value = entry.second;
+		if (attached_value.type() != value.type() || attached_value.ToString() != value.ToString() ||
+		    attached_value.ToSQLString() != value.ToSQLString()) {
+			return true;
+		}
+	}
+	// the schema and the snapshot of the attached DuckLake also count when the statement leaves them out
+	for (const string name : {"metadata_schema", "snapshot_version", "snapshot_time"}) {
+		if (options.attach_options.count(name) && !DuckLakeUtil::FindAttachOption(attach_options.options, name)) {
+			return true;
+		}
 	}
 	return false;
 }

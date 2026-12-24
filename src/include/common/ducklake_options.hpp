@@ -45,6 +45,10 @@ struct DuckLakeOptions {
 	DuckLakeVersion ducklake_version = DuckLakeVersion::UNSET;
 	//! The branch the catalog is attached at, empty for main
 	string branch_name;
+	//! The options of the ATTACH statement as it gave them
+	case_insensitive_map_t<Value> attach_options;
+	//! Whether a secret gave options that the statement does not have
+	bool attached_with_secret = false;
 };
 
 } // namespace duckdb

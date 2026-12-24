@@ -127,6 +127,7 @@
     {
       "reason": "SQLite databases do not support creating new schemas",
       "paths": [
+        "test/sql/attach/attach_or_replace_metadata_schema.test",
         "test/sql/transaction/transaction_schema.test"
       ]
     },

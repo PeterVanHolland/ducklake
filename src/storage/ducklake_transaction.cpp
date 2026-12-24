@@ -28,6 +28,7 @@
 #include "storage/ducklake_macro_entry.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
@@ -3607,11 +3608,22 @@ LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(ClientConte
 	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path);
 }
 
-void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+static vector<string> GetFileNames(const vector<DuckLakeDataFile> &files) {
+	vector<string> file_names;
+	file_names.reserve(files.size());
+	for (auto &file : files) {
+		file_names.push_back(file.file_name);
+	}
+	return file_names;
+}
+
+void DuckLakeTransaction::AppendFiles(ClientContext &context, TableIndex table_id, vector<DuckLakeDataFile> files) {
 	if (files.empty()) {
 		return;
 	}
+	auto file_names = GetFileNames(files);
 	state->local_changes.AppendFiles(table_id, std::move(files));
+	DuckLakePendingFiles::Release(context, file_names);
 }
 
 void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,
@@ -3668,8 +3680,13 @@ void DuckLakeTransaction::AddDeletes(ClientContext &context, TableIndex table_id
 	state->local_changes.AddDeletes(context, table_id, std::move(files));
 }
 
-bool DuckLakeTransaction::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
-	return state->local_changes.AddCompaction(table_id, std::move(entry));
+bool DuckLakeTransaction::AddCompaction(ClientContext &context, TableIndex table_id, DuckLakeCompactionEntry entry) {
+	auto file_names = GetFileNames(entry.written_files);
+	if (!state->local_changes.AddCompaction(table_id, std::move(entry))) {
+		return false;
+	}
+	DuckLakePendingFiles::Release(context, file_names);
+	return true;
 }
 
 set<DataFileIndex> DuckLakeTransaction::GetCompactedFiles(TableIndex table_id) const {

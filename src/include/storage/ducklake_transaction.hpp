@@ -305,9 +305,9 @@ public:
 	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
-	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
+	void AppendFiles(ClientContext &context, TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
-	bool AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry);
+	bool AddCompaction(ClientContext &context, TableIndex table_id, DuckLakeCompactionEntry entry);
 	//! Source files of the compactions recorded earlier in this transaction
 	set<DataFileIndex> GetCompactedFiles(TableIndex table_id) const;
 

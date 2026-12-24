@@ -1409,7 +1409,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
 	}
-	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
+	transaction.AppendFiles(context, table.GetTableId(), std::move(parameters.files));
 }
 
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {

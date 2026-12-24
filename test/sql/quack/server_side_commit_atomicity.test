@@ -26,11 +26,15 @@ SELECT max(snapshot_id) FROM __ducklake_metadata_ducklake.ducklake_snapshot;
 2
 
 # Seed an orphan changes row at the next snapshot id (3) so the next commit collides on its
-# final ducklake_snapshot_changes insert. (A literal id is used because quack does not support
-# INSERT ... SELECT from the same catalog.)
+# final ducklake_snapshot_changes insert. (The row of snapshot 2 is copied through a temporary table, so that
+# no statement both scans the quack catalog and inserts into it.)
 statement ok
-INSERT INTO __ducklake_metadata_ducklake.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message,
-    commit_extra_info) VALUES (3, 'orphan', NULL, NULL, NULL);
+CREATE TEMPORARY TABLE orphan AS
+SELECT * REPLACE (3 AS snapshot_id, 'orphan' AS changes_made)
+FROM __ducklake_metadata_ducklake.ducklake_snapshot_changes WHERE snapshot_id = 2;
+
+statement ok
+INSERT INTO __ducklake_metadata_ducklake.ducklake_snapshot_changes FROM orphan;
 
 # The commit fails on the colliding final statement.
 statement error

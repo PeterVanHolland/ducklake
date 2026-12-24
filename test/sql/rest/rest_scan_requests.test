@@ -126,3 +126,5 @@ SELECT count(*), max(i) FROM dl.t
 
 statement ok
 ROLLBACK
+
+include test/template/rest_teardown.test_template

@@ -89,3 +89,5 @@ query IT
 SELECT status, response->'error'->>'type' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', getvariable('mime_body'), content_type := 'multipart/mixed; boundary=PART')
 ----
 400	Invalid Input
+
+include test/template/rest_teardown.test_template

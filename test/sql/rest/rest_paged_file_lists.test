@@ -111,3 +111,5 @@ query I
 FROM dl.m2
 ----
 2
+
+include test/template/rest_teardown.test_template

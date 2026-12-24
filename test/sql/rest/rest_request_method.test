@@ -36,3 +36,5 @@ statement error
 SELECT status FROM ducklake_rest_request('{rest_server}', '', '/v1/tables/1/scan', '{}')
 ----
 expected GET or POST
+
+include test/template/rest_teardown.test_template

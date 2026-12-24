@@ -51,3 +51,5 @@ SELECT i, j FROM dl.t AT (VERSION => 4) ORDER BY i
 ----
 2	NULL
 10	NULL
+
+include test/template/rest_teardown.test_template

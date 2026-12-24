@@ -176,6 +176,20 @@ vector<DuckLakeDataFile> LocalTableChanges::GetTransactionLocalFiles(TableIndex 
 	return table_changes->new_data_files;
 }
 
+vector<string> LocalTableChanges::GetWrittenFilesInternal(TableIndex table_id) const {
+	vector<string> result;
+	auto table_changes = Find(table_id);
+	if (table_changes) {
+		table_changes->AddWrittenFiles(result, result, true);
+	}
+	return result;
+}
+
+vector<string> LocalTableChanges::GetWrittenFiles(TableIndex table_id) const {
+	lock_guard<mutex> guard(lock);
+	return GetWrittenFilesInternal(table_id);
+}
+
 shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedData(ClientContext &context,
                                                                                   TableIndex table_id) const {
 	lock_guard<mutex> guard(lock);
@@ -226,8 +240,12 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 	return LocalFileDropResult::NOT_FOUND;
 }
 
-void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files,
+                                    const std::function<void(const vector<string> &)> &check_written_files) {
 	lock_guard<mutex> guard(lock);
+	if (check_written_files) {
+		check_written_files(GetWrittenFilesInternal(table_id));
+	}
 	auto &table_changes = changes[table_id];
 	if (table_changes.new_data_files.empty()) {
 		// If empty, just move the entire vector
@@ -1814,6 +1832,9 @@ struct CommitAttemptGuard {
 void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
+	// the catalog's data path is known after its initialization, which can follow the start of this transaction
+	state->data_path = ducklake_catalog.DataPath();
+	state->separator = ducklake_catalog.Separator();
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
@@ -3597,6 +3618,10 @@ vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableInde
 	return state->local_changes.GetTransactionLocalFiles(table_id);
 }
 
+vector<string> DuckLakeTransaction::GetWrittenFiles(TableIndex table_id) const {
+	return state->local_changes.GetWrittenFiles(table_id);
+}
+
 shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedData(ClientContext &context,
                                                                                     TableIndex table_id) const {
 	return state->local_changes.GetTransactionLocalInlinedData(context, table_id);
@@ -3607,11 +3632,12 @@ LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(ClientConte
 	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path);
 }
 
-void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files,
+                                      const std::function<void(const vector<string> &)> &check_written_files) {
 	if (files.empty()) {
 		return;
 	}
-	state->local_changes.AppendFiles(table_id, std::move(files));
+	state->local_changes.AppendFiles(table_id, std::move(files), check_written_files);
 }
 
 void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,

@@ -5711,6 +5711,33 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	return files;
 }
 
+bool DuckLakeMetadataManager::HasDataFile(const DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
+                                          const string &path) {
+	auto table_id = table.GetTableId();
+	// a table the transaction created has no files in the catalog
+	if (IsTransactionLocal(table_id)) {
+		return false;
+	}
+	auto &fs = GetFileSystem();
+	auto key = DuckLakeUtil::CanonicalPathKey(fs, path);
+	auto separator = GetPathSeparator(path);
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	auto result =
+	    Query(snapshot, GetLiveDataFilesNamedSql(WritesFileVisibilityEvents(), chain, table_id, {path}, false));
+	result->ThrowIfError("Failed to look up a data file in DuckLake: ");
+	for (auto &row : *result) {
+		auto file_path = ReadPath(row, 0);
+		// a committed file the transaction dropped can be registered again
+		if (transaction.FileIsDropped(DataFileIndex(row.GetValue<idx_t>(2)))) {
+			continue;
+		}
+		if (DuckLakeUtil::CanonicalPathKey(fs, FromRelativePath(file_path, table.DataPath(), separator)) == key) {
+			return true;
+		}
+	}
+	return false;
+}
+
 vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                             DuckLakeSnapshot end_snapshot,
@@ -8805,6 +8832,46 @@ string DuckLakeMetadataManager::GetRenamedAfterSnapshotSql(const string &metadat
 	return StringUtil::Format(
 	    "SELECT %s FROM {METADATA_CATALOG}.%s WHERE begin_snapshot > {SNAPSHOT_ID} AND %s IN (%s)", id_name,
 	    metadata_table_name, id_name, GenerateIDList(ids));
+}
+
+string DuckLakeMetadataManager::GetLiveDataFilesNamedSql(bool file_events, const DuckLakeBranchChain &chain,
+                                                         TableIndex table_id, const vector<string> &paths,
+                                                         bool added_after_snapshot) {
+	string live_filter = "{SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR "
+	                     "data.end_snapshot IS NULL)";
+	if (added_after_snapshot) {
+		// a compaction output keeps the begin snapshot of its sources, its file id tells that it was added later
+		live_filter = "data.end_snapshot IS NULL AND (data.begin_snapshot > {SNAPSHOT_ID} OR data.data_file_id >= "
+		              "{NEXT_FILE_ID})";
+	}
+	return StringUtil::Format("SELECT data.path, data.path_is_relative, data.data_file_id FROM %s data WHERE "
+	                          "data.table_id = %d AND %s AND %s",
+	                          DataFileSource(file_events, chain, "{METADATA_CATALOG}", table_id.index), table_id.index,
+	                          FileNameCondition(paths), live_filter);
+}
+
+string DuckLakeMetadataManager::FileNameCondition(const vector<string> &paths) {
+	// every stored form of a path ends with its last component, kept byte for byte
+	set<string> conditions;
+	for (auto &path : paths) {
+		auto name_start = path.find_last_of("/\\");
+		auto pattern = name_start == string::npos ? path : path.substr(name_start + 1);
+		for (auto wildcard : {"\\", "%", "_"}) {
+			pattern = StringUtil::Replace(pattern, wildcard, string("\\") + wildcard);
+		}
+		conditions.insert("path LIKE " + SQLString::ToString("%" + pattern) + " ESCAPE '\\'");
+	}
+	return "(" + StringUtil::Join(conditions, " OR ") + ")";
+}
+
+unordered_set<string> DuckLakeMetadataManager::ReadCanonicalPaths(QueryResult &result, FileSystem &fs,
+                                                                  const string &base_path, const string &separator) {
+	unordered_set<string> canonical_paths;
+	for (auto &row : result) {
+		canonical_paths.insert(
+		    DuckLakeUtil::CanonicalPathKey(fs, FromRelativePath(ReadPath(row, 0), base_path, separator)));
+	}
+	return canonical_paths;
 }
 
 string DuckLakeMetadataManager::GetColumnsWithRecordedValuesSql(TableIndex table_id, const set<FieldIndex> &column_ids,

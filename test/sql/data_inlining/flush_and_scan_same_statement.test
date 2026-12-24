@@ -118,7 +118,7 @@ SELECT count(*), min(i), max(i) FROM dl.f
 ----
 997	3	999
 
-# a table on the build side of a join is read before the flush of its statement moves its rows to a file
+# a table on the materialized side of a join is read before the flush of its statement moves its rows to a file
 foreach tbl a b
 
 statement ok

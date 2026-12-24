@@ -1,0 +1,40 @@
+# name: benchmark/micro/read/rest_inlined_intervals.benchmark
+# description: Scan 20000 inlined rows with intervals 40 times through a REST client, with and without a large time part
+# group: [read]
+
+name REST Inlined Intervals
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work rest_inlined_intervals_work
+
+include benchmark/micro/fixtures/inlined_insert.benchmark.in
+
+# Every scan gets the inlined rows of the table from the server, the rows of the second table as interval parts
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest;
+CREATE TABLE rest.fits (k INTEGER, v INTERVAL, l INTERVAL[], s STRUCT(a INTERVAL, b INTEGER));
+CREATE TABLE rest.parts (k INTEGER, v INTERVAL, l INTERVAL[], s STRUCT(a INTERVAL, b INTEGER));
+INSERT INTO rest.fits SELECT range, to_seconds(range), [to_hours(range), to_days(range % 7)],
+{'a': to_minutes(range), 'b': range} FROM range(20000);
+INSERT INTO rest.parts SELECT range, to_hours(2562048 + range), [to_hours(2562048 + range), to_days(range % 7)],
+{'a': to_hours(3000000 + range), 'b': range} FROM range(20000);
+SELECT (SELECT max(v) FROM rest.fits) AS largest, (SELECT count(l[2]) FROM rest.parts) AS parts_rows;
+@for i in range(19)
+SELECT count(*), max(v), max(l[1]), max(s.a) FROM rest.fits WHERE k % 20 = @{i};
+SELECT count(*), max(v), max(l[1]), max(s.a) FROM rest.parts WHERE k % 20 = @{i};
+@end
+DETACH rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+result_query II
+SELECT largest, parts_rows FROM __answer
+----
+05:33:19	20000

@@ -1401,6 +1401,8 @@ protected:
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
 	//! The snapshots of a data read that another connection can expire
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Throws if another connection has expired one of those snapshots
+	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch

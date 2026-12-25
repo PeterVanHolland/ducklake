@@ -68,6 +68,8 @@ public:
 		return false;
 	}
 
+	string InlinedRowSource(const Identifier &inlined_table_name) const override;
+
 protected:
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const override;
 	string SnapshotTimeSql() const override {

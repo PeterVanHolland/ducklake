@@ -45,10 +45,11 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 DuckLakeFlushData::DuckLakeFlushData(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
                                      DuckLakeTableEntry &table, DuckLakeInlinedTableInfo inlined_table_p,
-                                     string encryption_key_p, optional_idx partition_id, PhysicalOperator &child)
+                                     string encryption_key_p, optional_idx partition_id,
+                                     shared_ptr<DuckLakeDeletedRowVersions> deleted_rows_p, PhysicalOperator &child)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 0), table(table),
       inlined_table(std::move(inlined_table_p)), encryption_key(std::move(encryption_key_p)),
-      partition_id(partition_id) {
+      partition_id(partition_id), deleted_rows(std::move(deleted_rows_p)) {
 	children.push_back(child);
 }
 
@@ -144,10 +145,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 	DuckLakeInsert::RemoveEmptyFiles(context, global_state);
 	vector<DuckLakeRehomedEnd> rehomed_ends;
 	if (!global_state.written_files.empty()) {
-		DuckLakeRehomedRowEnds rehomed_rows;
-		auto deleted_rows =
-		    metadata_manager.GetDeletedInlinedRowVersions(table, inlined_table.table_name, snapshot, rehomed_rows);
-		if (!deleted_rows.empty() || !rehomed_rows.empty()) {
+		auto rehomed_rows = metadata_manager.GetRehomedInlinedRowEnds(inlined_table.table_name, snapshot);
+		if (!deleted_rows->empty() || !rehomed_rows.empty()) {
 			auto &fs = FileSystem::GetFileSystem(context);
 			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
 			bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
@@ -156,9 +155,9 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 			idx_t file_idx = 0;
 			for (auto &file : global_state.written_files) {
 				auto &file_ends = file_rehomed_ends[file_idx++];
-				auto max_delete_count = MinValue<idx_t>(file.row_count, deleted_rows.size());
+				auto max_delete_count = MinValue<idx_t>(file.row_count, deleted_rows->size());
 				tasks.Add(max_delete_count, 0, [&]() {
-					auto deletes = GetWrittenFileDeletes(context, table, file, encryption_key, deleted_rows,
+					auto deletes = GetWrittenFileDeletes(context, table, file, encryption_key, *deleted_rows,
 					                                     rehomed_rows, file_ends);
 					if (deletes.Count() == 0) {
 						return;
@@ -183,6 +182,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 			for (auto &file_ends : file_rehomed_ends) {
 				rehomed_ends.insert(rehomed_ends.end(), file_ends.begin(), file_ends.end());
 			}
+			deleted_rows->clear();
 		}
 	}
 
@@ -210,9 +210,11 @@ string DuckLakeFlushData::GetName() const {
 class DuckLakeLogicalFlush : public LogicalExtensionOperator {
 public:
 	DuckLakeLogicalFlush(TableIndex table_index, DuckLakeTableEntry &table, DuckLakeInlinedTableInfo inlined_table_p,
-	                     string encryption_key_p, optional_idx partition_id_p)
+	                     string encryption_key_p, optional_idx partition_id_p,
+	                     shared_ptr<DuckLakeDeletedRowVersions> deleted_rows_p)
 	    : table_index(table_index), table(table), inlined_table(std::move(inlined_table_p)),
-	      encryption_key(std::move(encryption_key_p)), partition_id(partition_id_p) {
+	      encryption_key(std::move(encryption_key_p)), partition_id(partition_id_p),
+	      deleted_rows(std::move(deleted_rows_p)) {
 	}
 
 	TableIndex table_index;
@@ -220,12 +222,13 @@ public:
 	DuckLakeInlinedTableInfo inlined_table;
 	string encryption_key;
 	optional_idx partition_id;
+	shared_ptr<DuckLakeDeletedRowVersions> deleted_rows;
 
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
 		return planner.Make<DuckLakeFlushData>(types, table, std::move(inlined_table), std::move(encryption_key),
-		                                       partition_id, child);
+		                                       partition_id, std::move(deleted_rows), child);
 	}
 
 	string GetName() const override {
@@ -291,11 +294,13 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 
 	DuckLakeCopyInput copy_input(context, table);
 	unique_ptr<LogicalCopyToFile> copy;
+	auto deleted_rows = make_shared_ptr<DuckLakeDeletedRowVersions>();
 	auto root = DuckLakeCompactor::PlanRewriteScan(
 	    context, binder, table, copy_input, true,
 	    [&](DuckLakeFunctionInfo &read_info) {
 		    read_info.scan_type = DuckLakeScanType::SCAN_FOR_FLUSH;
 		    read_info.flush_sort_order_sql = sort_order_sql;
+		    read_info.flush_deleted_rows = deleted_rows;
 		    return make_uniq<DuckLakeMultiFileList>(read_info, inlined_table);
 	    },
 	    copy);
@@ -304,8 +309,9 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	copy->children.push_back(std::move(root));
 
 	// followed by the compaction operator (that writes the results back to the
-	auto compaction = make_uniq<DuckLakeLogicalFlush>(binder.GenerateTableIndex(), table, inlined_table,
-	                                                  std::move(copy_input.encryption_key), partition_id);
+	auto compaction =
+	    make_uniq<DuckLakeLogicalFlush>(binder.GenerateTableIndex(), table, inlined_table,
+	                                    std::move(copy_input.encryption_key), partition_id, std::move(deleted_rows));
 	compaction->children.push_back(std::move(copy));
 	return std::move(compaction);
 }

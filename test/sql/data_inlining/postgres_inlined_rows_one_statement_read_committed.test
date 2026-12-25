@@ -1,0 +1,115 @@
+# name: test/sql/data_inlining/postgres_inlined_rows_one_statement_read_committed.test
+# description: A Postgres catalog at READ COMMITTED reads inlined rows and their ends in one statement of the server
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/inlined_rows_one_statement', DATA_INLINING_ROW_LIMIT 10,
+	META_ISOLATION_LEVEL 'READ COMMITTED'
+)
+
+statement ok
+CREATE TABLE dl."Mixed Case" (
+	"Key Col" INTEGER, d DECIMAL(18,3), ts TIMESTAMPTZ, l INTEGER[], st STRUCT(a INTEGER, b VARCHAR)
+)
+
+statement ok
+INSERT INTO dl."Mixed Case" VALUES (1, 1.5, '2026-01-01 00:00:00+00', [1, 2], {'a': 1, 'b': 'x'}),
+	(2, 2.25, NULL, NULL, NULL), (3, 3.125, '2026-01-02 00:00:00+00', [], {'a': NULL, 'b': 'y'})
+
+statement ok
+DELETE FROM dl."Mixed Case" WHERE "Key Col" = 2
+
+statement ok
+UPDATE dl."Mixed Case" SET d = 9.75 WHERE "Key Col" = 3
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query ITTTT
+SELECT * FROM dl."Mixed Case" ORDER BY "Key Col"
+----
+1	1.500	2026-01-01 00:00:00+00	[1, 2]	{'a': 1, 'b': x}
+3	9.750	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+statement ok
+CALL disable_logging()
+
+# the server joins the rows with their ends in one statement, so both come from one snapshot
+# its full join behind OFFSET 0 is never a nested loop over rows times ends
+query II
+SELECT count(*),
+       count(*) FILTER (WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_inlined_data_visibility%'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query IITITTTT
+SELECT snapshot_id, rowid, change_type, "Key Col", d, ts, l, st
+FROM ducklake_table_changes('dl', 'main', 'Mixed Case', 2, 4) ORDER BY snapshot_id, rowid, change_type
+----
+2	0	insert	1	1.500	2026-01-01 00:00:00+00	[1, 2]	{'a': 1, 'b': x}
+2	1	insert	2	2.250	NULL	NULL	NULL
+2	2	insert	3	3.125	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+3	1	delete	2	2.250	NULL	NULL	NULL
+4	2	update_postimage	3	9.750	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+4	2	update_preimage	3	3.125	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+# a sorted flush in a transaction that deleted a row reads the same source
+statement ok
+ALTER TABLE dl."Mixed Case" SET SORTED BY ("Key Col" DESC)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl."Mixed Case" WHERE "Key Col" = 1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL disable_logging()
+
+statement ok
+COMMIT
+
+# the flush reads its rows with their ends in one statement of the same shape
+query II
+SELECT count(*), count(*) FILTER (WHERE regexp_matches(query, 'end_snapshot"? AS col[0-9]+\s+FROM'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%postgres_query(%FULL JOIN%ducklake_inlined_data_visibility%OFFSET 0%'
+----
+1	1
+
+query ITTTT
+SELECT * FROM dl."Mixed Case" ORDER BY "Key Col"
+----
+3	9.750	2026-01-02 00:00:00+00	[]	{'a': NULL, 'b': y}
+
+query I
+SELECT count(*) FROM dl."Mixed Case" AT (VERSION => 4)
+----
+2

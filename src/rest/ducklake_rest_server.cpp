@@ -38,7 +38,8 @@ static void RefuseServedBranch(Catalog &catalog) {
 
 DuckLakeRESTCatalogIdentity::DuckLakeRESTCatalogIdentity(const DuckLakeCatalog &catalog)
     : bound(true), metadata_type(catalog.MetadataType()), metadata_path(catalog.MetadataPath()),
-      metadata_schema(catalog.MetadataSchemaName().GetIdentifierName()) {
+      // the metadata schema of a REST catalog is unset unless its ATTACH names one
+      metadata_schema(catalog.MetadataSchemaName().AsSet().GetIdentifierName()) {
 }
 
 bool DuckLakeRESTCatalogIdentity::operator==(const DuckLakeRESTCatalogIdentity &other) const {

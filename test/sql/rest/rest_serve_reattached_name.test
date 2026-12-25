@@ -181,5 +181,34 @@ SELECT count(*) FROM lake_a.t
 ----
 0
 
+# the lake of a relay is a client of this server and has no metadata schema, a commit to the relay lands as well
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+SET VARIABLE body = (SELECT body FROM commits WHERE i = 0)
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_server}', 'POST',
+    '/v1/transactions/commit', getvariable('body'))
+----
+200	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[10, 12, 13, 15, 17]
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
 statement ok
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

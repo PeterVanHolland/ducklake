@@ -1,0 +1,7 @@
+# name: benchmark/micro/read/file_pruning_unanalyzed_catalog.benchmark
+# description: The file pruning of a partitioned table on a catalog that has no planner statistics yet
+# group: [read]
+
+template benchmark/micro/read/file_pruning_partitioned_files.benchmark.in
+title=File Pruning Unanalyzed Catalog
+statistics=0

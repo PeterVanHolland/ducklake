@@ -52,6 +52,7 @@ FROM dl.ty LIMIT 1
 ----
 [true, true, true, true, true, true, true, true, true, true, true, true]
 
+# a JSON column shows no bounds
 query I
 SELECT [
 stats(dt) LIKE '%max%', stats(t) LIKE '%max%', stats(ts) LIKE '%max%', stats(tz) LIKE '%max%',
@@ -59,7 +60,7 @@ stats(ts_s) LIKE '%max%', stats(ts_ms) LIKE '%max%', stats(ts_ns) LIKE '%max%', 
 stats(f) LIKE '%max%', stats(g) LIKE '%max%', stats(s) LIKE '%max%', stats(j) LIKE '%max%']
 FROM dl.ty LIMIT 1
 ----
-[true, true, true, true, true, true, true, true, true, true, true, true]
+[true, true, true, true, true, true, true, true, true, true, true, false]
 
 # the upper bound of every column becomes its lower bound, as if a release had ordered the values in another way
 statement ok

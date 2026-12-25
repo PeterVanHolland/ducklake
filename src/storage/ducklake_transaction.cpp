@@ -28,6 +28,7 @@
 #include "storage/ducklake_macro_entry.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
@@ -3302,17 +3303,38 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	return std::move(result);
 }
 
-unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
-	{
-		lock_guard<mutex> lock(connection_lock);
-		if (!head_connection) {
-			head_connection = NewMetadataConnection();
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query, bool bound_lock_wait) {
+	// another database can have the name of the metadata database by now
+	auto metadata_database = GetMetadataCatalog().GetAttached().shared_from_this();
+	// the connection goes with the read, and with it the transaction that the statement runs in
+	auto head_connection = NewMetadataConnection();
+	auto &head_context = *head_connection->context;
+	head_context.transaction.BeginTransaction();
+	auto &head_transaction = MetaTransaction::Get(head_context);
+	head_transaction.UseDatabase(metadata_database);
+	auto &name = ducklake_catalog.MetadataDatabaseName();
+	if (head_transaction.GetReferencedDatabase(name).get() != metadata_database.get()) {
+		throw TransactionException("Cannot read the catalog of DuckLake %s at its head: its metadata database %s "
+		                           "was renamed while this transaction was open",
+		                           ducklake_catalog.GetName(), name);
+	}
+	auto run = [&](const string &statement) {
+		auto start = std::chrono::steady_clock::now();
+		auto result = head_connection->Query(statement);
+		ReportMetadataQuery(statement, std::chrono::steady_clock::now() - start);
+		return result;
+	};
+	if (bound_lock_wait) {
+		for (auto &statement : metadata_manager->LockWaitBound(head_context)) {
+			// the bound and the read share the transaction, which ends with the connection
+			head_context.transaction.SetAutoCommit(false);
+			auto bound = run(statement);
+			if (bound->HasError()) {
+				return std::move(bound);
+			}
 		}
 	}
-	auto start = std::chrono::steady_clock::now();
-	auto result = head_connection->Query(query);
-	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
-	return std::move(result);
+	return run(query);
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
@@ -3597,11 +3619,34 @@ LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(ClientConte
 	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path);
 }
 
-void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
+template <class T>
+static vector<string> GetFileNames(const vector<T> &files) {
+	vector<string> file_names;
+	file_names.reserve(files.size());
+	for (auto &file : files) {
+		file_names.push_back(file.file_name);
+	}
+	return file_names;
+}
+
+//! The names of the data files and of the delete files that come with them
+static vector<string> GetFileNamesWithDeletes(const vector<DuckLakeDataFile> &files) {
+	auto file_names = GetFileNames(files);
+	for (auto &file : files) {
+		for (auto &delete_file : file.delete_files) {
+			file_names.push_back(delete_file.file_name);
+		}
+	}
+	return file_names;
+}
+
+void DuckLakeTransaction::AppendFiles(ClientContext &context, TableIndex table_id, vector<DuckLakeDataFile> files) {
 	if (files.empty()) {
 		return;
 	}
+	auto file_names = GetFileNamesWithDeletes(files);
 	state->local_changes.AppendFiles(table_id, std::move(files));
+	DuckLakePendingFiles::Release(context, file_names);
 }
 
 void DuckLakeTransaction::AppendInlinedData(ClientContext &context, TableIndex table_id,
@@ -3655,11 +3700,18 @@ void DuckLakeTransaction::AddNewInlinedFileDeletes(TableIndex table_id, idx_t fi
 }
 
 void DuckLakeTransaction::AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files) {
+	auto file_names = GetFileNames(files);
 	state->local_changes.AddDeletes(context, table_id, std::move(files));
+	DuckLakePendingFiles::Release(context, file_names);
 }
 
-bool DuckLakeTransaction::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
-	return state->local_changes.AddCompaction(table_id, std::move(entry));
+bool DuckLakeTransaction::AddCompaction(ClientContext &context, TableIndex table_id, DuckLakeCompactionEntry entry) {
+	auto file_names = GetFileNames(entry.written_files);
+	if (!state->local_changes.AddCompaction(table_id, std::move(entry))) {
+		return false;
+	}
+	DuckLakePendingFiles::Release(context, file_names);
+	return true;
 }
 
 set<DataFileIndex> DuckLakeTransaction::GetCompactedFiles(TableIndex table_id) const {
@@ -3702,7 +3754,9 @@ void DuckLakeTransaction::GetLocalInlinedFileDeletesForFile(TableIndex table_id,
 
 void DuckLakeTransaction::TransactionLocalDelete(ClientContext &context, TableIndex table_id,
                                                  const string &data_file_path, DuckLakeDeleteFile delete_file) {
+	vector<string> file_names {delete_file.file_name};
 	state->local_changes.TransactionLocalDelete(context, table_id, data_file_path, std::move(delete_file));
+	DuckLakePendingFiles::Release(context, file_names);
 }
 
 DuckLakeTransaction &DuckLakeTransaction::Get(ClientContext &context, Catalog &catalog) {

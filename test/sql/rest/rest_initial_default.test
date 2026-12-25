@@ -164,7 +164,7 @@ SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transacti
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "r", "columns": [{"column_name": "v", "column_type": {"id": "variant"}, "default": "CAST(1 AS DECIMAL(0, 0))"}]}}]}')
 ----
-400	DECIMAL type width must be between 1 and 38
+400	DECIMAL type width must be at least 1
 
 # a time zone that the client sets inside a transaction is the one of the defaults after it
 statement ok

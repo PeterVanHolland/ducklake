@@ -4,8 +4,9 @@
 
 include test/template/rest_setup.test_template
 
+# the row limit keeps the 110 rows below the size bound of inlining
 statement ok rest_db:rest_server_con
-CALL rest_lake.set_option('data_inlining_row_limit', 110)
+CALL rest_lake.set_option('data_inlining_row_limit', 8192)
 
 # 110 rows of 1 MiB each
 statement ok rest_db:rest_server_con

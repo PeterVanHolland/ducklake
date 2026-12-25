@@ -914,6 +914,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		throw TransactionException(
 		    "Cannot commit: ducklake_cherry_pick ended with an error in this transaction, which was rolled back");
 	}
+	SetAppliesCommit();
 	if (connection) {
 		GetConnection();
 	}
@@ -1713,6 +1714,14 @@ void DuckLakeTransaction::SetFilesOwnedByClient() {
 
 bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
+}
+
+void DuckLakeTransaction::SetAppliesCommit() {
+	applies_commit = true;
+}
+
+bool DuckLakeTransaction::AppliesCommit() const {
+	return applies_commit;
 }
 
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {
@@ -3055,6 +3064,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
 	                                                                         start_time, pending_forks, parent_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
+	if (!GetMetadataManager().CommitsEachStatement()) {
+		// an expiry in the metadata transaction keeps the snapshot this transaction reads at
+		lock_guard<mutex> guard(snapshot_lock);
+		if (snapshot) {
+			protected_snapshots.insert(snapshot->snapshot_id);
+		}
+	}
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {
 		// an expiry removes snapshots of the attached branch alone, other branches number theirs alike

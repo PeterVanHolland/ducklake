@@ -831,6 +831,7 @@ public:
 		}
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
+		transaction.SetAppliesCommit();
 	}
 
 	RESTCommitTransactionResponse Run(const RESTCommitTransactionRequest &parameters);

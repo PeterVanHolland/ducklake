@@ -58,6 +58,9 @@ public:
 
 	using DuckLakeMetadataManager::Query;
 	unique_ptr<QueryResult> Query(string &query) override;
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                          optional_idx start_snapshot = optional_idx()) override;
+	void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx()) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;

@@ -170,14 +170,14 @@ SELECT (SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/t
 
 # a field that the client does not read is not converted, its values need not be valid in the time zone
 statement ok
-CREATE TABLE dl.m (id INTEGER, s STRUCT(t TIMESTAMP, m MAP(TIMESTAMP, INTEGER)))
+CREATE TABLE dl.m (id INTEGER, s STRUCT(t TIMESTAMP, m MAP(INTEGER, TIMESTAMP)))
 
 statement ok
 INSERT INTO dl.m VALUES (1, {'t': TIMESTAMP '2024-01-01 00:00:00',
-'m': MAP {TIMESTAMP '2024-03-10 02:30:00': 1, TIMESTAMP '2024-03-10 03:30:00': 2}})
+'m': MAP {1: TIMESTAMP '294247-01-10 04:00:54.775806'}})
 
 statement ok
-ALTER TABLE dl.m ALTER COLUMN s TYPE STRUCT(t TIMESTAMPTZ, m MAP(TIMESTAMPTZ, INTEGER))
+ALTER TABLE dl.m ALTER COLUMN s TYPE STRUCT(t TIMESTAMPTZ, m MAP(INTEGER, TIMESTAMPTZ))
 
 query II
 SELECT (SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/4/scan',

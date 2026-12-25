@@ -103,3 +103,39 @@ SELECT count(*) FROM reader.t WHERE x > 50
 
 statement ok con1
 COMMIT
+
+# the subquery of a DELETE is not filtered with the narrowed statistics either
+statement ok
+CREATE TABLE writer.orders (id INTEGER)
+
+statement ok
+INSERT INTO writer.orders SELECT range FROM range(200)
+
+statement ok
+INSERT INTO writer.t SELECT range FROM range(100, 110)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'reader' AND table_name = 't'
+----
+1
+
+query I
+DELETE FROM writer.t WHERE x >= 100
+----
+10
+
+query I con1
+DELETE FROM reader.orders WHERE id NOT IN (SELECT x FROM reader.t WHERE x > 50)
+----
+190
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), min(id) FROM reader.orders
+----
+10	100

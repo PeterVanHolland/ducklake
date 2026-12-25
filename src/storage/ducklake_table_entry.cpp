@@ -97,8 +97,8 @@ void VerifyNoNullValues(ClientContext &context, DuckLakeTransaction &transaction
 
 constexpr column_t DuckLakeMultiFileReader::COLUMN_IDENTIFIER_SNAPSHOT_ID;
 
-void DuckLakeTableEntry::CheckSupportedTypes() {
-	DuckLakeTypes::CheckSupportedTypes(columns, ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion());
+void DuckLakeTableEntry::CheckSupportedType(const LogicalType &type) {
+	DuckLakeTypes::CheckSupportedType(type, ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion());
 }
 
 DuckLakeTableEntry::DuckLakeTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info,
@@ -109,7 +109,10 @@ DuckLakeTableEntry::DuckLakeTableEntry(Catalog &catalog, SchemaCatalogEntry &sch
       table_uuid(std::move(table_uuid_p)), data_path(std::move(data_path_p)), field_data(std::move(field_data_p)),
       next_column_id(next_column_id_p), inlined_data_tables(std::move(inlined_data_tables_p)),
       local_change(local_change) {
-	CheckSupportedTypes();
+	// alters check the columns they change, and loaded tables keep the stored types
+	if (local_change.type == LocalChangeType::CREATED) {
+		DuckLakeTypes::CheckSupportedTypes(columns, ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion());
+	}
 	for (auto &col : columns.Logical()) {
 		if (col.Generated()) {
 			throw NotImplementedException("DuckLake does not support generated columns");
@@ -138,6 +141,10 @@ const ColumnList &DuckLakeTableEntry::GetColumns() const {
 	return columns;
 }
 
+SchemaIndex DuckLakeTableEntry::GetSchemaId() const {
+	return ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
+}
+
 bool DuckLakeTableEntry::IsCurrentInlinedDataTable(idx_t schema_version, optional_idx last_schema_change) {
 	return !last_schema_change.IsValid() || schema_version >= last_schema_change.GetIndex();
 }
@@ -151,7 +158,7 @@ bool DuckLakeTableEntry::HasCurrentInlinedDataTable(optional_idx last_schema_cha
 	return false;
 }
 
-// ALTER TABLE RENAME/SET COMMENT/ADD COLUMN/DROP COLUMN
+// ALTER TABLE: a copy of the parent, the alter then sets what it changes
 DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change)
     : DuckLakeTableEntry(parent.ParentCatalog(), parent.ParentSchema(), info, parent.GetTableId(),
                          parent.GetTableUUID(), parent.DataPath(), parent.field_data, parent.next_column_id,
@@ -164,82 +171,6 @@ DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableIn
 		sort_data = make_uniq<DuckLakeSort>(*parent.sort_data);
 	}
 	table_options = parent.table_options;
-	if (local_change.type == LocalChangeType::ADD_COLUMN) {
-		LogicalIndex new_col_idx(columns.LogicalColumnCount() - 1);
-		auto &new_col = GetColumn(new_col_idx);
-		idx_t next_col = next_column_id.GetIndex();
-		field_data = DuckLakeFieldData::AddColumn(*field_data, new_col, next_col);
-		next_column_id = next_col;
-	} else if (local_change.type == LocalChangeType::REMOVE_COLUMN) {
-		auto changed_id = local_change.field_index;
-		field_data = DuckLakeFieldData::DropColumn(*field_data, changed_id);
-	}
-}
-
-DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info,
-                                       SetDefaultLocalChange local_change)
-    : DuckLakeTableEntry(parent, info, static_cast<LocalChange>(local_change)) {
-	auto changed_id = local_change.field_index;
-	field_data = DuckLakeFieldData::SetDefault(*field_data, changed_id, GetColumnByFieldId(changed_id),
-	                                           local_change.is_column_new);
-}
-
-// ALTER TABLE RENAME COLUMN
-DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-                                       const string &new_name)
-    : DuckLakeTableEntry(parent, info, local_change) {
-	D_ASSERT(local_change.type == LocalChangeType::RENAME_COLUMN);
-	field_data = DuckLakeFieldData::RenameColumn(*field_data, local_change.field_index, new_name);
-	// Update sort expressions to reference the new column name
-	if (sort_data) {
-		auto old_field = parent.GetFieldData().GetByFieldIndex(local_change.field_index);
-		D_ASSERT(old_field);
-		auto &old_col_name = old_field->Name();
-		for (auto &sort_field : sort_data->fields) {
-			auto parsed = Parser::GetBuiltinParser().ParseExpressionList(sort_field.expression);
-			if (!parsed.empty()) {
-				ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
-				    *parsed[0], [&](ColumnRefExpression &colref) {
-					    if (!colref.IsQualified() && colref.GetColumnName() == old_col_name) {
-						    colref.ColumnNamesMutable().back() = Identifier(new_name);
-					    }
-				    });
-				sort_field.expression = parsed[0]->ToString();
-			}
-		}
-	}
-}
-
-// ALTER TABLE DROP COLUMN
-DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-                                       unique_ptr<ColumnChangeInfo> changed_fields_p)
-    : DuckLakeTableEntry(parent, info, local_change) {
-	D_ASSERT(local_change.type == LocalChangeType::REMOVE_COLUMN);
-	changed_fields = std::move(changed_fields_p);
-}
-
-// ALTER TABLE SET DATA TYPE
-DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-                                       unique_ptr<ColumnChangeInfo> changed_fields_p,
-                                       shared_ptr<DuckLakeFieldData> new_field_data)
-    : DuckLakeTableEntry(parent, info, local_change) {
-	D_ASSERT(local_change.type == LocalChangeType::CHANGE_COLUMN_TYPE);
-	changed_fields = std::move(changed_fields_p);
-	field_data = std::move(new_field_data);
-}
-
-// ALTER TABLE SET PARTITION KEY
-DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info,
-                                       unique_ptr<DuckLakePartition> partition_data_p)
-    : DuckLakeTableEntry(parent, info, LocalChangeType::SET_PARTITION_KEY) {
-	partition_data = std::move(partition_data_p);
-}
-
-// ALTER TABLE SET SORT KEY
-DuckLakeTableEntry::DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info,
-                                       unique_ptr<DuckLakeSort> sort_data_p)
-    : DuckLakeTableEntry(parent, info, LocalChangeType::SET_SORT_KEY) {
-	sort_data = std::move(sort_data_p);
 }
 
 const DuckLakeFieldId &DuckLakeTableEntry::GetFieldId(PhysicalIndex column_index) const {
@@ -281,10 +212,11 @@ const ColumnDefinition &DuckLakeTableEntry::GetColumnByFieldId(FieldIndex field_
 	if (!field_id) {
 		throw InternalException("Column with field id %d not found", field_index.index);
 	}
-	return GetColumn(Identifier(field_id->Name()));
+	return GetColumn(field_id->Name());
 }
 
-unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id, const DuckLakeTableStats &table_stats) {
+static unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id,
+                                                 const DuckLakeTableStats &table_stats) {
 	auto &field_children = field_id.Children();
 	if (field_children.empty()) {
 		// non-nested type - lookup the field id in the stats map
@@ -331,12 +263,12 @@ unique_ptr<BaseStatistics> GetColumnStats(const DuckLakeFieldId &field_id, const
 	}
 }
 
-void DuckLakeTableEntry::ThrowNotNullViolation(const string &column_name) const {
+void DuckLakeTableEntry::ThrowNotNullViolation(const Identifier &column_name) const {
 	throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(name), SQLIdentifier(column_name));
 }
 
-case_insensitive_set_t DuckLakeTableEntry::GetNotNullFields() const {
-	case_insensitive_set_t result;
+identifier_set_t DuckLakeTableEntry::GetNotNullFields() const {
+	identifier_set_t result;
 	for (auto &constraint : GetConstraints()) {
 		if (constraint->type != ConstraintType::NOT_NULL) {
 			// LCOV_EXCL_START
@@ -345,7 +277,7 @@ case_insensitive_set_t DuckLakeTableEntry::GetNotNullFields() const {
 		}
 		auto &not_null = constraint->Cast<NotNullConstraint>();
 		auto &col = GetColumn(not_null.index);
-		result.insert(col.Name().GetIdentifierName());
+		result.insert(col.Name());
 	}
 	return result;
 }
@@ -395,10 +327,12 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	if (!lookup_info.GetAtClause()) {
+		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
+		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
+	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
-		auto schema_id = ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
-		auto local_entry =
-		    transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, schema_id, name.GetIdentifierName());
+		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);
 		if (!local_entry || local_entry->Cast<DuckLakeTableEntry>().GetTableId() != GetTableId()) {
 			throw BinderException("Table with name %s does not exist", name);
 		}
@@ -410,8 +344,9 @@ TableFunction DuckLakeTableEntry::GetScanFunctionById(ClientContext &context, un
                                                       const EntryLookupInfo &lookup_info) {
 	auto function = DuckLakeFunctions::GetDuckLakeScanFunction(*context.db);
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
-	auto function_info =
-	    DuckLakeFunctionInfo::Create(*this, transaction, transaction.GetSnapshot(lookup_info.GetAtClause()));
+	DuckLakeFunctions::RestrictLateMaterialization(function, transaction);
+	auto snapshot = transaction.GetSnapshot(lookup_info.GetAtClause(), SnapshotBound::TIME_TRAVEL, context);
+	auto function_info = DuckLakeFunctionInfo::Create(*this, transaction, snapshot);
 	function_info->include_local_changes = !lookup_info.GetAtClause();
 	function.function_info = std::move(function_info);
 	if (!lookup_info.GetAtClause() && transaction.IsDeleted(*this)) {
@@ -468,16 +403,8 @@ shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(ClientContext &
 
 template <class FUNC>
 static bool AnyLocalChange(DuckLakeTableEntry &table, FUNC &&matches) {
-	reference<CatalogEntry> entry = table;
-	while (true) {
-		if (matches(entry.get().Cast<DuckLakeTableEntry>())) {
-			return true;
-		}
-		if (!entry.get().HasChild()) {
-			return false;
-		}
-		entry = entry.get().Child();
-	}
+	auto chain = DuckLakeCatalogSet::EntryChain<DuckLakeTableEntry>(table);
+	return std::any_of(chain.begin(), chain.end(), matches);
 }
 
 bool DuckLakeTableEntry::ChangedColumnType() {
@@ -493,7 +420,8 @@ bool DuckLakeTableEntry::AddedColumn(FieldIndex field_index) {
 }
 
 bool DuckLakeTableEntry::CanUseGlobalStats(DuckLakeTransaction &transaction) const {
-	return !IsTransactionLocal() && !transaction.HasTransactionLocalInserts(GetTableId());
+	return !IsTransactionLocal() && !transaction.HasTransactionLocalInserts(GetTableId()) &&
+	       !transaction.GetCatalog().OnBranch();
 }
 
 shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransaction &transaction) {
@@ -504,6 +432,22 @@ shared_ptr<DuckLakeTableStats> DuckLakeTableEntry::GetTableStats(DuckLakeTransac
 	return dl_catalog.GetTableStats(transaction, GetTableId());
 }
 
+optional_idx DuckLakeTableEntry::GetRecordCount(DuckLakeTransaction &transaction) {
+	if (DuckLakeTransaction::IsTransactionLocal(GetTableId().index)) {
+		return 0;
+	}
+	// uncommitted rows and changes of the table entry invalidate the bounds of the stats, not the record count
+	auto stats = catalog.Cast<DuckLakeCatalog>().GetTableStats(transaction, GetTableId());
+	if (!stats) {
+		// a table without data has no stats
+		return 0;
+	}
+	if (stats->record_count_unknown) {
+		return optional_idx();
+	}
+	return stats->record_count;
+}
+
 idx_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transaction) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	return metadata_manager.GetNetDataFileRowCount(GetTableId(), transaction.GetSnapshot());
@@ -512,33 +456,18 @@ idx_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transactio
 vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot,
                                                                           bool include_local_changes) const {
-	// another attach can drop superseded inlined tables without bumping the schema version
-	bool may_be_dropped = inlined_data_tables.size() > 1;
-	if (inlined_data_tables.size() == 1) {
-		// the only inlined table can be superseded after an older or pinned snapshot
-		may_be_dropped = transaction.GetCatalog().CatalogSnapshot() ||
-		                 snapshot.schema_version < transaction.GetSnapshot().schema_version;
-	}
-	unordered_set<string> registered_tables;
-	if (may_be_dropped) {
-		registered_tables = transaction.GetMetadataManager().GetInlinedTableNames(GetTableId());
-	}
 	vector<DuckLakeInlinedTableInfo> result;
-	for (auto &inlined_table : inlined_data_tables) {
+	for (auto &inlined_table : transaction.GetMetadataManager().GetInlinedDataTables(*this, snapshot)) {
 		if (include_local_changes && transaction.InlinedTableFlushed(inlined_table.table_name)) {
 			continue;
 		}
-		if (may_be_dropped && registered_tables.find(inlined_table.table_name) == registered_tables.end()) {
-			continue;
-		}
-		result.push_back(inlined_table);
+		result.push_back(std::move(inlined_table));
 	}
 	return result;
 }
 
-idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction) {
+idx_t DuckLakeTableEntry::GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto snapshot = transaction.GetSnapshot();
 	idx_t total = 0;
 	for (auto &inlined_table : GetInlinedDataTables(transaction, snapshot)) {
 		total += metadata_manager.GetNetInlinedRowCount(inlined_table.table_name, snapshot);
@@ -555,20 +484,20 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 }
 
 //! Column name of an unqualified column reference (partition keys and sort keys only accept those)
-static string GetUnqualifiedColumnName(const ColumnRefExpression &colref) {
+static const Identifier &GetUnqualifiedColumnName(const ColumnRefExpression &colref) {
 	if (colref.IsQualified()) {
 		throw InvalidInputException("Unexpected qualified column reference - only unqualified columns are supported");
 	}
-	return colref.GetColumnName().GetIdentifierName();
+	return colref.GetColumnName();
 }
 
 void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns, const vector<OrderByNode> &orders) {
-	vector<string> missing_columns;
+	vector<Identifier> missing_columns;
 	for (auto &order : orders) {
 		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
 		    *order.expression, [&](const ColumnRefExpression &colref) {
-			    auto column_name = GetUnqualifiedColumnName(colref);
-			    if (columns.ColumnExists(Identifier(column_name))) {
+			    auto &column_name = GetUnqualifiedColumnName(colref);
+			    if (columns.ColumnExists(column_name)) {
 				    return;
 			    }
 			    if (std::find(missing_columns.begin(), missing_columns.end(), column_name) == missing_columns.end()) {
@@ -583,9 +512,9 @@ void DuckLakeTableEntry::ValidateSortExpressionColumns(const ColumnList &columns
 	}
 }
 
-DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_catalog, const ColumnList &columns,
-                                         DuckLakeFieldData &field_data, ParsedExpression &expr) {
-	string column_name;
+static DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_catalog, const ColumnList &columns,
+                                                DuckLakeFieldData &field_data, ParsedExpression &expr) {
+	Identifier column_name;
 	DuckLakePartitionField field;
 
 	switch (expr.GetExpressionType()) {
@@ -617,6 +546,9 @@ DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_catalog
 			auto bucket_value = bucket_expr.GetLiteral().ToValue().DefaultTryCastAs(LogicalType::BIGINT);
 			if (!bucket_value) {
 				throw InvalidInputException("Bucket count must be an integer");
+			}
+			if (bucket_value->IsNull()) {
+				throw InvalidInputException("Bucket count cannot be NULL");
 			}
 			auto bucket_count = bucket_value->GetValue<int64_t>();
 			if (bucket_count <= 0) {
@@ -657,12 +589,12 @@ DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_catalog
 		                              "supported",
 		                              expr.ToString());
 	}
-	if (!columns.ColumnExists(Identifier(column_name))) {
-		throw CatalogException("Unexpected partition key - column \"%s\" does not exist", column_name);
+	if (!columns.ColumnExists(column_name)) {
+		throw CatalogException("Unexpected partition key - column %s does not exist", column_name);
 	}
-	auto &col = columns.GetColumn(Identifier(column_name));
+	auto &col = columns.GetColumn(column_name);
 	if (col.Type().id() == LogicalTypeId::SQLNULL) {
-		throw InvalidInputException("Column \"%s\" has type NULL and cannot be used as a partition key", column_name);
+		throw InvalidInputException("Column %s has type NULL and cannot be used as a partition key", column_name);
 	}
 	PhysicalIndex column_index(col.StorageOid());
 	auto &field_id = field_data.GetByRootIndex(column_index);
@@ -670,17 +602,15 @@ DuckLakePartitionField GetPartitionField(const DuckLakeCatalog &ducklake_catalog
 	return field;
 }
 
-static bool PartitionFieldsMatch(optional_ptr<DuckLakePartition> current_partition,
-                                 const DuckLakePartition &requested_partition) {
-	if (!current_partition) {
-		return requested_partition.fields.empty();
-	}
-	return current_partition->fields == requested_partition.fields;
+//! Whether a partition or sort spec has the requested fields, no spec being the same as no fields
+template <class SPEC>
+static bool FieldsMatch(optional_ptr<SPEC> current, const SPEC &requested) {
+	return current ? current->fields == requested.fields : requested.fields.empty();
 }
 
 unique_ptr<DuckLakePartition>
-DuckLakeTableEntry::BuildPartitionData(DuckLakeTransaction &transaction, const ColumnList &columns,
-                                       DuckLakeFieldData &field_data,
+DuckLakeTableEntry::BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
+                                       const ColumnList &columns, DuckLakeFieldData &field_data,
                                        const vector<unique_ptr<ParsedExpression>> &partition_keys) {
 	// Returns a non-null (possibly empty) partition; empty is the shape RESET PARTITIONED BY needs at commit.
 	auto partition_data = make_uniq<DuckLakePartition>();
@@ -689,6 +619,10 @@ DuckLakeTableEntry::BuildPartitionData(DuckLakeTransaction &transaction, const C
 	for (idx_t expr_idx = 0; expr_idx < partition_keys.size(); expr_idx++) {
 		auto &expr = *partition_keys[expr_idx];
 		auto partition_field = GetPartitionField(transaction.GetCatalog(), columns, field_data, expr);
+		// a spec that writes cannot bind would make every later insert fail
+		auto &partition_column = *field_data.GetByFieldIndex(partition_field.field_id);
+		DuckLakePartitionUtils::VerifyTransformSupportsType(context, partition_field, partition_column.Name(),
+		                                                    partition_column.Type());
 		// Reject duplicate keys: same (field_id, transform). (year(ts), month(ts)) is fine, (a, a) is not.
 		for (auto &existing : partition_data->fields) {
 			if (existing.field_id == partition_field.field_id && existing.transform == partition_field.transform) {
@@ -702,11 +636,12 @@ DuckLakeTableEntry::BuildPartitionData(DuckLakeTransaction &transaction, const C
 	return partition_data;
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetPartitionedByInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        SetPartitionedByInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
-	auto partition_data = BuildPartitionData(transaction, GetColumns(), GetFieldData(), info.partition_keys);
-	if (PartitionFieldsMatch(GetPartitionData(), *partition_data)) {
+	auto partition_data = BuildPartitionData(context, transaction, GetColumns(), GetFieldData(), info.partition_keys);
+	if (FieldsMatch(GetPartitionData(), *partition_data)) {
 		return nullptr;
 	}
 	// partitioning relies on the column's bounds to prune files
@@ -714,14 +649,46 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	for (auto &field : partition_data->fields) {
 		if (skipped_fields.count(field.field_id.index)) {
 			auto field_id = field_data->GetByFieldIndex(field.field_id);
-			throw InvalidInputException("Cannot partition by column \"%s\" - it is listed in the "
-			                            "'skip_stats_columns' option of table \"%s\"",
-			                            field_id ? field_id->Name() : to_string(field.field_id.index),
-			                            name.GetIdentifierName());
+			throw InvalidInputException("Cannot partition by column %s - it is listed in the "
+			                            "'skip_stats_columns' option of table %s",
+			                            field_id ? field_id->Name() : Identifier(to_string(field.field_id.index)),
+			                            name);
 		}
 	}
 
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, std::move(partition_data));
+	auto result = make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChangeType::SET_PARTITION_KEY);
+	result->partition_data = std::move(partition_data);
+	result->starts_partition_spec = BucketTypesChanged(transaction, *result);
+	return std::move(result);
+}
+
+//! Whether a bucket column of the spec hashes its values differently in the two tables
+static bool BucketTypeChanged(const DuckLakePartition &partition, const DuckLakeTableEntry &before,
+                              const DuckLakeTableEntry &after) {
+	for (auto &field : partition.fields) {
+		if (field.transform.type != DuckLakeTransformType::BUCKET) {
+			continue;
+		}
+		auto before_field = before.GetFieldId(field.field_id);
+		if (before_field && DuckLakePartitionUtils::BucketChangesWithType(before_field->Type(),
+		                                                                  after.GetFieldId(field.field_id)->Type())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool DuckLakeTableEntry::BucketTypesChanged(DuckLakeTransaction &transaction, DuckLakeTableEntry &table) {
+	if (!IsTransactionLocal()) {
+		return false;
+	}
+	auto committed_entry =
+	    ParentCatalog().Cast<DuckLakeCatalog>().GetEntryById(transaction, transaction.GetSnapshot(), GetTableId());
+	if (!committed_entry) {
+		return false;
+	}
+	// the committed files keep the buckets of the committed column types
+	return BucketTypeChanged(*table.partition_data, committed_entry->Cast<DuckLakeTableEntry>(), table);
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
@@ -744,7 +711,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	// the stats only rule out NULL values when they count no NULL in the committed rows
 	bool stats_show_no_nulls = false;
 	auto stats = GetTableStats(transaction);
-	if (stats && FileStatsShowNulls(col.Type())) {
+	if (stats && StoredStatsShowNulls(col.Type())) {
 		auto column_stats = stats->column_stats.find(field_id.GetFieldIndex());
 		if (column_stats != stats->column_stats.end()) {
 			auto &col_stats = column_stats->second;
@@ -757,7 +724,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 	table_info.constraints.push_back(make_uniq<NotNullConstraint>(col.Logical()));
 
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange::SetNull(field_id.GetFieldIndex()));
+	return make_uniq<DuckLakeTableEntry>(*this, table_info,
+	                                     LocalChange(LocalChangeType::SET_NULL, field_id.GetFieldIndex()));
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, DropNotNullInfo &info) {
@@ -778,14 +746,14 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	}
 	table_info.constraints.erase_at(existing_idx.GetIndex());
 
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange::DropNull(field_id.GetFieldIndex()));
+	return make_uniq<DuckLakeTableEntry>(*this, table_info,
+	                                     LocalChange(LocalChangeType::DROP_NULL, field_id.GetFieldIndex()));
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
                                                         RenameColumnInfo &info) {
-	DuckLakeUtil::ValidateInlinedSystemColumn(ParentCatalog().Cast<DuckLakeCatalog>(), context,
-	                                          ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId(), GetTableId(),
-	                                          info.new_name.GetIdentifierName(), &table_options);
+	DuckLakeUtil::ValidateInlinedSystemColumn(ParentCatalog().Cast<DuckLakeCatalog>(), context, GetSchemaId(),
+	                                          GetTableId(), info.new_name, &table_options);
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	if (!table_info.columns.ColumnExists(info.old_name)) {
@@ -805,26 +773,45 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	}
 	table_info.columns = std::move(new_columns);
 
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange::RenameColumn(field_id.GetFieldIndex()),
-	                                     info.new_name.GetIdentifierName());
+	auto result = make_uniq<DuckLakeTableEntry>(*this, table_info,
+	                                            LocalChange(LocalChangeType::RENAME_COLUMN, field_id.GetFieldIndex()));
+	result->field_data = DuckLakeFieldData::RenameColumn(*field_data, field_id.GetFieldIndex(), info.new_name);
+	if (!result->sort_data) {
+		return std::move(result);
+	}
+	// the sort expressions refer to the column by its name
+	for (auto &sort_field : result->sort_data->fields) {
+		auto parsed = Parser::GetBuiltinParser().ParseExpressionList(sort_field.expression);
+		if (!parsed.empty()) {
+			ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
+			    *parsed[0], [&](ColumnRefExpression &colref) {
+				    if (!colref.IsQualified() && colref.GetColumnName() == field_id.Name()) {
+					    colref.ColumnNamesMutable().back() = info.new_name;
+				    }
+			    });
+			sort_field.expression = parsed[0]->ToString();
+		}
+	}
+	return std::move(result);
 }
 
-void DuckLakeTableEntry::RequireNextColumnId(DuckLakeTransaction &transaction) {
+idx_t DuckLakeTableEntry::GetNextColumnId(DuckLakeTransaction &transaction) {
 	if (next_column_id.IsValid()) {
-		return;
+		return next_column_id.GetIndex();
 	}
-	// we need to fetch the next column id from the catalog
-	// you might think we can look at the columns of the table itself - but that is not true in case there are dropped
-	// columns the column id HAS to be unique globally
-	auto &metadata_manager = transaction.GetMetadataManager();
-	next_column_id = metadata_manager.GetNextColumnId(GetTableId());
+	// the columns of the entry do not tell the number, dropped columns and other lineages hold ids as well
+	auto next_id = transaction.ReadNextColumnId(GetTableId());
+	if (!transaction.GetCatalog().SupportsBranching()) {
+		// a catalog below 2.0 has one lineage, so its entries keep the number that was read
+		next_column_id = next_id;
+	}
+	return next_id;
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
                                                         AddColumnInfo &info) {
-	DuckLakeUtil::ValidateInlinedSystemColumn(ParentCatalog().Cast<DuckLakeCatalog>(), context,
-	                                          ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId(), GetTableId(),
-	                                          info.new_column.Name().GetIdentifierName(), &table_options);
+	DuckLakeUtil::ValidateInlinedSystemColumn(ParentCatalog().Cast<DuckLakeCatalog>(), context, GetSchemaId(),
+	                                          GetTableId(), info.new_column.Name(), &table_options);
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	if (info.if_column_not_exists && ColumnExists(info.new_column.Name())) {
@@ -832,22 +819,25 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	}
 
 	table_info.columns.AddColumn(info.new_column.Copy());
+	CheckSupportedType(info.new_column.Type());
 
-	RequireNextColumnId(transaction);
+	auto next_col = GetNextColumnId(transaction);
+	auto initial_default = transaction.TakeInitialDefault();
 	auto new_entry = make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChangeType::ADD_COLUMN);
+	auto &new_table = *new_entry;
+	// the column that is added is always the last column
+	auto &new_col = new_table.GetColumn(LogicalIndex(new_table.columns.LogicalColumnCount() - 1));
+	new_table.field_data = DuckLakeFieldData::AddColumn(*field_data, new_col, next_col, context, initial_default);
+	new_table.next_column_id = next_col;
 
 	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		auto &new_table = new_entry->Cast<DuckLakeTableEntry>();
 		if (!transaction.GetMetadataManager().InlinedTableFits(new_table.columns.LogicalColumnCount())) {
-			throw NotImplementedException(
-			    "Cannot add column \"%s\" to a table with rows inlined in this transaction, the "
-			    "inlined data table would exceed the column limit of the metadata catalog",
-			    info.new_column.Name().GetIdentifierName());
+			throw NotImplementedException("Cannot add column %s to a table with rows inlined in this transaction, the "
+			                              "inlined data table would exceed the column limit of the metadata catalog",
+			                              info.new_column.Name());
 		}
-		LogicalIndex new_col_idx(new_table.columns.LogicalColumnCount() - 1);
-		auto &new_col = new_table.GetColumn(new_col_idx);
 		auto &field_id = new_table.GetFieldData().GetByRootIndex(new_col.Physical());
-		transaction.AddColumnToLocalInlinedData(GetTableId(), new_col.Type(), field_id.GetFieldIndex(),
+		transaction.AddColumnToLocalInlinedData(context, GetTableId(), new_col.Type(), field_id.GetFieldIndex(),
 		                                        field_id.GetColumnData().initial_default);
 	}
 
@@ -861,7 +851,8 @@ void ColumnChangeInfo::DropField(const DuckLakeFieldId &field_id) {
 	}
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RemoveColumnInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        RemoveColumnInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto removed_index = GetColumnIndex(info.removed_column, info.if_column_exists);
@@ -877,9 +868,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	if (partition_data) {
 		for (auto &partition_field : partition_data->fields) {
 			if (field_id.GetFieldIndex() == partition_field.field_id) {
-				throw CatalogException("Cannot drop column \"%s\" - the table is partitioned by this column. Reset or "
+				throw CatalogException("Cannot drop column %s - the table is partitioned by this column. Reset or "
 				                       "change the partitioning on this table in order to drop this column",
-				                       col.Name().GetIdentifierName());
+				                       col.Name());
 			}
 		}
 	}
@@ -890,16 +881,15 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 			ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
 			    *order.expression, [&](const ColumnRefExpression &colref) {
 				    if (colref.GetColumnName() == col.Name()) {
-					    throw CatalogException(
-					        "Cannot drop column \"%s\" - the table is sorted by this column. Reset or "
-					        "change the sort order on this table in order to drop this column",
-					        col.Name().GetIdentifierName());
+					    throw CatalogException("Cannot drop column %s - the table is sorted by this column. Reset or "
+					                           "change the sort order on this table in order to drop this column",
+					                           col.Name());
 				    }
 			    });
 		}
 	}
 	if (transaction.HasTransactionInlinedData(GetTableId())) {
-		transaction.RemoveColumnFromLocalInlinedData(GetTableId(), removed_index, field_id);
+		transaction.RemoveColumnFromLocalInlinedData(context, GetTableId(), removed_index, field_id);
 	}
 
 	for (idx_t c_idx = 0; c_idx < table_info.constraints.size(); c_idx++) {
@@ -932,8 +922,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto change_info = make_uniq<ColumnChangeInfo>();
 	change_info->DropField(field_id);
 
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange::RemoveColumn(field_id.GetFieldIndex()),
-	                                     std::move(change_info));
+	auto result = make_uniq<DuckLakeTableEntry>(*this, table_info,
+	                                            LocalChange(LocalChangeType::REMOVE_COLUMN, field_id.GetFieldIndex()));
+	result->field_data = DuckLakeFieldData::DropColumn(*field_data, field_id.GetFieldIndex());
+	result->changed_fields = std::move(change_info);
+	return std::move(result);
 }
 
 static void ExtractDefaultValue(const DuckLakeColumnData &col_data, DuckLakeColumnInfo &info) {
@@ -953,11 +946,26 @@ static void ExtractDefaultValue(const DuckLakeColumnData &col_data, DuckLakeColu
 	}
 }
 
-bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
+//! The catalog info of a field under the given name and type, without its children
+static DuckLakeColumnInfo FieldColumnInfo(const DuckLakeFieldId &field_id, const Identifier &name,
+                                          const LogicalType &type) {
+	DuckLakeColumnInfo result;
+	result.id = field_id.GetFieldIndex();
+	result.name = name;
+	result.type = DuckLakeTypes::ToString(type);
+	ExtractDefaultValue(field_id.GetColumnData(), result);
+	return result;
+}
+
+static bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target) {
 	if (source == target) {
 		// LCOV_EXCL_START
 		return false;
 		// LCOV_EXCL_STOP
+	}
+	if (target.IsJSONType()) {
+		// the max rule prefers an aliased type to any other type, so JSON is checked as the VARCHAR it is
+		return source.id() == LogicalTypeId::VARCHAR || TypePromotionIsAllowed(source, LogicalType::VARCHAR);
 	}
 	LogicalType result;
 	if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(source, target, result)) {
@@ -966,7 +974,75 @@ bool TypePromotionIsAllowed(const LogicalType &source, const LogicalType &target
 	return result == target;
 }
 
-bool IsSimpleCast(const ParsedExpression &expr) {
+static bool IsTimestampWithoutTimeZone(const LogicalType &type) {
+	return LogicalType::TypeIsTimestamp(type) && type.id() != LogicalTypeId::TIMESTAMP_TZ;
+}
+
+//! Whether a promotion can turn two different values into one
+static bool PromotionCanMergeValues(const LogicalType &source, const LogicalType &target) {
+	switch (source.id()) {
+	case LogicalTypeId::SQLNULL:
+		// the type NULL has no values
+		return false;
+	default:
+		break;
+	}
+	switch (target.id()) {
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		// two times without a time zone can be one instant in the time zone of a reader
+		return true;
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE: {
+		bool is_float = target.id() == LogicalTypeId::FLOAT;
+		if (source.id() == LogicalTypeId::FLOAT) {
+			return false;
+		}
+		idx_t mantissa_bits = is_float ? std::numeric_limits<float>::digits : std::numeric_limits<double>::digits;
+		if (source.id() == LogicalTypeId::DECIMAL) {
+			// a decimal whose digits fit in the mantissa keeps its values apart
+			return Hugeint::POWERS_OF_TEN[DecimalType::GetWidth(source)] > (int64_t(1) << mantissa_bits);
+		}
+		// an integer type that is no wider than the mantissa keeps every value
+		return !source.IsIntegral() || GetTypeIdSize(source.InternalType()) * 8 > mantissa_bits;
+	}
+	default:
+		return false;
+	}
+}
+
+//! Finds a promotion below a map key that can make two keys equal
+static bool FindMergingKeyPromotion(const LogicalType &source, const LogicalType &target, bool in_key,
+                                    LogicalType &key_source, LogicalType &key_target) {
+	if (!DuckLakeTypes::IsNested(source) || source.id() != target.id()) {
+		if (!in_key || !TypePromotionIsAllowed(source, target) || !PromotionCanMergeValues(source, target)) {
+			return false;
+		}
+		key_source = source;
+		key_target = target;
+		return true;
+	}
+	identifier_map_t<LogicalType> target_children;
+	for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
+		target_children.emplace(target_child.first, target_child.second);
+	}
+	auto source_children = LogicalType::GetNamedChildTypes(source);
+	for (idx_t child_idx = 0; child_idx < source_children.size(); child_idx++) {
+		auto entry = target_children.find(source_children[child_idx].first);
+		if (entry == target_children.end()) {
+			continue;
+		}
+		// the first child of a map is its key
+		bool child_in_key = in_key || (source.id() == LogicalTypeId::MAP && child_idx == 0);
+		if (FindMergingKeyPromotion(source_children[child_idx].second, entry->second, child_in_key, key_source,
+		                            key_target)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool IsSimpleCast(const ParsedExpression &expr) {
 	if (expr.GetExpressionType() != ExpressionType::OPERATOR_CAST) {
 		return false;
 	}
@@ -979,16 +1055,17 @@ bool IsSimpleCast(const ParsedExpression &expr) {
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLakeFieldId &source_id,
                                                                    const LogicalType &target, ColumnChangeInfo &result,
-                                                                   optional_idx parent_idx) {
+                                                                   optional_idx parent_idx,
+                                                                   optional_idx &next_column_id_p) {
 	auto &source_type = source_id.Type();
 	if (source_type.id() != target.id()) {
 		throw NotImplementedException("Type evolution is not supported from type %s to type %s", source_type, target);
 	}
 
 	auto source_child_types = LogicalType::GetNamedChildTypes(source_type);
-	case_insensitive_map_t<idx_t> source_type_map;
+	identifier_map_t<idx_t> source_type_map;
 	for (idx_t source_idx = 0; source_idx < source_child_types.size(); ++source_idx) {
-		source_type_map[source_child_types[source_idx].first.GetIdentifierName()] = source_idx;
+		source_type_map[source_child_types[source_idx].first] = source_idx;
 	}
 	auto &source_children = source_id.Children();
 	DuckLakeColumnData column_data;
@@ -999,19 +1076,20 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 	vector<unique_ptr<DuckLakeFieldId>> new_children;
 	// for each type in target_types, check if it is in source types
 	for (auto &target_child : LogicalType::GetNamedChildTypes(target)) {
-		auto target_name = target_child.first.GetIdentifierName();
+		auto &target_name = target_child.first;
 		auto &target_type = target_child.second;
 		auto entry = source_type_map.find(target_name);
 		if (entry == source_type_map.end()) {
 			// type not found - this is a new entry
 			// first construct a new field id for this entry
-			idx_t next_col = next_column_id.GetIndex();
-			auto field_id = DuckLakeFieldId::FieldIdFromType(target_name, target_type, nullptr, next_col, false);
-			next_column_id = next_col;
+			idx_t next_col = next_column_id_p.GetIndex();
+			auto field_id =
+			    DuckLakeFieldId::FieldIdFromType(target_name, target_type, nullptr, next_col, nullptr, false);
+			next_column_id_p = next_col;
 
 			// add the column to the list of "to-be-added" columns
 			DuckLakeNewColumn new_col;
-			new_col.column_info = ConvertColumn(target_name, target_type, *field_id);
+			new_col.column_info = ConvertColumn(target_child.first, target_type, *field_id);
 			new_col.parent_idx = column_data.id.index;
 			result.new_fields.push_back(std::move(new_col));
 			new_children.push_back(std::move(field_id));
@@ -1022,7 +1100,7 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 		// the name exists in both the source and target
 		// recursively perform type promotion
 		promoted_children[source_idx] =
-		    TypePromotion(*source_children[source_idx], target_type, result, column_data.id.index);
+		    TypePromotion(*source_children[source_idx], target_type, result, column_data.id.index, next_column_id_p);
 		// erase from the source map to indicate this field has been handled
 		source_type_map.erase(target_name);
 	}
@@ -1047,9 +1125,9 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::GetNestedEvolution(const DuckLak
 
 unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFieldId &source_id,
                                                               const LogicalType &target, ColumnChangeInfo &result,
-                                                              optional_idx parent_idx) {
+                                                              optional_idx parent_idx, optional_idx &next_column_id_p) {
 	if (!source_id.Children().empty()) {
-		return GetNestedEvolution(source_id, target, result, parent_idx);
+		return GetNestedEvolution(source_id, target, result, parent_idx, next_column_id_p);
 	}
 	auto &source_type = source_id.Type();
 	if (source_type == target) {
@@ -1072,6 +1150,10 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	// we need to drop and recreate the column
 	// drop the field
 	result.DropField(source_id);
+	if (IsTimestampWithoutTimeZone(source_type) && IsTimestampWithoutTimeZone(target)) {
+		// added files can hold finer timestamps than the bounds kept at the coarser unit
+		result.refined_timestamp_fields.push_back(source_id.GetFieldIndex());
+	}
 
 	// re-create with the new type
 	auto column_data = source_id.GetColumnData().Copy();
@@ -1103,7 +1185,8 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	return make_uniq<DuckLakeFieldId>(std::move(column_data), source_id.Name(), target);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, ChangeColumnTypeInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        ChangeColumnTypeInfo &info) {
 	if (info.column_path.size() > 1) {
 		throw NotImplementedException("Changing the type of a nested field is not yet supported");
 	}
@@ -1114,58 +1197,66 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	if (!IsSimpleCast(*info.expression)) {
 		throw NotImplementedException("Column type cannot be modified using an expression");
 	}
-	auto change_info = make_uniq<ColumnChangeInfo>();
-	if (info.target_type.IsNested()) {
-		RequireNextColumnId(transaction);
+	LogicalType key_source;
+	LogicalType key_target;
+	// the stored keys are cast when they are read, an ALTER does not see them
+	if (FindMergingKeyPromotion(field_id.Type(), info.target_type, false, key_source, key_target)) {
+		throw CatalogException("Cannot change type of column %s from %s to %s - a map key cannot change from %s to "
+		                       "%s, different keys could become equal",
+		                       col.Name(), field_id.Type(), info.target_type, key_source, key_target);
 	}
-	auto new_field_id = TypePromotion(field_id, info.target_type, *change_info, optional_idx());
+	auto change_info = make_uniq<ColumnChangeInfo>();
+	// only a nested target adds fields, they are numbered from a copy that travels to the new entry
+	optional_idx next_id;
+	if (info.target_type.IsNested()) {
+		next_id = GetNextColumnId(transaction);
+	}
+	auto new_field_id = TypePromotion(field_id, info.target_type, *change_info, optional_idx(), next_id);
 	ValidateAddedFieldsCanSkipStats(field_id, *new_field_id);
-	col.SetType(new_field_id->Type());
+	CheckSupportedType(new_field_id->Type());
 	auto new_default = new_field_id->GetDefault();
 	if (new_default) {
 		col.SetDefaultValue(std::move(new_default));
 	}
 	table_info.columns.SetAllowDuplicates(false);
-
-	auto new_field_ids = DuckLakeFieldData::ReplaceRootField(*field_data, col.Physical(), std::move(new_field_id));
-	return AlterColumnType(transaction, table_info, std::move(change_info), std::move(new_field_ids));
+	return AlterColumnType(context, transaction, table_info, col, std::move(new_field_id), std::move(change_info),
+	                       next_id);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(DuckLakeTransaction &transaction, CreateTableInfo &info,
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterColumnType(ClientContext &context, DuckLakeTransaction &transaction,
+                                                             CreateTableInfo &info, ColumnDefinition &col,
+                                                             unique_ptr<DuckLakeFieldId> new_root_id,
                                                              unique_ptr<ColumnChangeInfo> change_info,
-                                                             shared_ptr<DuckLakeFieldData> new_field_data) {
-	auto result = make_uniq<DuckLakeTableEntry>(*this, info, LocalChangeType::CHANGE_COLUMN_TYPE,
-	                                            std::move(change_info), std::move(new_field_data));
+                                                             optional_idx next_column_id_p) {
+	col.SetType(new_root_id->Type());
+	auto new_field_data = DuckLakeFieldData::ReplaceRootField(*field_data, col.Physical(), std::move(new_root_id));
+	auto result = make_uniq<DuckLakeTableEntry>(*this, info, LocalChangeType::CHANGE_COLUMN_TYPE);
+	result->changed_fields = std::move(change_info);
+	result->field_data = std::move(new_field_data);
+	if (next_column_id_p.IsValid()) {
+		result->next_column_id = next_column_id_p;
+	}
 	auto &partition = result->partition_data;
 	if (!partition) {
 		return std::move(result);
 	}
 	for (auto &field : partition->fields) {
-		if (field.transform.type != DuckLakeTransformType::BUCKET) {
-			continue;
-		}
-		auto &old_type = GetFieldId(field.field_id)->Type();
-		auto &new_type = result->GetFieldId(field.field_id)->Type();
-		if (DuckLakePartitionUtils::BucketChangesWithType(old_type, new_type)) {
-			// files written before the change keep the buckets of the old type under the old spec
-			partition->partition_id = transaction.GetLocalCatalogId();
-			partition->local_partition_id = partition->partition_id;
-			result->starts_partition_spec = true;
-			break;
-		}
+		auto &new_field = *result->GetFieldId(field.field_id);
+		DuckLakePartitionUtils::VerifyTransformSupportsType(context, field, new_field.Name(), new_field.Type());
+	}
+	if (BucketTypeChanged(*partition, *this, *result)) {
+		// files written before the change keep the buckets of the old type under the old spec
+		partition->partition_id = transaction.GetLocalCatalogId();
+		partition->local_partition_id = partition->partition_id;
+		result->starts_partition_spec = true;
 	}
 	return std::move(result);
 }
 
-void AddNewColumns(const DuckLakeFieldId &field_id, vector<DuckLakeNewColumn> &new_fields, FieldIndex parent_idx) {
-	auto &col_data = field_id.GetColumnData();
-
+static void AddNewColumns(const DuckLakeFieldId &field_id, vector<DuckLakeNewColumn> &new_fields,
+                          FieldIndex parent_idx) {
 	DuckLakeNewColumn new_col;
-	new_col.column_info.id = col_data.id;
-	new_col.column_info.name = field_id.Name();
-	new_col.column_info.type = DuckLakeTypes::ToString(field_id.Type());
-
-	ExtractDefaultValue(col_data, new_col.column_info);
+	new_col.column_info = FieldColumnInfo(field_id, field_id.Name(), field_id.Type());
 	new_col.parent_idx = parent_idx.index;
 	new_fields.push_back(std::move(new_col));
 	for (auto &child : field_id.Children()) {
@@ -1173,28 +1264,37 @@ void AddNewColumns(const DuckLakeFieldId &field_id, vector<DuckLakeNewColumn> &n
 	}
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, AddFieldInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        AddFieldInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto change_info = make_uniq<ColumnChangeInfo>();
-	RequireNextColumnId(transaction);
+	auto next_field_id = GetNextColumnId(transaction);
 
 	auto &parent_id = GetFieldId(info.column_path);
 	if (parent_id.Type().id() != LogicalTypeId::STRUCT) {
 		throw CatalogException("Fields can only be added to structs - %s is a %s", parent_id.Name(), parent_id.Type());
 	}
-	if (parent_id.GetChildByName(info.new_field.Name().GetIdentifierName())) {
+	if (parent_id.GetChildByName(info.new_field.Name())) {
 		if (info.if_field_not_exists) {
 			return nullptr;
 		}
-		throw CatalogException("Failed to add field - field \"%s\" already exists in column \"%s\"",
-		                       info.new_field.Name().GetIdentifierName(), info.column_path.back().GetIdentifierName());
+		throw CatalogException("Failed to add field - field %s already exists in column %s", info.new_field.Name(),
+		                       info.column_path.back());
+	}
+
+	// existing rows read the initial value of the field, which only a literal default gives
+	// nested types reject any default when the field id is built
+	Value literal_default;
+	if (info.new_field.HasDefaultValue() && !DuckLakeTypes::IsNested(info.new_field.Type()) &&
+	    !DuckLakeUtil::TryGetLiteralValue(info.new_field.DefaultValue(), literal_default, &context)) {
+		throw NotImplementedException("We cannot add a struct field with a non-literal default value. Use a literal "
+		                              "default, or add the field without a default and UPDATE the existing rows");
 	}
 
 	// generate a new field id for the column
-	auto next_field_id = next_column_id.GetIndex();
-	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id);
-	next_column_id = next_field_id;
+	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, &context, false,
+	                                                         transaction.TakeInitialDefault());
 
 	ValidateAddedFieldsCanSkipStats(parent_id, *child_field_id);
 
@@ -1203,12 +1303,13 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).AddField(info.column_path, std::move(child_field_id));
-	col.SetType(new_root_id->Type());
-	auto new_field_ids = DuckLakeFieldData::ReplaceRootField(*field_data, col.Physical(), std::move(new_root_id));
-	return AlterColumnType(transaction, table_info, std::move(change_info), std::move(new_field_ids));
+	CheckSupportedType(info.new_field.Type());
+	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info),
+	                       next_field_id);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RemoveFieldInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        RemoveFieldInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 
@@ -1222,7 +1323,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 		if (!path_id->Type().IsNested()) {
 			throw CatalogException("Cannot drop field from column %s - not a nested type", info.column_path[0]);
 		}
-		path_id = path_id->GetChildByName(info.column_path[depth].GetIdentifierName());
+		path_id = path_id->GetChildByName(info.column_path[depth]);
 	}
 	optional_ptr<const DuckLakeFieldId> removed_id_ptr;
 	if (info.if_column_exists) {
@@ -1241,26 +1342,11 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
 	auto new_root_id = GetFieldId(col.Physical()).RemoveField(info.column_path);
-	col.SetType(new_root_id->Type());
-	auto new_field_ids = DuckLakeFieldData::ReplaceRootField(*field_data, col.Physical(), std::move(new_root_id));
-	return AlterColumnType(transaction, table_info, std::move(change_info), std::move(new_field_ids));
+	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 
-void RenameField(const DuckLakeFieldId &field_id, const DuckLakeFieldId &parent_id, string new_name,
-                 ColumnChangeInfo &change_info) {
-	// drop the current field
-	change_info.dropped_fields.push_back(field_id.GetFieldIndex());
-	// re-add the field with a different name
-	DuckLakeNewColumn renamed_field;
-	renamed_field.column_info.id = field_id.GetFieldIndex();
-	renamed_field.column_info.name = std::move(new_name);
-	renamed_field.column_info.type = DuckLakeTypes::ToString(field_id.Type());
-	ExtractDefaultValue(field_id.GetColumnData(), renamed_field.column_info);
-	renamed_field.parent_idx = parent_id.GetFieldIndex().index;
-	change_info.new_fields.push_back(std::move(renamed_field));
-}
-
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, RenameFieldInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        RenameFieldInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 
@@ -1271,38 +1357,42 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	if (parent_id.Type().id() != LogicalTypeId::STRUCT) {
 		throw NotImplementedException("Only rename on top-level struct fields is supported currently");
 	}
-	if (parent_id.GetChildByName(info.new_name.GetIdentifierName())) {
-		throw CatalogException(
-		    "Failed to rename field \"%s\" to \"%s\" - field with this name already exists in column \"%s\"",
-		    info.column_path.back().GetIdentifierName(), info.new_name.GetIdentifierName(),
-		    StringUtil::Join(IdentifiersToStrings(parent_path), "."));
+	if (parent_id.GetChildByName(info.new_name)) {
+		throw CatalogException("Failed to rename field %s to %s - field with this name already exists in column \"%s\"",
+		                       info.column_path.back(), info.new_name, StringUtil::Join(parent_path, "."));
 	}
 
-	// generate the removed column info
+	// drop the field and re-add it under its new name
 	auto change_info = make_uniq<ColumnChangeInfo>();
-	RenameField(renamed_id, parent_id, info.new_name.GetIdentifierName(), *change_info);
+	change_info->dropped_fields.push_back(renamed_id.GetFieldIndex());
+	DuckLakeNewColumn renamed_field;
+	renamed_field.column_info = FieldColumnInfo(renamed_id, info.new_name, renamed_id.Type());
+	renamed_field.parent_idx = parent_id.GetFieldIndex().index;
+	change_info->new_fields.push_back(std::move(renamed_field));
 
 	auto &col = table_info.columns.GetColumnMutable(info.column_path[0]);
-	auto new_root_id = GetFieldId(col.Physical()).RenameField(info.column_path, info.new_name.GetIdentifierName());
-	col.SetType(new_root_id->Type());
-	auto new_field_ids = DuckLakeFieldData::ReplaceRootField(*field_data, col.Physical(), std::move(new_root_id));
-	return AlterColumnType(transaction, table_info, std::move(change_info), std::move(new_field_ids));
+	auto new_root_id = GetFieldId(col.Physical()).RenameField(info.column_path, info.new_name);
+	return AlterColumnType(context, transaction, table_info, col, std::move(new_root_id), std::move(change_info));
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        SetDefaultInfo &info) {
 	if (info.column_path.size() > 1) {
 		throw NotImplementedException("Setting a default value on a nested field is not yet supported");
 	}
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
-	auto &field_id = GetFieldId(col.Physical());
+	auto field_index = GetFieldId(col.Physical()).GetFieldIndex();
 	col.SetDefaultValue(std::move(info.expression));
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
-	bool new_column = AddedColumn(field_id.GetFieldIndex());
+	bool new_column = AddedColumn(field_index);
 
-	return make_uniq<DuckLakeTableEntry>(*this, table_info,
-	                                     SetDefaultLocalChange::SetDefault(field_id.GetFieldIndex(), new_column));
+	auto result =
+	    make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange(LocalChangeType::SET_DEFAULT, field_index));
+	auto &new_col = result->GetColumnByFieldId(field_index);
+	result->field_data = DuckLakeFieldData::SetDefault(*field_data, field_index, new_col, context, new_column);
+	return std::move(result);
 }
 
 unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(DuckLakeTransaction &transaction, const ColumnList &columns,
@@ -1315,13 +1405,15 @@ unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(DuckLakeTransaction &
 	sort_data->sort_id = transaction.GetLocalCatalogId();
 	for (idx_t order_node_idx = 0; order_node_idx < orders.size(); order_node_idx++) {
 		auto &order_node = orders[order_node_idx];
-		DuckLakeSortField sort_field;
+		DuckLakeSortFieldInfo sort_field;
 		sort_field.sort_key_index = order_node_idx;
 		sort_field.expression = order_node.expression->ToString();
 		sort_field.dialect = "duckdb";
 		sort_field.sort_direction =
 		    order_node.type == OrderType::DESCENDING ? OrderType::DESCENDING : OrderType::ASCENDING;
-		sort_field.null_order = order_node.null_order;
+		// Store the null order the catalog reads back, so a re-issued clause compares equal.
+		sort_field.null_order = order_node.null_order == OrderByNullType::NULLS_FIRST ? OrderByNullType::NULLS_FIRST
+		                                                                              : OrderByNullType::NULLS_LAST;
 		sort_data->fields.push_back(sort_field);
 	}
 	return sort_data;
@@ -1342,8 +1434,17 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 
+	if (info.orders.empty() && !GetSortData()) {
+		// RESET SORTED BY on a table that has no sort data
+		return nullptr;
+	}
 	auto sort_data = BuildSortData(transaction, GetColumns(), info.orders);
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, std::move(sort_data));
+	if (sort_data && FieldsMatch(GetSortData(), *sort_data)) {
+		return nullptr;
+	}
+	auto result = make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChangeType::SET_SORT_KEY);
+	result->sort_data = std::move(sort_data);
+	return std::move(result);
 }
 
 void DuckLakeTableEntry::SetTableOptions(map<string, string> options) {
@@ -1354,7 +1455,8 @@ map<string, string>
 DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
                                       const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
                                       const ColumnList &columns, const DuckLakeFieldData &field_data,
-                                      optional_ptr<const DuckLakePartition> partition_data, const string &table_name) {
+                                      optional_ptr<const DuckLakePartition> partition_data,
+                                      const Identifier &table_name) {
 	map<string, string> result;
 	for (auto &entry : options) {
 		auto option = StringUtil::Lower(entry.first);
@@ -1362,8 +1464,7 @@ DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &c
 		if (entry.second) {
 			auto binder = Binder::CreateBinder(context);
 			ConstantBinder constant_binder(*binder, context, "table option");
-			auto expr = entry.second->Copy();
-			value = ExpressionExecutor::EvaluateScalar(context, *constant_binder.Bind(expr), true);
+			value = ExpressionExecutor::EvaluateScalar(context, *constant_binder.Bind(*entry.second), true);
 		}
 		if (value.IsNull()) {
 			throw BinderException("Table option \"%s\" requires a value", entry.first);
@@ -1373,7 +1474,7 @@ DuckLakeTableEntry::ParseTableOptions(ClientContext &context, DuckLakeCatalog &c
 		if (option == "skip_stats_columns") {
 			option_value = ResolveSkippedStatsColumns(columns, field_data, partition_data, table_name, value);
 		} else if (option == "data_inlining_row_limit" && std::stoull(option_value) > 0) {
-			DuckLakeUtil::ValidateCanEnableInlining(columns, catalog.SupportsV1_1Metadata(), table_name);
+			DuckLakeUtil::ValidateCanEnableInlining(columns, catalog, table_name);
 		}
 		result[option] = std::move(option_value);
 	}
@@ -1384,7 +1485,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
                                                         SetTableOptionsInfo &info) {
 	auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
 	auto options = ParseTableOptions(context, ducklake_catalog, info.table_options, GetColumns(), GetFieldData(),
-	                                 GetPartitionData().get(), name.GetIdentifierName());
+	                                 GetPartitionData().get(), name);
 	if (duckdb::IsTransactionLocal(GetTableId())) {
 		for (auto &entry : options) {
 			table_options[entry.first] = entry.second;
@@ -1404,16 +1505,13 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
                                                         ResetTableOptionsInfo &info) {
 	auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
-	auto schema_id = ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
 	vector<string> options;
 	for (auto &entry : info.table_options) {
 		auto option = StringUtil::Lower(entry.GetIdentifierName());
 		DuckLakeUtil::ValidateConfigOptionName(option);
 		DuckLakeUtil::ValidateConfigOptionScope(option, false, true);
-		if (option == "data_inlining_row_limit" &&
-		    ducklake_catalog.DataInliningRowLimit(context, schema_id, TableIndex()) > 0) {
-			DuckLakeUtil::ValidateCanEnableInlining(GetColumns(), ducklake_catalog.SupportsV1_1Metadata(),
-			                                        name.GetIdentifierName());
+		if (option == "data_inlining_row_limit" && ducklake_catalog.DataInliningRowLimit(context, GetSchemaId()) > 0) {
+			DuckLakeUtil::ValidateCanEnableInlining(GetColumns(), ducklake_catalog, name);
 		}
 		options.push_back(std::move(option));
 	}
@@ -1433,7 +1531,30 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 }
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckLakeTransaction &transaction,
-                                                   AlterTableInfo &info) {
+                                                   AlterInfo &info) {
+	if (info.type == AlterType::SET_COMMENT) {
+		return Alter(transaction, info.Cast<SetCommentInfo>());
+	}
+	if (info.type == AlterType::SET_COLUMN_COMMENT) {
+		return Alter(transaction, info.Cast<SetColumnCommentInfo>());
+	}
+	auto result = AlterEntry(context, transaction, info.Cast<AlterTableInfo>());
+	if (!result || !transaction.HasTransactionInlinedData(GetTableId())) {
+		return result;
+	}
+	// the inlined rows of the transaction are committed with the altered columns
+	auto &columns = result->Cast<DuckLakeTableEntry>().GetColumns();
+	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	if (!obstacle.empty()) {
+		throw NotImplementedException(
+		    "ALTER on a table with transaction-local inlined data is not supported when %s, commit the rows first",
+		    obstacle);
+	}
+	return result;
+}
+
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        AlterTableInfo &info) {
 	if (transaction.HasTransactionInlinedData(GetTableId())) {
 		if (info.alter_table_type != AlterTableType::ADD_COLUMN &&
 		    info.alter_table_type != AlterTableType::REMOVE_COLUMN &&
@@ -1453,7 +1574,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 	case AlterTableType::RENAME_TABLE:
 		return AlterTable(transaction, info.Cast<RenameTableInfo>());
 	case AlterTableType::SET_PARTITIONED_BY:
-		return AlterTable(transaction, info.Cast<SetPartitionedByInfo>());
+		return AlterTable(context, transaction, info.Cast<SetPartitionedByInfo>());
 	case AlterTableType::SET_NOT_NULL:
 		return AlterTable(context, transaction, info.Cast<SetNotNullInfo>());
 	case AlterTableType::DROP_NOT_NULL:
@@ -1463,17 +1584,17 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 	case AlterTableType::ADD_COLUMN:
 		return AlterTable(context, transaction, info.Cast<AddColumnInfo>());
 	case AlterTableType::REMOVE_COLUMN:
-		return AlterTable(transaction, info.Cast<RemoveColumnInfo>());
+		return AlterTable(context, transaction, info.Cast<RemoveColumnInfo>());
 	case AlterTableType::ALTER_COLUMN_TYPE:
-		return AlterTable(transaction, info.Cast<ChangeColumnTypeInfo>());
+		return AlterTable(context, transaction, info.Cast<ChangeColumnTypeInfo>());
 	case AlterTableType::ADD_FIELD:
-		return AlterTable(transaction, info.Cast<AddFieldInfo>());
+		return AlterTable(context, transaction, info.Cast<AddFieldInfo>());
 	case AlterTableType::REMOVE_FIELD:
-		return AlterTable(transaction, info.Cast<RemoveFieldInfo>());
+		return AlterTable(context, transaction, info.Cast<RemoveFieldInfo>());
 	case AlterTableType::RENAME_FIELD:
-		return AlterTable(transaction, info.Cast<RenameFieldInfo>());
+		return AlterTable(context, transaction, info.Cast<RenameFieldInfo>());
 	case AlterTableType::SET_DEFAULT:
-		return AlterTable(transaction, info.Cast<SetDefaultInfo>());
+		return AlterTable(context, transaction, info.Cast<SetDefaultInfo>());
 	case AlterTableType::SET_SORTED_BY:
 		return AlterTable(transaction, info.Cast<SetSortedByInfo>());
 	case AlterTableType::SET_TABLE_OPTIONS:
@@ -1498,9 +1619,8 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(DuckLakeTransaction &transact
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_name));
 	col.SetComment(info.comment_value);
-	auto &field_id = GetFieldId(col.Physical());
-
-	return make_uniq<DuckLakeTableEntry>(*this, table_info, LocalChange::SetColumnComment(field_id.GetFieldIndex()));
+	LocalChange local_change(LocalChangeType::SET_COLUMN_COMMENT, GetFieldId(col.Physical()).GetFieldIndex());
+	return make_uniq<DuckLakeTableEntry>(*this, table_info, local_change);
 }
 
 optional_ptr<const DuckLakeFieldId> FindStatsUnsupportedField(const DuckLakeFieldId &field_id) {
@@ -1525,16 +1645,15 @@ static void ValidateStatsCanBeSkipped(optional_ptr<const DuckLakePartition> part
 		if (RefersToSameObject(*unsupported, field_id)) {
 			throw NotImplementedException("Statistics cannot be skipped for %s columns", field_id.Type().ToString());
 		}
-		throw NotImplementedException(
-		    "Statistics cannot be skipped for column \"%s\" - it contains a %s field (\"%s\")", field_id.Name(),
-		    unsupported->Type().ToString(), unsupported->Name());
+		throw NotImplementedException("Statistics cannot be skipped for column %s - it contains a %s field (%s)",
+		                              field_id.Name(), unsupported->Type().ToString(), unsupported->Name());
 	}
 	if (!partition_data) {
 		return;
 	}
 	for (auto &field : partition_data->fields) {
 		if (field.field_id == field_id.GetFieldIndex()) {
-			throw InvalidInputException("Statistics cannot be skipped for partition column \"%s\"", field_id.Name());
+			throw InvalidInputException("Statistics cannot be skipped for partition column %s", field_id.Name());
 		}
 	}
 }
@@ -1542,22 +1661,22 @@ static void ValidateStatsCanBeSkipped(optional_ptr<const DuckLakePartition> part
 //! Stores field ids because they survive renames
 string DuckLakeTableEntry::ResolveSkippedStatsColumns(const ColumnList &columns, const DuckLakeFieldData &field_data,
                                                       optional_ptr<const DuckLakePartition> partition_data,
-                                                      const string &table_name, const Value &val) {
+                                                      const Identifier &table_name, const Value &val) {
 	// NULL, '' and [] all clear the option
 	if (val.IsNull()) {
 		return string();
 	}
-	vector<string> column_names;
+	vector<Identifier> column_names;
 	if (val.type().id() == LogicalTypeId::LIST) {
 		auto &children = ListValue::GetChildren(val);
 		column_names.reserve(children.size());
 		for (auto &child : children) {
 			if (!child.IsNull()) {
-				column_names.push_back(child.DefaultCastAs(LogicalType::VARCHAR).GetValue<string>());
+				column_names.push_back(child.DefaultCastAs(LogicalType::VARCHAR).GetValue<Identifier>());
 			}
 		}
 	} else {
-		auto column_name = val.DefaultCastAs(LogicalType::VARCHAR).GetValue<string>();
+		auto column_name = val.DefaultCastAs(LogicalType::VARCHAR).GetValue<Identifier>();
 		if (!column_name.empty()) {
 			column_names.push_back(std::move(column_name));
 		}
@@ -1569,9 +1688,9 @@ string DuckLakeTableEntry::ResolveSkippedStatsColumns(const ColumnList &columns,
 	for (auto &column_name : column_names) {
 		// lets a VARIANT root resolve instead of throwing
 		optional_idx name_offset;
-		auto field_id = TryGetFieldId(columns, field_data, StringsToIdentifiers({column_name}), &name_offset);
+		auto field_id = TryGetFieldId(columns, field_data, {column_name}, &name_offset);
 		if (!field_id) {
-			throw BinderException("Column \"%s\" does not exist in table \"%s\"", column_name, table_name);
+			throw BinderException("Column %s does not exist in table %s", column_name, table_name);
 		}
 		ValidateStatsCanBeSkipped(partition_data, *field_id);
 		auto field_index = field_id->GetFieldIndex().index;
@@ -1584,7 +1703,7 @@ string DuckLakeTableEntry::ResolveSkippedStatsColumns(const ColumnList &columns,
 
 string DuckLakeTableEntry::ResolveSkippedStatsColumns(DuckLakeTableEntry &table, const Value &val) {
 	return ResolveSkippedStatsColumns(table.GetColumns(), table.GetFieldData(), table.GetPartitionData().get(),
-	                                  table.name.GetIdentifierName(), val);
+	                                  table.name, val);
 }
 
 static void AddFieldAndChildren(const DuckLakeFieldId &field_id, unordered_set<idx_t> &result) {
@@ -1601,7 +1720,7 @@ void DuckLakeTableEntry::ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &
 		return;
 	}
 	// a field below a skipped column inherits the skip, which set_option refuses for these types
-	throw NotImplementedException("Cannot give column \"%s\" a %s field (\"%s\") - it is listed in the "
+	throw NotImplementedException("Cannot give column %s a %s field (%s) - it is listed in the "
 	                              "'skip_stats_columns' option, and statistics cannot be skipped for that type",
 	                              parent_id.Name(), unsupported->Type().ToString(), unsupported->Name());
 }
@@ -1700,19 +1819,13 @@ DuckLakeColumnInfo DuckLakeTableEntry::GetColumnInfo(FieldIndex field_index) con
 	if (!field_id) {
 		throw InternalException("Field id not found in table");
 	}
-	auto &col = GetColumn(Identifier(field_id->Name()));
-	auto &col_data = field_id->GetColumnData();
-
-	DuckLakeColumnInfo result;
-	result.id = field_index;
-	result.name = col.Name().GetIdentifierName();
-	result.type = DuckLakeTypes::ToString(col.Type());
-	ExtractDefaultValue(col_data, result);
-	result.nulls_allowed = GetNotNullFields().count(col.Name().GetIdentifierName()) == 0;
+	auto &col = GetColumn(field_id->Name());
+	auto result = FieldColumnInfo(*field_id, col.Name(), col.Type());
+	result.nulls_allowed = GetNotNullFields().count(col.Name()) == 0;
 	return result;
 }
 
-DuckLakeColumnInfo DuckLakeTableEntry::ConvertColumn(const string &name, const LogicalType &type,
+DuckLakeColumnInfo DuckLakeTableEntry::ConvertColumn(const Identifier &name, const LogicalType &type,
                                                      const DuckLakeFieldId &field_id) {
 	DuckLakeColumnInfo column_entry;
 	column_entry.id = field_id.GetFieldIndex();
@@ -1728,7 +1841,7 @@ DuckLakeColumnInfo DuckLakeTableEntry::ConvertColumn(const string &name, const L
 		for (idx_t child_idx = 0; child_idx < child_types.size(); ++child_idx) {
 			auto &child = child_types[child_idx];
 			auto &child_id = field_id.GetChildByIndex(child_idx);
-			column_entry.children.push_back(ConvertColumn(child.first.GetIdentifierName(), child.second, child_id));
+			column_entry.children.push_back(ConvertColumn(child.first, child.second, child_id));
 		}
 		break;
 	}
@@ -1745,7 +1858,7 @@ DuckLakeColumnInfo DuckLakeTableEntry::GetAddColumnInfo() const {
 	auto &new_col = GetColumn(new_col_idx);
 
 	auto &field_id = field_data->GetByRootIndex(new_col.Physical());
-	return ConvertColumn(new_col.Name().GetIdentifierName(), new_col.Type(), field_id);
+	return ConvertColumn(new_col.Name(), new_col.Type(), field_id);
 }
 
 TableStorageInfo DuckLakeTableEntry::GetStorageInfo(ClientContext &context) {

@@ -1,5 +1,4 @@
 #include "common/ducklake_util.hpp"
-#include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "common/ducklake_types.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -14,6 +13,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -28,6 +28,7 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -47,9 +48,9 @@ string DuckLakeUtil::ParseQuotedValue(const string &input, idx_t &pos) {
 	return result;
 }
 
-string DuckLakeUtil::ToQuotedList(const vector<string> &input, char list_separator) {
+string DuckLakeUtil::ToQuotedList(const vector<Identifier> &input, char list_separator) {
 	return StringUtil::Join(input, input.size(), string(1, list_separator),
-	                        [](const string &value) { return SQLQuotedIdentifier::ToString(value); });
+	                        [](const Identifier &value) { return SQLQuotedIdentifier::ToString(value); });
 }
 
 vector<string> DuckLakeUtil::ParseQuotedList(const string &input, char list_separator) {
@@ -76,7 +77,7 @@ string ParsedCatalogEntry::SchemaKey() const {
 }
 
 ParsedCatalogEntry DuckLakeUtil::ParseCatalogEntry(const string &input) {
-	auto parts = ParseQuotedList(input, '.');
+	auto parts = StringsToIdentifiers(ParseQuotedList(input, '.'));
 	if (parts.size() < 2) {
 		throw InvalidInputException("Failed to parse catalog entry - expected a schema and a name");
 	}
@@ -85,6 +86,15 @@ ParsedCatalogEntry DuckLakeUtil::ParseCatalogEntry(const string &input) {
 	parts.pop_back();
 	result_data.schema_path = std::move(parts);
 	return result_data;
+}
+
+string DuckLakeUtil::UnquoteSQLString(const string &str) {
+	idx_t pos = 0;
+	string result;
+	if (StringUtil::TryParseQuotedString(str, pos, result, '\'') && pos == str.size()) {
+		return result;
+	}
+	return str;
 }
 
 string DuckLakeUtil::StatsToString(const string &text) {
@@ -117,7 +127,7 @@ static string EscapeVarcharForSQL(const string &str_val) {
 	return "'" + ret + "'";
 }
 
-string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value &value) {
+static string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value &value) {
 	if (value.IsNull()) {
 		return value.ToString();
 	}
@@ -159,15 +169,9 @@ string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value &value
 		}
 		return value.ToSQLString();
 	}
-	case LogicalTypeId::FLOAT: {
-		float fval = FloatValue::Get(value);
-		if (!Value::FloatIsFinite(fval) || (fval == 0.0f && std::signbit(fval))) {
-			return StringUtil::Format("CAST('%s' AS %s)", value.ToString(), value_type);
-		}
-		return value.ToString();
-	}
+	case LogicalTypeId::FLOAT:
 	case LogicalTypeId::DOUBLE: {
-		double val = DoubleValue::Get(value);
+		auto val = value.GetValue<double>();
 		if (!Value::DoubleIsFinite(val) || (val == 0.0 && std::signbit(val))) {
 			return StringUtil::Format("CAST('%s' AS %s)", value.ToString(), value_type);
 		}
@@ -188,7 +192,7 @@ string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value &value
 	}
 }
 
-string ToByteaHexLiteral(const string &raw_bytes) {
+static string ToByteaHexLiteral(const string &raw_bytes) {
 	string hex(raw_bytes.size() * 2, '\0');
 	CryptoHash::ToHex(const_data_ptr_cast(raw_bytes.data()), raw_bytes.size(), &hex[0]);
 	return "'\\x" + hex + "'";
@@ -237,8 +241,21 @@ void DuckLakeUtil::EnsureDirectoryExists(FileSystem &fs, const string &data_path
 	}
 }
 
+void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
+	try {
+		fs.RemoveFiles(paths);
+	} catch (...) {
+		// one by one they would take a timeout each when the storage is unreachable
+	}
+}
+
+bool DuckLakeUtil::IsRemotePath(const string &path) {
+	// the file systems take their scheme in any case, e.g. S3A://, which FileSystem::IsRemoteFile does not
+	return FileSystem::IsRemoteFile(StringUtil::Lower(path));
+}
+
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
-	if (FileSystem::IsRemoteFile(path)) {
+	if (IsRemotePath(path)) {
 		return "/";
 	}
 	return fs.PathSeparator(path);
@@ -316,31 +333,30 @@ optional_ptr<const Expression> DuckLakeUtil::GetFilterSubject(const Expression &
 	return conflict ? nullptr : subject;
 }
 
-bool DuckLakeUtil::IsInlinedSystemColumn(const string &name, bool prefixed_inlined_columns) {
+bool DuckLakeUtil::IsInlinedSystemColumn(const Identifier &name, bool prefixed_inlined_columns) {
 	if (prefixed_inlined_columns) {
-		return StringUtil::CIStartsWith(name, DuckLakeInlinedColNames::PREFIX);
+		return name.StartsWith(DuckLakeInlinedColNames::PREFIX);
 	}
 	return DuckLakeInlinedColNames(false).ConflictsWith(name);
 }
 
-static void ThrowReservedInlinedColumn(const string &name, bool prefixed_inlined_columns) {
+static void ThrowReservedInlinedColumn(const Identifier &name, bool prefixed_inlined_columns) {
 	if (prefixed_inlined_columns) {
-		throw BinderException("Column name \"%s\" is reserved by DuckLake for internal use: column names starting "
+		throw BinderException("Column name %s is reserved by DuckLake for internal use: column names starting "
 		                      "with \"%s\" are not allowed.",
 		                      name, DuckLakeInlinedColNames::PREFIX);
 	}
-	throw BinderException(
-	    "Column name \"%s\" is reserved by DuckLake for internal use when data inlining is enabled. If "
-	    "you must use this column name, disable inlining by calling "
-	    "ducklake_set_option('data_inlining_row_limit', 0).",
-	    name);
+	throw BinderException("Column name %s is reserved by DuckLake for internal use when data inlining is enabled. If "
+	                      "you must use this column name, disable inlining by calling "
+	                      "ducklake_set_option('data_inlining_row_limit', 0).",
+	                      name);
 }
 
 void DuckLakeUtil::ValidateInlinedSystemColumn(DuckLakeCatalog &catalog, ClientContext &context, SchemaIndex schema_id,
-                                               TableIndex table_id, const string &name,
+                                               TableIndex table_id, const Identifier &name,
                                                optional_ptr<const map<string, string>> table_options) {
 	bool prefixed_inlined_columns = catalog.SupportsV1_1Metadata();
-	if (!prefixed_inlined_columns && catalog.DataInliningRowLimit(context, schema_id, table_id, table_options) == 0) {
+	if (!prefixed_inlined_columns && catalog.DataInliningRowLimit(context, {schema_id, table_id, table_options}) == 0) {
 		return;
 	}
 	if (IsInlinedSystemColumn(name, prefixed_inlined_columns)) {
@@ -353,26 +369,26 @@ void DuckLakeUtil::ValidateNoInlinedSystemColumns(DuckLakeCatalog &catalog, Clie
                                                   optional_ptr<const map<string, string>> table_options) {
 	bool prefixed_inlined_columns = catalog.SupportsV1_1Metadata();
 	if (!prefixed_inlined_columns &&
-	    catalog.DataInliningRowLimit(context, schema_id, TableIndex(), table_options) == 0) {
+	    catalog.DataInliningRowLimit(context, {schema_id, TableIndex(), table_options}) == 0) {
 		return;
 	}
 	for (auto &col : columns.Logical()) {
-		if (IsInlinedSystemColumn(col.Name().GetIdentifierName(), prefixed_inlined_columns)) {
-			ThrowReservedInlinedColumn(col.Name().GetIdentifierName(), prefixed_inlined_columns);
+		if (IsInlinedSystemColumn(col.Name(), prefixed_inlined_columns)) {
+			ThrowReservedInlinedColumn(col.Name(), prefixed_inlined_columns);
 		}
 	}
 }
 
-void DuckLakeUtil::ValidateCanEnableInlining(const ColumnList &columns, bool prefixed_inlined_columns,
-                                             const string &table_name) {
-	DuckLakeInlinedColNames col_names(prefixed_inlined_columns);
+void DuckLakeUtil::ValidateCanEnableInlining(const ColumnList &columns, const DuckLakeCatalog &catalog,
+                                             const Identifier &table_name) {
+	DuckLakeInlinedColNames col_names(catalog.SupportsV1_1Metadata(), catalog.SupportsRowVisibility());
 	for (auto &col : columns.Logical()) {
-		if (col_names.ConflictsWith(col.Name().GetIdentifierName())) {
+		if (col_names.ConflictsWith(col.Name())) {
 			throw BinderException(
-			    "Cannot enable data inlining for table \"%s\". Column \"%s\" conflicts with a reserved DuckLake "
+			    "Cannot enable data inlining for table %s. Column %s conflicts with a reserved DuckLake "
 			    "internal column name used for inlining. To enable inlining for this table, rename or drop column "
-			    "\"%s\".",
-			    table_name, col.Name().GetIdentifierName(), col.Name().GetIdentifierName());
+			    "%s.",
+			    table_name, col.Name(), col.Name());
 		}
 	}
 }
@@ -500,11 +516,15 @@ string DuckLakeUtil::EncryptionKeyLiteral(const string &key) {
 	return "'" + Blob::ToBase64(string_t(key)) + "'";
 }
 
+string DuckLakeUtil::WithBinaryCollation(const string &expression) {
+	return "(" + expression + " COLLATE \"C\")";
+}
+
 const char *DuckLakeUtil::BoolLiteral(bool v) {
 	return v ? "true" : "false";
 }
 
-string DuckLakeUtil::PartitionValueLiteral(const Value &v) {
+string DuckLakeUtil::TextLiteralOrNull(const Value &v) {
 	return v.IsNull() ? string("NULL") : SQLString::ToString(v.ToString());
 }
 
@@ -591,21 +611,22 @@ string DuckLakeUtil::InlinedStorageExpression(DuckLakeMetadataManager &metadata_
 	return expression;
 }
 
-vector<string> DuckLakeUtil::InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data) {
+vector<string> DuckLakeUtil::InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
+                                              ColumnDataCollection &data) {
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto context = transaction.context.lock();
 	vector<string> rows;
 	rows.reserve(data.Count());
 	for (auto &chunk : data.Chunks()) {
 		for (idx_t r = 0; r < chunk.size(); r++) {
-			rows.push_back(ChunkRowToSQL(metadata_manager, *context, chunk, r));
+			rows.push_back(ChunkRowToSQL(metadata_manager, context, chunk, r));
 		}
 	}
 	return rows;
 }
 
-void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to) {
-	auto &db_config = DBConfig::GetConfig(from);
+vector<pair<idx_t, Value>> DuckLakeUtil::GetExtensionSettings(Context &from) {
+	vector<pair<idx_t, Value>> result;
+	auto &db_config = DBConfig::GetConfig(from.GetDatabase());
 	for (auto &entry : db_config.GetExtensionSettings()) {
 		auto &option = entry.second;
 		if (!option.setting_index.IsValid()) {
@@ -614,24 +635,58 @@ void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to)
 			// LCOV_EXCL_STOP
 		}
 		auto setting_index = option.setting_index.GetIndex();
-		// these change the types read from the metadata and data files
-		if (entry.first == "sqlite_all_varchar" || entry.first == "binary_as_string") {
-			to.config.user_settings.SetUserSetting(setting_index, Value::BOOLEAN(false));
+		// these change the types or values read from the metadata and data files
+		static const case_insensitive_set_t READ_SETTINGS {"binary_as_string",
+		                                                   "pg_use_text_protocol",
+		                                                   "pg_query_mode",
+		                                                   "pg_use_binary_copy",
+		                                                   "pg_array_as_varchar",
+		                                                   "pg_numeric_as_varchar",
+		                                                   "pg_use_information_schema_introspection"};
+		if (READ_SETTINGS.count(entry.first.GetIdentifierName())) {
+			result.emplace_back(setting_index, option.default_value);
 			continue;
 		}
-		if (!from.config.user_settings.IsSet(setting_index)) {
+		auto client_config = from.TryGetClientConfig();
+		if (!client_config || !client_config->user_settings.IsSet(setting_index)) {
 			continue;
 		}
 		Value value;
 		from.TryGetCurrentUserSetting(setting_index, value);
-		to.config.user_settings.SetUserSetting(setting_index, std::move(value));
+		result.emplace_back(setting_index, std::move(value));
+	}
+	return result;
+}
+
+void DuckLakeUtil::ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to) {
+	for (auto &entry : settings) {
+		ClientConfig::GetConfig(to).user_settings.SetUserSetting(entry.first, entry.second);
+	}
+}
+
+void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to) {
+	ApplyExtensionSettings(GetExtensionSettings(from.GetContext()), to);
+}
+
+void DuckLakeUtil::ResetExtensionSettings(ClientContext &context, const vector<string> &names) {
+	auto &db_config = DBConfig::GetConfig(context);
+	for (auto &name : names) {
+		ExtensionOption option;
+		if (!db_config.TryGetExtensionOption(Identifier(name), option) || !option.setting_index.IsValid()) {
+			continue;
+		}
+		ClientConfig::GetConfig(context).user_settings.SetUserSetting(option.setting_index.GetIndex(),
+		                                                              option.default_value);
 	}
 }
 
 void DuckLakeUtil::SetExtensionSetting(ClientContext &context, const string &name, const Value &value) {
 	ExtensionOption option;
 	if (!DBConfig::GetConfig(context).TryGetExtensionOption(Identifier(name), option)) {
+		// LCOV_EXCL_START
+		// the settings are registered by the extension itself
 		return;
+		// LCOV_EXCL_STOP
 	}
 	PhysicalSet::SetExtensionVariable(context, option, SetScope::SESSION, value);
 }
@@ -641,14 +696,7 @@ using config_option_parser_t = string (*)(ClientContext &context, const string &
 static string ParseParquetCompression(ClientContext &, const string &, const Value &val) {
 	auto codec = val.DefaultCastAs(LogicalType::VARCHAR).GetValue<string>();
 	vector<string> supported_algorithms {"uncompressed", "snappy", "gzip", "zstd", "brotli", "lz4", "lz4_raw"};
-	bool found = false;
-	for (auto &algorithm : supported_algorithms) {
-		if (StringUtil::CIEquals(algorithm, codec)) {
-			found = true;
-			break;
-		}
-	}
-	if (!found) {
+	if (StringUtil::CIFind(supported_algorithms, codec) == DConstants::INVALID_INDEX) {
 		auto supported = StringUtil::Join(supported_algorithms, ", ");
 		throw NotImplementedException("Unsupported codec \"%s\" for parquet, supported options are %s", codec,
 		                              supported);
@@ -704,16 +752,12 @@ static string ParseMemorySize(ClientContext &, const string &, const Value &val)
 	return to_string(DBConfig::ParseMemoryLimitOrMaximum(val.ToString()));
 }
 
-static string ParseBooleanLiteral(ClientContext &, const string &, const Value &val) {
-	return DuckLakeUtil::BoolLiteral(val.GetValue<bool>());
-}
-
 static string ParseDeleteThreshold(ClientContext &, const string &, const Value &val) {
 	double threshold = val.GetValue<double>();
-	if (threshold < 0 || threshold > 1) {
+	if (!(threshold >= 0 && threshold <= 1)) {
 		throw BinderException("The rewrite_delete_threshold must be between 0 and 1");
 	}
-	return to_string(threshold);
+	return Value::DOUBLE(threshold).ToString();
 }
 
 static string ParseInterval(ClientContext &, const string &option, const Value &val) {
@@ -723,6 +767,8 @@ static string ParseInterval(ClientContext &, const string &option, const Value &
 		if (!Interval::FromString(interval_value, result)) {
 			throw BinderException("%s is not a valid interval value.", option);
 		}
+		// throws if the interval reaches back before the year 1
+		DuckLakeTableFunctionUtil::FormatTimestampOlderThan(option, interval_value);
 	}
 	return interval_value;
 }
@@ -736,31 +782,71 @@ static string ParseSkippedStatsColumns(ClientContext &, const string &, const Va
 	return string();
 }
 
-static const unordered_map<string, config_option_parser_t> &ConfigOptionParsers() {
-	static const unordered_map<string, config_option_parser_t> parsers {
-	    {"parquet_compression", ParseParquetCompression},
-	    {"parquet_version", ParseParquetVersion},
-	    {"parquet_compression_level", ParseCompressionLevel},
-	    {"data_inlining_row_limit", ParseUnsignedInteger},
-	    {"parquet_row_group_size", ParseRowGroupSize},
-	    {"parquet_row_group_size_bytes", ParseRowGroupSizeBytes},
-	    {"target_file_size", ParseMemorySize},
-	    {"require_commit_message", ParseBooleanLiteral},
-	    {"hive_file_pattern", ParseBooleanLiteral},
-	    {"rewrite_delete_threshold", ParseDeleteThreshold},
-	    {"delete_older_than", ParseInterval},
-	    {"expire_older_than", ParseInterval},
-	    {"auto_compact", ParseBoolean},
-	    {"per_thread_output", ParseBoolean},
-	    {"write_deletion_vectors", ParseBoolean},
-	    {"sort_on_insert", ParseBoolean},
-	    {"skip_stats_columns", ParseSkippedStatsColumns},
-	};
-	return parsers;
+struct DuckLakeOptionDefinition {
+	const char *name;
+	const char *description;
+	//! Null for the options that only DuckLake itself sets
+	config_option_parser_t parser;
+};
+
+static constexpr DuckLakeOptionDefinition DUCKLAKE_OPTIONS[] = {
+    {"data_inlining_row_limit", "Maximum amount of rows to inline in a single insert", ParseUnsignedInteger},
+    {"parquet_compression",
+     "Compression algorithm for Parquet files (uncompressed, snappy, gzip, zstd, brotli, lz4, lz4_raw)",
+     ParseParquetCompression},
+    {"parquet_version", "Parquet format version (1 or 2)", ParseParquetVersion},
+    {"parquet_compression_level", "Compression level for Parquet files written with zstd", ParseCompressionLevel},
+    {"parquet_row_group_size", "Number of rows per row group in Parquet files", ParseRowGroupSize},
+    {"parquet_row_group_size_bytes", "Number of bytes per row group in Parquet files", ParseRowGroupSizeBytes},
+    {"hive_file_pattern", "If partitioned data should be written in a hive-like folder structure", ParseBoolean},
+    {"target_file_size", "The target data file size for insertion and compaction operations", ParseMemorySize},
+    {"version", "DuckLake format version", nullptr},
+    {"created_by", "Tool used to write the DuckLake", nullptr},
+    {"data_path", "Path to data files", nullptr},
+    {"require_commit_message", "If an explicit commit message is required for a snapshot commit.", ParseBoolean},
+    {"rewrite_delete_threshold",
+     "A threshold that determines the minimum amount of data that must be removed from a file before a rewrite is "
+     "warranted. From 0 - 1.",
+     ParseDeleteThreshold},
+    {"delete_older_than",
+     "How old unused files must be to be removed by the 'ducklake_delete_orphaned_files' and "
+     "'ducklake_cleanup_old_files' cleanup functions.",
+     ParseInterval},
+    {"expire_older_than", "How old snapshots must be, by default, to be expired by: 'ducklake_expire_snapshots'",
+     ParseInterval},
+    {"auto_compact",
+     "Pre-defined schema used as a default value for the following compaction functions "
+     "'ducklake_flush_inlined_data','ducklake_merge_adjacent_files', 'ducklake_rewrite_data_files', "
+     "'ducklake_delete_orphaned_files'",
+     ParseBoolean},
+    {"encrypted", "Whether or not to encrypt Parquet files written to the data path", nullptr},
+    {"per_thread_output", "Whether to create separate output files per thread during parallel insertion", ParseBoolean},
+    {"write_deletion_vectors",
+     "[EXPERIMENTAL - do not use outside testing] Whether to write Iceberg V3 deletion vectors (puffin) instead of "
+     "positional delete files (parquet), encrypted catalogs always write parquet",
+     ParseBoolean},
+    {"sort_on_insert", "Whether to sort data on INSERT according to SET SORTED BY (default: true)", ParseBoolean},
+    {"skip_stats_columns", "Columns for which min/max bounds are not recorded (counts are still recorded)",
+     ParseSkippedStatsColumns},
+};
+
+static optional_ptr<const DuckLakeOptionDefinition> FindConfigOption(const string &option) {
+	for (auto &definition : DUCKLAKE_OPTIONS) {
+		if (StringUtil::CIEquals(definition.name, option)) {
+			return definition;
+		}
+	}
+	return nullptr;
+}
+
+Value DuckLakeUtil::GetConfigOptionDescription(const string &option) {
+	auto definition = FindConfigOption(option);
+	return definition ? Value(definition->description) : Value();
 }
 
 void DuckLakeUtil::ValidateConfigOptionName(const string &option) {
-	if (!ConfigOptionParsers().count(option)) {
+	auto definition = FindConfigOption(option);
+	if (!definition || !definition->parser) {
 		throw NotImplementedException("Unsupported option %s", option);
 	}
 }
@@ -771,7 +857,7 @@ string DuckLakeUtil::ParseConfigOptionValue(ClientContext &context, const string
 	if (val.IsNull() && option != "skip_stats_columns") {
 		throw BinderException("The %s option can't be null.", option.c_str());
 	}
-	return ConfigOptionParsers().at(option)(context, option, val);
+	return FindConfigOption(option)->parser(context, option, val);
 }
 
 void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table) {
@@ -784,7 +870,31 @@ void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_sche
 	}
 }
 
-bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &result) {
+optional_ptr<const Value> DuckLakeUtil::FindAttachOption(const unordered_map<string, Value> &options,
+                                                         const string &name) {
+	for (auto &option : options) {
+		if (StringUtil::CIEquals(option.first, name)) {
+			return option.second;
+		}
+	}
+	return nullptr;
+}
+
+bool DuckLakeUtil::DependsOnTimeZone(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		switch (child.id()) {
+		case LogicalTypeId::TIMESTAMP_TZ:
+		case LogicalTypeId::TIMESTAMP_TZ_NS:
+		case LogicalTypeId::TIME_TZ:
+			return true;
+		default:
+			return false;
+		}
+	});
+}
+
+bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &result,
+                                      optional_ptr<ClientContext> context) {
 	if (expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
 		result = expr.Cast<ConstantExpression>().GetLiteral().ToValue();
 		return true;
@@ -800,7 +910,16 @@ bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &resul
 	if (target_type.id() == LogicalTypeId::INVALID || target_type.id() == LogicalTypeId::UNBOUND) {
 		return false;
 	}
-	auto value = cast.Child().Cast<ConstantExpression>().GetLiteral().ToValue().DefaultTryCastAs(target_type);
+	auto literal = cast.Child().Cast<ConstantExpression>().GetLiteral().ToValue();
+	optional<Value> value;
+	if (context) {
+		value = literal.TryCastAs(*context, target_type);
+	} else if (DuckLakeUtil::DependsOnTimeZone(target_type) || DuckLakeUtil::DependsOnTimeZone(literal.type())) {
+		// the session decides what the cast gives, so it stays an expression
+		return false;
+	} else {
+		value = literal.DefaultTryCastAs(target_type);
+	}
 	if (!value) {
 		return false;
 	}
@@ -808,11 +927,25 @@ bool DuckLakeUtil::TryGetLiteralValue(const ParsedExpression &expr, Value &resul
 	return true;
 }
 
+optional<Value> DuckLakeUtil::TryParseSnapshotId(const Value &version) {
+	// the cast of a string to the BIGINT version parameters
+	return version.DefaultTryCastAs(LogicalType::BIGINT);
+}
+
+bool DuckLakeUtil::TryReadTextAs(const Value &text, const LogicalType &type, Value &result) {
+	auto typed_value = text.DefaultTryCastAs(type);
+	if (!typed_value || typed_value->ToString() != text.ToString()) {
+		return false;
+	}
+	result = std::move(*typed_value);
+	return true;
+}
+
 unique_ptr<ParsedExpression> DuckLakeUtil::LiteralDefaultExpression(const Value &text, const LogicalType &type) {
 	// keep the text when the column type would print it differently, as for a rounded value or a time zone
-	auto typed_value = text.DefaultTryCastAs(type);
-	if (typed_value && typed_value->ToString() == text.ToString()) {
-		return ConstantExpression::FromValue(*typed_value);
+	Value typed_value;
+	if (TryReadTextAs(text, type, typed_value)) {
+		return ConstantExpression::FromValue(typed_value);
 	}
 	return ConstantExpression::FromValue(text);
 }

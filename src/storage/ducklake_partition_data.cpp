@@ -2,12 +2,19 @@
 #include "common/ducklake_murmur3.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "common/ducklake_util.hpp"
+#include "duckdb/common/crypto/md5.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 
 #include <cstring>
 
@@ -40,6 +47,30 @@ bool DuckLakePartitionUtils::TryGetTransformType(const string &name, DuckLakeTra
 	return false;
 }
 
+string DuckLakePartitionUtils::TransformToString(const DuckLakeTransform &transform) {
+	if (transform.type == DuckLakeTransformType::BUCKET) {
+		return StringUtil::Format("bucket(%d)", transform.bucket_count);
+	}
+	return GetTransformName(transform.type);
+}
+
+DuckLakeTransform DuckLakePartitionUtils::ParseTransform(string transform) {
+	DuckLakeTransform result;
+	if (StringUtil::StartsWith(transform, "bucket(")) {
+		result.type = DuckLakeTransformType::BUCKET;
+		StringUtil::Trim(transform);
+		// "bucket(X)" -> remove prefix and suffix
+		auto inner = transform.substr(7, transform.size() - 8);
+		if (!StringUtil::EndsWith(transform, ")") ||
+		    !TryCast::Operation<string_t, idx_t>(string_t(inner), result.bucket_count) || result.bucket_count == 0) {
+			throw InvalidInputException("Invalid bucket partition transform: %s", transform);
+		}
+	} else if (!TryGetTransformType(transform, result.type) || result.type == DuckLakeTransformType::BUCKET) {
+		throw InvalidInputException("Unsupported partition transform %s", transform);
+	}
+	return result;
+}
+
 string DuckLakePartitionUtils::GetPartitionKeyName(DuckLakeTransformType transform_type, const string &field_name,
                                                    case_insensitive_set_t &used_names) {
 	auto prefix = transform_type == DuckLakeTransformType::IDENTITY ? field_name : GetTransformName(transform_type);
@@ -67,7 +98,7 @@ vector<string> DuckLakePartitionUtils::GetPartitionKeyNames(const DuckLakePartit
 		if (!field_id) {
 			throw InternalException("DuckLake partition field id not found");
 		}
-		result.push_back(GetPartitionKeyName(field.transform.type, field_id->Name(), used_names));
+		result.push_back(GetPartitionKeyName(field.transform.type, field_id->Name().GetIdentifierName(), used_names));
 		used_names.insert(result.back());
 	}
 	return result;
@@ -82,21 +113,6 @@ bool DuckLakePartitionUtils::IsEpochTransform(DuckLakeTransformType transform_ty
 		return true;
 	default:
 		return false;
-	}
-}
-
-static string GetEpochTransformPart(DuckLakeTransformType transform_type) {
-	switch (transform_type) {
-	case DuckLakeTransformType::EPOCH_YEAR:
-		return "year";
-	case DuckLakeTransformType::EPOCH_MONTH:
-		return "month";
-	case DuckLakeTransformType::EPOCH_DAY:
-		return "day";
-	case DuckLakeTransformType::EPOCH_HOUR:
-		return "hour";
-	default:
-		throw InternalException("Transform is not an epoch transform");
 	}
 }
 
@@ -145,9 +161,10 @@ string DuckLakePartitionUtils::BuildHivePartitionPath(DuckLakeTableEntry &table,
 		if (!result.empty()) {
 			result += separator;
 		}
-		result += HivePartitioning::Escape(key_names[field_idx]) + "=";
-		result += partition_value.IsNull() ? HivePartitioning::DEFAULT_PARTITION_NAME
-		                                   : HivePartitioning::EscapeValue(partition_value.ToString());
+		auto component = HivePartitioning::Escape(key_names[field_idx]) + "=";
+		component += partition_value.IsNull() ? HivePartitioning::DEFAULT_PARTITION_NAME
+		                                      : HivePartitioning::EscapeValue(partition_value.ToString());
+		result += GetPartitionDirectoryName(component);
 	}
 	if (!result.empty()) {
 		result += separator;
@@ -155,21 +172,67 @@ string DuckLakePartitionUtils::BuildHivePartitionPath(DuckLakeTableEntry &table,
 	return result;
 }
 
-unique_ptr<Expression> DuckLakePartitionUtils::ApplyScalarFunction(ClientContext &context, const string &function_name,
-                                                                   unique_ptr<Expression> column_expr) {
-	vector<unique_ptr<Expression>> children;
-	children.push_back(std::move(column_expr));
-	FunctionBinder binder(context);
-	return binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(function_name), std::move(children));
+//! Whether distinct values of the type always have distinct hive directory names
+static bool HasDistinctHiveNames(const LogicalType &type) {
+	if (type.IsNumeric() || type.IsTemporal()) {
+		return true;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::ENUM:
+		return true;
+	default:
+		return false;
+	}
 }
 
-static unique_ptr<Expression> BindBinaryOp(ClientContext &context, const string &op, unique_ptr<Expression> left,
-                                           unique_ptr<Expression> right) {
+string DuckLakePartitionUtils::GetPartitionDirectoryName(const string &hive_component) {
+	if (hive_component.size() <= DuckLakeUtil::MAX_FILE_NAME_LENGTH) {
+		return hive_component;
+	}
+	MD5Context md5;
+	md5.Add(hive_component);
+	return md5.FinishHex();
+}
+
+//! Binds a call of a scalar function or operator to its arguments
+template <class... ARGS>
+static unique_ptr<Expression> BindFunction(ClientContext &context, const string &name, ARGS... args) {
 	vector<unique_ptr<Expression>> children;
-	children.push_back(std::move(left));
-	children.push_back(std::move(right));
+	(children.push_back(std::move(args)), ...);
 	FunctionBinder binder(context);
-	return binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(op), std::move(children));
+	return binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(name), std::move(children));
+}
+
+unique_ptr<Expression> DuckLakePartitionUtils::CreatePartitionPathExpression(ClientContext &context,
+                                                                             const LogicalCopyToFile &copy) {
+	for (auto col_idx : copy.partition_columns) {
+		if (!HasDistinctHiveNames(copy.expected_types[col_idx])) {
+			return nullptr;
+		}
+	}
+	vector<unique_ptr<Expression>> components;
+	for (idx_t i = 0; i < copy.partition_columns.size(); i++) {
+		auto col_idx = copy.partition_columns[i];
+		auto component = BindFunction(context, "hive_partition_component",
+		                              make_uniq<BoundConstantExpression>(Value(copy.names[col_idx])),
+		                              make_uniq<BoundReferenceExpression>(copy.expected_types[col_idx], i));
+		auto fits = BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_LESSTHANOREQUALTO, ApplyScalarFunction(context, "strlen", component->Copy()),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(DuckLakeUtil::MAX_FILE_NAME_LENGTH)));
+		auto hashed = ApplyScalarFunction(context, "md5", component->Copy());
+		components.push_back(make_uniq<BoundCaseExpression>(std::move(fits), std::move(component), std::move(hashed)));
+	}
+	FunctionBinder binder(context);
+	return binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("path_join"), std::move(components));
+}
+
+unique_ptr<Expression> DuckLakePartitionUtils::ApplyScalarFunction(ClientContext &context, const string &function_name,
+                                                                   unique_ptr<Expression> column_expr) {
+	return BindFunction(context, function_name, std::move(column_expr));
 }
 
 unique_ptr<Expression> DuckLakePartitionUtils::ApplyBucketTransform(ClientContext &context,
@@ -182,9 +245,9 @@ unique_ptr<Expression> DuckLakePartitionUtils::ApplyBucketTransform(ClientContex
 
 	// Iceberg bucket: (hash & Integer.MAX_VALUE) % N
 	// Mask off sign bit to ensure non-negative result
-	auto and_expr = BindBinaryOp(context, "&", std::move(hash_expr),
+	auto and_expr = BindFunction(context, "&", std::move(hash_expr),
 	                             make_uniq<BoundConstantExpression>(Value::INTEGER(NumericLimits<int32_t>::Maximum())));
-	return BindBinaryOp(context, "%", std::move(and_expr),
+	return BindFunction(context, "%", std::move(and_expr),
 	                    make_uniq<BoundConstantExpression>(Value::INTEGER(NumericCast<int32_t>(bucket_count))));
 }
 
@@ -226,32 +289,69 @@ static unique_ptr<Expression> FloorNanosToMicros(ClientContext &context, unique_
 		return make_uniq<BoundConstantExpression>(Value::BIGINT(val));
 	};
 	auto nanos = DuckLakePartitionUtils::ApplyScalarFunction(context, "epoch_ns", std::move(column_expr));
-	auto nanos_copy = nanos->Copy();
-	auto remainder = BindBinaryOp(context, "%", std::move(nanos_copy), bigint_const(1000));
-	auto shifted = BindBinaryOp(context, "+", std::move(remainder), bigint_const(1000));
-	auto nonneg_remainder = BindBinaryOp(context, "%", std::move(shifted), bigint_const(1000));
-	auto floored = BindBinaryOp(context, "-", std::move(nanos), std::move(nonneg_remainder));
-	auto micros = BindBinaryOp(context, "//", std::move(floored), bigint_const(1000));
-	return DuckLakePartitionUtils::ApplyScalarFunction(context, "make_timestamp", std::move(micros));
+	auto remainder = BindFunction(context, "%", nanos->Copy(), bigint_const(1000));
+	auto negative_remainder =
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN, std::move(remainder), bigint_const(0));
+	auto correction = make_uniq<BoundCaseExpression>(std::move(negative_remainder), bigint_const(1), bigint_const(0));
+	// divide before correcting the quotient to avoid overflow near INT64_MIN
+	auto micros = BindFunction(context, "//", std::move(nanos), bigint_const(1000));
+	auto floored = BindFunction(context, "-", std::move(micros), std::move(correction));
+	return DuckLakePartitionUtils::ApplyScalarFunction(context, "make_timestamp", std::move(floored));
+}
+
+//! A TIMESTAMPTZ as the timestamp of its UTC instant, so its transforms do not depend on the session TimeZone
+static unique_ptr<Expression> TimestampTZToUTC(ClientContext &context, unique_ptr<Expression> column_expr) {
+	if (column_expr->GetReturnType().id() == LogicalTypeId::TIMESTAMP_TZ_NS) {
+		return FloorNanosToMicros(context, std::move(column_expr));
+	}
+	if (column_expr->GetReturnType().id() != LogicalTypeId::TIMESTAMP_TZ) {
+		return column_expr;
+	}
+	column_expr = DuckLakePartitionUtils::ApplyScalarFunction(context, "epoch_us", std::move(column_expr));
+	return DuckLakePartitionUtils::ApplyScalarFunction(context, "make_timestamp", std::move(column_expr));
 }
 
 static unique_ptr<Expression> ApplyEpochTransform(ClientContext &context, unique_ptr<Expression> column_expr,
                                                   DuckLakeTransformType transform_type) {
 	auto source_id = column_expr->GetReturnType().id();
-	if (source_id == LogicalTypeId::TIMESTAMP_NS || source_id == LogicalTypeId::TIMESTAMP_TZ_NS) {
+	if (source_id == LogicalTypeId::TIMESTAMP_NS) {
 		// the implicit cast to microseconds rounds, Iceberg requires flooring
 		column_expr = FloorNanosToMicros(context, std::move(column_expr));
-	} else if (source_id == LogicalTypeId::TIMESTAMP_TZ) {
+	} else {
 		// Iceberg computes epoch transforms on the UTC instant
-		column_expr = DuckLakePartitionUtils::ApplyScalarFunction(context, "epoch_us", std::move(column_expr));
-		column_expr = DuckLakePartitionUtils::ApplyScalarFunction(context, "make_timestamp", std::move(column_expr));
+		column_expr = TimestampTZToUTC(context, std::move(column_expr));
 	}
-	vector<unique_ptr<Expression>> children;
-	children.push_back(make_uniq<BoundConstantExpression>(Value(GetEpochTransformPart(transform_type))));
-	children.push_back(make_uniq<BoundConstantExpression>(Value::DATE(Date::FromDate(1970, 1, 1))));
-	children.push_back(std::move(column_expr));
-	FunctionBinder binder(context);
-	return binder.BindScalarFunction(Identifier::DefaultSchema(), "date_diff", std::move(children));
+	// the date part of an epoch transform follows the "epoch_" of its name
+	auto date_part = DuckLakePartitionUtils::GetTransformName(transform_type).substr(6);
+	return BindFunction(context, "date_diff", make_uniq<BoundConstantExpression>(Value(date_part)),
+	                    make_uniq<BoundConstantExpression>(Value::DATE(Date::FromDate(1970, 1, 1))),
+	                    std::move(column_expr));
+}
+
+static bool EpochTransformSupportsType(const LogicalType &type) {
+	// date_diff also binds through an implicit cast, as from VARIANT, which then fails on values that are not dates
+	return type.id() == LogicalTypeId::DATE || type.id() == LogicalTypeId::TIMESTAMP_TZ_NS ||
+	       LogicalType::TypeIsTimestamp(type);
+}
+
+void DuckLakePartitionUtils::VerifyTransformSupportsType(ClientContext &context, const DuckLakePartitionField &field,
+                                                         const Identifier &column_name, const LogicalType &type) {
+	bool supported = !IsEpochTransform(field.transform.type) || EpochTransformSupportsType(type);
+	if (supported) {
+		try {
+			ApplyPartitionTransform(context, make_uniq<BoundReferenceExpression>(type, 0ULL), field);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (error.Type() != ExceptionType::BINDER) {
+				throw;
+			}
+			supported = false;
+		}
+	}
+	if (!supported) {
+		throw InvalidInputException("Cannot partition by %s(%s) - the transform does not support columns of type %s",
+		                            GetTransformName(field.transform.type), SQLIdentifier(column_name), type);
+	}
 }
 
 unique_ptr<Expression> DuckLakePartitionUtils::ApplyPartitionTransform(ClientContext &context,
@@ -264,7 +364,8 @@ unique_ptr<Expression> DuckLakePartitionUtils::ApplyPartitionTransform(ClientCon
 	case DuckLakeTransformType::MONTH:
 	case DuckLakeTransformType::DAY:
 	case DuckLakeTransformType::HOUR:
-		return ApplyScalarFunction(context, GetTransformName(field.transform.type), std::move(column_expr));
+		return ApplyScalarFunction(context, GetTransformName(field.transform.type),
+		                           TimestampTZToUTC(context, std::move(column_expr)));
 	case DuckLakeTransformType::EPOCH_YEAR:
 	case DuckLakeTransformType::EPOCH_MONTH:
 	case DuckLakeTransformType::EPOCH_DAY:

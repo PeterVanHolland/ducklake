@@ -35,6 +35,8 @@ class ParsedExpression;
 struct ColumnChangeInfo {
 	vector<DuckLakeNewColumn> new_fields;
 	vector<FieldIndex> dropped_fields;
+	//! Fields retyped to a finer timestamp unit
+	vector<FieldIndex> refined_timestamp_fields;
 
 	void DropField(const DuckLakeFieldId &field_id);
 };
@@ -48,6 +50,8 @@ public:
 	                   string table_uuid, string data_path, shared_ptr<DuckLakeFieldData> field_data,
 	                   optional_idx next_column_id, vector<DuckLakeInlinedTableInfo> inlined_data_tables,
 	                   LocalChange local_change);
+	//! The entry of an ALTER: a copy of the parent with the altered info
+	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change);
 
 public:
 	const ColumnList &GetColumns() const override;
@@ -55,6 +59,7 @@ public:
 	TableIndex GetTableId() const {
 		return table_id;
 	}
+	SchemaIndex GetSchemaId() const;
 	const string &GetTableUUID() const {
 		return table_uuid;
 	}
@@ -138,11 +143,13 @@ public:
 	shared_ptr<DuckLakeTableStats> GetTableStats(ClientContext &context);
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction);
 	idx_t GetNetDataFileRowCount(DuckLakeTransaction &transaction);
-	idx_t GetNetInlinedRowCount(DuckLakeTransaction &transaction);
+	idx_t GetNetInlinedRowCount(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	//! The committed rows of the table at the snapshot of the transaction, invalid when not known
+	optional_idx GetRecordCount(DuckLakeTransaction &transaction);
 
 	//! Gets the top-level not-null fields
-	case_insensitive_set_t GetNotNullFields() const;
-	void ThrowNotNullViolation(const string &column_name) const;
+	identifier_set_t GetNotNullFields() const;
+	void ThrowNotNullViolation(const Identifier &column_name) const;
 
 	DuckLakeTableInfo GetTableInfo() const;
 	vector<DuckLakeColumnInfo> GetTableColumns() const;
@@ -159,9 +166,8 @@ public:
 
 	TableStorageInfo GetStorageInfo(ClientContext &context) override;
 
-	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction, AlterTableInfo &info);
-	unique_ptr<CatalogEntry> Alter(DuckLakeTransaction &transaction, SetCommentInfo &info);
-	unique_ptr<CatalogEntry> Alter(DuckLakeTransaction &transaction, SetColumnCommentInfo &info);
+	//! The altered entry, null if the alter changes nothing
+	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction, AlterInfo &info);
 
 	void BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj, LogicalUpdate &update,
 	                           ClientContext &context) override;
@@ -169,9 +175,13 @@ public:
 	DuckLakeColumnInfo GetColumnInfo(FieldIndex field_index) const;
 	DuckLakeColumnInfo GetAddColumnInfo() const;
 
-	static DuckLakeColumnInfo ConvertColumn(const string &name, const LogicalType &type,
+	static DuckLakeColumnInfo ConvertColumn(const Identifier &name, const LogicalType &type,
 	                                        const DuckLakeFieldId &field_id);
-	void RequireNextColumnId(DuckLakeTransaction &transaction);
+	//! The column id of the next added column, every column id the table gave out is below it
+	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
+	optional_idx LocalNextColumnId() const {
+		return next_column_id;
+	}
 
 	const string &DataPath() const;
 	virtual_column_map_t GetVirtualColumns() const override;
@@ -183,17 +193,17 @@ public:
 	static string ResolveSkippedStatsColumns(DuckLakeTableEntry &table, const Value &val);
 	static string ResolveSkippedStatsColumns(const ColumnList &columns, const DuckLakeFieldData &field_data,
 	                                         optional_ptr<const DuckLakePartition> partition_data,
-	                                         const string &table_name, const Value &val);
+	                                         const Identifier &table_name, const Value &val);
 	//! Validates table options and normalizes their values
 	static map<string, string> ParseTableOptions(ClientContext &context, DuckLakeCatalog &catalog,
 	                                             const case_insensitive_map_t<unique_ptr<ParsedExpression>> &options,
 	                                             const ColumnList &columns, const DuckLakeFieldData &field_data,
 	                                             optional_ptr<const DuckLakePartition> partition_data,
-	                                             const string &table_name);
+	                                             const Identifier &table_name);
 
 	//! Build a DuckLakePartition from raw partition expressions (allocates a transaction-local id).
-	static unique_ptr<DuckLakePartition> BuildPartitionData(DuckLakeTransaction &transaction, const ColumnList &columns,
-	                                                        DuckLakeFieldData &field_data,
+	static unique_ptr<DuckLakePartition> BuildPartitionData(ClientContext &context, DuckLakeTransaction &transaction,
+	                                                        const ColumnList &columns, DuckLakeFieldData &field_data,
 	                                                        const vector<unique_ptr<ParsedExpression>> &partition_keys);
 	//! Build a DuckLakeSort from a vector of OrderByNode (allocates a transaction-local id).
 	static unique_ptr<DuckLakeSort> BuildSortData(DuckLakeTransaction &transaction, const ColumnList &columns,
@@ -203,55 +213,51 @@ public:
 	                                              const vector<unique_ptr<ParsedExpression>> &sort_keys);
 
 private:
+	unique_ptr<CatalogEntry> Alter(DuckLakeTransaction &transaction, SetCommentInfo &info);
+	unique_ptr<CatalogEntry> Alter(DuckLakeTransaction &transaction, SetColumnCommentInfo &info);
+	unique_ptr<CatalogEntry> AlterEntry(ClientContext &context, DuckLakeTransaction &transaction, AlterTableInfo &info);
 	bool CanUseGlobalStats(DuckLakeTransaction &transaction) const;
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RenameTableInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetPartitionedByInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    SetPartitionedByInfo &info);
+	//! Whether a bucket column of the new spec changed its bucket type since the last commit
+	bool BucketTypesChanged(DuckLakeTransaction &transaction, DuckLakeTableEntry &table);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, SetNotNullInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, DropNotNullInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    RenameColumnInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, AddColumnInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RemoveColumnInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, ChangeColumnTypeInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, AddFieldInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RemoveFieldInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, RenameFieldInfo &info);
-	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetDefaultInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    RemoveColumnInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    ChangeColumnTypeInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, AddFieldInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    RemoveFieldInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+	                                    RenameFieldInfo &info);
+	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction, SetDefaultInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(DuckLakeTransaction &transaction, SetSortedByInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    SetTableOptionsInfo &info);
 	unique_ptr<CatalogEntry> AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
 	                                    ResetTableOptionsInfo &info);
-	//! The entry of a column type change, which starts a new partition spec when bucket hashes change
-	unique_ptr<CatalogEntry> AlterColumnType(DuckLakeTransaction &transaction, CreateTableInfo &info,
+	//! The entry with the new root field of a column, which starts a new partition spec when bucket hashes change
+	unique_ptr<CatalogEntry> AlterColumnType(ClientContext &context, DuckLakeTransaction &transaction,
+	                                         CreateTableInfo &info, ColumnDefinition &col,
+	                                         unique_ptr<DuckLakeFieldId> new_root_id,
 	                                         unique_ptr<ColumnChangeInfo> change_info,
-	                                         shared_ptr<DuckLakeFieldData> new_field_data);
+	                                         optional_idx next_column_id = optional_idx());
 
+	//! The fields a nested target adds are numbered from the next column id, which moves behind them
 	unique_ptr<DuckLakeFieldId> GetNestedEvolution(const DuckLakeFieldId &source_id, const LogicalType &target,
-	                                               ColumnChangeInfo &result, optional_idx parent_idx);
+	                                               ColumnChangeInfo &result, optional_idx parent_idx,
+	                                               optional_idx &next_column_id);
 	unique_ptr<DuckLakeFieldId> TypePromotion(const DuckLakeFieldId &source_id, const LogicalType &target,
-	                                          ColumnChangeInfo &result, optional_idx parent_idx);
+	                                          ColumnChangeInfo &result, optional_idx parent_idx,
+	                                          optional_idx &next_column_id);
 
-	void CheckSupportedTypes();
-
-public:
-	// ! Create a DuckLakeTableEntry from an ALTER
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change);
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, SetDefaultLocalChange local_change);
-
-	// ! Create a DuckLakeTableEntry from a RENAME COLUMN
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-	                   const string &new_name);
-	// ! Create a DuckLakeTableEntry from a REMOVE COLUMN
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-	                   unique_ptr<ColumnChangeInfo> changed_fields);
-	// ! Create a DuckLakeTableEntry from a CHANGE COLUMN TYPE
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, LocalChange local_change,
-	                   unique_ptr<ColumnChangeInfo> changed_fields, shared_ptr<DuckLakeFieldData> new_field_data);
-	// ! Create a DuckLakeTableEntry from a SET PARTITION KEY
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, unique_ptr<DuckLakePartition> partition_data);
-	// ! Create a DuckLakeTableEntry from a SET SORT KEY
-	DuckLakeTableEntry(DuckLakeTableEntry &parent, CreateTableInfo &info, unique_ptr<DuckLakeSort> sort_data);
+	void CheckSupportedType(const LogicalType &type);
 
 protected:
 	ColumnList columns;

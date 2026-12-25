@@ -1,11 +1,15 @@
 #include "metadata_manager/quack_metadata_manager.hpp"
 #include "common/ducklake_row_helpers.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/settings.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
+#include "storage/ducklake_stats.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 
 namespace duckdb {
 
@@ -18,7 +22,8 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
 	SubstituteCatalogPlaceholders(query, schema_identifier);
 
-	auto metadata_catalog_name_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName());
+	auto metadata_catalog_name_literal =
+	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
 	                                  SQLString(query));
 	auto result = transaction.ExecuteRaw(std::move(wrapper));
@@ -34,6 +39,8 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 	auto query = attach_query;
 	SubstituteCatalogPlaceholders(query);
 	Connection fresh_conn(transaction.GetCatalog().GetDatabase());
+	// the attach error becomes part of the error of the DuckLake attach, which a global SET errors_as_json would nest
+	Settings::Set<ErrorsAsJSONSetting>(*fresh_conn.context, SetScope::SESSION, Value::BOOLEAN(false));
 	auto result = fresh_conn.Query(query);
 
 	for (idx_t attempt = 0; attempt < 5 && result->HasError(); attempt++) {
@@ -66,19 +73,33 @@ string QuackMetadataManager::MetadataExistsQuery() const {
 	       "WHERE table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";
 }
 
-bool QuackMetadataManager::InlinedDeletionTableExists(const string &table_name) {
-	auto query = StringUtil::Format("SELECT 1 FROM duckdb_tables() WHERE database_name = current_database() "
-	                                "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND table_name = %s",
-	                                SQLString::ToString(table_name));
-	auto result = Query(query);
-	result->ThrowIfError("Failed to probe for DuckLake inlined-deletion table: ");
-	return result->Fetch() != nullptr;
+string QuackMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) {
+	if (RequiresValueComparison(type)) {
+		return DuckLakeMetadataManager::CastStatsToTarget(stats, type, cast_type);
+	}
+	// the server compares text under its own default collation, the bounds are in byte order
+	return DuckLakeUtil::WithBinaryCollation(stats);
+}
+
+unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
+	// duckdb_tables() builds a row for every table on the server
+	string query = "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() "
+	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, "
+	               "'ducklake_inlined_delete_')";
+	return ReadTableNames(*Query(query));
 }
 
 void QuackMetadataManager::ClearCache() {
 	lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
 	string clear = "CALL quack_clear_cache();";
 	transaction.ExecuteRaw(clear);
+}
+
+bool QuackMetadataManager::ProbeMetadataColumns() {
+	// duckdb_columns() lists every column of the server's metadata schema, so one statement serves every probe
+	return ProbeMetadataColumnsFromListing(
+	    "SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = current_database() "
+	    "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} ORDER BY table_name, column_index");
 }
 
 void QuackMetadataManager::ProbeServerCapabilities() {
@@ -96,19 +117,14 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 	}
 }
 
-static bool IsDataOnlyCommit(const TransactionChangeInformation &c) {
-	return c.created_schemas.empty() && c.dropped_schemas.empty() && c.created_tables.empty() &&
-	       c.created_scalar_macros.empty() && c.created_table_macros.empty() && c.altered_tables.empty() &&
-	       c.altered_tables_with_schema_version_changes.empty() && c.altered_views.empty() &&
-	       c.dropped_tables.empty() && c.dropped_views.empty() && c.dropped_scalar_macros.empty() &&
-	       c.dropped_table_macros.empty();
-}
-
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
-	// the server-side commit cannot create inlined-data tables, delete flushed inlined data or rewrite delete files
+	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files,
+	// expire snapshots or read the snapshots of a cherry pick, and it commits on main
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
-	       !transaction.GetFlushedInlinedFileDeletions().empty() || transaction.GetLocalChanges().HasDatedNewDeletes();
+	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
+	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||
+	       transaction.HasPickedCommits() || transaction.GetCatalog().OnBranch();
 }
 
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use
@@ -125,25 +141,61 @@ bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformati
 	if (RequiresClientSideCommit(transaction)) {
 		return false;
 	}
-	return ExecuteRetrialsServerSide() && IsDataOnlyCommit(changes);
+	return ExecuteRetrialsServerSide() && changes.IsDataOnly();
 }
 
-void QuackMetadataManager::FlushChangesServerSide(DuckLakeTransaction &flush_transaction,
+void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &flush_transaction,
                                                   DuckLakeSnapshot transaction_snapshot,
                                                   const TransactionChangeInformation &transaction_changes,
                                                   const DuckLakeRetryConfig &retry_config) {
-	if (!IsDataOnlyCommit(transaction_changes) || RequiresClientSideCommit(flush_transaction)) {
-		flush_transaction.RunCommitLoop(transaction_snapshot, transaction_changes, retry_config);
+	if (!transaction_changes.IsDataOnly() || RequiresClientSideCommit(flush_transaction)) {
+		flush_transaction.RunCommitLoop(context, transaction_snapshot, transaction_changes, retry_config);
 		return;
 	}
-	transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
-	DuckLakeStagedCommit staged;
-	string batch = staged.Build(flush_transaction, transaction_snapshot, retry_config);
-	auto result = Query(batch);
+	string batch;
+	try {
+		transaction.GetCatalog().EnsureCommitInfoProvided(flush_transaction.GetCommitInfo());
+		DuckLakeStagedCommit staged;
+		batch = staged.Build(context, flush_transaction, transaction_snapshot, retry_config);
+	} catch (std::exception &) {
+		// the server never sees this commit, so its files are only removed here
+		try {
+			flush_transaction.CleanupFiles();
+		} catch (std::exception &) { // NOLINT
+		}
+		throw;
+	}
+	unique_ptr<QueryResult> result;
+	{
+		annotated_shared_lock<StorageLock> attempt_guard(transaction.GetCatalog().GetCommitAttemptLock(),
+		                                                 std::defer_lock);
+		// a commit without retries does not wait, it can need the snapshot id that the expiry takes
+		if (retry_config.max_retry_count > 0) {
+			// the attempts of the server share the lock as well, no transaction is open there that the wait could block
+			attempt_guard.lock();
+		}
+		result = Query(batch);
+	}
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
+	if (result->HasError()) {
+		auto &error = result->GetErrorObject();
+		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
+			// the server did not answer, or its checkpoint failed after it committed
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+		} else if (!DuckLakeTransactionState::IsCommitRejection(error)) {
+			// a commit that was sent and that the commit function did not reject may have been published
+			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
+			// an internal error keeps its type and its text
+			if (error.Type() != ExceptionType::INTERNAL) {
+				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
+			}
+		}
+	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");
+	// the server answered: the commit is published, also if applying its answer fails
+	flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
 	auto row = result->begin();
 	if (row == result->end()) {
 		throw IOException("Server-side ducklake_commit returned no rows");

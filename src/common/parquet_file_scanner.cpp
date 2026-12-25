@@ -1,5 +1,6 @@
 #include "common/parquet_file_scanner.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/main/database.hpp"
@@ -7,6 +8,20 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
 namespace duckdb {
+
+//! Hands a file that comes with its metadata to the scan as it is
+struct ParquetFileScannerReader : public MultiFileReader {
+	static unique_ptr<MultiFileReader> Create(const BoundTableFunction &table_function) {
+		return make_uniq<ParquetFileScannerReader>();
+	}
+
+	shared_ptr<MultiFileList> CreateFileList(ClientContext &context, vector<OpenFileInfo> files,
+	                                         const FileGlobInput &glob_input) override {
+		// such a file is no glob and needs no listing, only the interrupt check of one
+		context.InterruptCheck();
+		return make_shared_ptr<SimpleMultiFileList>(std::move(files));
+	}
+};
 
 ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFileData &file, bool use_file_metadata)
     : context(context) {
@@ -51,6 +66,9 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 	TableFunctionRef empty;
 	TableFunction dummy_table_function;
 	dummy_table_function.SetName("ParquetFileScanner");
+	if (use_file_metadata) {
+		dummy_table_function.get_multi_file_reader = ParquetFileScannerReader::Create;
+	}
 
 	// the bind sees the function as a bound call would
 	BoundTableFunction bound_table_function(dummy_table_function);

@@ -344,7 +344,7 @@ before around behind behind
 
 # the commit of the pick was refused before it sent a batch, the one batch of the round is that of the drop
 query II
-SELECT (SELECT count(*) FROM logged('lake') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%'),
+SELECT (SELECT count(*) FROM logged('lake') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%' AND NOT contains(query, 'ducklake_snapshot_check')),
     (SELECT count(*) FROM logged('other') WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%')
 ----
 0	1

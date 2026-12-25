@@ -74,6 +74,10 @@ protected:
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";
 	}
+	string BoundsOperator(const string &name) const override {
+		// Postgres prefers an operator that a user defined for VARCHAR to its own for TEXT
+		return "OPERATOR(pg_catalog." + name + ")";
+	}
 	string GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                             const FilterPushdownInfo *filter_info, const vector<DuckLakeFileListOrder> &file_order,
 	                             vector<idx_t> &runtime_filter_stats_columns, FileListType file_list_type,

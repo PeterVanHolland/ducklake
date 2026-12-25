@@ -1,0 +1,175 @@
+# name: test/sql/stats/filter_pushdown_postgres_operators.test
+# description: the metadata queries compare text with the operators of Postgres, whichever a user defines beside them
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# these compare the first capital letter, which is NULL for a text without one
+foreach type VARCHAR TEXT
+
+foreach op = <> < <= > >=
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION public."compare {op}"({type}, {type}) RETURNS BOOLEAN IMMUTABLE
+    LANGUAGE sql AS $$ SELECT substring($1 FROM ''[A-Z]'') OPERATOR(pg_catalog.{op}) substring($2 FROM ''[A-Z]'') $$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE OPERATOR public.{op} (LEFTARG = {type}, RIGHTARG = {type},
+    FUNCTION = public."compare {op}")')
+
+endloop
+
+endloop
+
+# no text matches a pattern, a position counts from zero, and a changed or joined text is a constant
+statement ok
+CALL postgres_execute('meta', '
+CREATE FUNCTION public.never(VARCHAR, TEXT) RETURNS BOOLEAN IMMUTABLE LANGUAGE sql AS $$ SELECT false $$;
+CREATE OPERATOR public.~ (LEFTARG = VARCHAR, RIGHTARG = TEXT, FUNCTION = public.never);
+CREATE OPERATOR public.!~ (LEFTARG = VARCHAR, RIGHTARG = TEXT, FUNCTION = public.never);
+CREATE FUNCTION public.strpos(VARCHAR, VARCHAR) RETURNS INTEGER IMMUTABLE LANGUAGE sql
+    AS $$ SELECT pg_catalog.strpos($1::TEXT, $2::TEXT) - 1 $$;
+CREATE FUNCTION public.regexp_replace(VARCHAR, VARCHAR, VARCHAR) RETURNS VARCHAR IMMUTABLE LANGUAGE sql
+    AS $$ SELECT ''2000-01-01''::VARCHAR $$;
+CREATE FUNCTION public.string_agg(VARCHAR, VARCHAR) RETURNS VARCHAR IMMUTABLE LANGUAGE sql
+    AS $$ SELECT NULL::VARCHAR $$', prepare => false)
+
+statement ok
+CREATE TABLE dl.cities (id INTEGER, name VARCHAR)
+
+statement ok
+INSERT INTO dl.cities VALUES (1, 'Berlin'), (2, 'Zurich'), (3, 'amsterdam')
+
+statement ok
+INSERT INTO dl.cities VALUES (4, 'zurich')
+
+# the search path of the second one finds an operator for TEXT before the one of Postgres
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c search_path=public,pg_catalog''' AS public_first
+
+foreach lake dl public_first
+
+query II
+SELECT '=', list(id ORDER BY id) FROM {lake}.cities WHERE name = 'Zurich'
+UNION ALL SELECT '<>', list(id ORDER BY id) FROM {lake}.cities WHERE name <> 'Zurich'
+UNION ALL SELECT '<', list(id ORDER BY id) FROM {lake}.cities WHERE name < 'a'
+UNION ALL SELECT '<=', list(id ORDER BY id) FROM {lake}.cities WHERE name <= 'a'
+UNION ALL SELECT '>', list(id ORDER BY id) FROM {lake}.cities WHERE name > 'Y'
+UNION ALL SELECT '>=', list(id ORDER BY id) FROM {lake}.cities WHERE name >= 'Y'
+----
+=	[2]
+<>	[1, 3, 4]
+<	[1, 2]
+<=	[1, 2]
+>	[2, 3, 4]
+>=	[2, 3, 4]
+
+endloop
+
+statement ok
+DELETE FROM dl.cities WHERE name = 'Zurich'
+
+query I
+SELECT id FROM dl.cities ORDER BY id
+----
+1
+3
+4
+
+# a commit reads what the commits since its start changed
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM dl.cities WHERE id = 1
+
+statement ok con2
+DELETE FROM dl.cities WHERE id = 3
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*conflict.*
+
+statement ok
+CREATE TABLE dl.partitioned (id INTEGER, name VARCHAR)
+
+statement ok
+ALTER TABLE dl.partitioned SET PARTITIONED BY (name, bucket(4, id))
+
+statement ok
+INSERT INTO dl.partitioned VALUES (1, ''), (2, 'a')
+
+statement ok
+COPY (SELECT '/a' AS name, 7 AS k, DATE '0000-01-01' AS day, UUID 'a0000000-0000-0000-0000-000000000000' AS id, 1 AS i)
+TO '{DATA_PATH}/{BASE_TEST_NAME}_import' (FORMAT parquet, PARTITION_BY (name, k, day, id))
+
+statement ok
+CREATE TABLE dl.imported (name VARCHAR, k INTEGER, day DATE, id UUID, i INTEGER)
+
+statement ok
+ALTER TABLE dl.imported SET PARTITIONED BY (name, k, day, id)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'imported', '{DATA_PATH}/{BASE_TEST_NAME}_import/*/*/*/*/*.parquet',
+    hive_partitioning => true)
+
+# older versions stored the text in the path of an imported file
+statement ok
+UPDATE meta.ducklake_file_partition_value
+SET partition_value = CASE partition_key_index WHEN 0 THEN '%2Fa' WHEN 1 THEN '007' WHEN 2 THEN '0000-01-01'
+    ELSE upper(partition_value) END
+WHERE data_file_id IN (SELECT data_file_id FROM meta.ducklake_data_file WHERE mapping_id IS NOT NULL)
+
+# a catalog with many files looks the files of a partition up
+statement ok
+UPDATE meta.ducklake_snapshot SET next_file_id = 50000
+
+foreach filter name='' id=1
+
+query I
+SELECT id FROM dl.partitioned WHERE {filter}
+----
+1
+
+endloop
+
+foreach filter name='/a' k=7 day='0000-01-01' id='a0000000-0000-0000-0000-000000000000'
+
+query I
+SELECT i FROM dl.imported WHERE {filter}
+----
+1
+
+endloop
+
+# the bounds of temporal types are matched with a pattern before they are cast
+foreach type DATE TIME TIMESTAMP_NS
+
+statement ok
+CREATE TABLE dl.t_{type} AS SELECT TIMESTAMP '2024-01-01 10:00:00'::{type} AS v
+
+statement ok
+INSERT INTO dl.t_{type} SELECT TIMESTAMP '2024-02-01 12:00:00'::{type}
+
+statement ok
+INSERT INTO dl.t_{type} SELECT TRY_CAST('-infinity' AS {type})
+
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.t_{type} WHERE v > TIMESTAMP '2024-01-15 11:00:00'::{type}
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+endloop

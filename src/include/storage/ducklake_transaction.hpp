@@ -257,6 +257,8 @@ public:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
 
 	DuckLakeSnapshot GetSnapshot();
+	//! Orders the reads of the metadata catalog, so that an older one does not replace the options of a later one
+	optional_idx MetadataView();
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
@@ -537,6 +539,8 @@ private:
 	void FlushNameMapCacheInvalidations();
 	//! Puts back the config options this transaction replaced in the catalog
 	void UndoConfigOptions();
+	//! Tells the catalog that the option changes of this transaction ended
+	void EndConfigOptionChanges();
 	//! The SQL that the commit runs for the options this transaction changed
 	string ConfigOptionLockSql() const;
 	//! The last change of the option before the change at the index

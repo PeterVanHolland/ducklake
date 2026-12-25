@@ -858,6 +858,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
+	EndConfigOptionChanges();
 }
 
 //! The query a client runs, MAXIMUM_QUERY_ID while it runs none, holds no transaction or is gone
@@ -904,7 +905,14 @@ void DuckLakeTransaction::UndoConfigOptions() {
 	for (auto it = config_option_undo.rbegin(); it != config_option_undo.rend(); ++it) {
 		ducklake_catalog.UndoConfigOption(*it);
 	}
-	config_option_undo.clear();
+	EndConfigOptionChanges();
+}
+
+void DuckLakeTransaction::EndConfigOptionChanges() {
+	if (!config_option_undo.empty()) {
+		ducklake_catalog.EndOptionChanges(config_option_undo);
+		config_option_undo.clear();
+	}
 }
 
 void DuckLakeTransaction::Commit(ClientContext &context) {
@@ -977,7 +985,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	FlushNameMapCacheInvalidations();
 	connection.reset();
 	state->local_changes.Clear();
-	config_option_undo.clear();
+	EndConfigOptionChanges();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
 }
@@ -2183,6 +2191,7 @@ void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 	// write the config option to the metadata
 	auto metadata_rows = metadata_manager->SetConfigOption(option);
 	// the catalog copy is not transactional - remember the previous value so a rollback can restore it
+	ducklake_catalog.BeginOptionChange(option);
 	config_option_undo.push_back(ducklake_catalog.SetConfigOption(option));
 	config_option_undo.back().metadata_rows = ConfigOptionRows(config_option_undo.size() - 1, metadata_rows);
 }
@@ -2190,6 +2199,7 @@ void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) {
 	VerifyCanChangeOptions(ducklake_catalog);
 	if (metadata_manager->ResetConfigOption(option)) {
+		ducklake_catalog.BeginOptionChange(option);
 		config_option_undo.push_back(ducklake_catalog.ResetConfigOption(option));
 	}
 }
@@ -2208,14 +2218,10 @@ string DuckLakeTransaction::ConfigOptionLockSql() const {
 	return metadata_manager->ConfigOptionLockSql();
 }
 
-static bool IsSameConfigOption(const DuckLakeConfigOption &a, const DuckLakeConfigOption &b) {
-	return a.option.key == b.option.key && a.schema_id == b.schema_id && a.table_id == b.table_id;
-}
-
 optional_idx DuckLakeTransaction::EarlierConfigOptionChange(const DuckLakeConfigOption &option,
                                                             idx_t change_index) const {
 	for (idx_t earlier = change_index; earlier > 0; earlier--) {
-		if (IsSameConfigOption(config_option_undo[earlier - 1].option, option)) {
+		if (config_option_undo[earlier - 1].option.IsSameOption(option)) {
 			return earlier - 1;
 		}
 	}
@@ -2237,7 +2243,7 @@ bool DuckLakeTransaction::ConfigOptionsWrittenByOthers() {
 		// the last change of an option decides the rows it has
 		bool changed_again = false;
 		for (idx_t later = i + 1; later < config_option_undo.size(); later++) {
-			changed_again = changed_again || IsSameConfigOption(config_option_undo[later].option, change.option);
+			changed_again = changed_again || config_option_undo[later].option.IsSameOption(change.option);
 		}
 		if (changed_again) {
 			continue;
@@ -3369,6 +3375,8 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		// the head read applies the options that another writer of the lake changed
+		state->require_commit_message = ducklake_catalog.IsCommitInfoRequired();
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -3413,6 +3421,20 @@ const ducklake_entry_oids_t &DuckLakeTransaction::GetCommittedEntryOids() const 
 
 const vector<DuckLakeConfigOption> &DuckLakeTransaction::GetCommittedTableOptions() const {
 	return state->committed_table_options;
+}
+
+optional_idx DuckLakeTransaction::MetadataView() {
+	if (metadata_manager->IsRemote()) {
+		// a REST catalog reads with the requests of a statement
+		auto query = GetActiveQuery();
+		return query == MAXIMUM_QUERY_ID ? optional_idx() : optional_idx(query);
+	}
+	if (metadata_manager->ShowsConcurrentCommits()) {
+		// each read of such a catalog shows what is committed when it runs
+		return DatabaseManager::Get(db).ActiveTransactionNumber();
+	}
+	// the others read in the transaction of the metadata connection
+	return MetaTransaction::Get(*GetConnection().context).global_transaction_id;
 }
 
 DuckLakeSnapshot DuckLakeTransaction::GetSnapshot() {

@@ -62,11 +62,17 @@ operation GetMetadata {
 /// Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
 ///
 /// Clients pass `cached_metadata_version` and `cached_data_version` when they start a transaction, so they get the
-/// latest snapshot and, if it changed since, its catalog and statistics in a single round-trip.
+/// latest snapshot and, if it changed since, its catalog and statistics in a single round-trip. With
+/// `cached_options_hash` they get the options of the DuckLake the same way.
 @http(method: "GET", uri: "/v1/snapshots/latest")
 @readonly
 operation GetLatestSnapshot {
-    input := with [SnapshotIncludes] {}
+    input := with [SnapshotIncludes] {
+        /// The hash of the options the client has loaded, or any other text while it has none.
+        /// If the options have a different hash, they are returned.
+        @httpQuery("cached_options_hash")
+        cached_options_hash: String
+    }
     output: SnapshotData
 }
 
@@ -133,6 +139,12 @@ structure SnapshotData {
     /// The statistics of the tables of the snapshot.
     @cppType("RESTOptional<vector<DuckLakeGlobalStatsInfo>>")
     stats: GlobalTableStatsList
+
+    /// The options of the DuckLake as `GetMetadata` returns them, if they differ from those the client has loaded.
+    options: Metadata
+
+    /// The hash of these options, which a client passes as `cached_options_hash` from then on.
+    options_hash: String
 }
 
 /// Plans a scan of a table.

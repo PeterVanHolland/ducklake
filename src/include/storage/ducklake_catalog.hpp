@@ -273,6 +273,17 @@ public:
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
 	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
 	void UndoConfigOption(const DuckLakeConfigOptionUndo &undo);
+	//! Applies the options that another writer changed, for a statement that reads one before its snapshot
+	void RefreshOptions(ClientContext &context);
+	//! The hash of the metadata rows the options were loaded from, empty when it is not known
+	string StoredOptionsHash() const;
+	//! Whether a view of the metadata catalog found the rows the options were loaded from
+	bool HasStoredOptions(const string &metadata_hash, optional_idx metadata_view);
+	//! Loads the options from the rows of the metadata catalog, unless a later view loaded them
+	void ApplyStoredOptions(const DuckLakeMetadata &metadata, optional_idx metadata_view = optional_idx());
+	//! Tracks the option changes of open transactions
+	void BeginOptionChange(const DuckLakeConfigOption &option);
+	void EndOptionChanges(const vector<DuckLakeConfigOptionUndo> &changes);
 	//! Pending table options take precedence
 	bool TryGetConfigOption(const string &option, string &result, const DuckLakeOptionScope &scope) const;
 	//! Look up a config option in the table scope only, without falling back to schema or global
@@ -632,6 +643,14 @@ private:
 	mutable mutex config_lock;
 	//! The DuckLake options
 	DuckLakeOptions options;
+	//! The options of the ATTACH and the session, which the metadata catalog does not hold
+	option_map_t attach_config_options;
+	//! The hash of the metadata rows the options were loaded from, empty until a head read loads them again
+	string stored_options_hash;
+	//! The view of the metadata catalog the options were loaded in
+	idx_t stored_options_view = 0;
+	//! The options that open transactions changed
+	vector<DuckLakeConfigOption> pending_options;
 	//! The path separator
 	string separator = "/";
 	//! A unique tracker for catalog changes in uncommitted transactions.

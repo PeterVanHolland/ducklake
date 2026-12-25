@@ -39,8 +39,6 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto result = make_uniq<CleanupBindData>(ducklake_catalog, type);
 
-	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
-
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
 		DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
@@ -48,6 +46,14 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
 	bool has_timestamp = DuckLakeTableFunctionUtil::TryGetTimestampOption(input, "older_than", older_than);
+	string older_than_default;
+	if (!cleanup_all && !has_timestamp) {
+		if (!result->dry_run) {
+			// a dry run also lists on an attach whose head can no longer be read
+			ducklake_catalog.RefreshOptions(context);
+		}
+		older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
+	}
 	if ((cleanup_all == has_timestamp && cleanup_all == true) ||
 	    (cleanup_all == has_timestamp && cleanup_all == false && older_than_default.empty())) {
 		throw InvalidInputException(
@@ -65,7 +71,13 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	}
 
 	// orphans belong to no table, so only the global auto_compact option can turn their cleanup off
-	bool skip_cleanup = type == CleanupType::ORPHANED_FILES && !ducklake_catalog.AutoCompactEnabled();
+	bool skip_cleanup = false;
+	if (type == CleanupType::ORPHANED_FILES) {
+		if (!result->dry_run) {
+			ducklake_catalog.RefreshOptions(context);
+		}
+		skip_cleanup = !ducklake_catalog.AutoCompactEnabled();
+	}
 	if (!skip_cleanup) {
 		auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
 		if (type == CleanupType::OLD_FILES && !result->dry_run && transaction.ExpiredSnapshotsInMetadataTransaction()) {

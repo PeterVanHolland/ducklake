@@ -555,6 +555,8 @@
         "test/sql/stats/null_first_bounds_across_commits.test",
         "test/sql/stats/null_first_bounds_concurrent_flush.test",
         "test/sql/stats/null_first_bounds_other_catalog.test",
+        "test/sql/settings/options_set_by_other_catalog.test",
+        "test/sql/settings/options_set_by_other_catalog_open_transaction.test",
         "test/sql/stats/numeric_stats_one_bound.test",
         "test/sql/stats/prefix_range_file_pruning.test",
         "test/sql/stats/skip_stats_columns.test",

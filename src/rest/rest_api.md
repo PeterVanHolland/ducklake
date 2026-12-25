@@ -329,7 +329,8 @@ Response:
 Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
 
 Clients pass `cached_metadata_version` and `cached_data_version` when they start a transaction, so they get the
-latest snapshot and, if it changed since, its catalog and statistics in a single round-trip.
+latest snapshot and, if it changed since, its catalog and statistics in a single round-trip. With
+`cached_options_hash` they get the options of the DuckLake the same way.
 
 `GET /v1/snapshots/latest`
 
@@ -341,6 +342,7 @@ Parameters in the URL (the other fields of the request are the JSON body):
 | `include_stats` | query | `bool` | Return the table statistics of the snapshot. |
 | `cached_metadata_version` | query | `uint64` | The schema version of the latest catalog the client has loaded. If the snapshot has a different schema version, its catalog is returned. |
 | `cached_data_version` | query | `uint64` | The next file id of the snapshot of the latest statistics the client has loaded. If the snapshot has a different next file id, its statistics are returned. |
+| `cached_options_hash` | query | `string` | The hash of the options the client has loaded, or any other text while it has none. If the options have a different hash, they are returned. |
 
 Request: no body.
 
@@ -1625,6 +1627,8 @@ A snapshot with its catalog and statistics.
 | `snapshot` | [`Snapshot`](#snapshot) | The snapshot. |
 | `catalog` | [`CatalogInfo`](#cataloginfo) (optional) | The catalog of the snapshot. |
 | `stats` | list of [`GlobalTableStats`](#globaltablestats) (optional) | The statistics of the tables of the snapshot. |
+| `options` | [`Metadata`](#metadata) (optional) | The options of the DuckLake as `GetMetadata` returns them, if they differ from those the client has loaded. |
+| `options_hash` | `string` (optional) | The hash of these options, which a client passes as `cached_options_hash` from then on. |
 
 ### `SnapshotIncludes`
 

@@ -504,14 +504,8 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			}
 			resolved_version = catalog_version;
 		}
-		options.config_options[tag.key] = tag.value;
 	}
-	for (auto &entry : metadata.schema_settings) {
-		options.schema_options[entry.schema_id][entry.tag.key] = entry.tag.value;
-	}
-	for (auto &entry : metadata.table_settings) {
-		options.table_options[entry.table_id][entry.tag.key] = entry.tag.value;
-	}
+	catalog.ApplyStoredOptions(metadata);
 	if (resolved_version != DuckLakeVersion::UNSET) {
 		catalog.SetDuckLakeVersion(resolved_version);
 	}

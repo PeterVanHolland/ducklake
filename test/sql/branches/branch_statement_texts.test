@@ -93,10 +93,11 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 2	1	1	1
 
-# besides the head read, which reads the version of the catalog, no statement of the creation names ducklake_metadata
+# besides the head reads, which read the version or the hash of the metadata rows, no statement names ducklake_metadata
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%ducklake_metadata%' AND query NOT LIKE '%ducklake_metadata WHERE key = %version%'
+    AND query NOT LIKE '%next_file_id,%ducklake_metadata), branch_id%'
 ----
 0
 
@@ -177,10 +178,11 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
 
-# besides the head read no statement of the drop names ducklake_metadata
+# besides the head reads no statement of the drop names ducklake_metadata
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%ducklake_metadata%' AND query NOT LIKE '%ducklake_metadata WHERE key = %version%'
+    AND query NOT LIKE '%next_file_id,%ducklake_metadata), branch_id%'
 ----
 0
 

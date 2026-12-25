@@ -217,6 +217,16 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetLatestSnapshot(DuckLakeRESTRequest &r
                                                           const RESTGetLatestSnapshotRequest &parameters) {
 	RESTSnapshotData result;
 	result.snapshot = request.transaction->GetSnapshot();
+	auto &options_hash = request.GetMetadataManager().HeadOptionsHash();
+	auto &cached_hash = parameters.cached_options_hash;
+	if (!options_hash.empty() && !cached_hash.empty() && cached_hash != options_hash) {
+		auto options = GetMetadata(request, RESTGetMetadataRequest());
+		if (!options.metadata_hash.empty()) {
+			// the rows and their hash are of one read
+			result.options_hash = options.metadata_hash;
+			result.options = make_uniq<DuckLakeMetadata>(std::move(options));
+		}
+	}
 	AddSnapshotData(request, parameters, result);
 	return result;
 }

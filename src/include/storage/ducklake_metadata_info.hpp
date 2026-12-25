@@ -69,6 +69,8 @@ struct DuckLakeMetadata {
 	vector<DuckLakeTag> tags;
 	vector<DuckLakeSchemaSetting> schema_settings;
 	vector<DuckLakeTableSetting> table_settings;
+	//! The hash of the rows these were read from, empty when the catalog gave none
+	string metadata_hash;
 };
 
 struct DuckLakeSchemaInfo {
@@ -883,6 +885,10 @@ struct DuckLakeConfigOption {
 	SchemaIndex schema_id;
 	//! table_id, if scoped to a table
 	TableIndex table_id;
+
+	bool IsSameOption(const DuckLakeConfigOption &other) const {
+		return option.key == other.option.key && schema_id == other.schema_id && table_id == other.table_id;
+	}
 };
 
 //! What a config option held before a transaction set it, so a rollback can put it back

@@ -3720,56 +3720,72 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 			                            table_name, column_name);
 		}
 	}
-	static constexpr idx_t VALUES_PER_UPDATE = 1000;
 	for (auto &entry : table_columns) {
-		auto table_name = SQLIdentifier::ToString(entry.first);
-		string updates;
+		vector<pair<Identifier, LogicalType>> struct_columns;
 		for (auto &column : entry.second) {
 			if (column.children.empty() || !StringUtil::CIEquals(column.type, "struct")) {
 				continue;
 			}
-			auto type = DuckLakeTypes::FromColumnInfo(column);
-			auto column_name = SQLIdentifier::ToString(column.name);
-			auto values = Query(StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s WHERE %s IS NOT NULL",
-			                                       column_name, table_name, column_name));
-			values->ThrowIfError(
-			    StringUtil::Format("Failed to read inlined-data table %s while migrating to v1.1: ", entry.first));
-			vector<pair<string, string>> candidates;
-			unordered_set<string> new_texts;
-			for (auto &row : *values) {
-				auto old_text = row.GetValue<string>(0);
-				auto new_text = V10StructLiteralToText(old_text, type);
-				if (new_text) {
-					new_texts.insert(*new_text);
-					candidates.emplace_back(std::move(old_text), std::move(*new_text));
-				}
-			}
-			// a text that another rewrite produces is kept, so no batch rewrites the result of another
-			vector<pair<string, string>> rewrites;
-			for (auto &candidate : candidates) {
-				if (new_texts.find(candidate.first) == new_texts.end()) {
-					rewrites.push_back(std::move(candidate));
-				}
-			}
-			for (idx_t start = 0; start < rewrites.size(); start += VALUES_PER_UPDATE) {
-				string cases;
-				string old_texts;
-				for (idx_t i = start; i < MinValue(start + VALUES_PER_UPDATE, rewrites.size()); i++) {
-					cases += StringUtil::Format(" WHEN %s THEN %s", SQLString(rewrites[i].first),
-					                            SQLString(rewrites[i].second));
-					old_texts += (i == start ? "" : ", ") + SQLString::ToString(rewrites[i].first);
-				}
-				updates += StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = CASE %s%s END WHERE %s IN (%s);",
-				                              table_name, column_name, column_name, cases, column_name, old_texts);
-			}
+			struct_columns.emplace_back(column.name, DuckLakeTypes::FromColumnInfo(column));
 		}
-		if (updates.empty()) {
-			continue;
-		}
-		auto result = Execute(updates);
-		result->ThrowIfError(StringUtil::Format(
-		    "Failed to rewrite the struct values of inlined-data table %s while migrating to v1.1: ", entry.first));
+		RewriteV10StructLiterals(entry.first, struct_columns, string(), "while migrating to v1.1");
 	}
+}
+
+bool DuckLakeMetadataManager::HoldsV10StructLiterals(const LogicalType &type) {
+	// DuckLake 1.0 inlined no VARIANT into a text catalog
+	return type.id() == LogicalTypeId::STRUCT && !transaction.GetCatalog().SupportsV1_1Metadata() &&
+	       !TypeIsNativelySupported(type) && DuckLakeUtil::GetInlinedStorageType(*this, type) == type;
+}
+
+void DuckLakeMetadataManager::RewriteV10StructLiterals(const Identifier &inlined_table,
+                                                       const vector<pair<Identifier, LogicalType>> &columns,
+                                                       const string &row_filter, const string &step) {
+	static constexpr idx_t VALUES_PER_UPDATE = 1000;
+	auto table_name = SQLIdentifier::ToString(inlined_table);
+	string updates;
+	for (auto &column : columns) {
+		auto &type = column.second;
+		auto column_name = SQLIdentifier::ToString(column.first);
+		auto values = Query(StringUtil::Format("SELECT DISTINCT %s FROM {METADATA_CATALOG}.%s WHERE %s IS NOT NULL%s",
+		                                       column_name, table_name, column_name, row_filter));
+		values->ThrowIfError(StringUtil::Format("Failed to read inlined-data table %s %s: ", inlined_table, step));
+		vector<pair<string, string>> candidates;
+		unordered_set<string> new_texts;
+		for (auto &row : *values) {
+			auto old_text = row.GetValue<string>(0);
+			auto new_text = V10StructLiteralToText(old_text, type);
+			if (new_text) {
+				new_texts.insert(*new_text);
+				candidates.emplace_back(std::move(old_text), std::move(*new_text));
+			}
+		}
+		// a text that another rewrite produces is kept, so no batch rewrites the result of another
+		vector<pair<string, string>> rewrites;
+		for (auto &candidate : candidates) {
+			if (new_texts.find(candidate.first) == new_texts.end()) {
+				rewrites.push_back(std::move(candidate));
+			}
+		}
+		for (idx_t start = 0; start < rewrites.size(); start += VALUES_PER_UPDATE) {
+			string cases;
+			string old_texts;
+			for (idx_t i = start; i < MinValue(start + VALUES_PER_UPDATE, rewrites.size()); i++) {
+				cases +=
+				    StringUtil::Format(" WHEN %s THEN %s", SQLString(rewrites[i].first), SQLString(rewrites[i].second));
+				old_texts += (i == start ? "" : ", ") + SQLString::ToString(rewrites[i].first);
+			}
+			updates +=
+			    StringUtil::Format("UPDATE {METADATA_CATALOG}.%s SET %s = CASE %s%s END WHERE %s IN (%s)%s;",
+			                       table_name, column_name, column_name, cases, column_name, old_texts, row_filter);
+		}
+	}
+	if (updates.empty()) {
+		return;
+	}
+	auto result = Execute(updates);
+	result->ThrowIfError(
+	    StringUtil::Format("Failed to rewrite the struct values of inlined-data table %s %s: ", inlined_table, step));
 }
 
 vector<DuckLakeTag> DuckLakeMetadataManager::LoadTags(const Value &tag_map) {
@@ -8343,16 +8359,49 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
 		                            inlined_table_name, expected_types.size(), result_types.size());
 		// LCOV_EXCL_STOP
 	}
+	bool reads_literals = false;
 	for (idx_t i = 0; i < expected_types.size(); i++) {
-		if (result_types[i] != expected_types[i]) {
+		if (result_types[i] == expected_types[i]) {
+			continue;
+		}
+		if (!HoldsV10StructLiterals(expected_types[i])) {
 			throw InvalidInputException("Failed to read inlined data from DuckLake table %s: expected %s for "
 			                            "column %llu but read %s",
 			                            inlined_table_name, expected_types[i], i + 1, result_types[i]);
 		}
+		reads_literals = true;
 	}
 	auto data = make_uniq<ColumnDataCollection>(context, expected_types);
+	DataChunk values;
+	if (reads_literals) {
+		values.Initialize(context, expected_types);
+	}
 	while (auto chunk = result.Fetch()) {
-		data->Append(*chunk);
+		if (!reads_literals) {
+			data->Append(*chunk);
+			continue;
+		}
+		values.Reset();
+		for (idx_t col = 0; col < expected_types.size(); col++) {
+			auto &type = expected_types[col];
+			if (result_types[col] == type) {
+				values.data[col].Reference(chunk->data[col]);
+				continue;
+			}
+			for (idx_t row = 0; row < chunk->size(); row++) {
+				// a literal of DuckLake 1.0 reads as the migration rewrites it, any other text as the cast reads it
+				auto value = chunk->GetValue(col, row);
+				bool is_text = !value.IsNull() && value.type().id() == LogicalTypeId::VARCHAR;
+				auto literal = is_text ? V10StructLiteralToText(StringValue::Get(value), type) : optional<string>();
+				try {
+					values.data[col].Append((literal ? Value(*literal) : value).CastAs(context, type));
+				} catch (std::exception &ex) {
+					ErrorData(ex).Throw("Failed to read inlined data from DuckLake: ");
+				}
+			}
+		}
+		values.SetChildCardinality(chunk->size());
+		data->Append(values);
 	}
 	auto inlined_data = make_shared_ptr<DuckLakeInlinedData>();
 	inlined_data->data = std::move(data);
@@ -8474,6 +8523,16 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
                                                                             const vector<string> &columns_to_read) {
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
+	vector<pair<Identifier, LogicalType>> literal_columns;
+	for (auto &col : table.GetColumns().Physical()) {
+		if (HoldsV10StructLiterals(col.Type())) {
+			literal_columns.emplace_back(col.Name(), col.Type());
+		}
+	}
+	// the source casts the text of v1.1, so the literals of DuckLake 1.0 up to the snapshot of the flush are rewritten
+	RewriteV10StructLiterals(inlined_table_name, literal_columns,
+	                         StringUtil::Format(" AND %s <= %d", col_names.begin_snapshot, snapshot.snapshot_id),
+	                         "ahead of its flush");
 	auto order = InlinedFlushOrder(sort_order_sql);
 	auto source = InlinedFlushSource(inlined_table_name, table);
 	if (!sort_order_sql.empty()) {

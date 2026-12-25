@@ -1,0 +1,197 @@
+# name: test/sql/migration/v10_inlined_struct_flush_sqlite.test
+# description: a SQLite catalog at v1.0 reads and flushes the STRUCT values that DuckDB 1.5.6 inlined as SQL literals
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the catalog of v10_inlined_struct_sqlite.test, attached at its version without a migration
+unzip data/old_ducklake/inlined_struct_text.sqlite.gz {TEST_DIR}/v10_inlined_struct_flush.sqlite
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_flush.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_flush_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 2000)
+
+# a newer writer adds rows in the text format of v1.1, in many beside the literals and past one vector of rows
+statement ok
+INSERT INTO lake.plain VALUES (2, {'x': 2, 'v': 'a\b, c'''}), (3, {'x': 3, 'v': 'a\b, c'}), (4, {'x': 4, 'v': 'CAST(a\b)'})
+
+statement ok
+INSERT INTO lake.many SELECT i, {'d': DATE '2000-01-01' + i::INTEGER} FROM range(1001, 2100) t(i)
+
+statement ok
+CREATE MACRO t_values() AS TABLE
+SELECT s.d, s.ts, s.i, hex(s.b), s.v = 'it''s, {x}', isnan(s.n), s.m['k''1'], s.inner_s.a, s.inner_s.q = 'a''b'
+FROM lake.t WHERE id = 1
+
+statement ok
+CREATE MACRO t_nulls() AS TABLE
+SELECT id, s IS NULL, s.d IS NULL AND s.v IS NULL AND s.inner_s IS NULL FROM lake.t WHERE id > 1 ORDER BY id
+
+statement ok
+CREATE MACRO plain_values() AS TABLE
+SELECT s.x, s.v = ['plain', 'a\b, c''', 'a\b, c', 'CAST(a\b)'][id] FROM lake.plain ORDER BY id
+
+statement ok
+CREATE MACRO evolve_values() AS TABLE SELECT id, s.c, s.b = ['', 'it''s', 'x''y'][id] FROM lake.evolve ORDER BY id
+
+statement ok
+CREATE MACRO many_values() AS TABLE
+SELECT count(*), count(*) FILTER (WHERE s.d = DATE '2000-01-01' + id) FROM lake.many
+
+# a scan reads the literals as the migration rewrites them and leaves the stored text alone
+query I
+SELECT s.v = $$it's a\b$$ FROM lake.bsq
+----
+true
+
+query IIIIIIIII
+FROM t_values()
+----
+2020-01-01	2020-01-01 10:11:12.5	1 month 2 days 00:00:03	00FF6162	true	true	1	2022-03-04	true
+
+query III
+FROM t_nulls()
+----
+2	false	true
+3	true	true
+
+query II
+FROM plain_values()
+----
+1	true
+2	true
+3	true
+4	true
+
+query III
+FROM evolve_values()
+----
+1	2020-01-01	NULL
+2	2020-01-02	true
+3	2020-01-03	true
+
+query II
+FROM many_values()
+----
+2100	2100
+
+query I
+SELECT s FROM __ducklake_metadata_lake.ducklake_inlined_data_6_8
+----
+{'v': 'it''s a\b'}
+
+# the flush of a sorted table orders its rows by the values
+statement ok
+ALTER TABLE lake.many SET SORTED BY (s DESC)
+
+# a flush that fails behind its rewrite leaves the literals as DuckDB 1.5.6 wrote them
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_3_3 SET s = '{''d'': no date}' WHERE id = 0
+
+statement error
+CALL ducklake_flush_inlined_data('lake', table_name => 'many')
+----
+Failed to read inlined data from DuckLake
+
+query II
+SELECT count(*), count(*) FILTER (WHERE contains(s, 'CAST(')) FROM __ducklake_metadata_lake.ducklake_inlined_data_3_3
+----
+2100	1000
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_3_3 SET s = $${'d': CAST('2000-01-01' AS DATE)}$$ WHERE id = 0
+
+# a flush that names one table leaves the literals of the others alone
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'bsq')
+
+query II
+SELECT (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_6_8),
+       (SELECT s FROM __ducklake_metadata_lake.ducklake_inlined_data_4_5)
+----
+0	{'a': CAST('2020-01-02' AS DATE), 'b': 'it''s'}
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query III
+SELECT (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1),
+       (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_2_2),
+       (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_4_6)
+----
+0	0	0
+
+statement ok
+SET VARIABLE t_file = (SELECT data_file FROM ducklake_list_files('lake', 't'))
+
+statement ok
+SET VARIABLE bsq_file = (SELECT data_file FROM ducklake_list_files('lake', 'bsq'))
+
+statement ok
+SET VARIABLE many_file = (SELECT data_file FROM ducklake_list_files('lake', 'many'))
+
+# the data files hold the values, the rows of the sorted table in its order
+query IIII
+SELECT s.d, s.v = 'it''s, {x}', s.inner_s.q = 'a''b', hex(s.b) FROM read_parquet(getvariable('t_file')) WHERE id = 1
+----
+2020-01-01	true	true	00FF6162
+
+query I
+SELECT s.v = $$it's a\b$$ FROM read_parquet(getvariable('bsq_file'))
+----
+true
+
+query I
+SELECT list(id ORDER BY file_row_number)[1:3] FROM read_parquet(getvariable('many_file'), file_row_number = true)
+----
+[2099, 2098, 2097]
+
+# the flushed values read the same before and behind the migration
+loop migrated 0 2
+
+query I
+SELECT s.v = $$it's a\b$$ FROM lake.bsq
+----
+true
+
+query IIIIIIIII
+FROM t_values()
+----
+2020-01-01	2020-01-01 10:11:12.5	1 month 2 days 00:00:03	00FF6162	true	true	1	2022-03-04	true
+
+query III
+FROM t_nulls()
+----
+2	false	true
+3	true	true
+
+query II
+FROM plain_values()
+----
+1	true
+2	true
+3	true
+4	true
+
+query III
+FROM evolve_values()
+----
+1	2020-01-01	NULL
+2	2020-01-02	true
+3	2020-01-03	true
+
+query II
+FROM many_values()
+----
+2100	2100
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct_flush.sqlite' AS lake (DATA_PATH '{TEST_DIR}/v10_inlined_struct_flush_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+endloop

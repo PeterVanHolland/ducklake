@@ -59,8 +59,8 @@ void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read
 		}
 	}
 	column = SQLIdentifier::ToString(col.name);
-	if (read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
-		// the flush source already casts its columns
+	if (read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH && !metadata_manager.HoldsV10StructLiterals(col.type)) {
+		// the flush source already casts its columns, the literals of DuckLake 1.0 are read from their text
 		column = metadata_manager.CastColumnToTarget(column, col.type);
 	}
 	type = col.type;

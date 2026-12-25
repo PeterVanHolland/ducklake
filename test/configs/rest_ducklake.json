@@ -836,6 +836,7 @@
         "test/sql/metadata/postgres_metadata_no_remote_pushdown.test",
         "test/sql/metadata/postgres_text_protocol.test",
         "test/sql/stats/postgres_stats_full_join.test",
+        "test/sql/stats/postgres_stats_full_join_partition_lookup.test",
         "test/sql/delete/postgres_delete_files_full_join.test",
         "test/sql/migration/postgres_concurrent_migration.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",

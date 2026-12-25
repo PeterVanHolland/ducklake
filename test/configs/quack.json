@@ -98,6 +98,8 @@
         "test/sql/retry/postgres_rollback_connection_loss.test",
         "test/sql/metadata/metadata_schema_scoped_attach.test",
         "test/sql/migration/postgres_concurrent_migration.test",
+        "test/sql/migration/postgres_v10_inlined_struct.test",
+        "test/sql/migration/postgres_v10_inlined_struct_flush.test",
         "test/sql/retry/postgres_localized_conflict_retry.test",
         "test/sql/retry/postgres_commit_connection_loss.test",
         "test/sql/retry/postgres_commit_outcome.test",

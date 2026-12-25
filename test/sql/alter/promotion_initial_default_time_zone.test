@@ -176,3 +176,110 @@ query II
 SELECT id, i FROM l.w
 ----
 1	7
+
+# a DELETE and an UPDATE see the promoted default as the scan does, with the rows in data files
+statement ok
+CREATE TABLE l.p(id INTEGER, note VARCHAR)
+
+statement ok
+CALL l.set_option('data_inlining_row_limit', 0, table_name => 'p')
+
+statement ok
+INSERT INTO l.p VALUES (1, 'before')
+
+statement ok
+ALTER TABLE l.p ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+INSERT INTO l.p(id, note) VALUES (2, 'after')
+
+statement ok
+ALTER TABLE l.p ALTER COLUMN d TYPE TIMESTAMPTZ
+
+query IT
+SELECT id, d FROM l.p ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+statement ok
+DELETE FROM l.p WHERE d < TIMESTAMPTZ '2024-01-01 00:00:00-08'
+
+query I
+SELECT count(*) FROM l.p
+----
+2
+
+statement ok
+UPDATE l.p SET note = 'updated'
+
+query ITT
+SELECT id, note, d FROM l.p ORDER BY id
+----
+1	updated	2024-01-01 00:00:00-08
+2	updated	2024-01-01 00:00:00-08
+
+# the file that the UPDATE wrote holds the instant
+statement ok
+SET VARIABLE p_files = (SELECT list(data_file) FROM ducklake_list_files('l', 'p'))
+
+query ITT
+SELECT id, note, d FROM read_parquet(getvariable('p_files'), union_by_name => true) WHERE note = 'updated' ORDER BY id
+----
+1	updated	2024-01-01 00:00:00-08
+2	updated	2024-01-01 00:00:00-08
+
+# the same with inlined rows
+statement ok
+CREATE TABLE l.q(id INTEGER, note VARCHAR)
+
+statement ok
+CALL l.set_option('data_inlining_row_limit', 1000, table_name => 'q')
+
+statement ok
+INSERT INTO l.q VALUES (1, 'before')
+
+statement ok
+ALTER TABLE l.q ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+INSERT INTO l.q(id, note) VALUES (2, 'after')
+
+statement ok
+ALTER TABLE l.q ALTER COLUMN d TYPE TIMESTAMPTZ
+
+query IT
+SELECT id, d FROM l.q ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+statement ok
+DELETE FROM l.q WHERE d < TIMESTAMPTZ '2024-01-01 00:00:00-08'
+
+query I
+SELECT count(*) FROM l.q
+----
+2
+
+statement ok
+UPDATE l.q SET note = 'updated'
+
+query ITT
+SELECT id, note, d FROM l.q ORDER BY id
+----
+1	updated	2024-01-01 00:00:00-08
+2	updated	2024-01-01 00:00:00-08
+
+# a flush writes the rows of each schema to a file of its own, the one of the UPDATE holds the instant
+statement ok
+CALL ducklake_flush_inlined_data('l', table_name => 'q')
+
+statement ok
+SET VARIABLE q_files = (SELECT list(data_file) FROM ducklake_list_files('l', 'q'))
+
+query ITT
+SELECT id, note, d FROM read_parquet(getvariable('q_files'), union_by_name => true) WHERE note = 'updated' ORDER BY id
+----
+1	updated	2024-01-01 00:00:00-08
+2	updated	2024-01-01 00:00:00-08

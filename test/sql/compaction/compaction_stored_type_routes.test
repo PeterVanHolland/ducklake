@@ -1,0 +1,340 @@
+# name: test/sql/compaction/compaction_stored_type_routes.test
+# description: Files with an older stored type stay out of a compaction for a dropped column, added files, lists and maps, files are opened late
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_stored_type_routes', DATA_INLINING_ROW_LIMIT 0)
+
+# snapshot 2 reads the dropped column as DOUBLE, from files that store INTEGER below a FLOAT snapshot
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.dropped (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.dropped VALUES (1, 16777217)
+
+statement ok
+INSERT INTO dl.dropped VALUES (2, 16777219)
+
+statement ok
+ALTER TABLE dl.dropped ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.dropped ALTER v TYPE DOUBLE
+
+statement ok
+ALTER TABLE dl.dropped DROP COLUMN v
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'dropped')
+----
+0
+
+query II
+SELECT id, v::BIGINT FROM dl.dropped AT (VERSION => 2) ORDER BY id
+----
+1	16777217
+2	16777219
+
+# added files have no field ids to find their columns by
+statement ok
+COPY (SELECT 16777217 AS v) TO '{DATA_PATH}/compaction_stored_type_routes_1.parquet'
+
+statement ok
+COPY (SELECT 16777219 AS v) TO '{DATA_PATH}/compaction_stored_type_routes_2.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.added (v INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/compaction_stored_type_routes_1.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/compaction_stored_type_routes_2.parquet')
+
+statement ok
+ALTER TABLE dl.added ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.added ALTER v TYPE DOUBLE
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'added')
+----
+0
+
+query I
+SELECT v::BIGINT FROM dl.added ORDER BY ALL
+----
+16777217
+16777219
+
+# the element of a list
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.elements (l INTEGER[])
+
+statement ok
+INSERT INTO dl.elements VALUES ([16777217])
+
+statement ok
+INSERT INTO dl.elements VALUES ([16777219])
+
+statement ok
+ALTER TABLE dl.elements ALTER l TYPE FLOAT[]
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.elements ALTER l TYPE DOUBLE[]
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'elements')
+----
+0
+
+query I
+SELECT l[1]::BIGINT FROM dl.elements ORDER BY ALL
+----
+16777217
+16777219
+
+# the value of a map
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.map_values (m MAP(VARCHAR, INTEGER))
+
+statement ok
+INSERT INTO dl.map_values VALUES (MAP {'a': 16777217})
+
+statement ok
+INSERT INTO dl.map_values VALUES (MAP {'a': 16777219})
+
+statement ok
+ALTER TABLE dl.map_values ALTER m TYPE MAP(VARCHAR, FLOAT)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.map_values ALTER m TYPE MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'map_values')
+----
+0
+
+query I
+SELECT m['a']::BIGINT FROM dl.map_values ORDER BY ALL
+----
+16777217
+16777219
+
+# two files that are too large to be merged are not opened
+statement ok
+CREATE TABLE dl.singles (v INTEGER)
+
+statement ok
+INSERT INTO dl.singles VALUES (1)
+
+statement ok
+INSERT INTO dl.singles VALUES (2)
+
+statement ok
+ALTER TABLE dl.singles ALTER v TYPE BIGINT
+
+# with a target of one byte more than a file, a second file moves the batch away from the target
+query I
+SELECT count(DISTINCT data_file_size_bytes) FROM ducklake_list_files('dl', 'singles')
+----
+1
+
+statement ok
+SET VARIABLE single_target = (SELECT (max(data_file_size_bytes) + 1) || 'B' FROM ducklake_list_files('dl', 'singles'))
+
+statement ok
+CALL dl.set_option('target_file_size', getvariable('single_target'), table_name => 'singles')
+
+statement ok
+CREATE TEMP TABLE single_sources AS SELECT data_file FROM ducklake_list_files('dl', 'singles')
+
+statement ok
+SET enable_external_file_cache = false
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory')
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'singles')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM single_sources s
+WHERE EXISTS (SELECT 1 FROM duckdb_logs_parsed('FileSystem') l WHERE l.op = 'OPEN' AND l.path = s.data_file)
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a BLOB is found as a BLOB also when the session reads binary columns as strings
+statement ok
+CREATE TABLE dl.blobs (id INTEGER, b BLOB)
+
+statement ok
+INSERT INTO dl.blobs VALUES (1, 'abc'::BLOB)
+
+statement ok
+INSERT INTO dl.blobs VALUES (2, 'def'::BLOB)
+
+statement ok
+ALTER TABLE dl.blobs DROP COLUMN b
+
+statement ok
+SET binary_as_string = true
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'blobs')
+----
+1
+
+statement ok
+RESET binary_as_string
+
+# a file keeps the coordinate system of a GEOMETRY column, the catalog does not
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.shapes (id INTEGER, g GEOMETRY('OGC:CRS84'))
+
+statement ok
+INSERT INTO dl.shapes VALUES (1, 'POINT (1 2)')
+
+statement ok
+INSERT INTO dl.shapes VALUES (2, 'POINT (3 4)')
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.shapes DROP COLUMN g
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'shapes')
+----
+1
+
+# an added file leaves its batch unopened, and the one file that is left is not opened either
+statement ok
+CREATE TABLE dl.mixed (v FLOAT)
+
+statement ok
+INSERT INTO dl.mixed VALUES (1.5)
+
+statement ok
+COPY (SELECT 2.5::FLOAT AS v) TO '{DATA_PATH}/compaction_stored_type_routes_3.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 'mixed', '{DATA_PATH}/compaction_stored_type_routes_3.parquet')
+
+statement ok
+ALTER TABLE dl.mixed ALTER v TYPE DOUBLE
+
+statement ok
+CREATE TEMP TABLE mixed_sources AS SELECT data_file FROM ducklake_list_files('dl', 'mixed')
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory')
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'mixed')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM mixed_sources s
+WHERE EXISTS (SELECT 1 FROM duckdb_logs_parsed('FileSystem') l WHERE l.op = 'OPEN' AND l.path = s.data_file)
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a rewrite that is limited to one file opens none of the others
+statement ok
+CREATE TABLE dl.limited (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.limited VALUES (1, 1), (2, 2)
+
+statement ok
+INSERT INTO dl.limited VALUES (3, 3), (4, 4)
+
+statement ok
+INSERT INTO dl.limited VALUES (5, 5), (6, 6)
+
+statement ok
+DELETE FROM dl.limited WHERE id IN (1, 3, 5)
+
+statement ok
+ALTER TABLE dl.limited ALTER v TYPE BIGINT
+
+statement ok
+CALL dl.set_option('target_file_size', '1B', table_name => 'limited')
+
+statement ok
+CREATE TEMP TABLE sources AS SELECT data_file FROM ducklake_list_files('dl', 'limited')
+
+statement ok
+CALL enable_logging('FileSystem', storage = 'memory')
+
+query II
+SELECT files_processed, files_created
+FROM ducklake_rewrite_data_files('dl', 'limited', delete_threshold => 0, max_compacted_files => 1)
+----
+1	1
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM sources s
+WHERE EXISTS (SELECT 1 FROM duckdb_logs_parsed('FileSystem') l WHERE l.op = 'OPEN' AND l.path = s.data_file)
+----
+1
+
+statement ok
+RESET enable_external_file_cache

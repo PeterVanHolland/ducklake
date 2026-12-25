@@ -1,0 +1,102 @@
+# name: test/sql/compaction/compaction_stored_type_legacy_file.test
+# description: A file without field ids and without a name mapping stays out of a compaction below a changed column
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_stored_type_legacy_file', METADATA_CATALOG 'dl_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 16777217 AS v) TO '{DATA_PATH}/compaction_stored_type_legacy_file_1.parquet'
+
+statement ok
+COPY (SELECT 16777219 AS v) TO '{DATA_PATH}/compaction_stored_type_legacy_file_2.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.legacy (v INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'legacy', '{DATA_PATH}/compaction_stored_type_legacy_file_1.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'legacy', '{DATA_PATH}/compaction_stored_type_legacy_file_2.parquet')
+
+statement ok
+ALTER TABLE dl.legacy ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.legacy ALTER v TYPE DOUBLE
+
+# the same with files that have a field id for one of their two columns
+statement ok
+COPY (SELECT 1 AS id, 16777217 AS v) TO '{DATA_PATH}/compaction_stored_type_legacy_file_3.parquet' (FIELD_IDS {id: 1})
+
+statement ok
+COPY (SELECT 2 AS id, 16777219 AS v) TO '{DATA_PATH}/compaction_stored_type_legacy_file_4.parquet' (FIELD_IDS {id: 1})
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.partial_ids (id INTEGER, v INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'partial_ids', '{DATA_PATH}/compaction_stored_type_legacy_file_3.parquet')
+
+statement ok
+CALL ducklake_add_data_files('dl', 'partial_ids', '{DATA_PATH}/compaction_stored_type_legacy_file_4.parquet')
+
+statement ok
+ALTER TABLE dl.partial_ids ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.partial_ids ALTER v TYPE DOUBLE
+
+# a file that DuckLake 0.3 added has no name mapping and is read by the position of its columns
+statement ok
+UPDATE dl_meta.ducklake_data_file SET mapping_id = NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'dl_meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'legacy')
+----
+0
+
+query I
+SELECT v::BIGINT FROM dl.legacy ORDER BY ALL
+----
+16777217
+16777219
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'partial_ids')
+----
+0
+
+query II
+SELECT id, v::BIGINT FROM dl.partial_ids ORDER BY ALL
+----
+1	16777217
+2	16777219

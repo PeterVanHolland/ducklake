@@ -1,4 +1,5 @@
 #include "duckdb/common/bind_helpers.hpp"
+#include "common/parquet_file_scanner.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -279,6 +280,79 @@ static bool TimestampRetypedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &
 	return false;
 }
 
+//! The leaf fields of a schema version that the latest schema has in another type or no longer has: an older
+//! snapshot can still read a dropped field in a later type
+static void GetFieldsChangedInLatest(const vector<unique_ptr<DuckLakeFieldId>> &older_fields,
+                                     const DuckLakeFieldData &latest,
+                                     vector<reference<const DuckLakeFieldId>> &changed_fields) {
+	for (auto &older_field : older_fields) {
+		if (older_field->HasChildren()) {
+			GetFieldsChangedInLatest(older_field->Children(), latest, changed_fields);
+			continue;
+		}
+		auto latest_field = latest.GetByFieldIndex(older_field->GetFieldIndex());
+		if (!latest_field || older_field->Type() != latest_field->Type()) {
+			changed_fields.push_back(*older_field);
+		}
+	}
+}
+
+static void GetStoredTypes(const vector<MultiFileColumnDefinition> &columns,
+                           unordered_map<idx_t, LogicalType> &stored_types) {
+	for (auto &column : columns) {
+		// a nested field without an id of its own has the id of its parent, which is in the map by then
+		if (!column.identifier.IsNull() && column.identifier.type().id() == LogicalTypeId::INTEGER) {
+			auto field_id = column.identifier.GetValue<int32_t>();
+			if (field_id >= 0) {
+				stored_types.emplace(NumericCast<idx_t>(field_id), column.type);
+			}
+		}
+		GetStoredTypes(column.children, stored_types);
+	}
+}
+
+//! The type that the Parquet reader returns for a column of the type in a data file: DECIMAL(39,0) for a HUGEINT,
+//! and TIMESTAMP for a timestamp in seconds or milliseconds
+static LogicalType GetStoredType(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+		return LogicalType::DECIMAL(39, 0);
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+		return LogicalType::TIMESTAMP;
+	default:
+		return type;
+	}
+}
+
+//! Whether the file stores each of the fields it has as a file of their schema version does, and not as an older
+//! type of the field left it
+static bool StoresFieldsOfVersion(ClientContext &context, const DuckLakeFileData &file,
+                                  const vector<reference<const DuckLakeFieldId>> &fields) {
+	ParquetFileScanner scanner(context, file, true);
+	auto &columns = scanner.GetColumns();
+	if (!DuckLakeMultiFileReader::ColumnsHaveFieldIds(columns)) {
+		// such a file is read by the position of its columns
+		return false;
+	}
+	unordered_map<idx_t, LogicalType> stored_types;
+	GetStoredTypes(columns, stored_types);
+	for (auto &field : fields) {
+		auto stored_type = stored_types.find(field.get().GetFieldIndex().index);
+		if (stored_type == stored_types.end()) {
+			continue;
+		}
+		auto type = GetStoredType(field.get().Type());
+		// a file keeps the coordinate system of a GEOMETRY, the catalog does not
+		bool geometry = type.id() == LogicalTypeId::GEOMETRY && stored_type->second.id() == LogicalTypeId::GEOMETRY;
+		if (stored_type->second != type && !geometry) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
                                             vector<unique_ptr<LogicalOperator>> &compactions) {
 	auto &metadata_manager = transaction.GetMetadataManager();
@@ -301,6 +375,8 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	struct SchemaVersionChanges {
 		bool fields_preserved = false;
 		bool timestamps_retyped = false;
+		// the leaf fields that the latest schema has in another type or no longer has
+		vector<reference<const DuckLakeFieldId>> changed_fields;
 	};
 	unordered_map<idx_t, SchemaVersionChanges> version_changes;
 	auto get_version_changes = [&](idx_t schema_version) -> const SchemaVersionChanges & {
@@ -312,6 +388,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 				auto &field_ids = version_table->GetFieldData().GetFieldIds();
 				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
 				changes.timestamps_retyped = TimestampRetypedInLatest(field_ids, latest_field_data);
+				GetFieldsChangedInLatest(field_ids, latest_field_data, changes.changed_fields);
 			}
 			entry = version_changes.emplace(schema_version, changes).first;
 		}
@@ -334,6 +411,14 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	// an added file can hold timestamps finer than its schema version, which reading at that version rounds
 	auto rounds_added_file = [&](idx_t schema_version) -> bool {
 		return schema_version != latest_schema_version && get_version_changes(schema_version).timestamps_retyped;
+	};
+	// a group of such a schema version is read in a type that the latest schema no longer has
+	auto reads_changed_fields = [&](idx_t schema_version) -> bool {
+		if (catalog.OnBranch()) {
+			// no file of a branch lies below a later schema change
+			return false;
+		}
+		return schema_version != latest_schema_version && !get_version_changes(schema_version).changed_fields.empty();
 	};
 
 	// iterate over the files and split into separate compaction groups
@@ -364,6 +449,11 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			// incompatible with the latest schema - keep this file isolated in its own schema_version group
 			group.schema_version = candidate.schema_version;
 		}
+		if (group.schema_version.IsValid() && candidate.file.mapping_id.IsValid() &&
+		    reads_changed_fields(candidate.schema_version)) {
+			// an added file is left out unopened: its columns are found by name, not by the field ids
+			continue;
+		}
 		group.partition_id = candidate.file.partition_id;
 		group.partition_values = candidate.file.partition_values;
 
@@ -381,6 +471,28 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		}
 		// groups with an unset schema_version contain files that must be rewritten under the latest schema
 		const bool bind_to_latest = !entry.first.schema_version.IsValid();
+		// the files that were opened and store the changed fields as a file of their schema version does
+		unordered_set<idx_t> opened_files;
+		// moves the files of a batch that store such a field in another type in front of it, returns how many
+		auto leave_out_files = [&](idx_t start_idx, idx_t end_idx) -> idx_t {
+			if (bind_to_latest || !reads_changed_fields(entry.first.schema_version.GetIndex())) {
+				return 0;
+			}
+			auto &changed_fields = get_version_changes(entry.first.schema_version.GetIndex()).changed_fields;
+			auto stores_other_type = [&](idx_t file_idx) {
+				if (opened_files.count(file_idx)) {
+					return false;
+				}
+				if (!StoresFieldsOfVersion(context, files[file_idx].file.data, changed_fields)) {
+					return true;
+				}
+				opened_files.insert(file_idx);
+				return false;
+			};
+			auto batch_start = candidate_list.begin() + NumericCast<int64_t>(start_idx);
+			auto batch_end = candidate_list.begin() + NumericCast<int64_t>(end_idx);
+			return NumericCast<idx_t>(std::stable_partition(batch_start, batch_end, stores_other_type) - batch_start);
+		};
 		for (idx_t start_idx = 0; start_idx < candidate_list.size(); start_idx++) {
 			// check if we can merge this file with subsequent files
 			idx_t current_file_size = 0;
@@ -407,6 +519,13 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 				idx_t compaction_file_count = compaction_idx - start_idx;
 				if (type == CompactionType::MERGE_ADJACENT_TABLES && compaction_file_count == 1) {
 					// If we only have one file to merge, we have nothing to compact
+					continue;
+				}
+				// read as the type of its version and then as a later type, a value can differ from a direct read
+				idx_t left_out_files = leave_out_files(start_idx, compaction_idx);
+				if (left_out_files > 0) {
+					// the files that are left form their batch again
+					start_idx += left_out_files - 1;
 					continue;
 				}
 				vector<DuckLakeCompactionFileEntry> compaction_files;

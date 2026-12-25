@@ -520,3 +520,151 @@ query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('own')
 ----
 [0, 1, 3, 4, 5, 7, 8]
+
+# a DELETE behind an expiry of its transaction with older_than keeps the rows that its subquery finds
+statement ok
+CREATE TABLE own.approved AS SELECT range AS id, 0 AS note FROM range(40)
+
+statement ok
+CREATE TABLE own.orders AS SELECT range AS id, range % 40 AS customer FROM range(1000)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM own.approved
+----
+40
+
+statement ok con2
+UPDATE own.approved SET note = note + 1
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('own', older_than => now())
+----
+[0, 1, 3, 4, 5, 7, 8, 9]
+
+query I con1
+DELETE FROM own.orders WHERE customer NOT IN (SELECT id FROM own.approved)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM own.orders
+----
+1000
+
+# the same when the transaction reads the table of the subquery for the first time behind the expiry
+statement ok
+CREATE OR REPLACE TABLE own.orders AS SELECT range AS id, range % 40 AS customer FROM range(1000)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM own.orders
+----
+1000
+
+statement ok con2
+UPDATE own.approved SET note = note + 1
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('own', older_than => now())
+----
+[11, 12]
+
+query I con1
+DELETE FROM own.orders WHERE customer NOT IN (SELECT id FROM own.approved)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM own.orders
+----
+1000
+
+# the same behind a write of the transaction
+statement ok
+CREATE OR REPLACE TABLE own.orders AS SELECT range AS id, range % 40 AS customer FROM range(1000)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM own.approved
+----
+40
+
+statement ok con1
+INSERT INTO own.orders VALUES (1000, 0)
+
+statement ok con2
+UPDATE own.approved SET note = note + 1
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('own', older_than => now())
+----
+[14, 15]
+
+query I con1
+DELETE FROM own.orders WHERE customer NOT IN (SELECT id FROM own.approved)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM own.orders
+----
+1001
+
+# the same with a retention of seven days on a lake whose snapshots are eight days old
+statement ok
+CREATE OR REPLACE TABLE own.orders AS SELECT range AS id, range % 40 AS customer FROM range(1000)
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_own', 'UPDATE metadata_s2.ducklake_snapshot
+    SET snapshot_time = snapshot_time - INTERVAL ''8 days''')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM own.approved
+----
+40
+
+statement ok con2
+UPDATE own.approved SET note = note + 1
+
+query I con1
+SELECT list(snapshot_id ORDER BY snapshot_id)
+FROM ducklake_expire_snapshots('own', older_than => now() - INTERVAL '7 days')
+----
+[17, 18]
+
+query I con1
+DELETE FROM own.orders WHERE customer NOT IN (SELECT id FROM own.approved)
+----
+0
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM own.orders
+----
+1000
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_snapshots('own')
+----
+[20, 21]

@@ -309,3 +309,106 @@ query I
 SELECT count(*) FROM glob('{DATA_PATH}/add_files_shared_local_file_delete/main/t/*.parquet')
 ----
 3
+
+# a new u reads the file inside the transaction, the rollback that follows removes it
+statement ok
+CREATE TABLE ducklake.u(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+SET VARIABLE shared = (SELECT filename FROM ducklake.t LIMIT 1)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'u', getvariable('shared'))
+
+statement ok
+DELETE FROM ducklake.t
+
+query TII
+SELECT 'u_in_tx', count(*), sum(i) FROM ducklake.u
+----
+u_in_tx	1	1
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/add_files_shared_local_file_delete/main/t/*.parquet')
+----
+3
+
+# with a commit u keeps its row, and the file that is listed for it can be read
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+SET VARIABLE shared = (SELECT filename FROM ducklake.t LIMIT 1)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'u', getvariable('shared'))
+
+statement ok
+DELETE FROM ducklake.t
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake.u
+----
+1
+
+query I
+SELECT i FROM ducklake.u
+----
+1
+
+statement ok
+SET VARIABLE listed = (SELECT data_file FROM ducklake_list_files('ducklake', 'u'))
+
+query I
+SELECT i FROM read_parquet(getvariable('listed'))
+----
+1
+
+# ducklake_remove_data_files on the table that wrote the file leaves it to u as well
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+SET VARIABLE shared = (SELECT filename FROM ducklake.t LIMIT 1)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'u', getvariable('shared'))
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('shared'))
+
+query II
+SELECT count(*), sum(i) FROM ducklake.u
+----
+2	3
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM ducklake.u
+----
+2	3
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0

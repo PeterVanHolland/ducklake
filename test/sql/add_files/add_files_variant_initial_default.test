@@ -91,3 +91,47 @@ statement error
 ALTER TABLE lake.t3 ADD COLUMN s.u UNION(a INTEGER, b VARCHAR) DEFAULT 1 + 1
 ----
 unsupported type UNION
+
+# an UPDATE of another column and a DELETE that compares with the default keep the rows of an added file
+statement ok
+CREATE TABLE lake.prices (id INTEGER, note VARCHAR, price VARIANT DEFAULT 3.5, label VARIANT DEFAULT 'abc')
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, note)) TO '{DATA_PATH}/variant_default_prices.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'prices', '{DATA_PATH}/variant_default_prices.parquet', allow_missing => true)
+
+statement ok
+INSERT INTO lake.prices VALUES (3, 'c', 3.5::VARIANT, 'abc'::VARIANT), (4, 'd', 9.5::VARIANT, 'abc'::VARIANT)
+
+query IIIII
+SELECT id, price IS NULL, variant_typeof(price), variant_typeof(label), label::VARCHAR FROM lake.prices ORDER BY id
+----
+1	true	VARIANT_NULL	VARCHAR	abc
+2	true	VARIANT_NULL	VARCHAR	abc
+3	false	DECIMAL(2, 1)	VARCHAR	abc
+4	false	DECIMAL(2, 1)	VARCHAR	abc
+
+statement ok
+UPDATE lake.prices SET note = 'seen' WHERE id = 1
+
+# the data file that the UPDATE wrote
+statement ok
+SET VARIABLE price_files = (SELECT list(data_file) FROM ducklake_list_files('lake', 'prices'))
+
+query IIII
+SELECT id, price IS NULL, variant_typeof(price), variant_typeof(label)
+FROM read_parquet(getvariable('price_files'), union_by_name => true) WHERE note = 'seen'
+----
+1	true	VARIANT_NULL	VARCHAR
+
+statement ok
+DELETE FROM lake.prices WHERE price <> 3.5::VARIANT
+
+query II
+SELECT id, note FROM lake.prices ORDER BY id
+----
+1	seen
+2	b
+3	c

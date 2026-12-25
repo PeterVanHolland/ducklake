@@ -6875,6 +6875,34 @@ string DuckLakeMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 	return column_type.ToString();
 }
 
+LogicalType DuckLakeMetadataManager::GetInlinedColumnType(const LogicalType &type) {
+	bool supported = TypeIsNativelySupported(type);
+	if (!supported && type.IsNested()) {
+		return LogicalType::VARCHAR;
+	}
+	auto column_type_name = GetColumnTypeInternal(type);
+	if (column_type_name == type.ToString()) {
+		// a database that does not support the type keeps it as text under the name of the type
+		return supported ? type : LogicalType::VARCHAR;
+	}
+	// the name can be a type of the metadata database
+	auto column_type = type;
+	bool resolved = true;
+	auto &context = *transaction.GetConnection().context;
+	context.RunFunctionInTransaction([&]() {
+		try {
+			column_type = TransformStringToLogicalType(column_type_name, context);
+		} catch (std::exception &) {
+			// an error that leaves this function would invalidate the metadata transaction
+			resolved = false;
+		}
+	});
+	if (!resolved) {
+		return type;
+	}
+	return !supported && column_type == type ? LogicalType::VARCHAR : column_type;
+}
+
 bool DuckLakeMetadataManager::IsDuckDBMetadataType(const string &metadata_type) {
 	auto type = StringUtil::Lower(metadata_type);
 	return type.empty() || type == "duckdb" || type == "quack" || type == "quack_scanner";

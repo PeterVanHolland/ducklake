@@ -1,0 +1,36 @@
+# name: test/sql/data_inlining/inlined_time_zone_text_default_session.test
+# description: The text of an inlined value with a time zone on a SQLite catalog in a session without time zone settings, where ICU need not be loaded
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+LOAD sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_time_zone_text_default_session.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_default_session', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ, n TIMESTAMPTZ_NS, s STRUCT(a TIMESTAMPTZ, b INTEGER), l TIMESTAMPTZ_NS[])
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '1800-01-01 00:00:00+00', TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00', {'a': TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', 'b': 1}, [TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00', NULL]), (2, 'infinity', 'infinity', NULL, NULL)
+
+query IIIII
+SELECT k, v = TIMESTAMPTZ '1800-01-01 00:00:00+00', n = TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00', s.a = TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', l[1] = TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00' FROM dl.t ORDER BY k
+----
+1	true	true	true	true
+2	false	false	NULL	NULL
+
+statement ok
+ATTACH '{TEST_DIR}/inlined_time_zone_text_default_session.db' AS raw (TYPE sqlite, READ_ONLY)
+
+query IIII
+SELECT v, n, s, l FROM raw.ducklake_inlined_data_1_1 ORDER BY k
+----
+1800-01-01 00:00:00+00	2024-07-01 12:00:00.123456789+00	{'a': '294247-01-10 04:00:54.775806+00', 'b': 1}	['2024-07-01 12:00:00.123456789+00', NULL]
+infinity	infinity	NULL	NULL

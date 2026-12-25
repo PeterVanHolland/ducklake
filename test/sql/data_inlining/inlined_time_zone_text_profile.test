@@ -1,0 +1,248 @@
+# name: test/sql/data_inlining/inlined_time_zone_text_profile.test
+# description: A profile that stores TIMESTAMPTZ as text gets the text of the default cast, one with another column type keeps its cast
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require icu
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+# a text column for a type that the profile does not call unsupported, also for a nested type
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "VARCHAR", "STRUCT": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_column.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ, s STRUCT(a TIMESTAMPTZ, b INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', {'a': TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', 'b': 1}), (2, TIMESTAMPTZ '1800-01-01 00:00:00+00', {'a': TIMESTAMPTZ '1800-01-01 00:00:00+00', 'b': NULL}), (3, 'infinity', NULL)
+
+query III
+SELECT k, epoch_us(v), epoch_us(s.a) FROM dl.t ORDER BY k
+----
+1	9223372036854775806	9223372036854775806
+2	-5364662400000000	-5364662400000000
+3	NULL	NULL
+
+query III
+SELECT k, v, s FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 ORDER BY k
+----
+1	294247-01-10 04:00:54.775806+00	{'a': '294247-01-10 04:00:54.775806+00', 'b': 1}
+2	1800-01-01 00:00:00+00	{'a': '1800-01-01 00:00:00+00', 'b': NULL}
+3	infinity	NULL
+
+statement ok
+DETACH dl
+
+# the same column type for an unsupported type
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["TIMESTAMP WITH TIME ZONE"], "column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'), (2, TIMESTAMPTZ '1800-01-01 00:00:00+00'), (3, 'infinity'), (4, NULL)
+
+query II
+SELECT k, epoch_us(v) FROM dl.t ORDER BY k
+----
+1	9223372036854775806
+2	-5364662400000000
+3	NULL
+4	NULL
+
+query II
+SELECT k, v FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 ORDER BY k
+----
+1	294247-01-10 04:00:54.775806+00
+2	1800-01-01 00:00:00+00
+3	infinity
+4	NULL
+
+statement ok
+DETACH dl
+
+# a column type that is not text takes the value through its own cast, as before
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["TIMESTAMP WITH TIME ZONE"], "column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "TIMESTAMP"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_timestamp.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_timestamp', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '2024-07-01 12:00:00+00')
+
+query II
+SELECT k, epoch_us(v) FROM dl.t
+----
+1	1719835200000000
+
+query I
+SELECT v FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+2024-07-01 21:00:00
+
+# no column type of the profile: the column has the type itself
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["TIMESTAMP WITH TIME ZONE"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_same.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_same', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'), (2, TIMESTAMPTZ '1800-01-01 00:00:00+00')
+
+query II
+SELECT k, epoch_us(v) FROM dl.t ORDER BY k
+----
+1	9223372036854775806
+2	-5364662400000000
+
+statement ok
+DETACH dl
+
+# a column type that is a text type of the metadata database
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "zoned_text"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_type.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_type', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TYPE __ducklake_metadata_dl.main.zoned_text AS VARCHAR
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'), (2, TIMESTAMPTZ '1800-01-01 00:00:00+00')
+
+query II
+SELECT k, epoch_us(v) FROM dl.t ORDER BY k
+----
+1	9223372036854775806
+2	-5364662400000000
+
+query II
+SELECT k, v FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 ORDER BY k
+----
+1	294247-01-10 04:00:54.775806+00
+2	1800-01-01 00:00:00+00
+
+statement ok
+DETACH dl
+
+# nested column types with text inside, the fields of the struct in another order
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"LIST": "VARCHAR[]", "STRUCT": "STRUCT(b TIMESTAMP, a VARCHAR)", "MAP": "MAP(VARCHAR, VARCHAR)"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_nested.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_nested', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, l TIMESTAMPTZ[], s STRUCT(a TIMESTAMPTZ, b TIMESTAMPTZ), m MAP(VARCHAR, TIMESTAMPTZ))
+
+statement ok
+INSERT INTO dl.t VALUES (1, [TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', NULL], {'a': TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', 'b': TIMESTAMPTZ '2024-07-01 12:00:00+00'}, MAP {'x': TIMESTAMPTZ '1800-01-01 00:00:00+00'})
+
+query IIIII
+SELECT k, epoch_us(l[1]), epoch_us(s.a), epoch_us(s.b), epoch_us(m['x']) FROM dl.t
+----
+1	9223372036854775806	9223372036854775806	1719835200000000	-5364662400000000
+
+# the field with a column type that is not text went through the cast of that type
+query IIII
+SELECT l[1], s.a, s.b, m['x'] FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+294247-01-10 04:00:54.775806+00	294247-01-10 04:00:54.775806+00	2024-07-01 21:00:00	1800-01-01 00:00:00+00
+
+statement ok
+DETACH dl
+
+# an array and a struct without field names as column types
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"LIST": "VARCHAR[2]", "STRUCT": "TUPLE(VARCHAR, TIMESTAMP)"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_array.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_array', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, l TIMESTAMPTZ[], s STRUCT(a TIMESTAMPTZ, b TIMESTAMPTZ))
+
+statement ok
+INSERT INTO dl.t VALUES (1, [TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', NULL], {'a': TIMESTAMPTZ '1800-01-01 00:00:00+00', 'b': TIMESTAMPTZ '2024-07-01 12:00:00+00'})
+
+query IIII
+SELECT k, epoch_us(l[1]), epoch_us(s.a), epoch_us(s.b) FROM dl.t
+----
+1	9223372036854775806	-5364662400000000	1719835200000000
+
+query III
+SELECT l[1], s[1], s[2] FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+294247-01-10 04:00:54.775806+00	1800-01-01 00:00:00+00	2024-07-01 21:00:00
+
+statement ok
+DETACH dl
+
+# an unsupported nested type is a text column, whatever column type the profile names for it
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT"], "column_type_overrides": {"STRUCT": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_struct.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_struct', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, s STRUCT(a TIMESTAMPTZ, b INTEGER))
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'a': TIMESTAMPTZ '294247-01-10 04:00:54.775806+00', 'b': 1})
+
+query II
+SELECT k, epoch_us(s.a) FROM dl.t
+----
+1	9223372036854775806
+
+query I
+SELECT s FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+{'a': '294247-01-10 04:00:54.775806+00', 'b': 1}
+
+statement ok
+DETACH dl
+
+# a column type that cannot be resolved keeps the cast, and the commit goes through
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "VARCHAR("}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_column.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_column', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (9, TIMESTAMPTZ '2024-07-01 12:00:00+00', NULL)
+
+query II
+SELECT k, epoch_us(v) FROM dl.t WHERE k IN (2, 9) ORDER BY k
+----
+2	-5364662400000000
+9	1719835200000000

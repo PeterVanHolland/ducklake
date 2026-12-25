@@ -549,24 +549,67 @@ LogicalType DuckLakeUtil::GetInlinedStorageType(DuckLakeMetadataManager &metadat
 	});
 }
 
-string DuckLakeUtil::InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,
-                                              idx_t depth) {
-	if (!TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
+string DuckLakeUtil::TimeZoneTextExpression(const string &expression, const LogicalType &type) {
+	string epoch;
+	string timestamp;
+	switch (type.id()) {
+	case LogicalTypeId::TIMESTAMP_TZ:
+		epoch = "epoch_us(" + expression + ")";
+		timestamp = "make_timestamp";
+		break;
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		epoch = "epoch_ns(" + expression + ")";
+		timestamp = "make_timestamp_ns";
+		break;
+	default:
+		return "CAST(" + expression + " AS VARCHAR)";
+	}
+	// an infinite value has no epoch, and its text is the same in every session
+	return StringUtil::Format("CASE WHEN %s IS NULL THEN CAST(%s AS VARCHAR) ELSE CAST(%s(%s) AS VARCHAR) || '+00' END",
+	                          epoch, expression, timestamp, epoch);
+}
+
+enum class InlinedVariantRewrite : uint8_t { NONE, ENCODE, DECODE };
+
+static bool HasSessionTimeZoneText(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::TIMESTAMP_TZ || child.id() == LogicalTypeId::TIMESTAMP_TZ_NS;
+	});
+}
+
+//! Rewrites the VARIANT values of an inlined value, and its values with a time zone that go to a text column
+static string InlinedLeafExpression(const string &expression, const LogicalType &type, InlinedVariantRewrite variant,
+                                    const LogicalType &column_type, idx_t depth) {
+	bool has_variant = variant != InlinedVariantRewrite::NONE && TypeVisitor::Contains(type, LogicalTypeId::VARIANT);
+	bool has_text = TypeVisitor::Contains(column_type, LogicalTypeId::VARCHAR) && HasSessionTimeZoneText(type);
+	if (!has_variant && !has_text) {
 		return expression;
 	}
+	// below a text column every value is text
+	bool is_text = column_type.id() == LogicalTypeId::VARCHAR;
 	switch (type.id()) {
 	case LogicalTypeId::VARIANT: {
-		if (!encode) {
+		if (variant == InlinedVariantRewrite::DECODE) {
 			return "variant_bytes_to_variant(" + expression + ")";
 		}
 		auto parquet = "(CAST(variant_to_parquet_variant(" + expression + ") AS STRUCT(metadata BLOB, value BLOB)))";
 		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE " + parquet + ".metadata || " + parquet +
 		       ".value END";
 	}
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return is_text ? DuckLakeUtil::TimeZoneTextExpression(expression, type) : expression;
 	case LogicalTypeId::LIST: {
 		auto element = "__ducklake_element_" + to_string(depth);
+		reference<const LogicalType> child_column(column_type);
+		if (column_type.id() == LogicalTypeId::LIST) {
+			child_column = ListType::GetChildType(column_type);
+		} else if (column_type.id() == LogicalTypeId::ARRAY) {
+			child_column = ArrayType::GetChildType(column_type);
+		}
 		return "list_transform(" + expression + ", lambda " + element + ": " +
-		       InlinedVariantExpression(element, ListType::GetChildType(type), encode, depth + 1) + ")";
+		       InlinedLeafExpression(element, ListType::GetChildType(type), variant, child_column.get(), depth + 1) +
+		       ")";
 	}
 	case LogicalTypeId::STRUCT: {
 		vector<string> fields;
@@ -575,8 +618,18 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 			auto &child = children[i];
 			auto name =
 			    StructType::IsUnnamed(type) ? to_string(i + 1) : SQLString::ToString(child.first.GetIdentifierName());
-			auto field = InlinedVariantExpression("struct_extract(" + expression + ", " + name + ")", child.second,
-			                                      encode, depth);
+			// a field keeps its cast when the column type has no field for it: by position without names
+			auto child_column = is_text ? column_type : LogicalType();
+			if (StructType::IsStruct(column_type)) {
+				auto &column_children = StructType::GetChildTypes(column_type);
+				for (idx_t c = 0; c < column_children.size(); c++) {
+					if (StructType::IsUnnamed(column_type) ? c == i : column_children[c].first == child.first) {
+						child_column = column_children[c].second;
+					}
+				}
+			}
+			auto field = InlinedLeafExpression("struct_extract(" + expression + ", " + name + ")", child.second,
+			                                   variant, child_column, depth);
 			fields.push_back(StructType::IsUnnamed(type) ? field : name + ": " + field);
 		}
 		auto contents = StringUtil::Join(fields, ", ");
@@ -584,23 +637,35 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE " + result + " END";
 	}
 	case LogicalTypeId::MAP: {
-		auto keys = InlinedVariantExpression("map_keys(" + expression + ")", LogicalType::LIST(MapType::KeyType(type)),
-		                                     encode, depth);
-		auto values = InlinedVariantExpression("map_values(" + expression + ")",
-		                                       LogicalType::LIST(MapType::ValueType(type)), encode, depth);
+		bool is_map = column_type.id() == LogicalTypeId::MAP;
+		auto key_column = is_map ? LogicalType::LIST(MapType::KeyType(column_type)) : column_type;
+		auto value_column = is_map ? LogicalType::LIST(MapType::ValueType(column_type)) : column_type;
+		auto keys = InlinedLeafExpression("map_keys(" + expression + ")", LogicalType::LIST(MapType::KeyType(type)),
+		                                  variant, key_column, depth);
+		auto values = InlinedLeafExpression("map_values(" + expression + ")",
+		                                    LogicalType::LIST(MapType::ValueType(type)), variant, value_column, depth);
 		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE map(" + keys + ", " + values + ") END";
 	}
 	default:
-		throw NotImplementedException("Cannot inline VARIANT inside %s", type);
+		throw NotImplementedException("Cannot inline %s", type);
 	}
+}
+
+string DuckLakeUtil::InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,
+                                              idx_t depth) {
+	auto variant = encode ? InlinedVariantRewrite::ENCODE : InlinedVariantRewrite::DECODE;
+	return InlinedLeafExpression(expression, type, variant, LogicalType(), depth);
 }
 
 string DuckLakeUtil::InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,
                                               const LogicalType &type) {
-	if (GetInlinedStorageType(metadata_manager, type) != type) {
-		expression = InlinedVariantExpression(expression, type, true);
-	}
-	if (!metadata_manager.TypeIsNativelySupported(type)) {
+	bool supported = metadata_manager.TypeIsNativelySupported(type);
+	auto variant = GetInlinedStorageType(metadata_manager, type) != type ? InlinedVariantRewrite::ENCODE
+	                                                                     : InlinedVariantRewrite::NONE;
+	// the cast of the metadata connection would write a time zone value in the zone and calendar of the session
+	auto column_type = HasSessionTimeZoneText(type) ? metadata_manager.GetInlinedColumnType(type) : LogicalType();
+	expression = InlinedLeafExpression(expression, type, variant, column_type, 0);
+	if (!supported) {
 		if (type.IsNested()) {
 			expression = "CAST(" + expression + " AS VARCHAR)";
 		} else if (type.id() == LogicalTypeId::VARCHAR) {

@@ -155,6 +155,8 @@
         "test/sql/compaction/compaction_multiple_rename_column.test",
         "test/sql/compaction/compaction_partition_spec_time_travel.test",
         "test/sql/compaction/compaction_per_thread_output.test",
+        "test/sql/compaction/compaction_stored_type_retyped.test",
+        "test/sql/compaction/compaction_stored_type_routes.test",
         "test/sql/compaction/compaction_twice_in_transaction.test",
         "test/sql/compaction/merge_adjacent_after_add_files_schema_evolution.test",
         "test/sql/compaction/merge_adjacent_cross_schema_isolated.test",
@@ -252,9 +254,7 @@
         "test/sql/table_changes/table_changes_rewrite_data_files.test",
         "test/sql/table_changes/table_changes_rewrite_merged_twice.test",
         "test/sql/table_changes/table_deletions_unchanged_range.test",
-        "test/sql/transaction/drop_altered_table_local_changes.test",
-        "test/sql/compaction/compaction_stored_type_retyped.test",
-        "test/sql/compaction/compaction_stored_type_routes.test"
+        "test/sql/transaction/drop_altered_table_local_changes.test"
       ]
     },
     {
@@ -1314,6 +1314,7 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_encrypted.test",
         "test/sql/compaction/compaction_encrypted.test",
+        "test/sql/compaction/compaction_stored_type_retyped_encrypted.test",
         "test/sql/data_inlining/data_inlining_encryption.test",
         "test/sql/data_inlining/data_inlining_flush_partitioned_deletes_encrypted.test",
         "test/sql/deletion_inlining/test_deletion_inlining_encryption.test",
@@ -1327,8 +1328,7 @@
         "test/sql/encryption/partitioning_encryption.test",
         "test/sql/list_files/list_files_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",
-        "test/sql/transaction/transaction_conflict_inlining.test",
-        "test/sql/compaction/compaction_stored_type_retyped_encrypted.test"
+        "test/sql/transaction/transaction_conflict_inlining.test"
       ]
     },
     {

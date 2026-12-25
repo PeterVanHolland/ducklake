@@ -3010,7 +3010,8 @@ bool DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite(
 
 static idx_t SubtractDroppedFileStat(idx_t value, idx_t decrement) {
 	if (decrement > value) {
-		throw InternalException("Dropped DuckLake file stats exceed current table stats");
+		throw InternalException("Dropped DuckLake file stats exceed current table stats (%llu > %llu)", decrement,
+		                        value);
 	}
 	return value - decrement;
 }
@@ -4415,7 +4416,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 		}
 	}
 	if (!branch_merges.empty() && !commit_state.took_file_id) {
-		// a merge takes the id to move the key of cached stats, a rebase to read the id counter its snapshots record
+		// a merge moves the statistics version of a REST client, a rebase reads the id counter its snapshots record
 		commit_state.TakeFileId();
 	}
 	batch_queries += DuckLakeMetadataManager::WriteBranchChanges(created_branches, next_branch_id, ended_branches,
@@ -4594,7 +4595,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 			                                            attempt_dropped_file_stats, recomputed_stats);
 		}
 		if (recomputed_stats && !commit_state.took_file_id) {
-			// cached stats are keyed by the next file id, which a commit without new files keeps
+			// the next file id is the statistics version a REST client passes, which a commit without new files keeps
 			commit_state.TakeFileId();
 		}
 	}
@@ -4661,7 +4662,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 				}
 			}
 			if (compaction_rewrite_delete_changes.new_files.empty()) {
-				// cached stats are keyed by the next file id, which a rewrite without new files keeps
+				// a rewrite without new files still advances the next file id
 				commit_state.TakeFileId();
 			}
 		}
@@ -5451,16 +5452,6 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	context.set_committed_snapshot_id(commit_snapshot.snapshot_id, commit_snapshot.next_catalog_id,
 	                                  commit_snapshot.next_file_id);
 	context.set_table_options(committed_table_options);
-	for (auto &entry : dropped_file_stats) {
-		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, entry.first);
-	}
-	for (auto &table_id : merged_stats_tables) {
-		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
-	}
-	// a compaction without new files keeps the next file id of the cached stats
-	for (auto &table_id : local_changes.GetCompactedTables()) {
-		context.invalidate_table_stats_cache(commit_snapshot.next_file_id, table_id);
-	}
 	if (flushed_inlined && !context.skip_drop_empty_inlined) {
 		try {
 			DropEmptySupersededInlinedTables(context);

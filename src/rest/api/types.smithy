@@ -1033,7 +1033,8 @@ structure ColumnDefinition {
     /// The text of the value that rows from before the column was added get, already cast to the column type.
     /// A client evaluates a literal default in the time zone of its session and sends the result, with an explicit
     /// offset for `TIMESTAMPTZ` and `TIMETZ`, and may omit a NULL. A request with a literal default that depends on the
-    /// time zone and no `initial_default` is rejected, as the server does not know the time zone of the client.
+    /// time zone and no `initial_default` is rejected, as the server does not know the time zone of the client, except
+    /// for a `VARIANT` column of a new table, which gets no initial default from a default that is not a string.
     @cppType("RESTOptional<string>")
     initial_default: String
 

@@ -1523,7 +1523,7 @@ protected:
 	                                          const string &metadata_table_prefix,
 	                                          const PartitionFiles &partition_files);
 	//! Whether the stats CTEs of the file list query are materialized, for a database that plans the query itself
-	virtual bool MaterializeStatsCTEs() const;
+	virtual bool MaterializeStatsCTEs(idx_t cte_count) const;
 	//! Join each column's stats CTE once. Leading newline per join, empty when there are none.
 	static string GenerateStatsJoinList(const map<idx_t, CTERequirement> &requirements);
 	virtual bool ValueIsFinite(const Value &val);

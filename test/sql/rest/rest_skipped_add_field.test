@@ -36,3 +36,5 @@ query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"alter": {"entry_id": ' || getvariable('t_id') || ', "alter": {"add_field": {"column_path": ["s"], "field": {"column_name": "v", "column_type": {"id": "int32"}, "default": "7"}, "if_not_exists": true}}}}]}')
 ----
 200
+
+include test/template/rest_teardown.test_template

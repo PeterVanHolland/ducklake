@@ -140,3 +140,5 @@ query I rest_db:rest_server_con
 SELECT initial_default FROM __ducklake_metadata_rest_lake.ducklake_column WHERE column_name = 'z'
 ----
 2024-01-01 00:00:00+00
+
+include test/template/rest_teardown.test_template

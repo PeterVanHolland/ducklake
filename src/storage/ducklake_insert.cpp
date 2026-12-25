@@ -18,6 +18,7 @@
 #include "common/parquet_file_scanner.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_inline_data.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_geo_stats.hpp"
 #include "common/ducklake_types.hpp"
 #include "functions/ducklake_compaction_functions.hpp"
@@ -330,7 +331,7 @@ SinkFinalizeType DuckLakeInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		global_state.total_insert_count += data_file.row_count;
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
-	transaction.AppendFiles(global_state.table.GetTableId(), std::move(global_state.written_files));
+	transaction.AppendFiles(context, global_state.table.GetTableId(), std::move(global_state.written_files));
 	if (reads_table) {
 		// a concurrent insert could have produced rows that would have changed what we inserted
 		transaction.MarkDeleteAttempted(global_state.table.GetTableId());
@@ -849,6 +850,7 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	result.copy =
 	    make_uniq<LogicalCopyToFile>(copy_fun.function, std::move(function_data), std::move(info), TableIndex());
 	auto &copy = *result.copy;
+	DuckLakePendingFiles::Track(copy.function);
 	copy.use_tmp_file = false;
 	copy.filename_pattern.SetFilenamePattern("ducklake-{uuidv7}");
 	static constexpr idx_t MINIMUM_WRITE_FILE_SIZE = 4096;

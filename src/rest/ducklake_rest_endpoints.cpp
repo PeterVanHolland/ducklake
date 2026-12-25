@@ -28,6 +28,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "storage/ducklake_pending_files.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
@@ -1308,7 +1309,12 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 				file.overwritten_delete_file = existing->second;
 			}
 		}
+		vector<string> file_paths;
+		for (auto &file : parameters.delete_files) {
+			file_paths.push_back(file.file_name);
+		}
 		transaction.AddDeletes(context, table_id, std::move(parameters.delete_files));
+		DuckLakePendingFiles::KeepWritten(context, file_paths);
 	}
 	if (!parameters.inlined_row_ids.empty()) {
 		AddInlinedDeletes(table, parameters.inlined_row_ids);
@@ -1405,11 +1411,18 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		mapping.table_id = table.GetTableId();
 		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
 	}
+	vector<string> file_paths;
 	for (auto &file : parameters.files) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
+		file_paths.push_back(file.file_name);
+		for (auto &delete_file : file.delete_files) {
+			file_paths.push_back(delete_file.file_name);
+		}
 	}
-	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
+	transaction.AppendFiles(context, table.GetTableId(), std::move(parameters.files));
+	// the orphan cleanup of the server keeps the files of the client from here on
+	DuckLakePendingFiles::KeepWritten(context, file_paths);
 }
 
 string DuckLakeRESTCommit::VerifyBranchChange(const string &branch_name) {

@@ -742,6 +742,8 @@ struct DuckLakeFileForCleanup {
 	timestamp_tz_t time;
 	//! The size of the file, unknown before 2.0
 	optional_idx file_size_bytes;
+	//! The path of an orphan as the cleanup compares it
+	string canonical_path;
 };
 
 struct DuckLakeCompactionFileData : public DuckLakeCompactionBaseFileData {

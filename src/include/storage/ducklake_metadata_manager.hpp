@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -515,6 +516,8 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
+	//! The statements after which a read on the connection gives up when it waits for a lock of the catalog
+	virtual vector<string> LockWaitBound(ClientContext &context);
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
@@ -526,7 +529,7 @@ public:
 	unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &&query);
 	unique_ptr<QueryResult> Query(string &&query);
 	//! Reads at the head of the catalog rather than in the view of the transaction
-	unique_ptr<QueryResult> QueryAtHead(string query);
+	unique_ptr<QueryResult> QueryAtHead(string query, bool bound_lock_wait = false);
 
 protected:
 	void SubstituteCatalogPlaceholders(string &query) const;
@@ -659,12 +662,12 @@ public:
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
 	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
-	//! The files in the data path that are not referenced by the metadata
-	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
-	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(ClientContext &context, const string &older_than,
-	                                                          CleanupType type);
+	//! The files in the data path that are not referenced by the metadata. No statement starts to keep one of them
+	//! until the caller releases the lock
+	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than,
+	                                                                unique_lock<mutex> &removal_lock);
 	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
-	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
+	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than, bool bound_lock_wait = false);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
@@ -1464,7 +1467,8 @@ protected:
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
 	//! The canonical paths of the files the metadata or an open transaction refers to
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
-	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	                                    optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                                    bool bound_lock_wait = false);
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,

@@ -1,0 +1,26 @@
+# name: benchmark/micro/write/alter_type_inlined_transaction.benchmark
+# description: A transaction that widens a column of inlined rows, then inlines more rows and deletes others
+# group: [write]
+
+name Alter Type Inlined Transaction
+group micro
+subgroup write
+
+require ducklake
+
+argument work alter_type_inl_work
+
+argument warm_table lake.main.ins_0
+
+include benchmark/micro/fixtures/commit.benchmark.in
+
+run benchmark/micro/queries/alter_type_inlined_transaction.sql
+
+include benchmark/micro/fixtures/restore_cleanup_warm.benchmark.in
+
+# A missed reset doubles the rows, and a data file means the rows were not inlined
+result_query IIII
+SELECT (SELECT count(*) FROM lake.main.ins_0), (SELECT count(*) FROM lake.main.ins_1),
+(SELECT typeof(id) FROM lake.main.ins_1 LIMIT 1), (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+----
+210	190	HUGEINT	0

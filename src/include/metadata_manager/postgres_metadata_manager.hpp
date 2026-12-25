@@ -23,6 +23,8 @@ public:
 	bool TypeIsNativelySupported(const LogicalType &type) override;
 	bool CanInlineValues(DataChunk &chunk, idx_t column_count) override;
 	bool CanInlineRowsAs(ColumnDataCollection &rows, const vector<LogicalType> &column_types, bool cast_rows) override;
+	vector<LogicalType> GetWrittenRowTypes(const vector<LogicalType> &row_types,
+	                                       const vector<LogicalType> &column_types) override;
 	bool SupportsAppender() const override {
 		return false;
 	}

@@ -530,15 +530,21 @@ bool PostgresMetadataManager::CanInlineValues(DataChunk &chunk, idx_t column_cou
 	return InlinedRowsCanFitPage(chunk, column_count);
 }
 
+vector<LogicalType> PostgresMetadataManager::GetWrittenRowTypes(const vector<LogicalType> &row_types,
+                                                                const vector<LogicalType> &column_types) {
+	vector<LogicalType> written_types;
+	for (idx_t col = 0; col < column_types.size(); col++) {
+		auto &type = row_types[col];
+		// a text in the tables stays the text of the written value, any other value takes the type of its column
+		bool keeps_text = StoredAsText(type) && StoredAsText(column_types[col]);
+		written_types.push_back(keeps_text ? type : column_types[col]);
+	}
+	return written_types;
+}
+
 bool PostgresMetadataManager::CanInlineRowsAs(ColumnDataCollection &rows, const vector<LogicalType> &column_types,
                                               bool cast_rows) {
-	vector<LogicalType> stored_types;
-	for (idx_t col = 0; col < column_types.size(); col++) {
-		auto &type = rows.Types()[col];
-		// a text in the tables stays the text of the written value, any other value takes the type of its column
-		bool keeps_text = !cast_rows && StoredAsText(type) && StoredAsText(column_types[col]);
-		stored_types.push_back(keeps_text ? type : column_types[col]);
-	}
+	auto stored_types = cast_rows ? column_types : GetWrittenRowTypes(rows.Types(), column_types);
 	auto context = transaction.context.lock();
 	for (auto &chunk : rows.Chunks()) {
 		DataChunk stored;

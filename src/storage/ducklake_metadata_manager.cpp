@@ -211,6 +211,11 @@ bool DuckLakeMetadataManager::CanInlineRowsAs(ColumnDataCollection &rows, const 
 	return true;
 }
 
+vector<LogicalType> DuckLakeMetadataManager::GetWrittenRowTypes(const vector<LogicalType> &row_types,
+                                                                const vector<LogicalType> &column_types) {
+	return column_types;
+}
+
 bool DuckLakeInlinedColNames::ConflictsWith(const Identifier &name) const {
 	return name == row_id || name == begin_snapshot || name == end_snapshot || (has_branch_id && name == branch_id) ||
 	       name == "_ducklake_internal_snapshot_id" || name == "_ducklake_internal_row_id";

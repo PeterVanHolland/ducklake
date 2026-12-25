@@ -83,3 +83,43 @@ query II
 SELECT count(*), sum(id) FROM lake.t2
 ----
 2	9
+
+# a DELETE of the open transaction keeps the orders that the flushed table approves
+statement ok
+CREATE TABLE lake.orders AS SELECT range AS id FROM range(1000)
+
+statement ok
+CREATE TABLE lake.approved (id INTEGER)
+
+statement ok
+INSERT INTO lake.approved VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE lake.approved ADD COLUMN note VARCHAR
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.approved
+----
+3
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+query I con2
+SELECT count(*) FROM lake.approved
+----
+3
+
+statement ok con1
+DELETE FROM lake.orders WHERE id NOT IN (SELECT id FROM lake.approved)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM lake.orders
+----
+3

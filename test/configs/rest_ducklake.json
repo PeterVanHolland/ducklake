@@ -95,6 +95,7 @@
         "test/sql/compaction/small_insert_compaction.test",
         "test/sql/concurrent/expire_snapshots_beside_insert.test",
         "test/sql/data_inlining/inlined_table_created_after_transaction.test",
+        "test/sql/data_inlining/inlined_table_created_before_second_alter.test",
         "test/sql/delete/delete_file_replaced_twice.test",
         "test/sql/delete/deletion_vector_replaced_twice.test",
         "test/sql/functions/ducklake_prepared_functions.test",

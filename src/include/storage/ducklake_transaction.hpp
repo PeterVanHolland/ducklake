@@ -249,8 +249,6 @@ public:
 	Connection &GetConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
-	//! The connection that is alone in this transaction, null where another connection can run its statements
-	shared_ptr<ClientContext> GetSessionContext() const;
 
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,

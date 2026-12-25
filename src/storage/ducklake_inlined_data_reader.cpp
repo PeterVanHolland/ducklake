@@ -185,15 +185,16 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 			unique_ptr<QueryResult> query_result;
 			switch (read_info.scan_type) {
 			case DuckLakeScanType::SCAN_TABLE:
-				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
+				query_result =
+				    metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read, context);
 				break;
 			case DuckLakeScanType::SCAN_INSERTIONS:
 				query_result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot,
-				                                                          table_name, columns_to_read);
+				                                                          table_name, columns_to_read, context);
 				break;
 			case DuckLakeScanType::SCAN_DELETIONS:
 				query_result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot,
-				                                                         table_name, columns_to_read);
+				                                                         table_name, columns_to_read, context);
 				break;
 			case DuckLakeScanType::SCAN_FOR_FLUSH:
 				query_result = metadata_manager.ReadAllInlinedDataForFlush(

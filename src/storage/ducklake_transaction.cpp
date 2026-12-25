@@ -860,42 +860,19 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 DuckLakeTransaction::~DuckLakeTransaction() {
 }
 
-//! The client if it is there and holds a transaction
-static shared_ptr<ClientContext> ClientInTransaction(const weak_ptr<ClientContext> &context) {
-	auto client = context.lock();
-	if (!client || !client->transaction.HasActiveTransaction()) {
-		return nullptr;
-	}
-	return client;
-}
-
 //! The query a client runs, MAXIMUM_QUERY_ID while it runs none, holds no transaction or is gone
 static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
-	auto client = ClientInTransaction(context);
-	return client ? client->transaction.GetActiveQuery() : MAXIMUM_QUERY_ID;
+	auto client = context.lock();
+	if (!client || !client->transaction.HasActiveTransaction()) {
+		return MAXIMUM_QUERY_ID;
+	}
+	return client->transaction.GetActiveQuery();
 }
 
 transaction_t DuckLakeTransaction::GetActiveQuery() const {
 	auto query = RunningQuery(starting_context);
 	// a filter query runs on a connection of its own, which is gone while the query of its base client goes on
 	return query == MAXIMUM_QUERY_ID ? RunningQuery(base_context) : query;
-}
-
-shared_ptr<ClientContext> DuckLakeTransaction::GetSessionContext() const {
-	auto client = ClientInTransaction(starting_context);
-	if (!client) {
-		// a filter query runs on a connection of its own, which is gone while its base client goes on
-		client = ClientInTransaction(base_context);
-	}
-	// the statements of a transaction that connections share can run on any of them
-	if (!client || client->transaction.IsInSharedTransaction()) {
-		return nullptr;
-	}
-	// the connection can have left this transaction for another one
-	if (Transaction::TryGet(*client, ducklake_catalog.GetAttached()).get() != this) {
-		return nullptr;
-	}
-	return client;
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>

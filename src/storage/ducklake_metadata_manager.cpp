@@ -5665,7 +5665,8 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_I
 vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                           const FilterPushdownInfo *filter_info, bool include_local_changes,
-                                          optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                          optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                          optional_ptr<ClientContext>) {
 	auto table_id = table.GetTableId();
 
 	// Top-N dynamic filters order the files by their statistics and check them per file
@@ -5780,11 +5781,10 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	return files;
 }
 
-vector<DuckLakeFileListEntry>
-DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                            DuckLakeSnapshot end_snapshot,
-                                            optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                            optional_ptr<const DuckLakeBranchChain> read_chain) {
+vector<DuckLakeFileListEntry> DuckLakeMetadataManager::GetTableInsertions(
+    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, optional_ptr<const DuckLakeBranchChain> read_chain,
+    optional_ptr<ClientContext>) {
 	auto table_id = table.GetTableId();
 	auto &chain = ReadChain(read_chain);
 	bool on_branch = chain.OnBranch();
@@ -5869,11 +5869,10 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	return files;
 }
 
-vector<DuckLakeDeleteScanEntry>
-DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                           DuckLakeSnapshot end_snapshot, bool include_local_changes,
-                                           optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                           optional_ptr<const DuckLakeBranchChain> read_chain) {
+vector<DuckLakeDeleteScanEntry> DuckLakeMetadataManager::GetTableDeletions(
+    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
+    bool include_local_changes, optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+    optional_ptr<const DuckLakeBranchChain> read_chain, optional_ptr<ClientContext>) {
 	auto table_id = table.GetTableId();
 	auto &catalog = transaction.GetCatalog();
 	auto &chain = ReadChain(read_chain);
@@ -6256,10 +6255,9 @@ AND ',' || regexp_replace(changes.changes_made, '"[^"]*"', '', 'g') || ',' LIKE 
 	                          table_id.index);
 }
 
-vector<DuckLakeFileListExtendedEntry>
-DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                                                  const FilterPushdownInfo *filter_info,
-                                                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+vector<DuckLakeFileListExtendedEntry> DuckLakeMetadataManager::GetExtendedFilesForTable(
+    DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, optional_ptr<ClientContext>) {
 	vector<idx_t> runtime_filter_stats_columns;
 	auto query =
 	    GenerateFileListQuery(table, snapshot, filter_info, {}, runtime_filter_stats_columns, FileListType::EXTENDED);
@@ -8093,7 +8091,8 @@ static string GetProjection(const vector<string> &columns_to_read) {
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                                  const Identifier &inlined_table_name,
-                                                                 const vector<string> &columns_to_read) {
+                                                                 const vector<string> &columns_to_read,
+                                                                 optional_ptr<ClientContext>) {
 	auto &catalog = transaction.GetCatalog();
 	auto projection = GetProjection(columns_to_read);
 	auto col_names = InlinedColNames();
@@ -8138,7 +8137,8 @@ WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
                                                                            DuckLakeSnapshot end_snapshot,
                                                                            const Identifier &inlined_table_name,
-                                                                           const vector<string> &columns_to_read) {
+                                                                           const vector<string> &columns_to_read,
+                                                                           optional_ptr<ClientContext>) {
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
@@ -8158,7 +8158,8 @@ WHERE %s AND inlined_data.%s >= %d;)",
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
                                                                           DuckLakeSnapshot end_snapshot,
                                                                           const Identifier &inlined_table_name,
-                                                                          const vector<string> &columns_to_read) {
+                                                                          const vector<string> &columns_to_read,
+                                                                          optional_ptr<ClientContext>) {
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {

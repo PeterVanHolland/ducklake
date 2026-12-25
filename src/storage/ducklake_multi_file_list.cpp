@@ -625,7 +625,8 @@ void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transactio
 	}
 }
 
-vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() const {
+vector<DuckLakeFileListExtendedEntry>
+DuckLakeMultiFileList::GetFilesExtended(optional_ptr<ClientContext> context) const {
 	lock_guard<mutex> l(file_lock);
 	vector<DuckLakeFileListExtendedEntry> result;
 	auto transaction_ref = read_info.GetTransaction();
@@ -634,7 +635,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		// not a transaction local table - read the file list from the metadata store
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result = metadata_manager.GetExtendedFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                                   GetProjection());
+		                                                   GetProjection(), context);
 	}
 	ApplyLocalFileChanges(transaction, read_info.table_id, result);
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
@@ -703,14 +704,16 @@ void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinitio
 	}
 }
 
-vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
-    DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
+vector<DuckLakeFileListEntry>
+DuckLakeMultiFileList::ReadCommittedFiles(DuckLakeTransaction &transaction,
+                                          identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows,
+                                          optional_ptr<ClientContext> context) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
 	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                         read_info.include_local_changes, GetProjection());
+		                                         read_info.include_local_changes, GetProjection(), context);
 	}
 	// every query sees the latest commits, so the inlined rows are read first and again if a file was written since
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -742,7 +745,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
 		}
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                                read_info.include_local_changes, GetProjection());
+		                                                read_info.include_local_changes, GetProjection(), context);
 		// without inlined rows a flush cannot move any of them, and a file of a branch is not one main wrote since
 		bool written_since = next_file_id.IsValid() &&
 		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
@@ -758,19 +761,19 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	                           read_info.table.name);
 }
 
-void DuckLakeMultiFileList::GetFilesForTable() const {
+void DuckLakeMultiFileList::GetFilesForTable(optional_ptr<ClientContext> context) const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
 	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
 	// a remote catalog returns the inlined rows with the file list, so it reads the files first
 	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
 	if (files_first) {
-		files = ReadCommittedFiles(transaction, inlined_rows);
+		files = ReadCommittedFiles(transaction, inlined_rows, context);
 	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
-		files = ReadCommittedFiles(transaction, inlined_rows);
+		files = ReadCommittedFiles(transaction, inlined_rows, context);
 	}
 	if (read_info.include_local_changes) {
 		ApplyLocalChanges(transaction);
@@ -803,7 +806,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	}
 }
 
-void DuckLakeMultiFileList::GetTableChanges() const {
+void DuckLakeMultiFileList::GetTableChanges(optional_ptr<ClientContext> context) const {
 	if (IsTransactionLocal(read_info.table_id)) {
 		throw InternalException("Cannot get changes between snapshots for transaction-local files");
 	}
@@ -812,11 +815,11 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                            GetProjection(), read_info.chain.get());
+		                                            GetProjection(), read_info.chain.get(), context);
 	} else {
-		delete_scans =
-		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		delete_scans = metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot,
+		                                                  read_info.snapshot, read_info.include_local_changes,
+		                                                  GetProjection(), read_info.chain.get(), context);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
@@ -858,17 +861,17 @@ void DuckLakeMultiFileList::SetProjection(vector<DuckLakeProjectedColumn> column
 	projection = std::move(columns);
 }
 
-const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles() const {
+const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles(optional_ptr<ClientContext> context) const {
 	lock_guard<mutex> l(file_lock);
 	if (!read_file_list) {
 		// we have not read the file list yet - read it
 		switch (read_info.scan_type) {
 		case DuckLakeScanType::SCAN_TABLE:
-			GetFilesForTable();
+			GetFilesForTable(context);
 			break;
 		case DuckLakeScanType::SCAN_INSERTIONS:
 		case DuckLakeScanType::SCAN_DELETIONS:
-			GetTableChanges();
+			GetTableChanges(context);
 			break;
 		default:
 			throw InternalException("Unknown DuckLake scan type");

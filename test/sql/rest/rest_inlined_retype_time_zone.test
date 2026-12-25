@@ -267,7 +267,7 @@ WHERE note = 'updated' ORDER BY id
 1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
 2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
 
-# while the connection of a filter query is open the client names no time zone, the inlined row is read in UTC
+# a filter query runs on a connection of its own, which has the global time zone of the client, UTC here
 statement ok
 CREATE TABLE dl.f (id INTEGER, d DATE)
 
@@ -311,6 +311,220 @@ SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_pro
     WHERE d = TIMESTAMPTZ ''2024-01-01 08:00:00+00'''}])
 ----
 0
+
+statement ok
+COMMIT
+
+# with another global time zone both rows are at the midnight of that connection
+statement ok
+SET GLOBAL TimeZone = 'Asia/Tokyo'
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.f
+----
+2
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dl.f
+    WHERE d = TIMESTAMPTZ ''2023-12-31 15:00:00+00'''}])
+----
+2
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dl.f
+    WHERE d = TIMESTAMPTZ ''2024-01-01 00:00:00+00'''}])
+----
+0
+
+statement ok
+COMMIT
+
+# a DELETE on another table whose subquery reads a file through such a filter query removes no row
+statement ok
+SET GLOBAL TimeZone = 'America/Los_Angeles'
+
+statement ok
+CREATE TABLE dl.o (i INTEGER)
+
+statement ok
+INSERT INTO dl.o VALUES (0), (1)
+
+statement ok
+DELETE FROM dl.o WHERE i IN (SELECT range FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dl.f
+    WHERE d < TIMESTAMPTZ ''2024-01-01 00:00:00-08'''}]))
+
+query I
+SELECT count(*) FROM dl.o
+----
+2
+
+# a connection that joined the transaction reads, deletes and updates at the instants of its own time zone
+statement ok
+CREATE TABLE dl.j (id INTEGER, d DATE, t TIMESTAMP, note VARCHAR)
+
+statement ok
+INSERT INTO dl.j VALUES (1, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00', 'flushed')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'j')
+
+statement ok
+INSERT INTO dl.j VALUES (2, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00', 'inlined')
+
+statement ok
+SET VARIABLE j_inlined = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+set variable j_inlined <variable:j_inlined>
+
+statement ok
+ALTER TABLE dl.j ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE dl.j ALTER COLUMN t TYPE TIMESTAMPTZ
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.j
+----
+2
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+SET TimeZone = 'America/New_York'
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+# the first read has a row limit: its files are listed before the scan begins
+query III con2
+SELECT id, d = TIMESTAMPTZ '2024-01-01 05:00:00+00', t = TIMESTAMPTZ '2024-01-01 05:00:00+00'
+FROM dl.j ORDER BY id DESC LIMIT 1
+----
+2	true	true
+
+query III con2
+SELECT id, d = TIMESTAMPTZ '2024-01-01 05:00:00+00', t = TIMESTAMPTZ '2024-01-01 05:00:00+00' FROM dl.j ORDER BY id
+----
+1	true	true
+2	true	true
+
+query III con2
+SELECT id, d = TIMESTAMPTZ '2024-01-01 05:00:00+00', t = TIMESTAMPTZ '2024-01-01 05:00:00+00'
+FROM ducklake_table_insertions('dl', 'main', 'j', {j_inlined}, {j_inlined} + 2)
+----
+2	true	true
+
+statement ok con2
+DELETE FROM dl.j WHERE d < TIMESTAMPTZ '2024-01-01 00:00:00-05' OR t < TIMESTAMPTZ '2024-01-01 00:00:00-05'
+
+query I con2
+SELECT count(*) FROM dl.j
+----
+2
+
+statement ok con2
+UPDATE dl.j SET note = 'updated'
+
+statement ok con2
+COMMIT
+
+statement ok
+COMMIT
+
+# the UPDATE stored the instants of that connection, a flush keeps them
+query IIIT
+SELECT id, d = TIMESTAMPTZ '2024-01-01 05:00:00+00', t = TIMESTAMPTZ '2024-01-01 05:00:00+00', note
+FROM dl.j ORDER BY id
+----
+1	true	true	updated
+2	true	true	updated
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'j')
+
+query IIIT
+SELECT id, d = TIMESTAMPTZ '2024-01-01 05:00:00+00', t = TIMESTAMPTZ '2024-01-01 05:00:00+00', note
+FROM dl.j ORDER BY id
+----
+1	true	true	updated
+2	true	true	updated
+
+# the session that began the transaction reads the same rows before and after it is shared, its DELETE removes none
+statement ok
+CREATE TABLE dl.s (id INTEGER, d DATE, t TIMESTAMP)
+
+statement ok
+INSERT INTO dl.s VALUES (1, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 's')
+
+statement ok
+INSERT INTO dl.s VALUES (2, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+ALTER TABLE dl.s ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE dl.s ALTER COLUMN t TYPE TIMESTAMPTZ
+
+statement ok
+BEGIN
+
+query III
+SELECT id, d, t FROM dl.s ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+query III
+SELECT id, d, t FROM dl.s ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+query III
+SELECT id, d, t FROM dl.s ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+statement ok con2
+COMMIT
+
+query III
+SELECT id, d, t FROM dl.s ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+statement ok
+DELETE FROM dl.s WHERE d < TIMESTAMPTZ '2024-01-01 00:00:00-08' OR t < TIMESTAMPTZ '2024-01-01 00:00:00-08'
+
+query I
+SELECT count(*) FROM dl.s
+----
+2
 
 statement ok
 COMMIT

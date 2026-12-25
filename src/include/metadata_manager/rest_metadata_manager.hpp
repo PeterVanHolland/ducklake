@@ -67,19 +67,24 @@ public:
 	vector<DuckLakeFileListEntry>
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
-	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
+	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                 optional_ptr<ClientContext> context = nullptr) override;
 	vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
-	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr) override;
+	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                         optional_ptr<ClientContext> context = nullptr) override;
 	unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                                  const Identifier &inlined_table_name,
-	                                                  const vector<string> &columns_to_read) override;
+	                                                  const vector<string> &columns_to_read,
+	                                                  optional_ptr<ClientContext> context = nullptr) override;
 	unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                                 const Identifier &inlined_table_name,
-	                                                 const vector<string> &columns_to_read) override;
+	                                                 const vector<string> &columns_to_read,
+	                                                 optional_ptr<ClientContext> context = nullptr) override;
 	unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
-	                                        const vector<string> &columns_to_read) override;
+	                                        const vector<string> &columns_to_read,
+	                                        optional_ptr<ClientContext> context = nullptr) override;
 	vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {}) override;
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
@@ -94,12 +99,14 @@ public:
 	vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                   optional_ptr<ClientContext> context = nullptr) override;
 	vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
+	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                  optional_ptr<ClientContext> context = nullptr) override;
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) override;
 	optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) override;
 	idx_t GetNextColumnId(TableIndex table_id) override;
@@ -126,9 +133,9 @@ private:
 		bool fetch;
 		RESTInlinedField projection;
 	};
-	//! The key of the inlined rows of a table, which the server reads in the time zone of the session
+	//! The key of the inlined rows of a table, which the server reads in the time zone of the connection that scans
 	RESTInlinedRowsKey InlinedRowsKey(RESTInlinedRowsKind kind, idx_t start_snapshot_id, idx_t snapshot_id,
-	                                  idx_t table_id);
+	                                  idx_t table_id, optional_ptr<ClientContext> context);
 	InlinedRowsPlan PlanInlinedRows(const RESTInlinedRowsKey &key,
 	                                optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have
@@ -137,17 +144,20 @@ private:
 	//! Reads the columns from the cached rows of the inlined data, or fetches the rows from the server
 	unique_ptr<QueryResult> ReadCachedInlinedRows(RESTInlinedRowsKind kind, DuckLakeSnapshot start_snapshot,
 	                                              DuckLakeSnapshot snapshot, const string &inlined_table_name,
-	                                              const vector<string> &columns_to_read);
+	                                              const vector<string> &columns_to_read,
+	                                              optional_ptr<ClientContext> scan_context);
 	RESTSnapshotData GetSnapshotData(DuckLakeSnapshot snapshot, bool include_catalog, bool include_stats);
 	//! Scans the files of a table, the response has the files of all pages of the scan
 	RESTSelectResponse SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                               const FilterPushdownInfo *filter_info,
-	                               optional_ptr<const vector<DuckLakeProjectedColumn>> projection, bool extended);
+	                               optional_ptr<const vector<DuckLakeProjectedColumn>> projection, bool extended,
+	                               optional_ptr<ClientContext> context);
 	void AddDeletes(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	void AddInserts(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	RESTTableChangesResponse GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
 	                                         DuckLakeSnapshot snapshot, const string &changes,
-	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
+	                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+	                                         optional_ptr<ClientContext> context);
 	vector<RESTDroppedFile> GetDroppedFiles(TableIndex table_id);
 
 private:

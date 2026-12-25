@@ -1,0 +1,331 @@
+# name: test/sql/stats/narrow_table_bounds_inlined.test
+# description: Table bounds that an inlined row exceeds are not used, releases before 1.0 ordered some values as text
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE MACRO inlined_comparisons() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%COALESCE(MIN(%' OR query LIKE '%COALESCE(MAX(%')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, dt DATE, s VARCHAR, n STRUCT(a INTEGER), p INTEGER, ok INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, '2020-01-01', 'a', {'a': 1}, 1, 1)
+
+statement ok
+INSERT INTO dl.t VALUES (2, '3000-01-01', 'b', {'a': 2}, 2, 2)
+
+statement ok
+INSERT INTO dl.t VALUES (3, '25000-01-01', 'z', {'a': 9}, 9, 3)
+
+# the upper bounds that such a release left for dt, s, n.a and p, and a lower bound for id. No data file contradicts
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '3000-01-01' WHERE column_id = 2
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = 'b' WHERE column_id = 3
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '2' WHERE column_id IN (5, 6)
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET min_value = '2' WHERE column_id = 1
+
+# an upper bound that no row exceeds, it stays in use
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '7' WHERE column_id = 7
+
+query IIIII
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT list(id) FROM dl.t WHERE s > 'm'),
+(SELECT list(id) FROM dl.t WHERE n.a > 5), (SELECT list(id) FROM dl.t WHERE p > 5),
+(SELECT list(id) FROM dl.t WHERE id < 2)
+----
+[3]	[3]	[3]	[3]	[1]
+
+query II
+SELECT max(dt), max(p) FROM dl.t
+----
+25000-01-01	9
+
+query III
+SELECT stats(dt), stats(id), stats(ok) FROM dl.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}	{'has_no_null': true, 'has_null': true}	{'has_no_null': true, 'has_null': false, 'max': 7, 'min': 1}
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE coalesce(dt <= DATE '3000-01-01', false)
+
+query I
+SELECT list(id ORDER BY id) FROM (FROM dl.t LIMIT 100)
+----
+[3]
+
+statement ok
+ROLLBACK
+
+# a catalog at 1.0 is compared again at the next snapshot, once
+statement ok
+INSERT INTO dl.t VALUES (4, '2021-01-01', 'a', {'a': 1}, 1, 4)
+
+# a bound that is no value of its type, and a text bound that no statement can spell, which Postgres cannot store
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = 'abc' WHERE column_id = 6
+
+statement maybe
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = 'b' || chr(0) WHERE column_id = 3
+----
+Postgres does not support NULL-bytes
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query III
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT list(id) FROM dl.t WHERE s > 'm'),
+(SELECT list(id) FROM dl.t WHERE p > 5)
+----
+[3]	[3]	[3]
+
+query I
+SELECT inlined_comparisons()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT stats(ok) FROM dl.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 7, 'min': 1}
+
+query I
+SELECT inlined_comparisons()
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# a deleted row no longer exceeds a bound, and text that is within its bounds keeps them
+statement ok
+CREATE TABLE dl.d (i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.d VALUES (1, 'a'), (9, 'b')
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '5' WHERE table_id = 2 AND column_id = 1
+
+query II
+SELECT stats(i), stats(s) FROM dl.d LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}	<REGEX>:.*'max': b, 'min': a.*
+
+statement ok
+DELETE FROM dl.d WHERE i = 9
+
+query I
+SELECT stats(i) FROM dl.d LIMIT 1
+----
+<REGEX>:.*'max': 5, 'min': 1.*
+
+# the rows of an inlined table of an older schema version are compared in its columns. They have no value for a
+# column that was added since, its bound is not used while they are there
+statement ok
+ALTER TABLE dl.t ADD COLUMN extra INTEGER DEFAULT 50
+
+statement ok
+INSERT INTO dl.t VALUES (5, '2022-01-01', 'a', {'a': 1}, 1, 5, 1)
+
+query II
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT list(id ORDER BY id) FROM dl.t WHERE extra > 10)
+----
+[3]	[1, 2, 3, 4]
+
+query II
+SELECT stats(ok), stats(extra) FROM dl.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 7, 'min': 1}	{'has_no_null': true, 'has_null': true}
+
+# neither is the bound of a column whose type changed since its rows were inlined
+statement ok
+ALTER TABLE dl.t ALTER ok TYPE BIGINT
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '7' WHERE column_id = 7
+
+query I
+SELECT stats(ok) FROM dl.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+statement ok
+DETACH dl
+
+# a catalog at 1.1 keeps the rows and the bounds of a catalog at 1.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1',
+AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query IIII
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT list(id) FROM dl.t WHERE s > 'm'),
+(SELECT list(id) FROM dl.t WHERE n.a > 5), (SELECT max(dt) FROM dl.t)
+----
+[3]	[3]	[3]	25000-01-01
+
+# one comparison for each inlined table of the three schema versions
+query I
+SELECT inlined_comparisons()
+----
+3
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the comparison holds for a later snapshot whose bounds are the same
+statement ok
+INSERT INTO dl.t VALUES (4, '2023-01-01', 'a', {'a': 1}, 1, 4, 2)
+
+query II
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT max(dt) FROM dl.t)
+----
+[3]	25000-01-01
+
+query I
+SELECT inlined_comparisons()
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# text is compared by its bytes, whatever the default collation is: a comes after Z
+statement ok
+CREATE TABLE dl.c (s VARCHAR)
+
+statement ok
+INSERT INTO dl.c VALUES ('Z')
+
+statement ok
+INSERT INTO dl.c VALUES ('a')
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = 'Z'
+WHERE table_id = (SELECT max(table_id) FROM __ducklake_metadata_dl.ducklake_table_column_stats)
+
+statement ok
+DETACH dl
+
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT stats(s) FROM dl.c LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'has_unicode': true}
+
+statement ok
+RESET GLOBAL default_collation
+
+# flushed rows are compared by the bounds of their file, and an inlined table without rows takes no bound away
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT list(id) FROM dl.t WHERE s > 'm'),
+(SELECT max(dt) FROM dl.t)
+----
+[3]	[3]	25000-01-01
+
+query II
+SELECT stats(ok), stats(n.a) FROM dl.t LIMIT 1
+----
+<REGEX>:.*'max': 7, 'min': 1.*	<REGEX>:.*'max': 9, 'min': 1.*
+
+statement ok
+DETACH dl
+
+# the migration to 2.0 takes no inlined rows along, so the inlined rows of a catalog at 2.0 are not compared
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1',
+AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CREATE TABLE dl.z (i INTEGER)
+
+statement ok
+INSERT INTO dl.z VALUES (1), (9)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT list(i) FROM dl.z WHERE i > 5
+----
+[9]
+
+query I
+SELECT inlined_comparisons()
+----
+0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the reads of a transaction on a catalog in a DuckDB file come from one state: a table with only inlined rows is
+# not compared with files, the list of the tables with files answers
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_file.db' AS fl
+(DATA_PATH '{TEST_DIR}/narrow_table_bounds_inlined_file', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE fl.t (i INTEGER)
+
+statement ok
+INSERT INTO fl.t VALUES (1), (2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT stats(i) FROM fl.t LIMIT 1
+----
+<REGEX>:.*'max': 2, 'min': 1.*
+
+query III
+SELECT inlined_comparisons(), count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+count(*) FILTER (WHERE query LIKE '%SELECT DISTINCT table_id FROM%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	0	1

@@ -1,0 +1,84 @@
+# name: test/sql/rest/rest_narrow_table_bounds.test
+# description: A REST server does not send table bounds that a live file exceeds
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER, d DOUBLE, s VARCHAR, u VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, 1.0, 'b', 'b'), (2, 2.0, 'c', 'c')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (4, 9.0, 'm', 'm')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', AUTOMATIC_MIGRATION TRUE)
+
+# a migrated catalog with what DuckDB 1.5.5 left after an insert without bounds: the bounds of the last insert
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET min_value = max_value WHERE column_id IN (2, 4)
+
+# and bounds whose upper side is too low
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET max_value = min_value WHERE column_id = 3
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+# the statistics are not versioned: a snapshot without the table has no bounds to compare, and the comparison with
+# the files of a snapshot without a file is not kept
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=0&include_stats=true', '')
+----
+200
+
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&value=1&include_stats=true', '')
+----
+200
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t WHERE d < 5
+----
+[1, 2]
+
+query I
+SELECT min(d) FROM dl.t
+----
+1.0
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM dl.t WHERE s > 'c'), (SELECT list(id ORDER BY id) FROM dl.t WHERE u < 'd')
+----
+[4]	[1, 2]
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

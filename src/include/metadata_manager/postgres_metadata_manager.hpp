@@ -70,6 +70,12 @@ public:
 
 protected:
 	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const override;
+	string GetFileStatsQuery(DuckLakeSnapshot snapshot, const set<pair<idx_t, idx_t>> &columns,
+	                         bool visible_files) override;
+	string GetTablesWithDataFilesQuery() override;
+	string GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &columns) override;
+	bool ReadsLaterCommits() override;
+	bool InlinedTableIsGone(const Identifier &inlined_table_name) override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";
@@ -84,6 +90,12 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+
+private:
+	//! Whether the metadata connection runs at READ COMMITTED, as the server tells
+	bool RunsReadCommitted();
+	//! The answer of the server, asked once per transaction
+	optional<bool> runs_read_committed;
 };
 
 } // namespace duckdb

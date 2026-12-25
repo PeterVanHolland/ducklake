@@ -143,6 +143,7 @@ struct RESTFileOrder;
 struct RESTFileRowDeletes;
 struct RESTInlinedRows;
 struct RESTOptionSetting;
+struct RESTPromotedInitialDefault;
 struct RESTPublishedInlinedData;
 struct RESTRemoveColumn;
 struct RESTRemoveField;
@@ -290,6 +291,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTOptionSetting &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionFieldInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakePartitionInfo &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTPromotedInitialDefault &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTPublishedInlinedData &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRemoveColumn &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTRemoveField &value);
@@ -432,6 +434,8 @@ template <>
 DuckLakePartitionFieldInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakePartitionInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTPromotedInitialDefault DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTPublishedInlinedData DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -737,6 +741,14 @@ struct RESTAggregateResult {
 	Value value;
 };
 
+//! The initial default of a column or of a field after a type change.
+struct RESTPromotedInitialDefault {
+	//! The field id of the column or field.
+	idx_t column_id = 0;
+	//! The text of the initial default, already cast to the new type.
+	string initial_default;
+};
+
 struct RESTChangeColumnType : public RESTAlteration {
 	static constexpr const RESTAlterationType TYPE = RESTAlterationType::CHANGE_COLUMN_TYPE;
 
@@ -749,6 +761,8 @@ struct RESTChangeColumnType : public RESTAlteration {
 	LogicalType column_type;
 	//! The `USING` expression that converts the old values.
 	string expression;
+	//! The initial defaults of the promoted columns and fields whose new type depends on the time zone.
+	vector<RESTPromotedInitialDefault> initial_defaults;
 };
 
 //! A column that a request reads, as the field id of a top-level column, or of a field of a struct.

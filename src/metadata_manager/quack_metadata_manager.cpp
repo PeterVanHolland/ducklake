@@ -230,8 +230,9 @@ bool QuackMetadataManager::MetadataExists() {
 }
 
 idx_t QuackMetadataManager::FileListJoinBudget() const {
-	// the server plans the file list query
-	return DuckLakeUtil::DebugPlanDepthBudget(transaction.GetCatalog().GetDatabase());
+	// the server plans the file list query, with its own stack and its own max_expression_depth
+	auto server_depth = Settings::GetDefaultValue<MaxExpressionDepthSetting>().GetValue<idx_t>();
+	return DuckLakeUtil::BindDepthBudget(transaction.GetCatalog().GetDatabase(), server_depth);
 }
 
 } // namespace duckdb

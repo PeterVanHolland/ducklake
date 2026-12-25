@@ -103,3 +103,15 @@ query I
 SELECT count(*) FROM dl.w
 ----
 197
+
+# a statistics join takes two levels of DuckDB's limit of the expression depth, the budget stays below the limit
+statement ok
+SET GLOBAL max_expression_depth = 80
+
+query I
+SELECT count(*) FROM dl.w WHERE c1 < 500 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500 AND c33 < 500 AND c34 < 500 AND c35 < 500 AND c36 < 500 AND c37 < 500 AND c38 < 500 AND c39 < 500 AND c40 < 500
+----
+97
+
+statement ok
+RESET GLOBAL max_expression_depth

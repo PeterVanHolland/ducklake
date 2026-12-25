@@ -193,7 +193,7 @@ WHERE query LIKE '%del.data_file_id = data.data_file_id%'
 statement ok
 RESET ducklake_debug_plan_depth_budget
 
-# without the setting the first thread has no limit
+# without the setting the stack does not limit the first thread
 statement ok
 CALL truncate_duckdb_logs()
 

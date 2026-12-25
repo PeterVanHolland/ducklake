@@ -1,0 +1,46 @@
+# name: test/sql/rest/rest_scan_thousand_order_terms.test_slow
+# description: A scan request with 1000 order terms on 1000 columns is answered, the files ordered by the first terms
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+SET VARIABLE wide_columns = (SELECT string_agg('range AS c' || i, ', ' ORDER BY i) FROM range(1, 1001) t(i))
+
+set variable wide_columns <variable:wide_columns>
+
+# more rows than the server inlines
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT {wide_columns} FROM range(20)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT {wide_columns} FROM range(100, 120)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT {wide_columns} FROM range(50, 70)
+
+statement ok
+SET VARIABLE order_terms = (SELECT string_agg('{"function": "max", "column_id": ' || i || ', "sort_order": "DESC"}', ', ' ORDER BY i) FROM range(1, 1001) t(i))
+
+set variable order_terms <variable:order_terms>
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# a join for each of the 1000 terms is deeper than DuckDB's limit of the expression depth
+query I
+SELECT column_min_max[1].max
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"filters": {"order_by": [{order_terms}], "runtime_filter_columns": [1]}}', part := 'files')
+----
+119
+69
+19
+
+# at most 400 terms order the files, fewer on a small stack, the terms past them are left out
+query II rest_db:rest_server_con
+SELECT max(len(regexp_extract_all(query, 'col_[0-9]+_stats AS'))) <= 400, max(len(regexp_extract_all(query, '(ASC|DESC) NULLS LAST'))) <= 400
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+true	true

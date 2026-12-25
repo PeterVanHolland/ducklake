@@ -47,6 +47,8 @@ public:
 	static idx_t PlanDepthBudget(DatabaseInstance &db);
 	//! The budget that ducklake_debug_plan_depth_budget asks for, for a statement that another database plans
 	static idx_t DebugPlanDepthBudget(DatabaseInstance &db);
+	//! How many joins or subqueries a statement can have that a DuckDB binds at this max_expression_depth
+	static idx_t BindDepthBudget(DatabaseInstance &db, idx_t max_expression_depth);
 
 	//! Whether a cast to or from the type reads an instant in the time zone of the session, also in a nested type
 	static bool DependsOnTimeZone(const LogicalType &type);

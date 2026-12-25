@@ -30,6 +30,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/unordered_map.hpp"
 
@@ -90,8 +91,17 @@ idx_t DuckLakeUtil::DebugPlanDepthBudget(DatabaseInstance &db) {
 	return setting.GetValue<uint64_t>();
 }
 
+idx_t DuckLakeUtil::BindDepthBudget(DatabaseInstance &db, idx_t max_expression_depth) {
+	// measured: a file list query is up to 14 levels deep, the statistics of a column add 2 and a subquery 1
+	static constexpr idx_t MIN_RESERVE = 32;
+	auto reserve = MaxValue<idx_t>(max_expression_depth / 5, MIN_RESERVE);
+	auto levels = max_expression_depth > reserve ? (max_expression_depth - reserve) / 2 : 0;
+	return MinValue<idx_t>(MaxValue<idx_t>(levels, 1), DebugPlanDepthBudget(db));
+}
+
 idx_t DuckLakeUtil::PlanDepthBudget(DatabaseInstance &db) {
-	auto debug_budget = DebugPlanDepthBudget(db);
+	// the metadata connection binds with the global setting
+	auto bind_budget = BindDepthBudget(db, Settings::Get<MaxExpressionDepthSetting>(db));
 #if defined(__linux__) || defined(__APPLE__)
 	// measured on a release build: a stack of 48 KiB plans a file list query with one join, each further join 3 KiB
 	static constexpr idx_t BASE_STACK = 48 * 1024;
@@ -102,10 +112,10 @@ idx_t DuckLakeUtil::PlanDepthBudget(DatabaseInstance &db) {
 		// a quarter of what is left of the stack stays free
 		auto usable = (frame - stack.lowest) / 4 * 3;
 		auto levels = usable <= BASE_STACK + STACK_PER_LEVEL ? 1 : (usable - BASE_STACK) / STACK_PER_LEVEL;
-		return MinValue<idx_t>(levels, debug_budget);
+		return MinValue<idx_t>(levels, bind_budget);
 	}
 #endif
-	return debug_budget;
+	return bind_budget;
 }
 
 string DuckLakeUtil::ParseQuotedValue(const string &input, idx_t &pos) {

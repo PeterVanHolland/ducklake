@@ -284,6 +284,71 @@ SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', now(), now())
 ----
 0
 
+# a DELETE by a subquery on a table that the server emptied and expired fails instead of removing every order
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE dl.approved AS SELECT range AS id FROM range(3)
+
+statement ok
+CREATE TABLE dl.orders AS SELECT range AS id FROM range(1000)
+
+statement ok
+CREATE TABLE dl.kept_orders AS SELECT range AS id FROM range(1000)
+
+# without a change of the server the approved orders stay
+statement ok con7
+BEGIN
+
+query I con7
+SELECT count(*) FROM dl.approved
+----
+3
+
+statement ok con7
+DELETE FROM dl.kept_orders WHERE id NOT IN (SELECT id FROM dl.approved)
+
+statement ok con7
+COMMIT
+
+query I
+SELECT count(*) FROM dl.kept_orders
+----
+3
+
+statement ok con8
+BEGIN
+
+query I con8
+SELECT count(*) FROM dl.approved
+----
+3
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.approved
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+statement error con8
+DELETE FROM dl.orders WHERE id NOT IN (SELECT id FROM dl.approved)
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con8
+ROLLBACK
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.orders
+----
+1000
+
+query I
+SELECT count(*) FROM dl.orders
+----
+1000
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 

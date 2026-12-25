@@ -3064,6 +3064,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	auto branch_protected = GetMetadataManager().GetBranchProtectedSnapshots(ducklake_catalog.AttachedBranchId(),
 	                                                                         start_time, pending_forks, parent_forks);
 	protected_snapshots.insert(branch_protected.begin(), branch_protected.end());
+	if (!GetMetadataManager().CommitsEachStatement()) {
+		// an expiry in the metadata transaction keeps the snapshot this transaction reads at
+		lock_guard<mutex> guard(snapshot_lock);
+		if (snapshot) {
+			protected_snapshots.insert(snapshot->snapshot_id);
+		}
+	}
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {
 		// an expiry removes snapshots of the attached branch alone, other branches number theirs alike

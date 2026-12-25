@@ -22,6 +22,7 @@
 #include "storage/ducklake_initializer.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 #include "storage/ducklake_schema_entry.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
@@ -1400,6 +1401,16 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 		return true;
 	}
 	return false;
+}
+
+bool DuckLakeCatalog::HasConflictingAttachOptionsForClient(ClientContext &context, const string &path,
+                                                           const AttachOptions &attach_options) {
+	if (HasConflictingAttachOptions(path, attach_options)) {
+		return true;
+	}
+	// an ATTACH of this client would take another secret, or one where there was none, or none
+	auto secret = DuckLakeSecret::GetAttachSecret(context, path);
+	return !DuckLakeSecret::SameSecret(secret.get(), options.attached_secret.get());
 }
 
 optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {

@@ -347,6 +347,9 @@ public:
 	bool InMemory() override;
 	string GetDBPath() override;
 	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
+	//! Another secret than at the ATTACH, for the client of the statement, is a conflict too
+	bool HasConflictingAttachOptionsForClient(ClientContext &context, const string &path,
+	                                          const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {
 		return true;

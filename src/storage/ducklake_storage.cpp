@@ -116,10 +116,9 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
                                           AttachedDatabase &db, const string &name, AttachInfo &info,
                                           AttachOptions &attach_options) {
 	DuckLakeOptions options;
-	unique_ptr<SecretEntry> secret;
+	auto secret = DuckLakeSecret::GetAttachSecret(context, info.path);
 	if (info.path.empty()) {
 		// no path specified - load the default secret
-		secret = DuckLakeSecret::GetSecret(context, DuckLakeSecret::DEFAULT_SECRET);
 		if (!secret) {
 			throw InvalidInputException(
 			    "Default secret was not found. Either:\n"
@@ -131,7 +130,6 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 	} else {
 		// Secret names can be quoted identifiers, so first try an exact lookup before treating path-like names as
 		// paths.
-		secret = DuckLakeSecret::GetSecret(context, info.path);
 		if (!secret) {
 			if (DuckLakeSecret::PathIsSecret(info.path)) {
 				throw InvalidInputException("Secret \"%s\" was not found - if this was meant to be a path to a DuckDB "
@@ -149,6 +147,7 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 			HandleDuckLakeOption(context, options, entry.first.GetIdentifierName(), entry.second);
 		}
 	}
+	options.attached_secret = std::move(secret);
 	options.access_mode = attach_options.access_mode;
 	// the spellings of the access mode are one setting
 	auto access_mode_setting = AttachOptions::OptionSetting("read_write");

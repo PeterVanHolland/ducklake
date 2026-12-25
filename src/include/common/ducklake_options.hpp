@@ -19,6 +19,7 @@
 #include "common/index.hpp"
 
 namespace duckdb {
+struct SecretEntry;
 
 using option_map_t = unordered_map<string, string>;
 
@@ -45,6 +46,8 @@ struct DuckLakeOptions {
 	DuckLakeVersion ducklake_version = DuckLakeVersion::UNSET;
 	//! The branch the catalog is attached at, empty for main
 	string branch_name;
+	//! The secret that the ATTACH took, if it took one
+	shared_ptr<SecretEntry> attached_secret;
 };
 
 } // namespace duckdb

@@ -303,6 +303,7 @@ void DuckLakeSchemaPinState::Clear() {
 	lock_guard<mutex> guard(lock);
 	pins.clear();
 	query_entries.clear();
+	kept.clear();
 }
 
 void DuckLakeSchemaPinState::SetQuery(transaction_t query) {
@@ -327,6 +328,24 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Pin(transaction_t q
 	auto *raw = entry.get();
 	pins.emplace(raw, entry);
 	return query_entries.emplace(schema_version, std::move(entry)).first->second;
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetKept(const string &key) {
+	lock_guard<mutex> guard(lock);
+	auto entry = kept.find(key);
+	return entry == kept.end() ? nullptr : entry->second;
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::Keep(const string &key,
+                                                                  shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	D_ASSERT(entry);
+	lock_guard<mutex> guard(lock);
+	return kept.emplace(key, std::move(entry)).first->second;
+}
+
+void DuckLakeSchemaPinState::ForgetKept() {
+	lock_guard<mutex> guard(lock);
+	kept.clear();
 }
 
 void DuckLakeCatalog::EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const {
@@ -601,18 +620,39 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	}
 	auto &cache = GetObjectCacheInstance();
 	auto key = SchemaCacheKey(snapshot.schema_version);
+	// a transaction that cannot read metadata tables created after it started keeps its first schema of known age
+	bool keeps_schema = !transaction.GetMetadataManager().FindsConcurrentlyCreatedTables();
+	if (keeps_schema) {
+		auto kept = transaction.GetKeptSchemaCacheEntry(key);
+		if (kept) {
+			return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(kept));
+		}
+	}
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 	if (!cached) {
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
 		SharedLoadGuard shared_load(*this, key);
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
+			// only a transaction that keeps its schema compares it, reading it can cost a query
+			auto loaded_snapshot = keeps_schema ? transaction.GetMetadataViewSnapshotId() : snapshot.snapshot_id;
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
 			lock_guard<mutex> guard(cache_entries_lock);
 			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
-			                                                     GetNewUncommittedCatalogVersion());
+			                                                     GetNewUncommittedCatalogVersion(), loaded_snapshot);
 			TrackCacheEntry(key, cached);
 		}
+	}
+	// a schema of unknown age serves this statement only
+	if (keeps_schema && cached->loaded_snapshot != DConstants::INVALID_INDEX) {
+		// a schema loaded after the transaction started can list inlined tables that the transaction cannot read
+		if (cached->loaded_snapshot > snapshot.snapshot_id &&
+		    cached->loaded_snapshot > transaction.GetMetadataViewSnapshotId()) {
+			auto loaded_snapshot = transaction.GetMetadataViewSnapshotId();
+			cached = make_shared_ptr<DuckLakeSchemaCacheEntry>(LoadSchemaForSnapshot(transaction, snapshot),
+			                                                   GetNewUncommittedCatalogVersion(), loaded_snapshot);
+		}
+		cached = transaction.KeepSchemaCacheEntry(key, std::move(cached));
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }

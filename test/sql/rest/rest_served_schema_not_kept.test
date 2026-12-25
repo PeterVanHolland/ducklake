@@ -1,0 +1,80 @@
+# name: test/sql/rest/rest_served_schema_not_kept.test
+# description: A direct transaction loads its own schema once the one a REST server loaded behind a flush is dropped
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.orders AS SELECT range::INTEGER AS id FROM range(1000)
+
+statement ok
+CREATE TABLE lake.approved (id INTEGER)
+
+statement ok
+INSERT INTO lake.approved VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE lake.approved ADD COLUMN note VARCHAR
+
+statement ok
+INSERT INTO lake.orders VALUES (1000)
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS rlake
+
+# the transaction has only its snapshot when the flush drops the inlined table of the rows
+statement ok direct
+BEGIN
+
+query I direct
+SELECT id FROM ducklake_current_snapshot('lake')
+----
+5
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'approved')
+
+# the client reads the old snapshot, the server loads its schema behind the flush
+statement ok client
+SELECT id FROM rlake.approved AT (VERSION => 5) ORDER BY id
+
+query I direct
+SELECT id FROM lake.orders WHERE id = 0
+----
+0
+
+# the expiry drops that schema, the transaction loads it through its own view
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [4])
+
+query I direct
+SELECT id FROM lake.approved ORDER BY id
+----
+1
+2
+3
+
+statement ok direct
+DELETE FROM lake.orders WHERE id NOT IN (SELECT id FROM lake.approved)
+
+statement ok direct
+COMMIT
+
+query I
+SELECT count(*) FROM lake.orders
+----
+3
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

@@ -255,6 +255,9 @@ public:
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! The entry that the running query reads for the schema version, if it has pinned one
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
+	shared_ptr<DuckLakeSchemaCacheEntry> GetKeptSchemaCacheEntry(const string &key);
+	shared_ptr<DuckLakeSchemaCacheEntry> KeepSchemaCacheEntry(const string &key,
+	                                                          shared_ptr<DuckLakeSchemaCacheEntry> entry);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -270,6 +273,8 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
+	//! The newest snapshot of the metadata view, INVALID_INDEX if unknown
+	idx_t GetMetadataViewSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
@@ -629,6 +634,10 @@ private:
 
 	// Invoked at transaction completion, invalidates all schema cache entries referenced by this transaction.
 	void ClearSchemaCachePins();
+	//! Forgets the snapshot and the schemas of the metadata transaction, which a new one replaces
+	void ForgetMetadataView();
+	//! Drops the cached schema of a schema version that the metadata transaction changed
+	void InvalidateSchemaCache(idx_t schema_version);
 
 private:
 	DuckLakeCatalog &ducklake_catalog;
@@ -679,6 +688,10 @@ private:
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	//! The newest snapshot that the metadata transaction sees, read with the latest snapshot or on demand
+	atomic<idx_t> metadata_view_snapshot {DConstants::INVALID_INDEX};
+	//! Whether the transaction read its newest snapshot itself
+	atomic<bool> reads_metadata_view {false};
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;

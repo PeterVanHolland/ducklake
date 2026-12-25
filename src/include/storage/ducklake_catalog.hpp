@@ -118,13 +118,17 @@ struct DuckLakeTableRecordCountCacheEntry : public ObjectCacheEntry {
 
 //! Cache entry for a DuckLake schema version
 struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
-	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p)
-	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p) {
+	DuckLakeSchemaCacheEntry(unique_ptr<DuckLakeCatalogSet> catalog_set_p, idx_t catalog_version_p,
+	                         idx_t loaded_snapshot_p)
+	    : catalog_set(std::move(*catalog_set_p)), catalog_version(catalog_version_p),
+	      loaded_snapshot(loaded_snapshot_p) {
 	}
 
 	DuckLakeCatalogSet catalog_set;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
+	//! The loader's metadata view for kept schemas, INVALID_INDEX if unknown
+	idx_t loaded_snapshot;
 
 	static string ObjectType() {
 		return "ducklake_schema";
@@ -159,6 +163,10 @@ public:
 	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The first entry kept for a schema cache key, which the transaction reads until its metadata transaction ends
+	shared_ptr<DuckLakeSchemaCacheEntry> GetKept(const string &key);
+	shared_ptr<DuckLakeSchemaCacheEntry> Keep(const string &key, shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	void ForgetKept();
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 
@@ -174,6 +182,8 @@ private:
 	transaction_t entries_query = MAXIMUM_QUERY_ID;
 	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
 	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
+	// Maps from the schema cache key to the entry that the transaction keeps reading for it.
+	unordered_map<string, shared_ptr<DuckLakeSchemaCacheEntry>> kept;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };

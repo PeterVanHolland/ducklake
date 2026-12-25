@@ -646,8 +646,6 @@ private:
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
 	unique_ptr<Connection> connection;
-	//! Reads at the head of the catalog, it holds no transaction between two statements
-	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel

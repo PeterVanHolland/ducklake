@@ -165,3 +165,26 @@ query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0, "table_name": "r", "columns": [{"column_name": "v", "column_type": {"id": "variant"}, "default": "CAST(1 AS DECIMAL(0, 0))"}]}}]}')
 ----
 400	DECIMAL type width must be between 1 and 38
+
+# a time zone that the client sets inside a transaction is the one of the defaults after it
+statement ok
+BEGIN
+
+query I
+SELECT i FROM dl.t
+----
+1
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN z TIMESTAMPTZ DEFAULT '2024-01-01 00:00:00'
+
+statement ok
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT initial_default FROM __ducklake_metadata_rest_lake.ducklake_column WHERE column_name = 'z'
+----
+2024-01-01 00:00:00+00

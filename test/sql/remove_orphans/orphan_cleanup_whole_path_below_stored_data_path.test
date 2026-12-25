@@ -1,0 +1,55 @@
+# name: test/sql/remove_orphans/orphan_cleanup_whole_path_below_stored_data_path.test
+# description: The orphan cleanup keeps a file whose row holds a whole path below the stored data path
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/orphan_cleanup_whole_path_below_stored_data_path.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/orphan_cleanup_whole_path_below_stored_data_path/d/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+# the rows as a writer in the directory above d stored them with DATA_PATH './d/'
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_data_file SET path = 'd/main/t/' || path, path_is_relative = false
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = './d/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+# a file that no table names
+statement ok
+COPY (SELECT 1 AS id) TO '{TEST_DIR}/orphan_cleanup_whole_path_below_stored_data_path/d/main/t/stranger.parquet'
+
+# a client of another working directory attaches with the full data path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/orphan_cleanup_whole_path_below_stored_data_path/d/', OVERRIDE_DATA_PATH true)
+
+query II
+SELECT count(*), bool_and(NOT path_is_relative::BOOLEAN AND path LIKE 'd/main/t/%')
+FROM __ducklake_metadata_lake.ducklake_data_file
+----
+1	true
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', dry_run => true, cleanup_all => true)
+----
+stranger.parquet
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE parse_filename(file) = 'stranger.parquet')
+FROM glob('{TEST_DIR}/orphan_cleanup_whole_path_below_stored_data_path/d/main/t/*.parquet')
+----
+1	0

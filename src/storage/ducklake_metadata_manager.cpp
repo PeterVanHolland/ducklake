@@ -10594,6 +10594,28 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path));
 	}
+	// a known path below the stored data path is the same file below the data path of the session
+	auto &catalog = transaction.GetCatalog();
+	string stored_data_path;
+	string stored_root;
+	string session_root;
+	if (catalog.TryGetConfigOption("data_path", stored_data_path, {}) && !stored_data_path.empty()) {
+		stored_root = CanonicalFilePath(stored_data_path);
+		session_root = CanonicalFilePath(catalog.DataPath());
+		StringUtil::RTrim(stored_root, "/\\");
+		StringUtil::RTrim(session_root, "/\\");
+	}
+	vector<string> moved_files;
+	if (stored_root != session_root) {
+		for (auto &known_file : known_files) {
+			auto is_below = known_file.size() > stored_root.size() && StringUtil::StartsWith(known_file, stored_root) &&
+			                (known_file[stored_root.size()] == '/' || known_file[stored_root.size()] == '\\');
+			if (is_below) {
+				moved_files.push_back(session_root + known_file.substr(stored_root.size()));
+			}
+		}
+	}
+	known_files.insert(moved_files.begin(), moved_files.end());
 
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {

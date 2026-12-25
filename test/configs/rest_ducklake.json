@@ -176,6 +176,8 @@
         "test/sql/data_inlining/data_inlining_variant_unencodable.test",
         "test/sql/data_inlining/flush_concurrent_insert.test",
         "test/sql/data_inlining/partition_inlining.test",
+        "test/sql/data_inlining/superseded_inlined_table_open_transaction.test",
+        "test/sql/data_inlining/superseded_inlined_table_schema_reload.test",
         "test/sql/delete/delete_file_required_columns.test",
         "test/sql/delete/parquet_deletion_describe.test",
         "test/sql/deletion_inlining/test_deletion_inlining_alter.test",

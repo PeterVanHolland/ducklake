@@ -1,0 +1,84 @@
+# name: test/sql/data_inlining/superseded_inlined_table_detached_reader.test
+# description: An open transaction of a detached lake reads the rows of a superseded inlined table after a flush
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+	(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+CREATE TABLE lake.other (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INTEGER
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS reader (METADATA_CATALOG 'meta')
+
+# con1 fixes its snapshot before the flush
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM reader.other
+----
+0
+
+# con2 uses the lake before it is detached and reads its snapshot after the flush
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM ducklake_settings('reader')
+
+statement ok con3
+DETACH reader
+
+query I con3
+SELECT rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+3
+
+# the flush keeps the superseded table while con1 is open
+query I con3
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+----
+2
+
+# con2 loads the schema after the flush
+query II con2
+SELECT count(*), sum(id) FROM reader.t
+----
+3	6
+
+query II con1
+SELECT count(*), sum(id) FROM reader.t
+----
+3	6
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+# the next flush drops the table that con1 kept
+statement ok con3
+CALL ducklake_flush_inlined_data('lake')
+
+query I con3
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 't')
+----
+1

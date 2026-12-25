@@ -1,0 +1,78 @@
+# name: test/sql/data_inlining/superseded_inlined_table_refused_start.test
+# description: A transaction start that the DuckLake refuses for its name leaves no transaction that defers a drop
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_first.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_first_files')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS prep
+	(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_second_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE prep.t (i INTEGER)
+
+statement ok
+INSERT INTO prep.t VALUES (1), (2)
+
+statement ok
+ALTER TABLE prep.t ADD COLUMN c INTEGER
+
+statement ok
+INSERT INTO prep.t VALUES (3, 3)
+
+query I
+SELECT count(*) FROM __ducklake_metadata_prep.ducklake_inlined_data_tables
+----
+2
+
+statement ok
+DETACH prep
+
+statement ok con1
+SET immediate_transaction_mode = true
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_second.db' AS lake
+	(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_second_files', DATA_INLINING_ROW_LIMIT 10)
+
+# database_size starts the replacement lake's transaction and loads its snapshot
+statement error con1
+PRAGMA database_size
+----
+was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+# the flush drops the superseded inlined table, no transaction is left that could read it
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+query I con2
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables
+----
+1
+
+query II con2
+SELECT sum(i), sum(c) FROM lake.t
+----
+6	3

@@ -1,0 +1,70 @@
+# name: test/sql/data_inlining/superseded_inlined_table_attach_rollback.test
+# description: A schema change looks for open transactions while an ATTACH of the same metadata catalog is rolled back
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+	(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+# a rolled back ATTACH frees the schema that it loaded, which takes longer with more tables
+statement ok
+BEGIN
+
+loop i 0 2000
+
+statement ok
+CREATE TABLE lake.t{i} (id INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+concurrentloop threadid 0 4
+
+loop i 0 20
+
+onlyif threadid=0
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INTEGER
+
+onlyif threadid=0
+statement ok
+ALTER TABLE lake.t DROP COLUMN c
+
+skipif threadid=0
+statement ok
+BEGIN
+
+skipif threadid=0
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS other{threadid} (METADATA_CATALOG 'meta')
+
+skipif threadid=0
+query I
+SELECT count(*) FROM other{threadid}.t
+----
+0
+
+skipif threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+query I
+SELECT id FROM lake.t
+----
+1

@@ -62,6 +62,51 @@ SELECT (SELECT count(*) FROM ducklake_list_files('ducklake', 'big_struct')),
 ----
 1	1
 
+# Columns count together, and rows that share a list of strings count it for every row
+statement ok
+CREATE TABLE ducklake.two_columns AS SELECT repeat('a', 90000) AS a, repeat('b', 90000) AS b
+
+statement ok
+CREATE TABLE ducklake.shared_strings AS
+SELECT l FROM (SELECT list(repeat('x', 60)) AS l FROM range(300)), range(10)
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('ducklake', 'two_columns')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'shared_strings'))
+----
+1	1
+
+query III
+SELECT (SELECT strlen(a) + strlen(b) FROM ducklake.two_columns), count(*), sum(len(l)) FROM ducklake.shared_strings
+----
+180000	10	3000
+
+# Rows that a filter leaves out and NULL values do not count
+statement ok
+SET disabled_optimizers = 'filter_pushdown'
+
+statement ok
+CREATE TABLE ducklake.selected AS SELECT l FROM memory.source WHERE id % 2 = 0
+
+statement ok
+SET disabled_optimizers = ''
+
+statement ok
+CREATE TABLE ducklake.null_rows AS
+SELECT NULL::VARCHAR AS s, NULL::BIGINT[] AS l, NULL::STRUCT(s VARCHAR) AS st FROM range(10)
+
+query II
+SELECT (SELECT count(*) FROM ducklake_list_files('ducklake', 'selected')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'null_rows'))
+----
+0	0
+
+query II
+SELECT (SELECT l FROM ducklake.selected),
+	(SELECT count(*) FROM ducklake.null_rows WHERE s IS NULL AND l IS NULL AND st IS NULL)
+----
+[1, 2, 3]	10
+
 # The columns of a wide row do not count against the bound
 statement ok
 CREATE TABLE ducklake.wide AS
@@ -96,3 +141,42 @@ query II
 SELECT (SELECT count(*) FROM ducklake_list_files('ducklake', 'raised')), (SELECT len(l) FROM ducklake.raised)
 ----
 0	100000
+
+# A limit of one row lowers the bound to 16 KiB, and lists in lists, maps, structs, variants and blobs count
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 1)
+
+statement ok
+CREATE TABLE ducklake.nested_list AS SELECT [[repeat('x', 20000)]] AS l
+
+statement ok
+CREATE TABLE ducklake.map_value AS SELECT map(['k'], [repeat('x', 20000)]) AS m
+
+statement ok
+CREATE TABLE ducklake.nested_struct AS SELECT {'a': {'b': [repeat('x', 20000)]}} AS st
+
+statement ok
+CREATE TABLE ducklake.variant_value AS SELECT repeat('x', 20000)::VARIANT AS v
+
+statement ok
+CREATE TABLE ducklake.blob_value AS SELECT repeat('x', 20000)::BLOB AS b
+
+statement ok
+CREATE TABLE ducklake.small_map AS SELECT map(['k'], ['v']) AS m
+
+query IIIIII
+SELECT (SELECT count(*) FROM ducklake_list_files('ducklake', 'nested_list')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'map_value')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'nested_struct')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'variant_value')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'blob_value')),
+	(SELECT count(*) FROM ducklake_list_files('ducklake', 'small_map'))
+----
+1	1	1	1	1	0
+
+query IIIII
+SELECT (SELECT strlen(l[1][1]) FROM ducklake.nested_list), (SELECT strlen(m['k']) FROM ducklake.map_value),
+	(SELECT strlen(st.a.b[1]) FROM ducklake.nested_struct), (SELECT strlen(v::VARCHAR) FROM ducklake.variant_value),
+	(SELECT octet_length(b) FROM ducklake.blob_value)
+----
+20000	20000	20000	20000	20000

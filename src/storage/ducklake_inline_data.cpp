@@ -131,7 +131,7 @@ static bool RequiresOneThread(const DuckLakeInlineData &op) {
 //! Inlined rows are written into the metadata catalog, so their data is bounded per row of the limit
 static constexpr idx_t MAX_INLINED_BYTES_PER_ROW = 16384;
 
-//! Bytes of the strings and list elements of a vector, sized until they exceed the budget
+//! Bytes of the strings and list elements of a vector; sizing a list or struct stops once it exceeds the budget
 static idx_t VariableDataSize(const Vector &vector, bool count_values, idx_t budget) {
 	auto physical_type = vector.GetType().InternalType();
 	idx_t size = count_values ? vector.size() * GetTypeIdSize(physical_type) : 0;

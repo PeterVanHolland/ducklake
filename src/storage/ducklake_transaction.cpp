@@ -191,6 +191,47 @@ shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedDat
 	return result;
 }
 
+optional_ptr<DuckLakeDataFile> LocalTableChanges::FindAddedFile(FileSystem &fs, const string &path,
+                                                                optional_ptr<const DuckLakeDataFile> dropped_file,
+                                                                optional_idx dropped_table) {
+	// an added file can be registered under another spelling of its path
+	string canonical_path;
+	for (auto &entry : changes) {
+		if (dropped_table.IsValid() && entry.first.index == dropped_table.GetIndex()) {
+			continue;
+		}
+		for (auto &file : entry.second.new_data_files) {
+			if (dropped_file && &file == dropped_file.get()) {
+				continue;
+			}
+			if (file.file_name == path) {
+				return file;
+			}
+			if (file.created_by_ducklake) {
+				continue;
+			}
+			if (canonical_path.empty()) {
+				canonical_path = fs.CanonicalizePath(path);
+			}
+			if (fs.CanonicalizePath(file.file_name) == canonical_path) {
+				return file;
+			}
+		}
+	}
+	return nullptr;
+}
+
+bool LocalTableChanges::HandOverFile(FileSystem &fs, const string &path,
+                                     optional_ptr<const DuckLakeDataFile> dropped_file, optional_idx dropped_table) {
+	auto shared = FindAddedFile(fs, path, dropped_file, dropped_table);
+	if (!shared) {
+		return false;
+	}
+	// this entry counts as the writer of the file from now on
+	shared->created_by_ducklake = true;
+	return true;
+}
+
 LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
                                                                    const string &path) {
 	lock_guard<mutex> guard(lock);
@@ -211,7 +252,9 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 				dropped_files.push_back(del_file.file_name);
 			}
 			// found the file - delete it from the table list and from disk if DuckLake owns it
-			if (file.created_by_ducklake) {
+			// another entry at its path takes the file over, also a second one of the same table
+			if (file.created_by_ducklake &&
+			    !HandOverFile(FileSystem::GetFileSystem(context), path, file, optional_idx())) {
 				dropped_files.push_back(path);
 			}
 			table_files.erase_at(i);
@@ -740,19 +783,27 @@ void LocalTableChanges::TransactionLocalDelete(ClientContext &context, TableInde
 void LocalTableChanges::CleanupFiles(ClientContext &context, TableIndex table_id) {
 	lock_guard<mutex> guard(lock);
 	auto table_entry = changes.find(table_id);
-	if (table_entry != changes.end()) {
-		auto &fs = FileSystem::GetFileSystem(context);
-		vector<string> data_files;
-		vector<string> other_files;
-		table_entry->second.AddWrittenFiles(data_files, other_files, false);
-		for (auto &file_name : data_files) {
-			fs.RemoveFile(file_name);
-		}
-		for (auto &file_name : other_files) {
-			fs.TryRemoveFile(file_name);
-		}
-		changes.erase(table_entry);
+	if (table_entry == changes.end()) {
+		return;
 	}
+	// the entry is erased last, so that a rollback removes the files if a removal fails here
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto &table_changes = table_entry->second;
+	for (auto &file : table_changes.new_data_files) {
+		if (file.created_by_ducklake && !HandOverFile(fs, file.file_name, nullptr, table_id.index)) {
+			fs.RemoveFile(file.file_name);
+		}
+	}
+	// the files a compaction wrote can be added to another table as well
+	for (auto &compaction : table_changes.compactions) {
+		for (auto &file : compaction.written_files) {
+			if (!HandOverFile(fs, file.file_name, nullptr, table_id.index)) {
+				fs.TryRemoveFile(file.file_name);
+			}
+		}
+	}
+	ForEachDeleteFile(table_changes, [&](const DuckLakeDeleteFile &file) { fs.TryRemoveFile(file.file_name); });
+	changes.erase(table_entry);
 }
 
 void LocalTableChanges::Forget(TableIndex table_id) {

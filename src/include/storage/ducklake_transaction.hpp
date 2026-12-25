@@ -191,6 +191,13 @@ public:
 private:
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
+	//! Another entry at the path, apart from the dropped entry or the dropped table
+	optional_ptr<DuckLakeDataFile> FindAddedFile(FileSystem &fs, const string &path,
+	                                             optional_ptr<const DuckLakeDataFile> dropped_file,
+	                                             optional_idx dropped_table);
+	//! Hands a file the transaction wrote over to another entry at its path, false without one
+	bool HandOverFile(FileSystem &fs, const string &path, optional_ptr<const DuckLakeDataFile> dropped_file,
+	                  optional_idx dropped_table);
 
 private:
 	mutable mutex lock;

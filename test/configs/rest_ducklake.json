@@ -146,6 +146,7 @@
         "test/sql/add_files/add_files_iceberg_row_lineage_compaction.test",
         "test/sql/add_files/add_files_overlapping_globs.test",
         "test/sql/add_files/add_files_row_lineage_columns.test",
+        "test/sql/add_files/add_files_shared_local_file_delete.test",
         "test/sql/add_files/add_removed_files.test",
         "test/sql/alter/struct_evolution_reorder.test",
         "test/sql/catalog/nested_schema/nested_functions.test",

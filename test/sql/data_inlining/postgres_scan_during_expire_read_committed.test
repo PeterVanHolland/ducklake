@@ -26,6 +26,10 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t SELECT range FROM range(200000)
 
+# the scanner reads the rows before their ends once the table has a page count
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ANALYZE ducklake_inlined_data_1_1')
+
 statement ok
 CREATE TABLE first AS SELECT id AS snapshot FROM ducklake_current_snapshot('dl')
 
@@ -43,7 +47,7 @@ skipif k=3
 statement ok
 INSERT INTO wrong SELECT {k}, {j}, snapshot, scanned
 FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) AS snapshot, (SELECT sum(1) FROM dl.t) AS scanned)
-WHERE (snapshot - (SELECT snapshot FROM first)) % 3 <> 1 AND scanned <> 200000
+WHERE (snapshot - (SELECT snapshot FROM first)) % 3 <> 1 AND scanned IS DISTINCT FROM 200000
 
 endloop
 

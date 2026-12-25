@@ -87,9 +87,6 @@ PhysicalOperator &DuckLakeLogicalCompaction::CreatePlan(ClientContext &context, 
 		}
 		transaction.ReleaseMetadataTransaction();
 	}
-	if (ordered_input) {
-		DuckLakeInsert::PreserveSortedOrder(child.Cast<PhysicalCopyToFile>());
-	}
 	return planner.Make<DuckLakeCompaction>(types, table, std::move(source_files), std::move(encryption_key),
 	                                        partition_id, std::move(partition_values), row_id_start, child, type);
 }
@@ -199,21 +196,11 @@ string DuckLakeCompaction::GetName() const {
 }
 
 DuckLakeCompactor::DuckLakeCompactor(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-                                     Binder &binder, TableIndex table_id, uint64_t max_files,
-                                     DuckLakeMergeAdjacentOptions options)
+                                     Binder &binder, TableIndex table_id, CompactionType type, uint64_t max_files,
+                                     DuckLakeMergeAdjacentOptions options, double delete_threshold)
     : context(context), catalog(catalog), transaction(transaction), binder(binder), table_id(table_id),
-      max_files(max_files), options(options), type(CompactionType::MERGE_ADJACENT_TABLES) {
+      max_files(max_files), delete_threshold(delete_threshold), options(std::move(options)), type(type) {
 }
-
-DuckLakeCompactor::DuckLakeCompactor(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-                                     Binder &binder, TableIndex table_id, uint64_t max_files, double delete_threshold_p)
-    : context(context), catalog(catalog), transaction(transaction), binder(binder), table_id(table_id),
-      max_files(max_files), delete_threshold(delete_threshold_p), type(CompactionType::REWRITE_DELETES) {
-}
-
-struct DuckLakeCompactionCandidates {
-	vector<idx_t> candidate_files;
-};
 
 struct DuckLakeCompactionGroup {
 	//! Unset when the file can be rewritten under the latest schema (compatible files then share one bucket);
@@ -324,13 +311,13 @@ static void GetStoredTypes(const vector<MultiFileColumnDefinition> &columns,
 	}
 }
 
-//! The type that the Parquet reader returns for a column of the type in a data file: DOUBLE for a HUGEINT, and
-//! TIMESTAMP for a timestamp in seconds or milliseconds
+//! The type that the Parquet reader returns for a column of the type in a data file: DECIMAL(39,0) for a HUGEINT,
+//! and TIMESTAMP for a timestamp in seconds or milliseconds
 static LogicalType GetStoredType(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::UHUGEINT:
-		return LogicalType::DOUBLE;
+		return LogicalType::DECIMAL(39, 0);
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::TIMESTAMP_MS:
 		return LogicalType::TIMESTAMP;
@@ -384,7 +371,29 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	auto &latest_table = latest_entry ? latest_entry->Cast<DuckLakeTableEntry>() : table;
 	auto &latest_field_data = latest_table.GetFieldData();
 	const idx_t latest_schema_version = snapshot.schema_version;
-	unordered_map<idx_t, bool> merges_into_latest_schema;
+	// how the fields of a schema version read in the latest schema
+	struct SchemaVersionChanges {
+		bool fields_preserved = false;
+		bool timestamps_retyped = false;
+		// the leaf fields that the latest schema has in another type or no longer has
+		vector<reference<const DuckLakeFieldId>> changed_fields;
+	};
+	unordered_map<idx_t, SchemaVersionChanges> version_changes;
+	auto get_version_changes = [&](idx_t schema_version) -> const SchemaVersionChanges & {
+		auto entry = version_changes.find(schema_version);
+		if (entry == version_changes.end()) {
+			SchemaVersionChanges changes;
+			auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
+			if (version_table) {
+				auto &field_ids = version_table->GetFieldData().GetFieldIds();
+				changes.fields_preserved = FieldsPreservedInLatest(field_ids, latest_field_data);
+				changes.timestamps_retyped = TimestampRetypedInLatest(field_ids, latest_field_data);
+				GetFieldsChangedInLatest(field_ids, latest_field_data, changes.changed_fields);
+			}
+			entry = version_changes.emplace(schema_version, changes).first;
+		}
+		return entry->second;
+	};
 	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
@@ -397,35 +406,23 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			// DuckLake 1.0 compaction derives the schema of a file from its begin snapshot
 			return false;
 		}
-		auto cached = merges_into_latest_schema.find(schema_version);
-		if (cached != merges_into_latest_schema.end()) {
-			return cached->second;
-		}
-		auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
-		bool result =
-		    version_table && FieldsPreservedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data);
-		merges_into_latest_schema[schema_version] = result;
-		return result;
+		return get_version_changes(schema_version).fields_preserved;
 	};
 	// an added file can hold timestamps finer than its schema version, which reading at that version rounds
-	unordered_map<idx_t, bool> rounds_added_timestamps;
 	auto rounds_added_file = [&](idx_t schema_version) -> bool {
-		if (schema_version == latest_schema_version) {
+		return schema_version != latest_schema_version && get_version_changes(schema_version).timestamps_retyped;
+	};
+	// a group of such a schema version is read in a type that the latest schema no longer has
+	auto reads_changed_fields = [&](idx_t schema_version) -> bool {
+		if (catalog.OnBranch()) {
+			// no file of a branch lies below a later schema change
 			return false;
 		}
-		auto cached = rounds_added_timestamps.find(schema_version);
-		if (cached != rounds_added_timestamps.end()) {
-			return cached->second;
-		}
-		auto version_table = catalog.GetTableAtSchemaVersion(transaction, table_id, schema_version);
-		bool result =
-		    version_table && TimestampRetypedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data);
-		rounds_added_timestamps[schema_version] = result;
-		return result;
+		return schema_version != latest_schema_version && !get_version_changes(schema_version).changed_fields.empty();
 	};
 
 	// iterate over the files and split into separate compaction groups
-	compaction_map_t<DuckLakeCompactionCandidates> candidates;
+	compaction_map_t<vector<idx_t>> candidates;
 	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
 		auto &candidate = files[file_idx];
 		if (candidate.file.data.file_size_bytes >= target_file_size && type != CompactionType::REWRITE_DELETES) {
@@ -452,102 +449,99 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			// incompatible with the latest schema - keep this file isolated in its own schema_version group
 			group.schema_version = candidate.schema_version;
 		}
+		if (group.schema_version.IsValid() && candidate.file.mapping_id.IsValid() &&
+		    reads_changed_fields(candidate.schema_version)) {
+			// an added file is left out unopened: its columns are found by name, not by the field ids
+			continue;
+		}
 		group.partition_id = candidate.file.partition_id;
 		group.partition_values = candidate.file.partition_values;
 
-		candidates[group].candidate_files.push_back(file_idx);
+		candidates[group].push_back(file_idx);
 	}
 
 	// we have gathered all the candidate files per compaction group
 	// iterate over them to generate actual compaction commands
 	uint64_t compacted_files = 0;
 	for (auto &entry : candidates) {
-		auto &candidate_list = entry.second.candidate_files;
+		auto &candidate_list = entry.second;
 		if (type == CompactionType::MERGE_ADJACENT_TABLES && candidate_list.size() <= 1) {
 			// we need at least 2 files to consider a merge
 			continue;
 		}
 		// groups with an unset schema_version contain files that must be rewritten under the latest schema
 		const bool bind_to_latest = !entry.first.schema_version.IsValid();
-		// the fields that the group is read in and that the latest schema has changed
-		vector<reference<const DuckLakeFieldId>> changed_fields;
-		if (!bind_to_latest && entry.first.schema_version.GetIndex() != latest_schema_version) {
-			auto version_table =
-			    catalog.GetTableAtSchemaVersion(transaction, table_id, entry.first.schema_version.GetIndex());
-			if (version_table) {
-				GetFieldsChangedInLatest(version_table->GetFieldData().GetFieldIds(), latest_field_data,
-				                         changed_fields);
+		// the files that were opened and store the changed fields as a file of their schema version does
+		unordered_set<idx_t> opened_files;
+		// moves the files of a batch that store such a field in another type in front of it, returns how many
+		auto leave_out_files = [&](idx_t start_idx, idx_t end_idx) -> idx_t {
+			if (bind_to_latest || !reads_changed_fields(entry.first.schema_version.GetIndex())) {
+				return 0;
 			}
-		}
-		// a merge writes a batch of two files or more, a rewrite every batch
-		const idx_t written_batch_size = type == CompactionType::MERGE_ADJACENT_TABLES ? 2 : 1;
-		// the files of the batch that is being formed
-		vector<idx_t> batch;
-		idx_t current_file_size = 0;
-		// the first file of a merge batch is only opened once a second file joins it
-		bool first_file_unopened = false;
-		auto close_batch = [&]() {
-			if (batch.size() >= written_batch_size) {
+			auto &changed_fields = get_version_changes(entry.first.schema_version.GetIndex()).changed_fields;
+			auto stores_other_type = [&](idx_t file_idx) {
+				if (opened_files.count(file_idx)) {
+					return false;
+				}
+				if (!StoresFieldsOfVersion(context, files[file_idx].file.data, changed_fields)) {
+					return true;
+				}
+				opened_files.insert(file_idx);
+				return false;
+			};
+			auto batch_start = candidate_list.begin() + NumericCast<int64_t>(start_idx);
+			auto batch_end = candidate_list.begin() + NumericCast<int64_t>(end_idx);
+			return NumericCast<idx_t>(std::stable_partition(batch_start, batch_end, stores_other_type) - batch_start);
+		};
+		for (idx_t start_idx = 0; start_idx < candidate_list.size(); start_idx++) {
+			// check if we can merge this file with subsequent files
+			idx_t current_file_size = 0;
+			idx_t compaction_idx;
+			for (compaction_idx = start_idx; compaction_idx < candidate_list.size(); compaction_idx++) {
+				auto candidate_idx = candidate_list[compaction_idx];
+				auto &candidate = files[candidate_idx];
+				idx_t file_size = candidate.file.data.file_size_bytes;
+				if (type == CompactionType::REWRITE_DELETES) {
+					// estimate size of remaining rows
+					file_size *= (1 - candidate.delete_ratio);
+				}
+				const int64_t current_size_diff = NumericCast<int64_t>(current_file_size) - target_file_size;
+				const int64_t merged_size_diff = NumericCast<int64_t>(current_file_size + file_size) - target_file_size;
+				if (current_file_size > 0 && std::abs(merged_size_diff) >= std::abs(current_size_diff)) {
+					// adding this file would move away from target_file_size - stop
+					break;
+				}
+				// this file can be compacted along with the neighbors
+				current_file_size += file_size;
+			}
+
+			if (start_idx < compaction_idx) {
+				idx_t compaction_file_count = compaction_idx - start_idx;
+				if (type == CompactionType::MERGE_ADJACENT_TABLES && compaction_file_count == 1) {
+					// If we only have one file to merge, we have nothing to compact
+					continue;
+				}
+				// read as the type of its version and then as a later type, a value can differ from a direct read
+				idx_t left_out_files = leave_out_files(start_idx, compaction_idx);
+				if (left_out_files > 0) {
+					// the files that are left form their batch again
+					start_idx += left_out_files - 1;
+					continue;
+				}
 				vector<DuckLakeCompactionFileEntry> compaction_files;
-				for (auto file_idx : batch) {
-					compaction_files.push_back(std::move(files[file_idx]));
+				for (idx_t i = start_idx; i < compaction_idx; i++) {
+					compaction_files.push_back(std::move(files[candidate_list[i]]));
 				}
 				auto command = GenerateCompactionCommand(std::move(compaction_files), bind_to_latest);
 				if (command) {
 					compactions.push_back(std::move(command));
 				}
+				start_idx += compaction_file_count - 1;
 			}
-			// a batch of one file, which a merge does not write, counts as well
 			compacted_files++;
-			batch.clear();
-			current_file_size = 0;
-			first_file_unopened = false;
-		};
-		auto stores_fields_of_version = [&](idx_t file_idx) {
-			return StoresFieldsOfVersion(context, files[file_idx].file.data, changed_fields);
-		};
-		for (auto candidate_idx : candidate_list) {
-			auto &candidate = files[candidate_idx];
-			if (!changed_fields.empty() && candidate.file.mapping_id.IsValid()) {
-				// an added file is left out unopened: its columns are found by name, not by the field ids
-				continue;
+			if (compacted_files >= max_files) {
+				break;
 			}
-			idx_t file_size = candidate.file.data.file_size_bytes;
-			if (type == CompactionType::REWRITE_DELETES) {
-				// estimate size of remaining rows
-				file_size *= (1 - candidate.delete_ratio);
-			}
-			const int64_t current_size_diff = NumericCast<int64_t>(current_file_size) - target_file_size;
-			const int64_t merged_size_diff = NumericCast<int64_t>(current_file_size + file_size) - target_file_size;
-			if (current_file_size > 0 && std::abs(merged_size_diff) >= std::abs(current_size_diff)) {
-				// adding this file would move away from target_file_size - the batch is complete
-				close_batch();
-				if (compacted_files >= max_files) {
-					break;
-				}
-			}
-			if (!changed_fields.empty()) {
-				// read as the type of its version and then as a later type, a value can differ from a direct read:
-				// such a file is left out. A file is opened when the batch it joins is one that is written
-				if (first_file_unopened) {
-					first_file_unopened = false;
-					if (!stores_fields_of_version(batch[0])) {
-						batch.clear();
-						current_file_size = 0;
-					}
-				}
-				if (batch.size() + 1 < written_batch_size) {
-					first_file_unopened = true;
-				} else if (!stores_fields_of_version(candidate_idx)) {
-					continue;
-				}
-			}
-			// this file can be compacted along with the neighbors
-			batch.push_back(candidate_idx);
-			current_file_size += file_size;
-		}
-		if (!batch.empty() && compacted_files < max_files) {
-			close_batch();
 		}
 		if (compacted_files >= max_files) {
 			break;
@@ -684,15 +678,14 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 	return partition_table;
 }
 
-DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
+DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeTransaction &transaction,
                                                            const DuckLakeTableEntry &table) {
 	// by id, since the table can have been renamed and its old name taken by another table
-	auto latest_entry = transaction.GetLocalEntryById(table.GetTableId());
+	auto latest_entry = transaction.GetLatestEntryById(table.GetTableId());
 	if (!latest_entry) {
-		latest_entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table.GetTableId());
-		if (!latest_entry) {
-			throw InternalException("DuckLakeCompactor: failed to find latest table entry");
-		}
+		// LCOV_EXCL_START
+		throw InternalException("DuckLakeCompactor: failed to find latest table entry");
+		// LCOV_EXCL_STOP
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
 }
@@ -789,7 +782,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 			break;
 		}
 		case CompactionType::MERGE_ADJACENT_TABLES: {
-			if (!source.delete_files.empty() && type == CompactionType::MERGE_ADJACENT_TABLES) {
+			if (!source.delete_files.empty()) {
 				// Merge Adjacent Tables does not support compaction
 				throw InternalException("merge_adjacent_files should not be used to rewrite files with deletes");
 			}
@@ -818,7 +811,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		// LCOV_EXCL_STOP
 	}
 
-	auto &latest_table = GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = GetLatestTableEntry(transaction, table);
 
 	string data_path;
 	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
@@ -842,17 +835,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		}
 	}
 
-	bool write_snapshot_id = false;
-	switch (type) {
-	case CompactionType::MERGE_ADJACENT_TABLES:
-		write_snapshot_id = true;
-		break;
-	case CompactionType::REWRITE_DELETES:
-		break;
-	default:
-		throw InternalException("Invalid Compaction Type");
-	}
-
+	bool write_snapshot_id = type == CompactionType::MERGE_ADJACENT_TABLES;
 	DuckLakeCopyInput copy_input(context, table, data_path);
 	// merge_adjacent_files does not use partitioning information - instead we always merge within partitions
 	copy_input.partition_data = nullptr;
@@ -877,7 +860,9 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	bool merge_in_order = type == CompactionType::MERGE_ADJACENT_TABLES && files_are_adjacent;
 	copy->table_index = binder.GenerateTableIndex();
 	if (!merge_in_order) {
-		copy->preserve_order = PreserveOrderType::DONT_PRESERVE_ORDER;
+		// a sorted rewrite keeps its order across the files it rotates
+		copy->preserve_order =
+		    sort_applied ? PreserveOrderType::PRESERVE_ORDER : PreserveOrderType::DONT_PRESERVE_ORDER;
 	} else {
 		auto &fs = FileSystem::GetFileSystem(context);
 		copy->file_path = copy->filename_pattern.CreateFilename(fs, copy->file_path, "parquet", 0);
@@ -897,7 +882,6 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	auto compaction = make_uniq<DuckLakeLogicalCompaction>(
 	    binder.GenerateTableIndex(), table, std::move(actionable_source_files), std::move(copy_input.encryption_key),
 	    partition_id, std::move(partition_values), target_row_id_start, type);
-	compaction->ordered_input = sort_applied && !merge_in_order;
 	compaction->children.push_back(std::move(copy));
 	return std::move(compaction);
 }
@@ -924,35 +908,24 @@ static unique_ptr<LogicalOperator> GenerateCompactionOperator(TableFunctionBindI
 	return result;
 }
 
-static void GenerateCompaction(ClientContext &context, DuckLakeTransaction &transaction,
-                               DuckLakeCatalog &ducklake_catalog, TableFunctionBindInput &input,
-                               DuckLakeTableEntry &cur_table, CompactionType type, double delete_threshold,
-                               uint64_t max_files, const DuckLakeMergeAdjacentOptions &merge_options,
-                               vector<unique_ptr<LogicalOperator>> &compactions) {
-	switch (type) {
-	case CompactionType::MERGE_ADJACENT_TABLES: {
-		DuckLakeCompactor compactor(context, ducklake_catalog, transaction, *input.binder, cur_table.GetTableId(),
-		                            max_files, merge_options);
-		compactor.GenerateCompactions(cur_table, compactions);
-		break;
+//! An integer option that cannot be negative, invalid if it is not given
+static optional_idx GetUnsignedOption(const TableFunctionBindInput &input, const string &name, bool allow_zero) {
+	Value value;
+	if (!DuckLakeTableFunctionUtil::TryGetNonNullOption(input, name, "integer", value)) {
+		return optional_idx();
 	}
-	case CompactionType::REWRITE_DELETES: {
-		DuckLakeCompactor compactor(context, ducklake_catalog, transaction, *input.binder, cur_table.GetTableId(),
-		                            max_files, delete_threshold);
-		compactor.GenerateCompactions(cur_table, compactions);
-		break;
+	auto number = BigIntValue::Get(value);
+	if (number < 0 || (number == 0 && !allow_zero)) {
+		throw BinderException("The %s option must %s.", name, allow_zero ? "not be negative" : "be greater than zero");
 	}
-	default:
-		throw InternalException("Compaction type not recognized");
-	}
+	return NumericCast<idx_t>(number);
 }
 
 static double GetDeleteThreshold(DuckLakeTableEntry &table_entry, const DuckLakeCatalog &ducklake_catalog,
                                  const TableFunctionBindInput &input) {
-	auto schema_id = table_entry.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
 	// By default, our delete threshold is 0.95 unless it was set in the global rewrite_delete_threshold
-	double delete_threshold =
-	    ducklake_catalog.GetConfigOption<double>("rewrite_delete_threshold", schema_id, table_entry.GetTableId(), 0.95);
+	double delete_threshold = ducklake_catalog.GetConfigOption<double>(
+	    "rewrite_delete_threshold", {table_entry.GetSchemaId(), table_entry.GetTableId()}, 0.95);
 	Value delete_threshold_value;
 	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "delete_threshold", "double", delete_threshold_value)) {
 		// If the user manually sets the parameter, this has priority
@@ -979,6 +952,7 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 	auto &data = data_p.bind_data->Cast<RESTCompactionBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	if (state.executed) {
+		DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 		return;
 	}
 	state.executed = true;
@@ -987,27 +961,22 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		                            "open transaction: commit the changes first");
 	}
 	auto response = data.catalog.get().GetRESTClient().Compact(data.request);
-	idx_t count = 0;
 	for (auto &result : response.results) {
-		if (count >= STANDARD_VECTOR_SIZE) {
-			break;
-		}
-		output.SetValue(0, count, Value(result.schema_name));
-		output.SetValue(1, count, Value(result.table_name));
+		vector<Value> row {Value(result.schema_name), Value(result.table_name)};
 		if (data.flush) {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
 		} else {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
-			output.SetValue(3, count, Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
 		}
-		count++;
+		state.rows.push_back(std::move(row));
 	}
-	output.SetCardinality(count);
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 }
 
-unique_ptr<LogicalOperator> BindRESTCompaction(ClientContext &context, TableFunctionBindInput &input,
-                                               TableIndex bind_index, DuckLakeCatalog &ducklake_catalog,
-                                               RESTCompactionKind kind) {
+unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
+                                               DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
+                                               const vector<Identifier> &names, vector<LogicalType> types) {
 	RESTCompactRequest request;
 	bool flush = kind == RESTCompactionKind::FLUSH_INLINED_DATA;
 	switch (kind) {
@@ -1031,20 +1000,12 @@ unique_ptr<LogicalOperator> BindRESTCompaction(ClientContext &context, TableFunc
 		}
 		request.schema_name = DuckLakeTableFunctionUtil::GetStringOption(input, "schema");
 	}
-	Value value;
-	auto get_number = [&](const char *name, optional_idx &result) {
-		if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, name, "integer", value)) {
-			auto number = BigIntValue::Get(value);
-			if (number < 0) {
-				throw BinderException("The %s option must not be negative.", name);
-			}
-			result = NumericCast<uint64_t>(number);
-		}
-	};
 	if (!flush) {
-		get_number("max_compacted_files", request.max_compacted_files);
-		get_number("min_file_size", request.min_file_size);
-		get_number("max_file_size", request.max_file_size);
+		// the server checks the options as it binds the function
+		request.max_compacted_files = GetUnsignedOption(input, "max_compacted_files", true);
+		request.min_file_size = GetUnsignedOption(input, "min_file_size", true);
+		request.max_file_size = GetUnsignedOption(input, "max_file_size", true);
+		Value value;
 		if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "newer_than", "timestamp", value)) {
 			request.newer_than = value.ToString();
 		}
@@ -1057,22 +1018,10 @@ unique_ptr<LogicalOperator> BindRESTCompaction(ClientContext &context, TableFunc
 	}
 	TableFunction function("ducklake_rest_compaction", {}, RESTCompactionExecute, nullptr, DuckLakeRunOnceState::Init);
 	auto bind_data = make_uniq<RESTCompactionBindData>(ducklake_catalog, std::move(request), flush);
-	vector<Identifier> names {Identifier("schema_name"), Identifier("table_name")};
-	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::VARCHAR};
-	if (flush) {
-		names.emplace_back("rows_flushed");
-		types.push_back(LogicalType::BIGINT);
-	} else {
-		names.emplace_back("files_processed");
-		names.emplace_back("files_created");
-		types.push_back(LogicalType::BIGINT);
-		types.push_back(LogicalType::BIGINT);
-	}
-	auto column_count = names.size();
 	auto get = make_uniq<LogicalGet>(bind_index, BoundTableFunction(std::move(function)), std::move(bind_data),
-	                                 std::move(types), std::move(names));
+	                                 std::move(types), names);
 	auto &column_ids = get->GetMutableColumnIds();
-	for (idx_t i = 0; i < column_count; i++) {
+	for (idx_t i = 0; i < names.size(); i++) {
 		column_ids.emplace_back(i);
 	}
 	return std::move(get);
@@ -1087,44 +1036,26 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	return_names.push_back("files_created");
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	ducklake_catalog.VerifyWritable();
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+	// a compaction and a planned cherry pick share no statement, also where the compaction finds no file
+	transaction.BindWithoutPick(context, type == CompactionType::MERGE_ADJACENT_TABLES ? "ducklake_merge_adjacent_files"
+	                                                                                   : "ducklake_rewrite_data_files");
 	if (ducklake_catalog.IsREST()) {
-		return BindRESTCompaction(context, input, bind_index, ducklake_catalog,
-		                          type == CompactionType::MERGE_ADJACENT_TABLES ? RESTCompactionKind::MERGE_ADJACENT
-		                                                                        : RESTCompactionKind::REWRITE_DELETES);
+		auto kind = type == CompactionType::MERGE_ADJACENT_TABLES ? RESTCompactionKind::MERGE_ADJACENT
+		                                                          : RESTCompactionKind::REWRITE_DELETES;
+		return BindRESTCompaction(input, bind_index, ducklake_catalog, kind, return_names,
+		                          DuckLakeLogicalCompaction::GetResultTypes());
 	}
-	uint64_t max_files = NumericLimits<uint64_t>::Maximum() - 1;
-	Value max_files_value;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "max_compacted_files", "integer", max_files_value)) {
-		auto max_files_count = BigIntValue::Get(max_files_value);
-		if (max_files_count <= 0) {
-			throw BinderException("The max_compacted_files option must be greater than zero.");
-		}
-		max_files = NumericCast<uint64_t>(max_files_count);
-	}
+	auto max_files_option = GetUnsignedOption(input, "max_compacted_files", false);
+	uint64_t max_files =
+	    max_files_option.IsValid() ? max_files_option.GetIndex() : NumericLimits<uint64_t>::Maximum() - 1;
 
 	DuckLakeMergeAdjacentOptions merge_options;
 	auto &min_file_size = merge_options.min_file_size;
-	Value min_file_size_value;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "min_file_size", "integer", min_file_size_value)) {
-		auto min_file_size_bytes = BigIntValue::Get(min_file_size_value);
-		if (min_file_size_bytes < 0) {
-			throw BinderException("The min_file_size option must not be negative.");
-		}
-		min_file_size = NumericCast<uint64_t>(min_file_size_bytes);
-	}
-
 	auto &max_file_size = merge_options.max_file_size;
-	Value max_file_size_value;
-	if (DuckLakeTableFunctionUtil::TryGetNonNullOption(input, "max_file_size", "integer", max_file_size_value)) {
-		auto max_file_size_bytes = BigIntValue::Get(max_file_size_value);
-		if (max_file_size_bytes <= 0) {
-			throw BinderException("The max_file_size option must be greater than zero.");
-		}
-		max_file_size = NumericCast<uint64_t>(max_file_size_bytes);
-	}
-
+	min_file_size = GetUnsignedOption(input, "min_file_size", true);
+	max_file_size = GetUnsignedOption(input, "max_file_size", false);
 	// Validate that min_file_size < max_file_size if both are set
 	if (min_file_size.IsValid() && max_file_size.IsValid() && min_file_size.GetIndex() >= max_file_size.GetIndex()) {
 		throw BinderException("The min_file_size must be less than max_file_size.");
@@ -1167,9 +1098,11 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		if (skip_tables_without_files && !tables_with_files.count(cur_table.GetTableId().index)) {
 			continue;
 		}
-		GenerateCompaction(context, transaction, ducklake_catalog, input, cur_table, type, delete_threshold, max_files,
-		                   merge_options, compactions);
+		DuckLakeCompactor compactor(context, ducklake_catalog, transaction, *input.binder, cur_table.GetTableId(), type,
+		                            max_files, merge_options, delete_threshold);
+		compactor.GenerateCompactions(cur_table, compactions);
 	}
+	transaction.VerifyAttachedBranchRow();
 	return GenerateCompactionOperator(input, bind_index, compactions);
 }
 

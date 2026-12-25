@@ -27,7 +27,7 @@ public:
 
 	const vector<LogicalType> &GetTypes() const;
 	const vector<Identifier> &GetNames() const;
-	//! The columns as the file stores them, with their field ids and nested fields
+	//! The columns as the file holds them, each with its field id, read before the scan starts
 	const vector<MultiFileColumnDefinition> &GetColumns() const;
 
 	//! Find a column by name, returns invalid index if not found

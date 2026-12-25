@@ -193,7 +193,7 @@ SELECT v::BIGINT FROM dl.plain ORDER BY ALL
 16777217
 16777219
 
-# a HUGEINT is stored as a DOUBLE, which is no older type of the column
+# a HUGEINT is stored as a DECIMAL(39,0), which is no older type of the column
 statement ok
 CREATE TABLE dl.huge (v HUGEINT)
 
@@ -250,7 +250,7 @@ SELECT v::BIGINT, w FROM dl.other_column ORDER BY ALL
 16777216	1
 16777220	2
 
-# a HUGEINT that became a FLOAT in its creating transaction is stored as a DOUBLE, wider than its snapshot
+# a HUGEINT that became a FLOAT in its creating transaction is stored as a DECIMAL(39,0), wider than its snapshot
 statement ok
 BEGIN
 

@@ -3,6 +3,7 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
 namespace duckdb {
@@ -19,7 +20,10 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 	if (use_file_metadata) {
 		child_list_t<Value> file_entry;
 		file_entry.emplace_back(MultiFileReader::FILE_PATH_FIELD, Value(file.path));
-		file_entry.emplace_back("file_size", Value::UBIGINT(file.file_size_bytes));
+		// remote readers such as Azure trust the size hint, an unknown size is looked up instead
+		if (file.file_size_bytes > 0) {
+			file_entry.emplace_back("file_size", Value::UBIGINT(file.file_size_bytes));
+		}
 		file_entry.emplace_back("etag", Value(""));
 		file_entry.emplace_back("last_modified", Value::TIMESTAMP(timestamp_t(0)));
 		// files managed by DuckLake are never modified - we can keep them cached
@@ -71,13 +75,12 @@ const vector<Identifier> &ParquetFileScanner::GetNames() const {
 }
 
 const vector<MultiFileColumnDefinition> &ParquetFileScanner::GetColumns() const {
-	auto &initial_reader = bind_data->Cast<MultiFileBindData>().initial_reader;
-	if (!initial_reader) {
-		// LCOV_EXCL_START
-		throw InternalException("ParquetFileScanner: the bind kept no reader of the file");
-		// LCOV_EXCL_STOP
+	// the bind keeps the reader of the file until the scan takes it over
+	auto &reader = bind_data->Cast<MultiFileBindData>().initial_reader;
+	if (!reader) {
+		throw InternalException("ParquetFileScanner - the columns of the file are read before its scan starts");
 	}
-	return initial_reader->GetColumns();
+	return reader->GetColumns();
 }
 
 optional_idx ParquetFileScanner::FindColumn(const Identifier &name) const {

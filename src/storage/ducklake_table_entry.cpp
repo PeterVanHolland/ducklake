@@ -1293,7 +1293,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	}
 
 	// generate a new field id for the column
-	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, &context, false,
+	// a nested type was not checked above
+	bool add_column = !DuckLakeTypes::IsNested(info.new_field.Type());
+	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, &context, add_column,
 	                                                         transaction.TakeInitialDefault());
 
 	ValidateAddedFieldsCanSkipStats(parent_id, *child_field_id);

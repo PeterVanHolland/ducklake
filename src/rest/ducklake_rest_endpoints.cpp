@@ -1058,7 +1058,7 @@ void DuckLakeRESTCommit::CreateTable(RESTCreateTableRequest &parameters) {
 		if (info->columns.ColumnExists(column_definition.Name())) {
 			throw InvalidInputException("create_table defines column \"%s\" twice", column.column_name);
 		}
-		initial_defaults.push_back(DuckLakeRESTCatalogChanges::ReadInitialDefault(context, column));
+		initial_defaults.push_back(DuckLakeRESTCatalogChanges::ReadInitialDefault(context, column, false));
 		info->columns.AddColumn(std::move(column_definition));
 		if (column.not_null) {
 			info->constraints.push_back(make_uniq<NotNullConstraint>(logical_index));
@@ -1150,9 +1150,9 @@ void DuckLakeRESTCommit::CreateMacro(RESTCreateMacroRequest &parameters) {
 static Value GetAddedInitialDefault(ClientContext &context, const RESTAlteration &alteration) {
 	switch (alteration.type) {
 	case RESTAlterationType::ADD_COLUMN:
-		return DuckLakeRESTCatalogChanges::ReadInitialDefault(context, alteration.Cast<RESTAddColumn>().column);
+		return DuckLakeRESTCatalogChanges::ReadInitialDefault(context, alteration.Cast<RESTAddColumn>().column, true);
 	case RESTAlterationType::ADD_FIELD:
-		return DuckLakeRESTCatalogChanges::ReadInitialDefault(context, alteration.Cast<RESTAddField>().field);
+		return DuckLakeRESTCatalogChanges::ReadInitialDefault(context, alteration.Cast<RESTAddField>().field, true);
 	default:
 		return Value();
 	}

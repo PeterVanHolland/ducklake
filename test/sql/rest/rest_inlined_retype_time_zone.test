@@ -205,6 +205,68 @@ SELECT a, b[1].f FROM dl.a
 ----
 ['2024-01-01 00:00:00-08']	2024-01-01 00:00:00-08
 
+# a DELETE and an UPDATE act on the instants that the client reads, and the UPDATE stores them
+statement ok
+CREATE TABLE dl.u (id INTEGER, d DATE, t TIMESTAMP, note VARCHAR)
+
+statement ok
+INSERT INTO dl.u VALUES (1, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00', 'flushed')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+statement ok
+INSERT INTO dl.u VALUES (2, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00', 'inlined')
+
+statement ok
+ALTER TABLE dl.u ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+ALTER TABLE dl.u ALTER COLUMN t TYPE TIMESTAMPTZ
+
+query III
+SELECT id, d, t FROM dl.u ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+statement ok
+DELETE FROM dl.u WHERE d < TIMESTAMPTZ '2024-01-01 00:00:00-08'
+
+query I
+SELECT count(*) FROM dl.u
+----
+2
+
+statement ok
+UPDATE dl.u SET note = 'updated'
+
+query IIII
+SELECT id, d, t, note FROM dl.u ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
+
+# a flush writes the rows of the UPDATE as they are stored
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'u')
+
+query IIII
+SELECT id, d, t, note FROM dl.u ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
+
+statement ok
+SET VARIABLE u_files = (SELECT list(data_file) FROM ducklake_list_files('dl', 'u'))
+
+query IIII
+SELECT id, d, t, note FROM read_parquet(getvariable('u_files'), union_by_name => true)
+WHERE note = 'updated' ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
+
 statement ok
 DETACH dl
 

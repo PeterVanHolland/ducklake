@@ -611,6 +611,7 @@
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_failed_read.test",
         "test/sql/branches/branch_merge_fast.test",
+        "test/sql/branches/branch_merge_sixty_inlined_tables.test",
         "test/sql/branches/branch_merge_flushed_deletion.test",
         "test/sql/branches/branch_merge_flushed_inlined_deletion.test",
         "test/sql/branches/branch_merge_folded_deletions.test",

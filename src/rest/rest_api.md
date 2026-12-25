@@ -195,6 +195,8 @@ the published object and the ordinary data and delete files of the scan are reta
   members besides the table: the request is either the request for the files, or a page token. A client can request the
   pages in parallel and in any order. The server keeps the pages of a scan for a few minutes: after that (or on another
   server) the request fails with a `404`, and a client plans the scan again.
+* A server may order the files of a `scan` by the first terms of `order_by` only and leave the terms past a limit of
+  its own out.
 
 ### Types
 

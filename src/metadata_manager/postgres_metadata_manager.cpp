@@ -678,6 +678,11 @@ bool PostgresMetadataManager::MaterializeStatsCTEs() const {
 	return true;
 }
 
+idx_t PostgresMetadataManager::FileListJoinBudget() const {
+	// Postgres plans the file list query
+	return DuckLakeUtil::DebugPlanDepthBudget(transaction.GetCatalog().GetDatabase());
+}
+
 bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t partition_id,
                                                    const vector<PartitionKeyFilter> &keys, DuckLakeSnapshot snapshot,
                                                    const string &metadata_table_prefix, PartitionFiles &files) {
@@ -741,7 +746,7 @@ SELECT data_file_id, FALSE FROM (
 
 string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
-                                                      const vector<DuckLakeFileListOrder> &file_order,
+                                                      vector<DuckLakeFileListOrder> &file_order,
                                                       vector<idx_t> &runtime_filter_stats_columns,
                                                       FileListType file_list_type, const string &) {
 	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());

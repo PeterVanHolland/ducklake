@@ -10,6 +10,7 @@
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
+#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
@@ -226,6 +227,12 @@ bool QuackMetadataManager::MetadataExists() {
 		// LCOV_EXCL_STOP
 	}
 	return chunk->GetValue(0, 0).GetValue<int64_t>() > 0;
+}
+
+idx_t QuackMetadataManager::FileListJoinBudget() const {
+	// the server plans the file list query, with its own stack and its own max_expression_depth
+	auto server_depth = Settings::GetDefaultValue<MaxExpressionDepthSetting>().GetValue<idx_t>();
+	return DuckLakeUtil::BindDepthBudget(transaction.GetCatalog().GetDatabase(), server_depth);
 }
 
 } // namespace duckdb

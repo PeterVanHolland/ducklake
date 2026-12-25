@@ -1,0 +1,56 @@
+# name: test/sql/rest/rest_file_list_plan_depth_budget.test
+# description: A scan request gets file statistics and its order as far as the budget of the server thread goes
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS c1, range AS c2, range AS c3, range AS c4, range AS c5, range AS c6, range AS c7, range AS c8 FROM range(10)
+
+# the debug setting gives the threads of the server the budget of a small stack
+statement ok rest_db:rest_server_con
+SET ducklake_debug_plan_depth_budget = 4
+
+query I
+SELECT len(column_min_max)
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"filters": {"runtime_filter_columns": [1, 2, 3, 4, 5, 6, 7, 8]}}', part := 'files')
+----
+4
+
+# an order term takes one join, and its column keeps the statistics
+query I
+SELECT list_sort([x.column_id FOR x IN column_min_max])::VARCHAR
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"filters": {"order_by": [{"function": "max", "column_id": 8, "sort_order": "DESC"}], "runtime_filter_columns": [1, 2, 3, 4, 5, 6, 7, 8]}}', part := 'files')
+----
+[1, 2, 3, 8]
+
+# more order terms than the budget: the first four order the files and keep their statistics, the others are left out
+statement ok
+INSERT INTO dl.t SELECT range + 100, range, range, range, range, range, range, range FROM range(10)
+
+statement ok
+INSERT INTO dl.t SELECT range + 50, range, range, range, range, range, range, range FROM range(10)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT [x.max FOR x IN column_min_max IF x.column_id = 1][1], list_sort([x.column_id FOR x IN column_min_max])::VARCHAR
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
+'{"filters": {"order_by": [{"function": "max", "column_id": 1, "sort_order": "DESC"}, {"function": "max", "column_id": 2, "sort_order": "DESC"}, {"function": "max", "column_id": 3, "sort_order": "DESC"}, {"function": "max", "column_id": 4, "sort_order": "DESC"}, {"function": "max", "column_id": 5, "sort_order": "DESC"}, {"function": "max", "column_id": 6, "sort_order": "DESC"}], "runtime_filter_columns": [1, 2, 3, 4, 5, 6, 7, 8]}}', part := 'files')
+----
+109	[1, 2, 3, 4]
+59	[1, 2, 3, 4]
+9	[1, 2, 3, 4]
+
+query I rest_db:rest_server_con
+SELECT max(len(regexp_extract_all(query, 'col_[0-9]+_stats AS')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+4

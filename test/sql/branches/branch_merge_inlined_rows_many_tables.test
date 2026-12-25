@@ -62,6 +62,10 @@ statement ok
 INSERT INTO meta.ducklake_inlined_data_9_1 (_ducklake_row_id, _ducklake_begin_snapshot, i, _ducklake_branch_id)
 VALUES (100, 2, 100, 8)
 
+# the first thread asks 200 tables in a statement whatever its stack
+statement ok
+SET threads = 1
+
 statement ok
 CALL truncate_duckdb_logs()
 

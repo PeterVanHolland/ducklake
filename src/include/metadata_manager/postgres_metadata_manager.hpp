@@ -75,7 +75,7 @@ protected:
 		return "clock_timestamp()";
 	}
 	string GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-	                             const FilterPushdownInfo *filter_info, const vector<DuckLakeFileListOrder> &file_order,
+	                             const FilterPushdownInfo *filter_info, vector<DuckLakeFileListOrder> &file_order,
 	                             vector<idx_t> &runtime_filter_stats_columns, FileListType file_list_type,
 	                             const string &metadata_table_prefix) override;
 	bool SelectPartitionFiles(TableIndex table_id, idx_t partition_id, const vector<PartitionKeyFilter> &keys,
@@ -84,6 +84,7 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+	idx_t FileListJoinBudget() const override;
 };
 
 } // namespace duckdb

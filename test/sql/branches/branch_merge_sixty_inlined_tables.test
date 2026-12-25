@@ -1,0 +1,85 @@
+# name: test/sql/branches/branch_merge_sixty_inlined_tables.test
+# description: A merge on a lake with 60 inlined data tables, which a thread with a small stack asks in several statements
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+loop n 0 60
+
+statement ok
+CREATE TABLE dl.t{n} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t{n} VALUES ({n})
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+----
+60
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1
+
+query II
+SELECT (SELECT i FROM dl.t0), (SELECT i FROM dl.t59)
+----
+0	59
+
+# the statements that a thread with a small stack sends: the debug setting allows seven probes in a statement
+statement ok
+CALL ducklake_create_branch('dl', 'dev2')
+
+statement ok
+SET threads = 1
+
+statement ok
+SET ducklake_debug_plan_depth_budget = 7
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev2')
+
+statement ok
+CALL disable_logging()
+
+# the function and the commit ask the 60 tables in nine statements each
+query III
+SELECT count(*), max(len(regexp_extract_all(query, 'EXISTS \(SELECT 1 FROM'))),
+    min(len(regexp_extract_all(query, 'EXISTS \(SELECT 1 FROM')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'SELECT EXISTS \(SELECT 1 FROM \S+inlined_data_\d+_\d+\S* WHERE')
+----
+18	7	4
+
+query I
+SELECT count(*) FROM ducklake_branches('dl')
+----
+1

@@ -97,6 +97,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  "tests of a commit whose reply is lost",
 	                  LogicalType::VARCHAR, Value(""));
 
+	AddNotNullSetting(config, "ducklake_debug_plan_depth_budget",
+	                  "DEBUG SETTING: the largest number of joins and subqueries of a metadata statement whose "
+	                  "size follows the stack of the thread that plans it, for tests of the statements a small "
+	                  "stack gets; 0 leaves the size to the stack and to max_expression_depth",
+	                  LogicalType::UBIGINT, Value::UBIGINT(0));
+
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
 	loader.RegisterFunction(DuckLakeRESTRequestFunction());

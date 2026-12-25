@@ -1704,16 +1704,18 @@ string DuckLakeMetadataManager::BranchHeadQuery(const DuckLakeBranchChain &rows)
 	                          ChainConjunct(rows, "", "snapshot_id"));
 }
 
-vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id) {
+vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Identifier> &payloads, idx_t branch_id,
+                                                                 idx_t plan_depth_budget) {
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
 	vector<string> queries;
 	vector<string> probes;
+	auto max_probes = MinValue<idx_t>(200, plan_depth_budget);
 	for (auto &table : payloads) {
 		probes.push_back(StringUtil::Format("EXISTS (SELECT 1 FROM {METADATA_CATALOG}.%s WHERE %s = %llu)", table,
 		                                    col_names.branch_id, branch_id));
 		// a statement over every table of a large catalog passes the expression depth of SQLite
-		if (probes.size() == 200) {
+		if (probes.size() == max_probes) {
 			queries.push_back("SELECT " + StringUtil::Join(probes, " OR ") + ";");
 			probes.clear();
 		}
@@ -1725,7 +1727,8 @@ vector<string> DuckLakeMetadataManager::BranchInlinedRowsQueries(const vector<Id
 }
 
 bool DuckLakeMetadataManager::BranchHoldsInlinedRows(idx_t branch_id) {
-	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables().payloads, branch_id)) {
+	auto plan_depth_budget = DuckLakeUtil::PlanDepthBudget(transaction.GetCatalog().GetDatabase());
+	for (auto &query : BranchInlinedRowsQueries(ListInlinedTables().payloads, branch_id, plan_depth_budget)) {
 		auto result = Query(string(query));
 		result->ThrowIfError("Failed to read the inlined rows of a branch from DuckLake: ");
 		for (auto &row : *result) {
@@ -4922,11 +4925,18 @@ string DuckLakeMetadataManager::GenerateFilterTreeCondition(const DuckLakeFilter
 	return splice_into_parent ? condition : "(" + condition + ")";
 }
 
-FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info) {
+FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const FilterPushdownInfo &filter_info,
+                                                                    idx_t max_stats_joins) {
 	FilterSQLResult result;
 	string conditions;
 
 	for (const auto &entry : filter_info.column_filters) {
+		if (result.required_ctes.size() >= max_stats_joins &&
+		    result.required_ctes.count(entry.second.column_field_index) == 0) {
+			// one join too many: the scan filters the rows of this column
+			result.unexpressed_columns.insert(entry.first);
+			continue;
+		}
 		bool complete;
 		auto condition = GenerateColumnFilterCondition(entry.second, result, complete);
 		if (condition.empty() || !complete) {
@@ -4942,7 +4952,13 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 	}
 
 	for (const auto &tree : filter_info.filter_trees) {
-		auto condition = GenerateFilterTreeCondition(*tree.root, result);
+		auto with_tree = result;
+		auto condition = GenerateFilterTreeCondition(*tree.root, with_tree);
+		if (with_tree.required_ctes.size() > max_stats_joins) {
+			// too many joins: the scan filters the rows of this tree
+			continue;
+		}
+		result = std::move(with_tree);
 		if (condition.empty()) {
 			continue;
 		}
@@ -5012,6 +5028,10 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
 	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
 	return false;
+}
+
+idx_t DuckLakeMetadataManager::FileListJoinBudget() const {
+	return DuckLakeUtil::PlanDepthBudget(transaction.GetCatalog().GetDatabase());
 }
 
 //! Whether equal values can hash to other buckets, as for NaNs and for zeros inside nested values
@@ -5147,7 +5167,8 @@ static bool CollectEqualityPartitionValues(const Expression &expr, const partiti
 
 string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableEntry &table,
                                                                   const FilterPushdownInfo &filter_info,
-                                                                  const string &partition_value_table) {
+                                                                  const string &partition_value_table,
+                                                                  idx_t max_subqueries, idx_t &subquery_count) {
 	auto partition_data = table.GetPartitionData();
 	// a transaction-local spec has no committed files written with it, so there is nothing to prune
 	if (!partition_data || DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
@@ -5193,6 +5214,10 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 			// LCOV_EXCL_STOP
 		}
 
+		if (subquery_count >= max_subqueries) {
+			break;
+		}
+		subquery_count++;
 		auto in_list = StringUtil::Join(bucket_values, bucket_values.size(), ", ", SQLString::ToString);
 		string clause =
 		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
@@ -5435,6 +5460,7 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		if (key.partition_values.size() > MAX_COMPARED_VALUES) {
 			values = "SELECT UNNEST([" + values + "])";
+			files.subquery_count++;
 		}
 		key_filter += StringUtil::Format("%s(partition_key_index = %d AND (%s IN (%s) OR (%s AND %s)))",
 		                                 key_filter.empty() ? "" : " OR ", key.partition_key_index, partition_value,
@@ -5458,6 +5484,8 @@ bool DuckLakeMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 	    key_filter, keys.size());
 	files.file_ids = "SELECT data_file_id FROM partition_files";
 	files.unsettled_file_ids = "SELECT data_file_id FROM partition_files WHERE check_stats";
+	// the expression, its reader in the file source and the name mapping subquery of every key
+	files.subquery_count += 2 + keys.size();
 	return true;
 }
 
@@ -5511,17 +5539,29 @@ static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 
 string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
-                                                      const vector<DuckLakeFileListOrder> &file_order,
+                                                      vector<DuckLakeFileListOrder> &file_order,
                                                       vector<idx_t> &runtime_filter_stats_columns,
                                                       FileListType file_list_type,
                                                       const string &metadata_table_prefix) {
 	D_ASSERT(file_list_type == FileListType::SCAN || file_order.empty());
 	D_ASSERT(file_list_type == FileListType::SCAN || runtime_filter_stats_columns.empty());
+	// the statistics of a column and a bucket subquery are a join each, the order terms get theirs first
+	auto max_joins = FileListJoinBudget();
+	if (file_order.size() > max_joins) {
+		// the order is a hint: the terms past the budget leave the list
+		file_order.resize(max_joins);
+	}
+	max_joins -= file_order.size();
 	FilterSQLResult filter_result;
 	PartitionFiles partition_files;
 	unique_ptr<FilterPushdownInfo> unsettled_filters;
 	if (filter_info && !filter_info->Empty()) {
 		partition_files = FindPartitionFiles(table, snapshot, *filter_info, metadata_table_prefix);
+		if (partition_files.subquery_count > max_joins) {
+			// the lookup is deeper than the budget: the conditions prune the files of every partition
+			partition_files = PartitionFiles();
+		}
+		max_joins -= partition_files.subquery_count;
 		if (partition_files.unsettled_file_ids.empty() && !partition_files.settled_columns.empty()) {
 			// these filters hold for every file of the list
 			unsettled_filters = filter_info->Copy();
@@ -5534,10 +5574,14 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		for (auto &tree : filter_info->filter_trees) {
 			EraseFilterColumns(*tree.root, partition_files.settled_columns);
 		}
-		filter_result = ConvertFilterPushdownToSQL(*filter_info);
+		filter_result = ConvertFilterPushdownToSQL(*filter_info, max_joins);
 		if (table.GetPartitionData()) {
 			auto partition_value_table = metadata_table_prefix + ".ducklake_file_partition_value";
-			auto bucket_clause = BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table);
+			idx_t bucket_subqueries = 0;
+			auto bucket_clause =
+			    BuildBucketPartitionPruningClause(table, *filter_info, partition_value_table,
+			                                      max_joins - filter_result.required_ctes.size(), bucket_subqueries);
+			max_joins -= bucket_subqueries;
 			if (!bucket_clause.empty()) {
 				if (!filter_result.where_conditions.empty()) {
 					filter_result.where_conditions += " AND ";
@@ -5552,13 +5596,25 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	auto &chain = catalog.AttachedChain();
 
 	const unordered_set<string> runtime_stats {"min_value", "max_value", "contains_nan"};
+	vector<idx_t> joined_stats_columns;
 	for (auto &column_field_index : runtime_filter_stats_columns) {
+		// the column of an order term is joined anyway
+		auto ordered = std::any_of(file_order.begin(), file_order.end(), [&](const DuckLakeFileListOrder &order) {
+			return order.column_field_index == column_field_index;
+		});
+		if (!ordered && filter_result.required_ctes.count(column_field_index) == 0 &&
+		    filter_result.required_ctes.size() >= max_joins) {
+			// one join too many: the runtime filter of this column does without the statistics
+			continue;
+		}
 		AddCTERequirement(filter_result.required_ctes, column_field_index, runtime_stats);
+		joined_stats_columns.push_back(column_field_index);
 		partition_files.settled_columns.erase(column_field_index);
 	}
+	runtime_filter_stats_columns = std::move(joined_stats_columns);
 	if (filter_info && file_list_type == FileListType::SCAN) {
 		// a filter the conditions do not express is checked against the file statistics, within the budget
-		const auto max_ctes = MinValue<idx_t>(MAX_STATS_CTES, MaxColumnCount() / 4);
+		const auto max_ctes = MinValue<idx_t>(MinValue<idx_t>(MAX_STATS_CTES, MaxColumnCount() / 4), max_joins);
 		for (auto &column_field_index : filter_result.unexpressed_columns) {
 			if (runtime_filter_stats_columns.size() >= max_ctes) {
 				break;
@@ -6260,9 +6316,10 @@ vector<DuckLakeFileListExtendedEntry>
 DuckLakeMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                   const FilterPushdownInfo *filter_info,
                                                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+	vector<DuckLakeFileListOrder> file_order;
 	vector<idx_t> runtime_filter_stats_columns;
-	auto query =
-	    GenerateFileListQuery(table, snapshot, filter_info, {}, runtime_filter_stats_columns, FileListType::EXTENDED);
+	auto query = GenerateFileListQuery(table, snapshot, filter_info, file_order, runtime_filter_stats_columns,
+	                                   FileListType::EXTENDED);
 	auto result = Query(snapshot, query);
 	result->ThrowIfError("Failed to get extended data file list from DuckLake: ");
 	vector<DuckLakeFileListExtendedEntry> files;

@@ -50,6 +50,7 @@ public:
 	unordered_set<string> ListInlinedDeletionTables() override;
 
 protected:
+	idx_t FileListJoinBudget() const override;
 	string MetadataExistsQuery() const override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 	string SnapshotTimeSql() const override {

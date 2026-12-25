@@ -7179,7 +7179,7 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
 }
 
 bool DuckLakeMetadataManager::OtherTransactionsMayReadDroppedTables() {
-	return transaction.GetCatalog().OtherTransactionHasMetadataConnection(transaction);
+	return transaction.manager.Cast<DuckLakeTransactionManager>().OtherTransactionHasMetadataConnection(transaction);
 }
 
 string DuckLakeMetadataManager::InlinedTableHasRowsQuery(const Identifier &table_name) {

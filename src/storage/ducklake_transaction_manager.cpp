@@ -80,35 +80,35 @@ ErrorData DuckLakeTransactionManager::CommitTransaction(ClientContext &context, 
 	return error;
 }
 
-bool DuckLakeTransactionManager::OtherTransactionHasMetadataConnection(DuckLakeTransaction &transaction) {
-	vector<shared_ptr<DuckLakeTransaction>> others;
-	{
-		lock_guard<mutex> l(open_transactions->lock);
-		for (auto &entry : open_transactions->transactions) {
-			if (entry.second.get() != &transaction) {
-				others.push_back(entry.second);
-			}
+vector<shared_ptr<DuckLakeOpenTransactions>> DuckLakeTransactionManager::GetInstanceTransactions() {
+	vector<shared_ptr<DuckLakeOpenTransactions>> result;
+	lock_guard<mutex> guard(instance_transactions->lock);
+	for (auto &entry : instance_transactions->open_transactions) {
+		auto transactions = entry.lock();
+		if (transactions) {
+			result.push_back(std::move(transactions));
 		}
 	}
-	for (auto &other : others) {
-		if (other->HasMetadataConnection()) {
-			return true;
+	return result;
+}
+
+bool DuckLakeTransactionManager::OtherTransactionHasMetadataConnection(DuckLakeTransaction &transaction) {
+	auto &metadata_database = ducklake_catalog.MetadataDatabaseName();
+	for (auto &transactions : GetInstanceTransactions()) {
+		lock_guard<mutex> l(transactions->lock);
+		for (auto &entry : transactions->transactions) {
+			auto &other = *entry.second;
+			if (&other != &transaction && other.HasMetadataConnection() &&
+			    other.GetCatalog().MetadataDatabaseName() == metadata_database) {
+				return true;
+			}
 		}
 	}
 	return false;
 }
 
 void DuckLakeTransactionManager::GetWrittenFiles(vector<string> &result) {
-	vector<shared_ptr<DuckLakeOpenTransactions>> all_transactions;
-	{
-		lock_guard<mutex> guard(instance_transactions->lock);
-		for (auto &entry : instance_transactions->open_transactions) {
-			auto transactions = entry.lock();
-			if (transactions) {
-				all_transactions.push_back(std::move(transactions));
-			}
-		}
-	}
+	auto all_transactions = GetInstanceTransactions();
 	// read outside every lock, a transaction can wait for its manager while it holds its local changes
 	vector<shared_ptr<AttachedDatabase>> databases;
 	vector<shared_ptr<DuckLakeTransaction>> open;

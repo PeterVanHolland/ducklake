@@ -10,7 +10,7 @@ require ducklake
 
 require parquet
 
-include benchmark/micro/fixtures/partitioned_files.benchmark.in
+include benchmark/micro/fixtures/planner_stats_files.benchmark.in
 
 # One file list query with the statistics of one column
 run

@@ -321,6 +321,12 @@
       ]
     },
     {
+      "reason": "FIXME: A commit that only changes data runs on the quack server, which subtracts the dropped files from the current table stats before it checks for conflicts, so a second delete of every row ends with an internal error where a transaction conflict is expected.",
+      "paths": [
+        "test/sql/transaction/full_table_delete_stats_cache.test"
+      ]
+    },
+    {
       "reason": "FIXME: Each metadata query runs in its own server-side transaction on quack, so a reader that began before a rewrite reads the narrowed bounds from ducklake_table_column_stats.",
       "paths": [
         "test/sql/compaction/rewrite_narrow_older_transaction.test",

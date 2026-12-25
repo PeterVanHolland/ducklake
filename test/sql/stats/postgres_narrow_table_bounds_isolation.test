@@ -1,0 +1,78 @@
+# name: test/sql/stats/postgres_narrow_table_bounds_isolation.test
+# description: The isolation level of the metadata database is asked once, and again when another database replaces it
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS kept_meta (ISOLATION_LEVEL 'REPEATABLE READ')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS kept
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_isolation', METADATA_CATALOG 'kept_meta', METADATA_SCHEMA 'metadata_s2',
+DATA_INLINING_ROW_LIMIT 0)
+
+loop i 0 3
+
+statement ok
+CREATE TABLE kept.t{i} (i INTEGER)
+
+statement ok
+INSERT INTO kept.t{i} VALUES (1)
+
+endloop
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# two transactions compare bounds through the scanner, the first asked the server for its isolation level
+query I
+SELECT stats(i) FROM kept.t0 LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+query I
+SELECT stats(i) FROM kept.t1 LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%' AND query LIKE '%postgres_query%'),
+count(*) FILTER (WHERE query LIKE '%transaction_isolation%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# another attached database takes the place of the metadata database, at READ COMMITTED
+statement ok
+DETACH kept_meta
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS kept_meta (ISOLATION_LEVEL 'READ COMMITTED')
+
+query I
+SELECT stats(i) FROM kept.t2 LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+query III
+SELECT count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%'),
+count(*) FILTER (WHERE query LIKE '%AS bounds(table_id, column_id,%' AND query LIKE '%postgres_query%'),
+count(*) FILTER (WHERE query LIKE '%transaction_isolation%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1	1

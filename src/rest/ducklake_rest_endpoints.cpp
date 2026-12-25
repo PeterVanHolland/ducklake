@@ -210,6 +210,7 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	// the statistics of the tables are those of main
 	if (include_stats && !request.catalog->OnBranch()) {
 		result.stats = metadata_manager.GetGlobalTableStats(snapshot);
+		request.catalog->DropNarrowBounds(*request.transaction, snapshot, result.stats.value);
 	}
 }
 

@@ -8427,7 +8427,9 @@ DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path) {
 
 DuckLakePath DuckLakeMetadataManager::GetRelativePath(TableIndex table_id, const string &path,
                                                       const vector<DuckLakeTableInfo> &new_tables) {
-	return GetRelativePath(path, GetPath(table_id, new_tables));
+	// a server does not see the directories of the client that wrote the file
+	optional_ptr<FileSystem> fs = transaction.FilesOwnedByClient() ? nullptr : &GetFileSystem();
+	return GetRelativePath(path, GetPath(table_id, new_tables), GetPathSeparator(path), fs);
 }
 
 DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path) {
@@ -8494,11 +8496,82 @@ string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const
 	return LoadPath(base_path + path.path, separator);
 }
 
+//! Whether a directory has a parent segment, which can lead elsewhere through a link
+static bool HasParentSegment(const string &directory) {
+	for (auto &segment : StringUtil::Split(StringUtil::Replace(directory, "\\", "/"), '/')) {
+		if (segment == "..") {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Gives the directory the spelling of the files that DuckDB writes there, unless that can name another place
+static bool TryNormalizeDirectory(const string &directory, const string &separator, string &normalized) {
+	// a backslash is a character of a name where the separator is a slash
+	if (separator == "/" && directory.find('\\') != string::npos) {
+		return false;
+	}
+	normalized = Path::Normalize(directory);
+	// a home directory or a scheme that only shows once a leading dot segment is gone
+	if ((normalized[0] == '~' && directory[0] != '~') ||
+	    (Path::FromString(normalized).HasScheme() && !Path::FromString(directory).HasScheme())) {
+		return false;
+	}
+	if (normalized == ".") {
+		// a file of the working directory has no directory in its name
+		normalized.clear();
+	}
+	return normalized != directory;
+}
+
+//! Whether a reader finds the written file by the path it builds below a directory with a parent segment
+static bool IsWrittenFile(FileSystem &fs, const string &path, const string &directory, const string &separator,
+                          string &normalized) {
+	// the home directory of a session can differ from the one of the file system
+	if (StringUtil::StartsWith(directory, "~") || StringUtil::StartsWith(path, "~")) {
+		return false;
+	}
+	try {
+		// a scheme can hide a home directory
+		if (Path::FromString(directory).HasScheme() || Path::FromString(path).HasScheme()) {
+			return false;
+		}
+		if (!TryNormalizeDirectory(directory, separator, normalized) || !StringUtil::StartsWith(path, normalized)) {
+			return false;
+		}
+		// one file has one id on one device
+		auto reader_file = fs.GetStatsIfExists(directory + path.substr(normalized.size()));
+		auto written_file = fs.GetStatsIfExists(path);
+		return reader_file && written_file && reader_file->file_id.IsValid() && reader_file->device_id.IsValid() &&
+		       reader_file->file_id == written_file->file_id && reader_file->device_id == written_file->device_id;
+	} catch (std::exception &) {
+		// a path that does not parse or a file system that refuses the question leaves the whole path
+		return false;
+	}
+}
+
 DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path,
-                                                      const string &separator) {
+                                                      const string &separator, optional_ptr<FileSystem> fs) {
 	DuckLakePath result;
-	if (StringUtil::StartsWith(path, data_path)) {
-		result.path = path.substr(data_path.size());
+	auto prefix_size = data_path.size();
+	bool is_below = StringUtil::StartsWith(path, data_path);
+	string normalized_path;
+	if (!is_below && HasParentSegment(data_path)) {
+		// behind a parent segment only a file system can tell where a file is
+		is_below = fs && IsWrittenFile(*fs, path, data_path, separator, normalized_path);
+		prefix_size = normalized_path.size();
+	} else if (!is_below && TryNormalizeDirectory(data_path, separator, normalized_path)) {
+		// DuckDB names a local file without the dot segments and doubled separators of its directory
+		auto parsed_path = Path::FromString(path);
+		// a relative file is below the working directory, unless it is one of the home directory
+		bool is_relative_path = !parsed_path.IsAbsolute() && !StringUtil::StartsWith(path, "~");
+		prefix_size = normalized_path.size();
+		is_below = parsed_path.IsLocal() && (!normalized_path.empty() || is_relative_path) &&
+		           StringUtil::StartsWith(path, normalized_path);
+	}
+	if (is_below) {
+		result.path = path.substr(prefix_size);
 		result.path_is_relative = true;
 	} else {
 		result.path = path;
@@ -10521,6 +10594,28 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path));
 	}
+	// a known path below the stored data path is the same file below the data path of the session
+	auto &catalog = transaction.GetCatalog();
+	string stored_data_path;
+	string stored_root;
+	string session_root;
+	if (catalog.TryGetConfigOption("data_path", stored_data_path, {}) && !stored_data_path.empty()) {
+		stored_root = CanonicalFilePath(stored_data_path);
+		session_root = CanonicalFilePath(catalog.DataPath());
+		StringUtil::RTrim(stored_root, "/\\");
+		StringUtil::RTrim(session_root, "/\\");
+	}
+	vector<string> moved_files;
+	if (stored_root != session_root) {
+		for (auto &known_file : known_files) {
+			auto is_below = known_file.size() > stored_root.size() && StringUtil::StartsWith(known_file, stored_root) &&
+			                (known_file[stored_root.size()] == '/' || known_file[stored_root.size()] == '\\');
+			if (is_below) {
+				moved_files.push_back(session_root + known_file.substr(stored_root.size()));
+			}
+		}
+	}
+	known_files.insert(moved_files.begin(), moved_files.end());
 
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {

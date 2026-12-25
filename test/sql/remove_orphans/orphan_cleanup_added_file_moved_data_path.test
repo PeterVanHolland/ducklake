@@ -1,0 +1,59 @@
+# name: test/sql/remove_orphans/orphan_cleanup_added_file_moved_data_path.test
+# description: The orphan cleanup keeps an added file of the data path where a moved DuckLake has it
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/orphan_cleanup_added_file_moved_data_path.db
+
+# a file inside the data path that is not in the folder of its table
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/orphan_cleanup_added_file_moved_data_path_old'
+(FORMAT parquet, PER_THREAD_OUTPUT true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/orphan_cleanup_added_file_moved_data_path_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/orphan_cleanup_added_file_moved_data_path_old/data_0.parquet')
+
+query I
+SELECT i FROM lake.t
+----
+7
+
+statement ok
+DETACH lake
+
+# the same file where the moved DuckLake has it
+statement ok
+COPY (SELECT 7 AS i) TO '{TEST_DIR}/orphan_cleanup_added_file_moved_data_path_new'
+(FORMAT parquet, PER_THREAD_OUTPUT true)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/orphan_cleanup_added_file_moved_data_path_new', OVERRIDE_DATA_PATH true)
+
+query II
+SELECT count(*), bool_and(NOT path_is_relative::BOOLEAN AND path LIKE '%_old/data_0.parquet')
+FROM __ducklake_metadata_lake.ducklake_data_file
+----
+1	true
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true, cleanup_all => true)
+----
+0
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/orphan_cleanup_added_file_moved_data_path_new/*.parquet')
+----
+1

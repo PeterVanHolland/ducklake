@@ -39,7 +39,7 @@ concurrentloop k 0 4
 
 loop j 0 60
 
-# three connections scan the table four times and compare with the rows that the snapshot of their statement has
+# three connections record the scans that miss the row count of their snapshot
 statement ok
 INSERT INTO wrong SELECT {k}, {j}, commits, least(a, b, c, d), greatest(a, b, c, d)
 FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) - (SELECT snapshot FROM first) AS commits,
@@ -48,7 +48,7 @@ FROM (SELECT (SELECT id FROM ducklake_current_snapshot('dl')) - (SELECT snapshot
 WHERE {k} < 3 AND (least(a, b, c, d) <> 200 - (2 * (commits // 3) + least(commits % 3, 2)) OR
                    greatest(a, b, c, d) <> 200 - (2 * (commits // 3) + least(commits % 3, 2)))
 
-# the fourth connection deletes a row, which is inlined, and flushes the inlined deletions after every second delete
+# the fourth connection deletes one row, an inlined deletion
 statement ok
 DELETE FROM dl.t WHERE i = {j} AND {k} = 3
 

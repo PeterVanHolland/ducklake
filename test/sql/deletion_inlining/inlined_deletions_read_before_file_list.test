@@ -33,7 +33,7 @@ SELECT sum(i) FROM lake.t
 statement ok
 CALL disable_logging()
 
-# a flush that commits between the two reads moves the deletions to a delete file, which the later read has to see
+# the read of the inlined deletions is logged no later than the file list
 query I
 SELECT min(timestamp) FILTER (WHERE query LIKE '%SELECT file_id, row_id FROM%ducklake_inlined_delete_%') <=
        min(timestamp) FILTER (WHERE query LIKE '%data.data_file_id%ducklake_data_file%')

@@ -1958,6 +1958,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	           RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.known_column_mappings));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<RESTColumnIdentifier>>>(writer, result, "columns", value.columns,
 	                                                                        !RESTIsNull(value.columns));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "time_zone", value.time_zone, !RESTIsNull(value.time_zone));
 	return result;
 }
 
@@ -1975,6 +1976,7 @@ RESTSelectRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTObjectCodec<RESTScanFilters>>(in, "filters", result.filters);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "known_column_mappings", result.known_column_mappings);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTColumnIdentifier>>>(in, "columns", result.columns);
+	RESTReadOptional<RESTStringCodec>(in, "time_zone", result.time_zone);
 	return result;
 }
 
@@ -2028,6 +2030,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTTab
 	           RESTWriteValue<RESTListCodec<RESTUInt64Codec>>(writer, value.known_column_mappings));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<RESTColumnIdentifier>>>(writer, result, "columns", value.columns,
 	                                                                        !RESTIsNull(value.columns));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "time_zone", value.time_zone, !RESTIsNull(value.time_zone));
 	return result;
 }
 
@@ -2044,6 +2047,7 @@ RESTTableChangesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTTableChangeTypeCodec>(in, "changes", result.changes);
 	RESTReadOptional<RESTListCodec<RESTUInt64Codec>>(in, "known_column_mappings", result.known_column_mappings);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTColumnIdentifier>>>(in, "columns", result.columns);
+	RESTReadOptional<RESTStringCodec>(in, "time_zone", result.time_zone);
 	return result;
 }
 

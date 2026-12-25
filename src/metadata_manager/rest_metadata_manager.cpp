@@ -364,6 +364,16 @@ static void SetProjection(REQUEST &request, const PLAN &plan) {
 	request.columns = RESTOptional<vector<RESTColumnIdentifier>>(std::move(columns));
 }
 
+RESTInlinedRowsKey RESTMetadataManager::InlinedRowsKey(RESTInlinedRowsKind kind, idx_t start_snapshot_id,
+                                                       idx_t snapshot_id, idx_t table_id,
+                                                       optional_ptr<ClientContext> context) {
+	RESTInlinedRowsKey key {kind, start_snapshot_id, snapshot_id, table_id, string()};
+	if (context) {
+		context->TryGetCurrentSetting("TimeZone", key.time_zone);
+	}
+	return key;
+}
+
 RESTMetadataManager::InlinedRowsPlan
 RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
@@ -381,13 +391,15 @@ RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
 RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                     const FilterPushdownInfo *filter_info,
                                                     optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                                    bool extended) {
+                                                    bool extended, optional_ptr<ClientContext> context) {
 	RESTSelectRequest request;
 	request.snapshot = snapshot;
 	request.table_id = table.GetTableId().index;
 	request.extended = extended;
 	// the inlined rows of an earlier scan at this snapshot can have the columns already
-	RESTInlinedRowsKey inlined_key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index};
+	auto inlined_key =
+	    InlinedRowsKey(RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index, context);
+	request.time_zone = inlined_key.time_zone;
 	auto plan = PlanInlinedRows(inlined_key, projection);
 	SetProjection(request, plan);
 	if (filter_info) {
@@ -417,19 +429,19 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                       const FilterPushdownInfo *filter_info, bool include_local_changes,
-                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                      optional_ptr<ClientContext> context) {
 	if (IsTransactionLocal(table.GetTableId())) {
 		return {};
 	}
-	return std::move(SelectFiles(table, snapshot, filter_info, projection, false).files);
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, false, context).files);
 }
 
-vector<DuckLakeFileListExtendedEntry>
-RESTMetadataManager::GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                                              const FilterPushdownInfo *filter_info,
-                                              optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+vector<DuckLakeFileListExtendedEntry> RESTMetadataManager::GetExtendedFilesForTable(
+    DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, optional_ptr<ClientContext> context) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
-	return std::move(SelectFiles(table, snapshot, filter_info, projection, true).extended_files);
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, true, context).extended_files);
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ToQueryResult(RESTRowSet rows) {
@@ -450,6 +462,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		RESTSelectRequest request;
 		request.snapshot = snapshot;
 		request.table_id = key.table_id;
+		request.time_zone = key.time_zone;
 		inlined_data = std::move(GetClient().Select(request).inlined_data);
 	} else {
 		// LCOV_EXCL_START
@@ -459,24 +472,23 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		request.start_snapshot = start_snapshot;
 		request.snapshot = snapshot;
 		request.changes = key.kind == RESTInlinedRowsKind::INSERTIONS ? "insertions" : "deletions";
+		request.time_zone = key.time_zone;
 		inlined_data = std::move(GetClient().TableChanges(request).inlined_data);
 		// LCOV_EXCL_STOP
 	}
 	return inlined_rows_cache.Add(key, RESTInlinedField(), std::move(inlined_data));
 }
 
-unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRowsKind kind,
-                                                                   DuckLakeSnapshot start_snapshot,
-                                                                   DuckLakeSnapshot snapshot,
-                                                                   const string &inlined_table_name,
-                                                                   const vector<string> &columns_to_read) {
+unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(
+    RESTInlinedRowsKind kind, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+    const string &inlined_table_name, const vector<string> &columns_to_read, optional_ptr<ClientContext> scan_context) {
 	idx_t schema_version;
 	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version);
 	if (!table_id.IsValid()) {
 		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", inlined_table_name);
 	}
 	idx_t start_snapshot_id = kind == RESTInlinedRowsKind::SCAN ? 0 : start_snapshot.snapshot_id;
-	RESTInlinedRowsKey key {kind, start_snapshot_id, snapshot.snapshot_id, table_id.GetIndex()};
+	auto key = InlinedRowsKey(kind, start_snapshot_id, snapshot.snapshot_id, table_id.GetIndex(), scan_context);
 	auto rows_ptr = inlined_rows_cache.Find(key, columns_to_read);
 	if (!rows_ptr) { // LCOV_EXCL_START
 		// the rows usually came along with the file list of the scan. Otherwise (or if they came with other
@@ -559,25 +571,28 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
 
 unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
                                                              const Identifier &inlined_table_name,
-                                                             const vector<string> &columns_to_read) {
+                                                             const vector<string> &columns_to_read,
+                                                             optional_ptr<ClientContext> context) {
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::SCAN, snapshot, snapshot, inlined_table_name.GetIdentifierName(),
-	                             columns_to_read);
+	                             columns_to_read, context);
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
                                                                        DuckLakeSnapshot end_snapshot,
                                                                        const Identifier &inlined_table_name,
-                                                                       const vector<string> &columns_to_read) {
+                                                                       const vector<string> &columns_to_read,
+                                                                       optional_ptr<ClientContext> context) {
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::INSERTIONS, start_snapshot, end_snapshot,
-	                             inlined_table_name.GetIdentifierName(), columns_to_read);
+	                             inlined_table_name.GetIdentifierName(), columns_to_read, context);
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
                                                                       DuckLakeSnapshot end_snapshot,
                                                                       const Identifier &inlined_table_name,
-                                                                      const vector<string> &columns_to_read) {
+                                                                      const vector<string> &columns_to_read,
+                                                                      optional_ptr<ClientContext> context) {
 	return ReadCachedInlinedRows(RESTInlinedRowsKind::DELETIONS, start_snapshot, end_snapshot,
-	                             inlined_table_name.GetIdentifierName(), columns_to_read);
+	                             inlined_table_name.GetIdentifierName(), columns_to_read, context);
 }
 
 optional_idx RESTMetadataManager::GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) {
@@ -625,7 +640,7 @@ vector<DuckLakeInlinedTableInfo> RESTMetadataManager::GetInlinedDataTables(const
 	// of the table at this snapshot
 	bool has_inlined_rows;
 	if (!inlined_rows_cache.HasInlinedRows(snapshot.snapshot_id, table_id.index, has_inlined_rows)) {
-		RESTInlinedRowsKey key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table_id.index};
+		auto key = InlinedRowsKey(RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table_id.index, nullptr);
 		has_inlined_rows = FetchInlinedRows(key, snapshot, snapshot)->rows != nullptr;
 	}
 	if (!has_inlined_rows) {
@@ -773,17 +788,18 @@ vector<DuckLakeColumnMappingInfo> RESTMetadataManager::GetColumnMappings(optiona
 	return {};
 }
 
-RESTTableChangesResponse
-RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                     DuckLakeSnapshot snapshot, const string &changes,
-                                     optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+RESTTableChangesResponse RESTMetadataManager::GetTableChanges(
+    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot, const string &changes,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, optional_ptr<ClientContext> context) {
 	RESTTableChangesRequest request;
 	request.table_id = table.GetTableId().index;
 	request.start_snapshot = start_snapshot;
 	request.snapshot = snapshot;
 	request.changes = changes;
 	auto kind = changes == "insertions" ? RESTInlinedRowsKind::INSERTIONS : RESTInlinedRowsKind::DELETIONS;
-	RESTInlinedRowsKey inlined_key {kind, start_snapshot.snapshot_id, snapshot.snapshot_id, table.GetTableId().index};
+	auto inlined_key =
+	    InlinedRowsKey(kind, start_snapshot.snapshot_id, snapshot.snapshot_id, table.GetTableId().index, context);
+	request.time_zone = inlined_key.time_zone;
 	auto plan = PlanInlinedRows(inlined_key, projection);
 	SetProjection(request, plan);
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
@@ -807,24 +823,22 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 	return response;
 }
 
-vector<DuckLakeFileListEntry>
-RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                        DuckLakeSnapshot snapshot,
-                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
+vector<DuckLakeFileListEntry> RESTMetadataManager::GetTableInsertions(
+    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, optional_ptr<const DuckLakeBranchChain> read_chain,
+    optional_ptr<ClientContext> context) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	D_ASSERT(!read_chain);
-	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
+	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection, context).insertions);
 }
 
-vector<DuckLakeDeleteScanEntry>
-RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
-                                       DuckLakeSnapshot snapshot, bool include_local_changes,
-                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
+vector<DuckLakeDeleteScanEntry> RESTMetadataManager::GetTableDeletions(
+    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot, bool include_local_changes,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, optional_ptr<const DuckLakeBranchChain> read_chain,
+    optional_ptr<ClientContext> context) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	D_ASSERT(!read_chain);
-	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection).deletions);
+	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection, context).deletions);
 }
 
 // LCOV_EXCL_START

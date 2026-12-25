@@ -331,7 +331,7 @@ DuckLakeMultiFileReader::InitializeGlobalState(ClientContext &context, const Mul
 		}
 	}
 	file_list.Cast<DuckLakeMultiFileList>().SetProjection(std::move(projection));
-	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles();
+	auto &files = file_list.Cast<DuckLakeMultiFileList>().GetFiles(context);
 	// The name maps of the files too: the open tasks run on the async pool, which the metadata query of a remote
 	// catalog needs for its block reads, so a lookup that misses the cache in an open task holds up the pool it waits
 	// for once the files outnumber its threads.

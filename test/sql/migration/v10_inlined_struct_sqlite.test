@@ -20,6 +20,16 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/v10_inlined_struct.sqlite' AS lake (DATA_PATH
 statement ok
 INSERT INTO lake.plain VALUES (2, {'x': 2, 'v': 'a\b, c'''}), (3, {'x': 3, 'v': 'a\b, c'}), (4, {'x': 4, 'v': 'CAST(a\b)'})
 
+# a struct whose field names hold a quote and a backslash, with the text DuckDB 1.5.6 writes for it
+statement ok
+CREATE TABLE lake.names (id INTEGER, s STRUCT("it's" INTEGER, "back\slash" INTEGER, plain INTEGER))
+
+statement ok
+INSERT INTO lake.names VALUES (1, {'it''s': 1, 'back\slash': 2, 'plain': 3})
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_inlined_data_7_9 SET s = $${'it''s': 1, 'back\slash': 2, 'plain': 3}$$
+
 statement ok
 DETACH lake
 
@@ -80,6 +90,11 @@ SELECT s.v = $$it's a\b$$ FROM lake.bsq
 ----
 true
 
+query III
+SELECT s."it's", s."back\slash", s.plain FROM lake.names
+----
+1	2	3
+
 # more texts than one rewrite statement holds
 query II
 SELECT count(*), count(*) FILTER (WHERE s.d = DATE '2000-01-01' + id) FROM lake.many
@@ -97,6 +112,9 @@ CALL ducklake_flush_inlined_data('lake', table_name => 'many')
 
 statement ok
 CALL ducklake_flush_inlined_data('lake', table_name => 'evolve')
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 'names')
 
 endloop
 

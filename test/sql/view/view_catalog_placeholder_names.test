@@ -1,0 +1,371 @@
+# name: test/sql/view/view_catalog_placeholder_names.test
+# description: The {DUCKLAKE_CATALOG} placeholders of DuckLake 1.0 under attach names that need quotes and inside names
+# group: [view]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+    (DATA_PATH '{DATA_PATH}/view_catalog_placeholder_names', METADATA_CATALOG 'lake_meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) v(id, v)
+
+statement ok
+CREATE TABLE lake.snowflake AS SELECT 7 AS id
+
+statement ok
+CREATE TABLE lake.b_lake AS SELECT 6 AS id
+
+statement ok
+CREATE TABLE lake.b_prod AS SELECT 8 AS id
+
+statement ok
+CREATE TABLE lake.s AS SELECT {'id': 3} AS b_lake
+
+statement ok
+CREATE SCHEMA lake.datalake
+
+statement ok
+CREATE TABLE lake.datalake.d AS SELECT 5 AS id
+
+statement ok
+CREATE VIEW lake.v1 AS SELECT * FROM lake.t
+
+statement ok
+CREATE VIEW lake.v2 AS SELECT snowflake.id FROM lake.snowflake
+
+statement ok
+CREATE VIEW lake.v3 AS SELECT b_lake.id AS x FROM lake.t AS b_lake, lake.snowflake AS b_prod
+
+statement ok
+CREATE VIEW lake.v4 AS SELECT b_lake.id AS x, b_prod.id AS y FROM lake.t AS b_lake, lake.snowflake AS b_prod
+
+statement ok
+CREATE VIEW lake.v5 AS SELECT b_lake.* FROM lake.t AS b_lake, lake.snowflake AS b_prod
+
+statement ok
+CREATE VIEW lake.v6 AS SELECT main.b_lake.id FROM lake.main.b_lake, lake.main.b_prod
+
+statement ok
+CREATE VIEW lake.v7 AS SELECT b_lake.id FROM lake.b_prod AS b_lake
+
+statement ok
+CREATE VIEW lake.v8 AS SELECT (SELECT max(id) FROM lake.snowflake AS b_prod) AS m, b_lake.id FROM lake.t AS b_lake
+
+statement ok
+CREATE VIEW lake.v9 AS SELECT b_lake.id FROM lake.s AS b_prod
+
+statement ok
+CREATE VIEW lake.v10 AS SELECT id FROM lake.datalake.d
+
+statement ok
+CREATE VIEW lake.v11 AS SELECT b_lake.id FROM lake.t AS b_lake SEMI JOIN lake.snowflake AS b_prod ON (TRUE)
+
+statement ok
+CREATE VIEW lake.v12 AS SELECT * FROM lake.t AS b_lake, lake.snowflake AS b_prod WHERE (SELECT b_lake.id) = 1
+
+statement ok
+CREATE VIEW lake.v13 AS SELECT v FROM lake.datalake.d AS datalake, lake.t AS dataprod
+
+statement ok
+CREATE VIEW lake.v14 AS WITH c AS (SELECT b_lake.id FROM lake.t AS b_lake)
+    SELECT c.id FROM c, lake.t AS b_lake, lake.snowflake AS b_prod
+
+statement ok
+CREATE VIEW lake.v15 AS SELECT 1 AS one FROM lake.t AS b_lake JOIN lake.snowflake AS b_prod ON b_lake.id < 9
+
+statement ok
+CREATE VIEW lake.v16 AS SELECT q.x FROM lake.t AS b_lake, lake.snowflake AS b_prod, (SELECT b_lake.id AS x) AS q
+
+statement ok
+CREATE VIEW lake.v17 AS SELECT main.s.b_lake.id FROM lake.main.s, lake.t AS b_lake, lake.snowflake AS b_prod
+
+statement ok
+CREATE VIEW lake.v18 AS SELECT b_lake.id, b_x_lake.id AS y FROM lake.t AS b_lake, lake.snowflake AS b_x_lake
+
+statement ok
+CREATE VIEW lake.v19 AS SELECT b_lake.id FROM lake.t AS b_lake, lake.snowflake AS "b_my-prod"
+
+statement ok
+CREATE VIEW lake.v20 AS SELECT * EXCLUDE (b_lake.v) FROM lake.t AS b_lake, lake.snowflake AS b_prod
+
+statement ok
+CREATE VIEW lake.v21 AS SELECT * RENAME (b_lake.v AS w) FROM lake.t AS b_lake, lake.snowflake AS b_prod
+
+# DuckLake 1.0 stored a placeholder for every lake. outside of quotes, also at the end of a longer name
+statement ok
+UPDATE lake_meta.ducklake_view SET sql = CASE view_name
+    WHEN 'v1' THEN 'SELECT * FROM {DUCKLAKE_CATALOG}.t'
+    WHEN 'v2' THEN 'SELECT snowf{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.snowflake'
+    WHEN 'v3' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id AS x FROM {DUCKLAKE_CATALOG}.t AS b_lake , '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod'
+    WHEN 'v4' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id AS x, b_prod.id AS y FROM {DUCKLAKE_CATALOG}.t AS b_lake , '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod'
+    WHEN 'v5' THEN 'SELECT b_{DUCKLAKE_CATALOG}.* FROM {DUCKLAKE_CATALOG}.t AS b_lake , '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod'
+    WHEN 'v6' THEN 'SELECT main.b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.main.b_lake , '
+        || '{DUCKLAKE_CATALOG}.main.b_prod'
+    WHEN 'v7' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.b_prod AS b_lake'
+    WHEN 'v8' THEN 'SELECT (SELECT max(id) FROM {DUCKLAKE_CATALOG}.snowflake AS b_prod) AS m, '
+        || 'b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.t AS b_lake'
+    WHEN 'v9' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.s AS b_prod'
+    WHEN 'v10' THEN 'SELECT id FROM {DUCKLAKE_CATALOG}.data{DUCKLAKE_CATALOG}.d'
+    WHEN 'v11' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.t AS b_lake SEMI JOIN '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod ON (CAST(''t'' AS BOOLEAN))'
+    WHEN 'v12' THEN 'SELECT * FROM {DUCKLAKE_CATALOG}.t AS b_lake , {DUCKLAKE_CATALOG}.snowflake AS b_prod '
+        || 'WHERE ((SELECT b_{DUCKLAKE_CATALOG}.id) = 1)'
+    WHEN 'v13' THEN 'SELECT v FROM {DUCKLAKE_CATALOG}.data{DUCKLAKE_CATALOG}.d AS datalake , '
+        || '{DUCKLAKE_CATALOG}.t AS dataprod'
+    WHEN 'v14' THEN 'WITH c AS (SELECT b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.t AS b_lake)SELECT c.id '
+        || 'FROM c , {DUCKLAKE_CATALOG}.t AS b_lake , {DUCKLAKE_CATALOG}.snowflake AS b_prod'
+    WHEN 'v15' THEN 'SELECT 1 AS one FROM {DUCKLAKE_CATALOG}.t AS b_lake INNER JOIN '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod ON ((b_{DUCKLAKE_CATALOG}.id < 9))'
+    WHEN 'v16' THEN 'SELECT q.x FROM {DUCKLAKE_CATALOG}.t AS b_lake , {DUCKLAKE_CATALOG}.snowflake AS b_prod , '
+        || '(SELECT b_{DUCKLAKE_CATALOG}.id AS x) AS q'
+    WHEN 'v17' THEN 'SELECT main.s.b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.main.s , '
+        || '{DUCKLAKE_CATALOG}.t AS b_lake , {DUCKLAKE_CATALOG}.snowflake AS b_prod'
+    WHEN 'v18' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id, b_x_{DUCKLAKE_CATALOG}.id AS y FROM '
+        || '{DUCKLAKE_CATALOG}.t AS b_lake , {DUCKLAKE_CATALOG}.snowflake AS b_x_lake'
+    WHEN 'v19' THEN 'SELECT b_{DUCKLAKE_CATALOG}.id FROM {DUCKLAKE_CATALOG}.t AS b_lake , '
+        || '{DUCKLAKE_CATALOG}.snowflake AS "b_my-prod"'
+    WHEN 'v20' THEN 'SELECT * EXCLUDE (b_{DUCKLAKE_CATALOG}.v) FROM {DUCKLAKE_CATALOG}.t AS b_lake , '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod'
+    ELSE 'SELECT * RENAME (b_{DUCKLAKE_CATALOG}.v AS w) FROM {DUCKLAKE_CATALOG}.t AS b_lake , '
+        || '{DUCKLAKE_CATALOG}.snowflake AS b_prod' END
+
+statement ok
+DETACH lake
+
+# a database a with a table b.t, which the text a.b.t would read
+statement ok
+ATTACH ':memory:' AS a
+
+statement ok
+CREATE SCHEMA a.b
+
+statement ok
+CREATE TABLE a.b.t AS SELECT 999 AS id, 'row of the other database' AS v
+
+# a placeholder that is a whole name is the catalog
+foreach name prod "my-lake" "a.b" "select"
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name}
+    (DATA_PATH '{DATA_PATH}/view_catalog_placeholder_names', METADATA_CATALOG 'lake_meta')
+
+query IT
+SELECT * FROM {name}.v1 ORDER BY ALL
+----
+1	a
+2	b
+
+statement ok
+DETACH {name}
+
+endloop
+
+# under the name of the writer a placeholder behind the letters of a name reads as before
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+    (DATA_PATH '{DATA_PATH}/view_catalog_placeholder_names', METADATA_CATALOG 'lake_meta')
+
+query I
+SELECT * FROM lake.v2
+----
+7
+
+# b_lake and b_prod are both relations of the query, and nothing tells which of them the placeholder ended
+statement error
+SELECT * FROM lake.v3
+----
+View v3 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+# the writer replaced its name in front of every dot, and the query still has prod there
+query II
+SELECT * FROM lake.v4 ORDER BY ALL
+----
+1	7
+2	7
+
+statement error
+SELECT * FROM lake.v5
+----
+View v5 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+statement error
+SELECT * FROM lake.v6
+----
+View v6 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+# the alias b_lake hides the table b_prod
+query I
+SELECT * FROM lake.v7
+----
+8
+
+# the relation b_prod is one of a subquery, which the select list around it cannot name
+query II
+SELECT * FROM lake.v8 ORDER BY ALL
+----
+7	1
+7	2
+
+# b_lake is a column with fields there
+query I
+SELECT * FROM lake.v9
+----
+3
+
+query I
+SELECT * FROM lake.v10
+----
+5
+
+# the select list cannot name the right side of a semi join
+query I
+SELECT * FROM lake.v11 ORDER BY ALL
+----
+1
+2
+
+statement error
+SELECT * FROM lake.v12
+----
+View v12 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+# the placeholder ends the name of a schema there, which the alias datalake does not stand for
+query I
+SELECT * FROM lake.v13 ORDER BY ALL
+----
+a
+b
+
+# the CTE sees its own b_lake alone
+query I
+SELECT * FROM lake.v14 ORDER BY ALL
+----
+1
+1
+2
+2
+
+statement error
+SELECT * FROM lake.v15
+----
+View v15 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+# a subquery of the FROM clause names the relations in front of it
+statement error
+SELECT * FROM lake.v16
+----
+View v16 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+# behind the relation s the name is a column with fields
+query I
+SELECT * FROM lake.v17
+----
+3
+3
+
+# x_lake completes the first placeholder to b_x_lake but not the second one, which lake completes to it
+query II
+SELECT * FROM lake.v18 ORDER BY ALL
+----
+1	7
+2	7
+
+# my-prod cannot be part of a longer name
+query I
+SELECT * FROM lake.v19 ORDER BY ALL
+----
+1
+2
+
+foreach view v20 v21
+
+statement error
+SELECT * FROM lake.{view}
+----
+was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+endloop
+
+statement ok
+DETACH lake
+
+# under another name the text reads b_prod, the other relation, or a name that the query does not have
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS prod
+    (DATA_PATH '{DATA_PATH}/view_catalog_placeholder_names', METADATA_CATALOG 'lake_meta')
+
+foreach view v3 v4 v5 v6 v12
+
+statement error
+SELECT * FROM prod.{view}
+----
+was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+endloop
+
+statement error
+SELECT * FROM prod.v2
+----
+snowfprod
+
+statement error
+SELECT * FROM prod.v10
+----
+dataprod
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'prod' AND view_name IN ('v1', 'v2', 'v3') ORDER BY view_name
+----
+CREATE VIEW v1 AS SELECT * FROM prod.t;
+CREATE VIEW v2 AS SELECT snowfprod.id FROM prod.snowflake;
+CREATE VIEW v3 AS SELECT b_{DUCKLAKE_CATALOG}.id AS x FROM prod.t AS b_lake , prod.snowflake AS b_prod;
+
+statement ok
+DETACH prod
+
+# a name that cannot stand inside another name was never the one of the writer
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS "my-lake"
+    (DATA_PATH '{DATA_PATH}/view_catalog_placeholder_names', METADATA_CATALOG 'lake_meta')
+
+statement error
+SELECT * FROM "my-lake".v2
+----
+View v2 was stored by DuckLake 1.0 with a {DUCKLAKE_CATALOG} placeholder inside a name
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'my-lake' AND view_name IN ('v1', 'v2') ORDER BY view_name
+----
+CREATE VIEW v1 AS SELECT * FROM "my-lake".t;
+CREATE VIEW v2 AS SELECT snowf{DUCKLAKE_CATALOG}.id FROM "my-lake".snowflake;
+
+# without the views that cannot be read the lake copies
+foreach view v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 v20 v21
+
+statement ok
+DROP VIEW "my-lake".{view}
+
+endloop
+
+statement ok
+ATTACH ':memory:' AS target
+
+statement ok
+COPY FROM DATABASE "my-lake" TO target (SCHEMA)
+
+query II
+SELECT (SELECT count(*) FROM duckdb_tables() WHERE database_name = 'target'),
+    (SELECT count(*) FROM duckdb_views() WHERE database_name = 'target' AND NOT internal)
+----
+6	1

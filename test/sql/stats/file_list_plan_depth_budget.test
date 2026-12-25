@@ -269,6 +269,14 @@ WHERE query LIKE '%partition_files%'
 ----
 1
 
+# the file list query keeps the files that the lookup found
+query I
+SELECT max(len(regexp_extract_all(query, 'data_file_id IN \('))) > 0
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del.data_file_id = data.data_file_id%'
+----
+true
+
 # a lookup that is deeper than the budget is left out
 statement ok
 SET ducklake_debug_plan_depth_budget = 3

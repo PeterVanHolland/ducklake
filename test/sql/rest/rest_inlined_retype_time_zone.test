@@ -267,6 +267,54 @@ WHERE note = 'updated' ORDER BY id
 1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
 2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08	updated
 
+# while the connection of a filter query is open the client names no time zone, the inlined row is read in UTC
+statement ok
+CREATE TABLE dl.f (id INTEGER, d DATE)
+
+statement ok
+INSERT INTO dl.f VALUES (1, DATE '2024-01-01')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'f')
+
+statement ok
+INSERT INTO dl.f VALUES (2, DATE '2024-01-01')
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok
+COPY (SELECT * FROM range(2)) TO '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet'
+
+statement ok
+SET GLOBAL TimeZone = 'UTC'
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dl.f
+----
+2
+
+# the connection of the filter query is in UTC: it finds the file row and the inlined row at midnight UTC
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dl.f
+    WHERE d = TIMESTAMPTZ ''2024-01-01 00:00:00+00'''}])
+----
+2
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}_probe.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM dl.f
+    WHERE d = TIMESTAMPTZ ''2024-01-01 08:00:00+00'''}])
+----
+0
+
+statement ok
+COMMIT
+
 statement ok
 DETACH dl
 

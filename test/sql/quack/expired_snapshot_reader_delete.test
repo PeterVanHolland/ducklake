@@ -1,0 +1,164 @@
+# name: test/sql/quack/expired_snapshot_reader_delete.test
+# description: A Quack DELETE whose subquery reads a snapshot that another connection expired fails and removes no row
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.approved AS SELECT range AS id FROM range(3)
+
+statement ok
+CREATE TABLE lake.orders AS SELECT range AS id FROM range(4)
+
+# behind the expiry the subquery would find no approved row and the DELETE would remove every order
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.approved
+----
+3
+
+statement ok con2
+DELETE FROM lake.approved
+
+query I con2
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', versions => [1, 2])
+----
+[1, 2]
+
+statement error con1
+DELETE FROM lake.orders WHERE id NOT IN (SELECT id FROM lake.approved)
+----
+Snapshot 2 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(id ORDER BY id) FROM lake.orders
+----
+[0, 1, 2, 3]
+
+# without the expiry the DELETE removes the one order that has no approved row
+statement ok
+INSERT INTO lake.approved SELECT range AS id FROM range(3)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.approved
+----
+3
+
+statement ok con2
+DELETE FROM lake.approved
+
+query I con1
+DELETE FROM lake.orders WHERE id NOT IN (SELECT id FROM lake.approved)
+----
+1
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(id ORDER BY id) FROM lake.orders
+----
+[0, 1, 2]
+
+# a version in the subquery: the DELETE removes the one order while the version is there and fails behind its expiry
+statement ok
+CREATE TABLE lake.approved_at AS SELECT range AS id FROM range(3)
+
+statement ok
+CREATE TABLE lake.orders_at AS SELECT range AS id FROM range(4)
+
+statement ok
+DELETE FROM lake.approved_at
+
+query I
+DELETE FROM lake.orders_at WHERE id NOT IN (SELECT id FROM lake.approved_at AT (VERSION => 8))
+----
+1
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(id ORDER BY id) FROM lake.approved_at AT (VERSION => 8)
+----
+[0, 1, 2]
+
+query I con2
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('lake', versions => [8, 9])
+----
+[8, 9]
+
+statement error con1
+DELETE FROM lake.orders_at WHERE id NOT IN (SELECT id FROM lake.approved_at AT (VERSION => 8))
+----
+Snapshot 8 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(id ORDER BY id) FROM lake.orders_at
+----
+[0, 1, 2]
+
+# rows read at a version are not read again behind its expiry, neither as a count nor as rows
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i) FROM lake.t AT (VERSION => 13)
+----
+[42]
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT list(i) FROM lake.t AT (VERSION => 13)
+----
+[42]
+
+statement ok con2
+DELETE FROM lake.t
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [13])
+
+statement error con1
+SELECT count(*) FROM lake.t AT (VERSION => 13)
+----
+Snapshot 13 of the DuckLake catalog has been expired by another connection
+
+statement error con3
+SELECT list(i) FROM lake.t AT (VERSION => 13)
+----
+Snapshot 13 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+statement ok con3
+ROLLBACK

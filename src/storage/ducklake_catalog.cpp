@@ -620,7 +620,7 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	}
 	auto &cache = GetObjectCacheInstance();
 	auto key = SchemaCacheKey(snapshot.schema_version);
-	// a transaction that cannot read metadata tables created after it started keeps the schema it first read
+	// a transaction that cannot read metadata tables created after it started keeps its first schema of known age
 	bool keeps_schema = !transaction.GetMetadataManager().FindsConcurrentlyCreatedTables();
 	if (keeps_schema) {
 		auto kept = transaction.GetKeptSchemaCacheEntry(key);
@@ -634,7 +634,8 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		SharedLoadGuard shared_load(*this, key);
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
-			auto loaded_snapshot = transaction.GetMetadataViewSnapshotId();
+			// only a transaction that keeps its schema compares it, reading it can cost a query
+			auto loaded_snapshot = keeps_schema ? transaction.GetMetadataViewSnapshotId() : snapshot.snapshot_id;
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
 			lock_guard<mutex> guard(cache_entries_lock);
 			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
@@ -642,7 +643,8 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 			TrackCacheEntry(key, cached);
 		}
 	}
-	if (keeps_schema) {
+	// a schema of unknown age serves this statement only
+	if (keeps_schema && cached->loaded_snapshot != DConstants::INVALID_INDEX) {
 		// a schema loaded after the transaction started can list inlined tables that the transaction cannot read
 		if (cached->loaded_snapshot > snapshot.snapshot_id &&
 		    cached->loaded_snapshot > transaction.GetMetadataViewSnapshotId()) {

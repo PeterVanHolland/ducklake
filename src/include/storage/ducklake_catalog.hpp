@@ -127,7 +127,7 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 	DuckLakeCatalogSet catalog_set;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
-	//! The newest snapshot that the transaction that loaded the schema could see
+	//! The loader's metadata view for kept schemas, INVALID_INDEX if unknown
 	idx_t loaded_snapshot;
 
 	static string ObjectType() {

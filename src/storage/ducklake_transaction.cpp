@@ -3391,6 +3391,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
 		metadata_view_snapshot = snapshot->snapshot_id;
+		reads_metadata_view = true;
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -3452,7 +3453,8 @@ idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 
 idx_t DuckLakeTransaction::GetMetadataViewSnapshotId() {
 	idx_t view_snapshot = metadata_view_snapshot;
-	if (view_snapshot == DConstants::INVALID_INDEX) {
+	// no lookup of the newest snapshot for a transaction that was handed its snapshot
+	if (view_snapshot == DConstants::INVALID_INDEX && reads_metadata_view) {
 		view_snapshot = metadata_manager->GetSnapshot()->snapshot_id;
 		metadata_view_snapshot = view_snapshot;
 	}

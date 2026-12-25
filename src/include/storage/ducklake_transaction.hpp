@@ -273,7 +273,7 @@ public:
 	                             optional_ptr<ClientContext> context = nullptr);
 	//! The newest snapshot that the transaction sees, also when the catalog is opened at a fixed snapshot
 	idx_t GetNewestVisibleSnapshotId();
-	//! The newest snapshot that the metadata reads of the transaction see, also when its snapshot was set
+	//! The newest snapshot of the metadata view, INVALID_INDEX if unknown
 	idx_t GetMetadataViewSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
@@ -690,6 +690,8 @@ private:
 	unique_ptr<DuckLakeSnapshot> snapshot;
 	//! The newest snapshot that the metadata transaction sees, read with the latest snapshot or on demand
 	atomic<idx_t> metadata_view_snapshot {DConstants::INVALID_INDEX};
+	//! Whether the transaction read its newest snapshot itself
+	atomic<bool> reads_metadata_view {false};
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;

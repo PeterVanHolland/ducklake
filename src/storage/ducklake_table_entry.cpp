@@ -25,6 +25,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
@@ -313,6 +314,15 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 	TableFunctionBindInput bind_input(inputs, param_map, return_types, input_table_names, nullptr, nullptr, function,
 	                                  empty_ref);
 
+	if (!context.db->ExtensionIsLoaded("json")) {
+		for (auto &column : function.function_info->Cast<DuckLakeFunctionInfo>().table.GetColumns().Logical()) {
+			// a file of an older version can hold a JSON column in another type, which the json extension casts
+			if (TypeVisitor::Contains(column.Type(), [](const LogicalType &type) { return type.IsJSONType(); })) {
+				Catalog::TryAutoLoad(context, "json");
+				break;
+			}
+		}
+	}
 	vector<Identifier> bind_names;
 	return function.bind(context, bind_input, return_types, bind_names);
 }

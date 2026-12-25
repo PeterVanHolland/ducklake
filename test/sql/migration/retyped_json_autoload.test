@@ -1,0 +1,63 @@
+# name: test/sql/migration/retyped_json_autoload.test
+# description: A scan of a table with a JSON column loads the json extension in a session that autoloads
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# the runner switches autoloading on with a local extension repository
+require-env LOCAL_EXTENSION_REPO
+
+unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_autoload_bounds.db
+
+unzip data/old_ducklake/retyped_json_inlined_v156.db.gz {TEST_DIR}/retyped_json_autoload_inlined.db
+
+foreach lake bounds inlined
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_json_autoload_{lake}.db' AS {lake} (
+	DATA_PATH 'data/old_ducklake/retyped_json_{lake}_v156/', OVERRIDE_DATA_PATH TRUE
+)
+
+endloop
+
+# a table without a JSON column loads nothing
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_json_autoload_plain.db' AS plain (
+	DATA_PATH '{TEST_DIR}/retyped_json_autoload_plain/'
+)
+
+statement ok
+CREATE TABLE plain.t AS SELECT 1 AS i
+
+query I
+SELECT i FROM plain.t
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'json' AND loaded
+----
+0
+
+# a JSON field of a struct is enough, the rows were inlined while the field was a DATE
+query IT
+SELECT id, st FROM inlined.st ORDER BY id
+----
+1	{'a': '"2024-01-05"', 'b': 1}
+2	{'a': '"2030-01-01"', 'b': 2}
+
+query I
+SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'json' AND loaded
+----
+1
+
+# the files hold DATE values
+query IT
+SELECT id, d FROM bounds.t ORDER BY id
+----
+1	"2024-01-05"
+2	"2024-02-29"
+3	"2025-01-01"
+4	"2030-01-01"

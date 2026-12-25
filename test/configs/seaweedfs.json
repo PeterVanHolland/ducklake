@@ -25,7 +25,9 @@
         "test/sql/general/missing_parquet.test",
         "test/sql/general/scan_without_parquet.test",
         "test/sql/autoloading/autoload_data_path.test",
-        "test/sql/add_files/add_files_json_without_extension.test"
+        "test/sql/add_files/add_files_json_without_extension.test",
+        "test/sql/migration/retyped_json_without_extension.test",
+        "test/sql/migration/retyped_json_autoload.test"
       ]
     },
   {

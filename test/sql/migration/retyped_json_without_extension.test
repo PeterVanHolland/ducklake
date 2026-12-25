@@ -1,0 +1,194 @@
+# name: test/sql/migration/retyped_json_without_extension.test
+# description: Values that an older version left in another type than JSON are not read without the json extension
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# with autoloading, require does not load the extension
+statement ok
+LOAD parquet
+
+# the scan does not load the json extension by itself then
+statement ok
+SET autoload_known_extensions = false
+
+# written by DuckDB 1.5.6, which changed columns of other types to JSON
+unzip data/old_ducklake/retyped_json_bounds_v156.db.gz {TEST_DIR}/retyped_json_without_extension_bounds.db
+
+unzip data/old_ducklake/retyped_json_inlined_v156.db.gz {TEST_DIR}/retyped_json_without_extension_inlined.db
+
+unzip data/old_ducklake/retyped_json_nested_v156.db.gz {TEST_DIR}/retyped_json_without_extension_nested.db
+
+foreach lake bounds inlined nested
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/retyped_json_without_extension_{lake}.db' AS {lake} (
+	DATA_PATH 'data/old_ducklake/retyped_json_{lake}_v156/', OVERRIDE_DATA_PATH TRUE
+)
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'json' AND loaded
+----
+0
+
+# the files hold DATE values, the cast of the extension writes them as JSON strings
+statement error
+SELECT id, d FROM bounds.t ORDER BY id
+----
+without the json extension
+
+# a filter on the column does not compare the DATE values of the files instead
+statement error
+SELECT id FROM bounds.t WHERE d = '2024-01-05'
+----
+without the json extension
+
+statement error
+SELECT id FROM bounds.t WHERE d > '"2026-01-01"'
+----
+without the json extension
+
+# an integer, a boolean and a string are their own JSON text
+query ITTT
+SELECT id, c, s, st FROM bounds.t ORDER BY id
+----
+1	5	[1, 2]	{'a': 5}
+2	10	{"a": 1}	{'a': 10}
+3	100	"x"	{'a': 100}
+4	7	[3]	{'a': 7}
+
+query ITTTTT
+SELECT id, b, big, si, li, mi FROM nested.n ORDER BY id
+----
+1	true	9223372036854775807	{'a': 7, 'b': 2024-01-05}	[7, 8]	{k=7}
+2	false	8	{'a': 9, 'b': 2030-01-01}	[9]	{k=9}
+
+# the extension writes other numbers in its own way
+statement error
+SELECT dc FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT f FROM nested.n
+----
+without the json extension
+
+# a renamed column, a field of a struct, a renamed field, fields that are read alone, list and map values
+statement error
+SELECT e FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT sn FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT st FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT st.c FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT sn.a FROM nested.n
+----
+without the json extension
+
+query I
+SELECT sn.b FROM nested.n ORDER BY id
+----
+1
+2
+
+statement error
+SELECT l FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT m FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT mk FROM nested.n
+----
+without the json extension
+
+statement error
+SELECT ls FROM nested.n
+----
+without the json extension
+
+# rows that were inlined before the change
+statement error
+SELECT id, d FROM inlined.u ORDER BY id
+----
+without the json extension
+
+query ITT
+SELECT id, n, s FROM inlined.u ORDER BY id
+----
+1	10	"a"
+2	20	NULL
+3	30	"c"
+
+statement error
+SELECT id, st FROM inlined.st ORDER BY id
+----
+without the json extension
+
+# with the extension the same reads return JSON text
+require json
+
+statement ok
+LOAD json
+
+query IT
+SELECT id, d FROM bounds.t ORDER BY id
+----
+1	"2024-01-05"
+2	"2024-02-29"
+3	"2025-01-01"
+4	"2030-01-01"
+
+query ITTT
+SELECT id, e, dc, f FROM nested.n ORDER BY id
+----
+1	"2024-01-05"	1.5	10000000000000000.0
+2	"2030-01-01"	2.5	3.5
+
+query ITTTT
+SELECT id, sn, st, st.c, sn.a FROM nested.n ORDER BY id
+----
+1	{'a': '"2024-01-05"', 'b': 1}	{'c': '"2024-01-05"', 'b': 1}	"2024-01-05"	"2024-01-05"
+2	{'a': '"2030-01-01"', 'b': 2}	{'c': '"2030-01-01"', 'b': 2}	"2030-01-01"	"2030-01-01"
+
+query ITTTT
+SELECT id, l, m, mk, ls FROM nested.n ORDER BY id
+----
+1	["2024-01-05", NULL]	{k='"2024-01-05"'}	{'"2024-01-05"'=7}	[{'a': '"2024-01-05"'}]
+2	["2030-01-01"]	{k='"2030-01-01"'}	{'"2030-01-01"'=9}	[{'a': '"2030-01-01"'}]
+
+query ITTT
+SELECT id, d, n, s FROM inlined.u ORDER BY id
+----
+1	"2024-01-05"	10	"a"
+2	"2024-02-29"	20	NULL
+3	"2030-01-01"	30	"c"
+
+query IT
+SELECT id, st FROM inlined.st ORDER BY id
+----
+1	{'a': '"2024-01-05"', 'b': 1}
+2	{'a': '"2030-01-01"', 'b': 2}

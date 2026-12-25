@@ -112,3 +112,52 @@ query II
 SELECT n, c = TIMESTAMPTZ '2024-01-01 08:00:00+00' FROM dl.r
 ----
 7	true
+
+# a DELETE and an UPDATE see the promoted default as the scan does
+statement ok
+CREATE TABLE dl.m(id INTEGER, note VARCHAR)
+
+statement ok
+INSERT INTO dl.m VALUES (1, 'before')
+
+statement ok
+ALTER TABLE dl.m ADD COLUMN d DATE DEFAULT DATE '2024-01-01'
+
+statement ok
+INSERT INTO dl.m(id, note) VALUES (2, 'after')
+
+statement ok
+ALTER TABLE dl.m ALTER COLUMN d TYPE TIMESTAMPTZ
+
+query IT
+SELECT id, d FROM dl.m ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+statement ok
+DELETE FROM dl.m WHERE d < TIMESTAMPTZ '2024-01-01 00:00:00-08'
+
+query I
+SELECT count(*) FROM dl.m
+----
+2
+
+statement ok
+UPDATE dl.m SET note = 'updated'
+
+query ITT
+SELECT id, note, d FROM dl.m ORDER BY id
+----
+1	updated	2024-01-01 00:00:00-08
+2	updated	2024-01-01 00:00:00-08
+
+# the file that the UPDATE wrote holds the instant
+statement ok
+SET VARIABLE m_files = (SELECT list(data_file) FROM ducklake_list_files('dl', 'm'))
+
+query ITT
+SELECT id, note, d FROM read_parquet(getvariable('m_files'), union_by_name => true) WHERE note = 'updated' ORDER BY id
+----
+1	updated	2024-01-01 00:00:00-08
+2	updated	2024-01-01 00:00:00-08

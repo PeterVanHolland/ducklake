@@ -60,6 +60,17 @@ public:
 		return inlining_stopped || total_inlined_rows > op.inline_row_limit;
 	}
 
+	bool KeepsRowsAsWritten(ClientContext &context) {
+		lock_guard<mutex> guard(lock);
+		if (!checked_local_data && op.insert->table) {
+			vector<LogicalType> row_types(op.types.begin(), op.types.begin() + op.column_count);
+			auto &transaction = DuckLakeTransaction::Get(context, op.catalog);
+			keeps_rows_as_written = transaction.KeepsRowsAsWritten(op.insert->table->GetTableId(), row_types);
+		}
+		checked_local_data = true;
+		return keeps_rows_as_written;
+	}
+
 	static void AddToCollection(unique_ptr<ColumnDataCollection> source, unique_ptr<ColumnDataCollection> &target) {
 		if (!target) {
 			target = std::move(source);
@@ -70,6 +81,8 @@ public:
 
 	const DuckLakeInlineData &op;
 	mutex lock;
+	bool checked_local_data = false;
+	bool keeps_rows_as_written = false;
 	idx_t total_inlined_rows = 0;
 	bool inlining_stopped = false;
 	unique_ptr<ColumnDataCollection> global_inlined_data;
@@ -105,8 +118,9 @@ OperatorResultType DuckLakeInlineData::Execute(ExecutionContext &context, DataCh
 	// we have a new batch of rows
 	// add the count to the global count and check if we are still inlining rows
 	auto &metadata_manager = DuckLakeTransaction::Get(context.client, catalog).GetMetadataManager();
-	// a chunk over the limit is not inlined, so its values need no check
-	bool can_inline = input.size() > inline_row_limit || metadata_manager.CanInlineValues(input, column_count);
+	// a chunk over the limit is not inlined, so its values and the rows of the transaction need no check
+	bool can_inline = input.size() > inline_row_limit || (metadata_manager.CanInlineValues(input, column_count) &&
+	                                                      !gstate.KeepsRowsAsWritten(context.client));
 	auto new_phase = gstate.AddRows(state, input.size(), can_inline);
 	if (new_phase != InlinePhase::INLINING_ROWS) {
 		if (state.inlined_data) {

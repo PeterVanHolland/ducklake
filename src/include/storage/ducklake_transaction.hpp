@@ -144,10 +144,13 @@ public:
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
 	//! Whether the metadata catalog can hold the inlined rows of the transaction in columns of the given types
-	bool CanInlineLocalData(DuckLakeMetadataManager &metadata_manager, TableIndex table_id,
+	bool CanInlineLocalData(ClientContext &context, DuckLakeMetadataManager &metadata_manager, TableIndex table_id,
+	                        const vector<LogicalType> &types) const;
+	//! Whether rows of the given types must not be appended to the inlined rows of the transaction
+	bool KeepsRowsAsWritten(ClientContext &context, DuckLakeMetadataManager &metadata_manager, TableIndex table_id,
 	                        const vector<LogicalType> &types) const;
 	//! Recompute the inlined column stats that deletes left outdated
-	void RecomputeOutdatedStats(ClientContext &context);
+	void RecomputeOutdatedStats(ClientContext &context, DuckLakeMetadataManager &metadata_manager);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value);
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
@@ -301,6 +304,7 @@ public:
 	void AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name, set<idx_t> new_deletes);
 	void DeleteFromLocalInlinedData(DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	bool CanInlineLocalData(TableIndex table_id, const vector<LogicalType> &types);
+	bool KeepsRowsAsWritten(TableIndex table_id, const vector<LogicalType> &types);
 	void AddColumnToLocalInlinedData(TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value = Value());
 	void RemoveColumnFromLocalInlinedData(TableIndex table_id, LogicalIndex removed_column_index,

@@ -108,6 +108,32 @@ the altered rows cannot be inlined, commit the rows first
 statement ok
 ROLLBACK
 
+# the commit after a delete casts the rows, which removes the field from their text
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.struct_1011
+SELECT p.* REPLACE (r AS "0"), {'a': 1, 'b': 2} AS s
+FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+DELETE FROM dl.struct_1011 WHERE "0" = 1
+
+statement ok
+ALTER TABLE dl.struct_1011 ALTER COLUMN s SET DATA TYPE STRUCT(a INTEGER)
+
+statement ok
+ALTER TABLE dl.struct_1011 ADD COLUMN added BIGINT DEFAULT 5
+
+statement ok
+COMMIT
+
+query III
+SELECT "0", s, added FROM dl.struct_1011
+----
+0	{'a': 1}	5
+
 # rows that are committed keep their columns
 statement ok
 INSERT INTO dl.bigint_1014 FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v))
@@ -202,25 +228,15 @@ statement ok
 CREATE TABLE dl.struct_1012 AS
 SELECT *, {'a': 1} AS s, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) LIMIT 0
 
-# the commit casts the rows of a transaction that deleted one of them
-statement ok
-BEGIN
+foreach name delete_alter alter_delete alter_update alter_insert
 
 statement ok
-INSERT INTO dl.texts_1012
-SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' AS d, 2 AS other
-FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+CREATE TABLE dl.{name} AS FROM dl.texts_1012 LIMIT 0
+
+endloop
 
 statement ok
-DELETE FROM dl.texts_1012 WHERE "0" = 1
-
-statement error
-ALTER TABLE dl.texts_1012 ALTER COLUMN d SET DATA TYPE TIMESTAMP
-----
-the altered rows cannot be inlined, commit the rows first
-
-statement ok
-ROLLBACK
+CREATE TABLE dl.struct_delete AS FROM dl.struct_1012 LIMIT 0
 
 statement ok
 BEGIN
@@ -246,6 +262,457 @@ query III
 SELECT d, (SELECT s FROM dl.struct_1012), (SELECT sum("1011") FROM dl.struct_1012) FROM dl.texts_1012
 ----
 2024-03-17 00:00:00	{'a': 1, 'b': NULL}	1011
+
+# a commit after a delete keeps rows as written that are too wide once cast
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.delete_alter
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+DELETE FROM dl.delete_alter WHERE "0" = 1
+
+statement ok
+ALTER TABLE dl.delete_alter ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.alter_delete
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' + r::INTEGER AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+INSERT INTO dl.struct_delete
+SELECT p.* REPLACE (r AS "0"), {'a': 1} AS s, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.alter_delete ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dl.struct_delete ALTER COLUMN s SET DATA TYPE STRUCT(a INTEGER, b INTEGER)
+
+statement ok
+DELETE FROM dl.alter_delete WHERE "0" = 1
+
+statement ok
+DELETE FROM dl.struct_delete WHERE "0" = 1
+
+statement ok
+COMMIT
+
+query IIIII
+SELECT a."0", a.d, typeof(a.d), s.s, (SELECT "0" || ' ' || d FROM dl.delete_alter)
+FROM dl.alter_delete a, dl.struct_delete s
+----
+0	2024-03-17 00:00:00	TIMESTAMP	{'a': 1, 'b': NULL}	0 2024-03-17 00:00:00
+
+# their stats are those of the cast rows that are left
+query IIIII
+SELECT max("0"), min(d), max(d), (SELECT max(s.a) || ' ' || count(s.b) FROM dl.struct_delete),
+       (SELECT count(*) FROM dl.alter_delete WHERE d > TIMESTAMP '2024-03-17 00:00:00')
+FROM dl.alter_delete
+----
+0	2024-03-17 00:00:00	2024-03-17 00:00:00	1 0	0
+
+query IIII
+SELECT t.table_name, s.column_id, s.min_value, s.max_value
+FROM __ducklake_metadata_dl.ducklake_table_column_stats s
+JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
+WHERE (t.table_name = 'alter_delete' AND s.column_id IN (1, 1013))
+   OR (t.table_name = 'struct_delete' AND s.column_id IN (1014, 1015))
+ORDER BY ALL
+----
+alter_delete	1	0	0
+alter_delete	1013	2024-03-17 00:00:00	2024-03-17 00:00:00
+struct_delete	1014	1	1
+struct_delete	1015	2	2
+
+# an update deletes a row and inserts its new row, which is too wide for the catalog and goes to a file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.alter_update
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.alter_update ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+UPDATE dl.alter_update SET other = 3 WHERE "0" = 1
+
+statement ok
+COMMIT
+
+query III
+SELECT "0", d, other FROM dl.alter_update ORDER BY ALL
+----
+0	2024-03-17 00:00:00	2
+1	2024-03-17 00:00:00	3
+
+# an inlined insert would cast such rows, so its rows are written to a file
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.alter_insert
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.alter_insert ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+INSERT INTO dl.alter_insert ("0", d) VALUES (7, TIMESTAMP '2024-03-18 00:00:00')
+
+query II
+SELECT "0", d FROM dl.alter_insert ORDER BY ALL
+----
+0	2024-03-17 00:00:00
+7	2024-03-18 00:00:00
+
+statement ok
+COMMIT
+
+query II
+SELECT "0", d FROM dl.alter_insert ORDER BY ALL
+----
+0	2024-03-17 00:00:00
+7	2024-03-18 00:00:00
+
+# more than 100 rows are written by a COPY, which keeps them as written too
+statement ok
+CREATE TABLE dl.copied_1012 AS
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+LIMIT 0
+
+statement ok
+BEGIN
+
+loop batch 0 11
+
+statement ok
+INSERT INTO dl.copied_1012
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range({batch} * 10, {batch} * 10 + 10) x(r)
+
+endloop
+
+statement ok
+ALTER TABLE dl.copied_1012 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+DELETE FROM dl.copied_1012 WHERE "0" = 1
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), min(d), max(d), max("0") FROM dl.copied_1012
+----
+109	2024-03-17 00:00:00	2024-03-17 00:00:00	109
+
+# a text that reads as another value than the cast is not kept, here a FLOAT text as a DOUBLE
+statement ok
+CREATE TABLE dl.float_1012 AS
+SELECT *, {'a': 0.1::FLOAT} AS s, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.float_1012
+SELECT p.* REPLACE (r AS "0"), {'a': 0.1::FLOAT} AS s, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.float_1012 ALTER COLUMN s SET DATA TYPE STRUCT(a DOUBLE)
+
+statement ok
+DELETE FROM dl.float_1012 WHERE "0" = 1
+
+statement error
+COMMIT
+----
+row is too big
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.float_1012
+SELECT *, {'a': 0.1::FLOAT} AS s, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.float_1012 ALTER COLUMN s SET DATA TYPE STRUCT(a DOUBLE)
+
+statement ok
+INSERT INTO dl.float_1012 ("0", s) VALUES (7, {'a': 0.5})
+
+statement error
+COMMIT
+----
+row is too big
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.float_1012
+SELECT p.* REPLACE (r AS "0"), {'a': 0.1::FLOAT} AS s, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+DELETE FROM dl.float_1012 WHERE "0" = 1
+
+statement error
+ALTER TABLE dl.float_1012 ALTER COLUMN s SET DATA TYPE STRUCT(a DOUBLE)
+----
+the altered rows cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+# rows are not kept with a column that the catalog converts, here an INTEGER that became a BIGINT
+statement ok
+CREATE TABLE dl.converted_1011 AS
+SELECT *, 1 AS n, DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.converted_1011
+SELECT p.* REPLACE (r AS "0"), 1 AS n, DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.converted_1011 ALTER COLUMN n SET DATA TYPE BIGINT
+
+statement ok
+ALTER TABLE dl.converted_1011 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+DELETE FROM dl.converted_1011 WHERE "0" = 1
+
+statement error
+COMMIT
+----
+row is too big
+
+# a text without an offset is not kept for a type with a time zone, its reader sets the zone
+statement ok
+CREATE TABLE dl.zone_1012 AS
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+LIMIT 0
+
+foreach zone_type TIMESTAMPTZ TIMESTAMPTZ_NS
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.zone_1012
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.zone_1012 ALTER COLUMN d SET DATA TYPE {zone_type}
+
+statement ok
+DELETE FROM dl.zone_1012 WHERE "0" = 1
+
+statement error
+COMMIT
+----
+row is too big
+
+endloop
+
+# the text of a value with a VARIANT is not kept, the catalog stores it in an encoding of its own
+statement ok
+CREATE TABLE dl.variant_1009 AS
+SELECT *, {'a': 1} AS s, DATE '2024-03-17' AS d, DATE '2024-03-17' AS e, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1009) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.variant_1009
+SELECT p.* REPLACE (r AS "0"), {'a': 1} AS s, DATE '2024-03-17' AS d, DATE '2024-03-17' AS e, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1009) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.variant_1009 ALTER COLUMN s SET DATA TYPE STRUCT(a INTEGER, v VARIANT)
+
+statement ok
+ALTER TABLE dl.variant_1009 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dl.variant_1009 ALTER COLUMN e SET DATA TYPE TIMESTAMP
+
+statement ok
+DELETE FROM dl.variant_1009 WHERE "0" = 1
+
+statement error
+COMMIT
+----
+row is too big
+
+# a text that the catalog cannot read is not kept, here of a STRUCT with a removed field
+statement ok
+CREATE TABLE dl.removed_1010 AS
+SELECT *, {'a': 1, 'b': 2} AS s, DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1010) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.removed_1010
+SELECT p.* REPLACE (r AS "0"), {'a': 1, 'b': 2} AS s, DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1010) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.removed_1010 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dl.removed_1010 ALTER COLUMN s SET DATA TYPE STRUCT(a INTEGER)
+
+statement ok
+DELETE FROM dl.removed_1010 WHERE "0" = 1
+
+statement error
+COMMIT
+----
+row is too big
+
+# the rows of a CREATE TABLE AS are inlined without a look at earlier rows
+statement ok
+CREATE TABLE dl.first_rows AS SELECT 7 AS i
+
+# rows that fit once cast are cast by an inlined insert or by the commit after a delete
+statement ok
+CREATE TABLE dl.texts_1011 AS
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v))
+LIMIT 0
+
+statement ok
+CREATE TABLE dl.fits_delete AS FROM dl.texts_1011 LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.texts_1011
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v))
+
+statement ok
+INSERT INTO dl.fits_delete
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' + r::INTEGER AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+ALTER TABLE dl.texts_1011 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE dl.fits_delete ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+INSERT INTO dl.texts_1011 ("0", d) VALUES (7, TIMESTAMP '2024-03-18 00:00:00')
+
+statement ok
+DELETE FROM dl.fits_delete WHERE "0" = 1
+
+statement ok
+COMMIT
+
+query II
+SELECT "0", d FROM dl.texts_1011 ORDER BY ALL
+----
+0	2024-03-17 00:00:00
+7	2024-03-18 00:00:00
+
+query IIII
+SELECT (SELECT "0" || ' ' || d FROM dl.fits_delete), s.column_id, s.min_value, s.max_value
+FROM __ducklake_metadata_dl.ducklake_table_column_stats s
+JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
+WHERE t.table_name = 'fits_delete' AND s.column_id IN (1, 1012)
+ORDER BY ALL
+----
+0 2024-03-17 00:00:00	1	0	0
+0 2024-03-17 00:00:00	1012	2024-03-17 00:00:00	2024-03-17 00:00:00
+
+# a row that cannot be cast fails an inlined insert, and no insert whose rows end in a file
+statement ok
+CREATE TABLE dl.far_date (d DATE, i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.far_date VALUES (DATE '300000-01-01', 1)
+
+statement ok
+ALTER TABLE dl.far_date ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+INSERT INTO dl.far_date
+SELECT TIMESTAMP '2024-03-18 00:00:00', i FROM range(6) t(i)
+UNION ALL
+SELECT TIMESTAMP '2024-03-18 00:00:00', i FROM range(6) t(i)
+
+query I
+SELECT count(*) FROM dl.far_date WHERE i < 6
+----
+13
+
+statement error
+INSERT INTO dl.far_date VALUES (TIMESTAMP '2024-03-18 00:00:00', 1)
+----
+can't be cast to the destination type
+
+statement ok
+ROLLBACK
+
+# map keys that are equal as FLOAT values fail an inlined insert, and no insert whose rows end in a file
+statement ok
+CREATE TABLE dl.map_keys (i INTEGER, m MAP(INTEGER, INTEGER))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.map_keys VALUES (1, MAP {16777216: 1, 16777217: 2})
+
+statement ok
+ALTER TABLE dl.map_keys ALTER COLUMN m SET DATA TYPE MAP(FLOAT, INTEGER)
+
+statement ok
+INSERT INTO dl.map_keys
+SELECT i, MAP {1.5::FLOAT: 1} FROM range(6) t(i)
+UNION ALL
+SELECT i, MAP {1.5::FLOAT: 1} FROM range(6) t(i)
+
+statement error
+INSERT INTO dl.map_keys VALUES (2, MAP {1.5::FLOAT: 1})
+----
+Map keys must be unique
+
+statement ok
+ROLLBACK
 
 # a BIGINT that becomes a HUGEINT is converted to its text, which is shorter
 statement ok
@@ -287,13 +754,29 @@ FROM __ducklake_metadata_dl.ducklake_table t
 LEFT JOIN __ducklake_metadata_dl.ducklake_data_file f USING (table_id)
 GROUP BY ALL ORDER BY ALL
 ----
+alter_delete	0
+alter_insert	1
+alter_update	1
 bigint_1013	0
 bigint_1014	0
 bigint_998	0
+converted_1011	0
+copied_1012	0
+delete_alter	0
+far_date	0
+first_rows	0
+fits_delete	0
+float_1012	0
 huge_1013	0
+map_keys	0
+removed_1010	0
 renamed	0
 struct_1011	0
 struct_1012	0
+struct_delete	0
+texts_1011	0
 texts_1012	0
+variant_1009	0
 widened	0
 widened_1012	0
+zone_1012	0

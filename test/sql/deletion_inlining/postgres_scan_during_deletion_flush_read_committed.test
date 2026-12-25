@@ -67,3 +67,40 @@ query I
 SELECT count(*) FROM dl.t
 ----
 140
+
+# a DELETE on orders that scans t twice removes no row beside the flush
+statement ok
+CREATE TABLE dl.orders (i INTEGER)
+
+statement ok
+INSERT INTO dl.orders SELECT i FROM dl.t
+
+concurrentloop k 0 4
+
+loop j 0 60
+
+# a row below the lowest row of t is not in t, so three connections delete nothing
+statement ok
+DELETE FROM dl.orders WHERE {k} < 3 AND i < (SELECT min(i + 0) FROM dl.t) AND i IN (SELECT i FROM dl.t)
+
+# the fourth connection deletes the next two rows and flushes their inlined deletions
+statement ok
+DELETE FROM dl.t WHERE i IN (60 + 2 * {j}, 61 + 2 * {j}) AND {k} = 3
+
+statement ok
+DELETE FROM dl.orders WHERE {k} < 3 AND i < (SELECT min(i + 0) FROM dl.t) AND i IN (SELECT i FROM dl.t)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => CASE WHEN {k} = 3 THEN 't' ELSE 'other' END)
+
+statement ok
+DELETE FROM dl.orders WHERE {k} < 3 AND i < (SELECT min(i + 0) FROM dl.t) AND i IN (SELECT i FROM dl.t)
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM dl.orders), (SELECT count(*) FROM dl.t)
+----
+140	20

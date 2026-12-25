@@ -441,17 +441,18 @@ string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<st
 	return result;
 }
 
-string DuckLakeUtil::ReplaceSkippingQuotes(const string &sql, const string &from, const string &to) {
-	if (from.empty()) {
+vector<idx_t> DuckLakeUtil::FindOutsideQuotes(const string &sql, const string &text) {
+	vector<idx_t> positions;
+	if (text.empty()) {
 		// LCOV_EXCL_START
-		return sql;
+		return positions;
 		// LCOV_EXCL_STOP
 	}
 
 	auto tokens = Parser::Tokenize(sql);
 
-	// Collect quoted ranges (string constants and double-quoted identifiers) where replacement doesn't happen
-	vector<pair<idx_t, idx_t>> no_replace_ranges;
+	// Collect quoted ranges (string constants and double-quoted identifiers) where the text does not count
+	vector<pair<idx_t, idx_t>> quoted_ranges;
 	for (idx_t i = 0; i < tokens.size(); i++) {
 		bool is_quoted = tokens[i].type == SimplifiedTokenType::SIMPLIFIED_TOKEN_STRING_CONSTANT;
 		if (!is_quoted && tokens[i].type == SimplifiedTokenType::SIMPLIFIED_TOKEN_IDENTIFIER &&
@@ -461,44 +462,38 @@ string DuckLakeUtil::ReplaceSkippingQuotes(const string &sql, const string &from
 		if (is_quoted) {
 			const idx_t start = tokens[i].start;
 			const idx_t end = (i + 1 < tokens.size()) ? tokens[i + 1].start : sql.size();
-			no_replace_ranges.push_back({start, end});
+			quoted_ranges.push_back({start, end});
 		}
 	}
 
-	string result;
-	result.reserve(sql.size());
 	idx_t pos = 0;
 	idx_t range_idx = 0;
 
 	while (pos < sql.size()) {
-		while (range_idx < no_replace_ranges.size() && pos >= no_replace_ranges[range_idx].second) {
+		while (range_idx < quoted_ranges.size() && pos >= quoted_ranges[range_idx].second) {
 			// LCOV_EXCL_START
 			range_idx++;
 			// LCOV_EXCL_STOP
 		}
 
-		// If inside a quoted range, copy verbatim to its end
-		if (range_idx < no_replace_ranges.size() && pos >= no_replace_ranges[range_idx].first) {
-			idx_t end = no_replace_ranges[range_idx].second;
-			result += sql.substr(pos, end - pos);
-			pos = end;
+		// If inside a quoted range, skip to its end
+		if (range_idx < quoted_ranges.size() && pos >= quoted_ranges[range_idx].first) {
+			pos = quoted_ranges[range_idx].second;
 			range_idx++;
 			continue;
 		}
 
-		// If not inside a quoted range, check for a match of `from`
-		if (sql.compare(pos, from.size(), from) == 0) {
-			result += to;
-			pos += from.size();
+		// If not inside a quoted range, check for a match of `text`
+		if (sql.compare(pos, text.size(), text) == 0) {
+			positions.push_back(pos);
+			pos += text.size();
 			continue;
 		}
 
-		// Otherwise, just copy the character at the current position
-		result += sql[pos];
 		pos++;
 	}
 
-	return result;
+	return positions;
 }
 
 string DuckLakeUtil::OptionalIdxOrNull(const optional_idx &v) {

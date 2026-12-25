@@ -84,9 +84,8 @@ public:
 	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
 	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
 
-	//! Replace occurrences of `from` with `to`, skipping content inside
-	//! single-quoted string literals and double-quoted identifiers.
-	static string ReplaceSkippingQuotes(const string &sql, const string &from, const string &to);
+	//! The positions of `text` outside of single-quoted string literals and double-quoted identifiers
+	static vector<idx_t> FindOutsideQuotes(const string &sql, const string &text);
 	//! Replace placeholders outside of literals and quoted identifiers in one pass, without tokenizing generated SQL
 	static string ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements);
 

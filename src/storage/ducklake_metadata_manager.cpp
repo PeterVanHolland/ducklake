@@ -4644,39 +4644,42 @@ string DuckLakeMetadataManager::GenerateConstantFilter(ExpressionType comparison
 	if (constant_str.empty() || min_value.empty() || max_value.empty() || constant_str.find('\0') != string::npos) {
 		return string();
 	}
+	auto compare = [&](const string &bound, const string &name) {
+		return bound + " " + BoundsOperator(name) + " " + constant_str;
+	};
 	switch (comparison_type) {
 	case ExpressionType::COMPARE_EQUAL:
 		// x = constant
 		// this can only be true if "constant BETWEEN min AND max"
 		referenced_stats.insert("min_value");
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s BETWEEN %s AND %s", constant_str, min_value, max_value);
+		return compare(min_value, "<=") + " AND " + compare(max_value, ">=");
 	case ExpressionType::COMPARE_NOTEQUAL:
 		// x <> constant
 		// this can only be false if "constant = min AND constant = max" (i.e. min = max = constant)
 		referenced_stats.insert("min_value");
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("NOT (%s = %s AND %s = %s)", min_value, constant_str, max_value, constant_str);
+		return "NOT (" + compare(min_value, "=") + " AND " + compare(max_value, "=") + ")";
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// x >= constant
 		// this can only be true if "max >= C"
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s >= %s", max_value, constant_str);
+		return compare(max_value, ">=");
 	case ExpressionType::COMPARE_GREATERTHAN:
 		// x > constant
 		// this can only be true if "max > C"
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s > %s", max_value, constant_str);
+		return compare(max_value, ">");
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		// x <= constant
 		// this can only be true if "min <= C"
 		referenced_stats.insert("min_value");
-		return StringUtil::Format("%s <= %s", min_value, constant_str);
+		return compare(min_value, "<=");
 	case ExpressionType::COMPARE_LESSTHAN:
 		// x < constant
 		// this can only be true if "min < C"
 		referenced_stats.insert("min_value");
-		return StringUtil::Format("%s < %s", min_value, constant_str);
+		return compare(min_value, "<");
 	default:
 		// unsupported
 		return string();
@@ -5196,7 +5199,7 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 		auto in_list = StringUtil::Join(bucket_values, bucket_values.size(), ", ", SQLString::ToString);
 		string clause =
 		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
-		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s))",
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value::TEXT IN (%s))",
 		                       partition_value_table, table_id.index, field.partition_key_index, in_list);
 
 		if (!result.empty()) {
@@ -5214,19 +5217,20 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 //! The condition of a partition value that is not spelled as DuckLake spells the values of the type. Older versions
 //! stored the text in the path of an imported file. Empty for a type whose partition values are not compared.
 static string PathTextCondition(const LogicalType &type) {
+	// as TEXT, since Postgres prefers what a user defined for VARCHAR
 	if (type.id() == LogicalTypeId::VARCHAR && !type.IsJSONType() && StringType::GetCollation(type).empty()) {
 		// a path encodes special characters
-		return "STRPOS(partition_value, '%') > 0";
+		return "STRPOS(partition_value::TEXT, '%') > 0";
 	}
 	if (type.id() == LogicalTypeId::DATE) {
 		// DuckLake spells the year 0000 of a path as 0001 (BC)
-		return "partition_value NOT SIMILAR TO '[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}'";
+		return "partition_value::TEXT NOT SIMILAR TO '[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}'";
 	}
 	if (type.id() == LogicalTypeId::UUID) {
-		return "partition_value NOT SIMILAR TO '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'";
+		return "partition_value::TEXT NOT SIMILAR TO '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'";
 	}
 	if (type.IsIntegral() && GetTypeIdSize(type.InternalType()) <= sizeof(int64_t)) {
-		return "partition_value NOT SIMILAR TO '0|-?[1-9][0-9]*'";
+		return "partition_value::TEXT NOT SIMILAR TO '0|-?[1-9][0-9]*'";
 	}
 	return string();
 }
@@ -9297,7 +9301,8 @@ string DuckLakeMetadataManager::WriteSnapshotChangesSql(const SnapshotChangeInfo
 }
 
 string DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-                                                                const string &head_predicate, idx_t commit_branch_id) {
+                                                                const string &head_predicate, idx_t commit_branch_id,
+                                                                const string &changes) {
 	// both UNION arms must stay column-aligned - extend them together
 	string snapshot_arm_padding;
 	string stats_arm_columns;
@@ -9326,7 +9331,8 @@ SELECT
     next_catalog_id,
     next_file_id,
     COALESCE((
-            SELECT STRING_AGG(changes_made, ',')
+            SELECT STRING_AGG()" +
+	       changes + R"(, ',')
             FROM {METADATA_CATALOG}.ducklake_snapshot_changes c
             WHERE )" +
 	       changes_filter + R"(

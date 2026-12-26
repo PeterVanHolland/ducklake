@@ -884,7 +884,8 @@ public:
 	                              bool file_events, const DuckLakeBranchChain &chain);
 	//! The head predicate selects the snapshots of the commit lineage, the commit branch the changes that conflict
 	static string SnapshotAndStatsAndChangesQuery(bool include_exactness, bool branch_aware,
-	                                              const string &head_predicate, idx_t commit_branch_id);
+	                                              const string &head_predicate, idx_t commit_branch_id,
+	                                              const string &changes = "changes_made");
 	//! The query of the conflict check, which must read the latest snapshot and the table stats consistently
 	virtual string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const;
 	//! The head stays unset when the lineage of a branch holds no snapshot
@@ -1537,6 +1538,9 @@ private:
 	                                            unordered_set<string> &referenced_stats, const string &stats_alias,
 	                                            bool &complete);
 	virtual string CastValueToTarget(const Value &val, const LogicalType &type);
+	virtual string BoundsOperator(const string &name) const {
+		return name;
+	}
 	virtual string GenerateConstantFilter(ExpressionType comparison_type, const Value &constant,
 	                                      const LogicalType &type, unordered_set<string> &referenced_stats,
 	                                      const string &stats_alias);

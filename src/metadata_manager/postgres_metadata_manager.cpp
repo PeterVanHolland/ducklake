@@ -172,12 +172,13 @@ static string PostgresSafeTemporalStatsCast(const string &stats, const LogicalTy
 	auto fraction = IsNanosecondTemporalType(type) ? "9" : "6";
 	auto value = stats;
 	if (IsNanosecondTemporalType(type)) {
-		value = StringUtil::Format("regexp_replace(%s, '(\\.[0-9]{6})[0-9]+', '\\1')", stats);
+		value = StringUtil::Format("pg_catalog.regexp_replace(%s, '(\\.[0-9]{6})[0-9]+', '\\1')", stats);
 	}
 	if (IsTimeOfDayType(type)) {
 		regex = StringUtil::Format("'^(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,%s})?|24:00:00(\\.0+)?)$'",
 		                           fraction);
-		return StringUtil::Format("(CASE WHEN %s ~ %s THEN DATE '1970-01-01' + %s::TIME END)", stats, regex, value);
+		return StringUtil::Format("(CASE WHEN %s OPERATOR(pg_catalog.~) %s THEN DATE '1970-01-01' + %s::TIME END)",
+		                          stats, regex, value);
 	}
 	if (type.id() == LogicalTypeId::DATE) {
 		regex = "'^[0-9]{4}-(0[1-9]|1[0-2])-([0][1-9]|[12][0-9]|3[01])$'";
@@ -200,9 +201,10 @@ static string PostgresSafeTemporalStatsCast(const string &stats, const LogicalTy
 	    "THEN 29 ELSE 28 END WHEN %s IN (4, 6, 9, 11) THEN 30 ELSE 31 END)",
 	    month, year, year, year, month);
 	auto valid_date = StringUtil::Format("%s > 0 AND %s <= %s", year, day, max_day);
-	return StringUtil::Format(
-	    "(CASE WHEN %s ~ %s THEN CASE WHEN %s THEN %s::%s END WHEN %s IN ('infinity', '-infinity') THEN %s::%s END)",
-	    stats, regex, valid_date, value, GetPostgresStatsType(type), stats, stats, GetPostgresStatsType(type));
+	return StringUtil::Format("(CASE WHEN %s OPERATOR(pg_catalog.~) %s THEN CASE WHEN %s THEN %s::%s END "
+	                          "WHEN %s OPERATOR(pg_catalog.~) '^-?infinity$' THEN %s::%s END)",
+	                          stats, regex, valid_date, value, GetPostgresStatsType(type), stats, stats,
+	                          GetPostgresStatsType(type));
 }
 
 string PostgresMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type,
@@ -664,9 +666,9 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
                                                                    bool include_exactness) const {
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
 	auto &catalog = transaction.GetCatalog();
-	auto remote_query =
-	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	auto remote_query = SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
+	                                                    catalog.AttachedChain().Predicate(""),
+	                                                    catalog.AttachedBranchId(), "changes_made::TEXT");
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);
@@ -697,7 +699,7 @@ bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		matching_files +=
 		    StringUtil::Format("%sSELECT data_file_id FROM %s.ducklake_file_partition_value "
-		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value::TEXT IN (%s)",
 		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
 		                       key.partition_key_index, values);
 	}

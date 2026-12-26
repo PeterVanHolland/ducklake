@@ -101,6 +101,7 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
+	retired_changes.clear();
 	pending_files.clear();
 }
 
@@ -109,37 +110,59 @@ bool LocalTableChanges::HasChanges() const {
 	return !changes.empty();
 }
 
+static void RemoveWrittenFiles(FileSystem &fs, LocalTableDataChanges &table_changes) {
+	vector<string> written_files;
+	table_changes.AddWrittenFiles(written_files, written_files, false);
+	for (auto &file_name : written_files) {
+		fs.TryRemoveFile(file_name);
+	}
+	table_changes.new_data_files.clear();
+	table_changes.new_delete_files.clear();
+	table_changes.compactions.clear();
+	table_changes.compacted_files.clear();
+}
+
 void LocalTableChanges::CleanupFiles(DatabaseInstance &db) {
 	auto &fs = FileSystem::GetFileSystem(db);
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
-		auto &table_changes = entry.second;
-		vector<string> written_files;
-		table_changes.AddWrittenFiles(written_files, written_files, false);
-		for (auto &file_name : written_files) {
-			fs.TryRemoveFile(file_name);
-		}
-		table_changes.new_data_files.clear();
-		table_changes.new_delete_files.clear();
-		table_changes.compactions.clear();
-		table_changes.compacted_files.clear();
+		RemoveWrittenFiles(fs, entry.second);
 	}
+	for (auto &entry : retired_changes) {
+		RemoveWrittenFiles(fs, entry.second);
+	}
+}
+
+LocalTableDataChanges &LocalTableChanges::GetOrCreate(TableIndex table_id) {
+	auto retired_entry = retired_changes.find(table_id);
+	if (retired_entry != retired_changes.end()) {
+		return retired_entry->second;
+	}
+	return changes[table_id];
 }
 
 optional_ptr<LocalTableDataChanges> LocalTableChanges::Find(TableIndex table_id) {
 	auto entry = changes.find(table_id);
-	if (entry == changes.end()) {
-		return nullptr;
+	if (entry != changes.end()) {
+		return entry->second;
 	}
-	return entry->second;
+	auto retired_entry = retired_changes.find(table_id);
+	if (retired_entry != retired_changes.end()) {
+		return retired_entry->second;
+	}
+	return nullptr;
 }
 
 optional_ptr<const LocalTableDataChanges> LocalTableChanges::Find(TableIndex table_id) const {
 	auto entry = changes.find(table_id);
-	if (entry == changes.end()) {
-		return nullptr;
+	if (entry != changes.end()) {
+		return entry->second;
 	}
-	return entry->second;
+	auto retired_entry = retired_changes.find(table_id);
+	if (retired_entry != retired_changes.end()) {
+		return retired_entry->second;
+	}
+	return nullptr;
 }
 
 void LocalTableChanges::AddPendingFile(const string &path) {
@@ -150,6 +173,9 @@ void LocalTableChanges::AddPendingFile(const string &path) {
 void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_added_files) const {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
+		entry.second.AddWrittenFiles(result, result, include_added_files);
+	}
+	for (auto &entry : retired_changes) {
 		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
@@ -228,7 +254,7 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	if (table_changes.new_data_files.empty()) {
 		// If empty, just move the entire vector
 		table_changes.new_data_files = std::move(files);
@@ -249,7 +275,7 @@ void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const string &dat
 		// LCOV_EXCL_STOP
 	}
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	auto &entry = table_changes.new_delete_files[data_file_path];
 	entry.insert(entry.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
 }
@@ -283,7 +309,7 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
                                           unique_ptr<DuckLakeInlinedData> new_data) {
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	if (table_changes.new_inlined_data) {
 		// already exists - append
 		auto &existing_data = *table_changes.new_inlined_data;
@@ -311,7 +337,7 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 void LocalTableChanges::AddNewInlinedDeletes(TableIndex table_id, const Identifier &table_name,
                                              set<idx_t> new_deletes) {
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	auto &table_deletes = table_changes.new_inlined_data_deletes;
 	auto entry = table_deletes.find(table_name);
 	if (entry != table_deletes.end()) {
@@ -586,7 +612,7 @@ void LocalTableChanges::AddNewInlinedFileDeletes(TableIndex table_id, idx_t file
 		// LCOV_EXCL_STOP
 	}
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	if (!table_changes.new_inlined_file_deletes) {
 		table_changes.new_inlined_file_deletes = make_uniq<DuckLakeInlinedFileDeletes>();
 	}
@@ -596,7 +622,7 @@ void LocalTableChanges::AddNewInlinedFileDeletes(TableIndex table_id, idx_t file
 
 bool LocalTableChanges::AddCompaction(TableIndex table_id, DuckLakeCompactionEntry entry) {
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	auto &compacted_files = table_changes.compacted_files;
 	for (auto &source : entry.source_files) {
 		if (compacted_files.count(source.file.id)) {
@@ -760,6 +786,27 @@ void LocalTableChanges::Forget(TableIndex table_id) {
 	changes.erase(table_id);
 }
 
+void LocalTableChanges::Retire(TableIndex table_id) {
+	lock_guard<mutex> guard(lock);
+	// also without changes, what the replacing statement still writes for the table is retired with it
+	auto &retired_table_changes = retired_changes[table_id];
+	auto table_entry = changes.find(table_id);
+	if (table_entry != changes.end()) {
+		retired_table_changes = std::move(table_entry->second);
+		changes.erase(table_entry);
+	}
+}
+
+void LocalTableChanges::CleanupRetired(ClientContext &context) {
+	lock_guard<mutex> guard(lock);
+	vector<string> retired_files;
+	for (auto &entry : retired_changes) {
+		entry.second.AddWrittenFiles(retired_files, retired_files, false);
+	}
+	retired_changes.clear();
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), retired_files);
+}
+
 void LocalTableChanges::AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
                                         unordered_map<string, vector<DuckLakeDeleteFile>> &table_delete_map) {
 	vector<string> replaced_files;
@@ -797,7 +844,7 @@ void LocalTableChanges::AddDeletes(ClientContext &context, TableIndex table_id, 
 		return;
 	}
 	lock_guard<mutex> guard(lock);
-	auto &table_changes = changes[table_id];
+	auto &table_changes = GetOrCreate(table_id);
 	auto &table_delete_map = table_changes.new_delete_files;
 	LocalTableChanges::AddDeletesToMap(context, std::move(files), table_delete_map);
 }
@@ -930,6 +977,16 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		}
 	}
 	try {
+		if (!state->replaced_tables.empty()) {
+			// no statement reads the replaced tables any more, a file that cannot be removed is left as an orphan
+			try {
+				state->local_changes.CleanupRetired(context);
+			} catch (std::exception &) { // NOLINT
+			}
+			for (auto &replaced_table : state->replaced_tables) {
+				ForgetDroppedTable(replaced_table->Cast<DuckLakeTableEntry>().GetTableId());
+			}
+		}
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges(context);
 		} else if (!state->flushed_inlined_tables.empty()) {
@@ -3294,6 +3351,32 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 	return state->flushed_inlined_file_deletions.count(table_id) > 0;
 }
 
+void DuckLakeTransaction::ForgetDroppedTable(TableIndex table_id) {
+	{
+		lock_guard<mutex> guard(flushed_inlined_lock);
+		state->flushed_inlined_file_deletions.erase(table_id);
+		auto &flushed_tables = state->flushed_inlined_tables;
+		auto is_flush_of_table = [&](const FlushedInlinedTableInfo &flushed) {
+			idx_t schema_version;
+			auto flushed_id = DuckLakeMetadataManager::ParseInlinedTableName(
+			    flushed.inlined_table.table_name.GetIdentifierName(), schema_version);
+			return flushed_id.IsValid() && flushed_id.GetIndex() == table_id.index;
+		};
+		flushed_tables.erase(std::remove_if(flushed_tables.begin(), flushed_tables.end(), is_flush_of_table),
+		                     flushed_tables.end());
+	}
+	lock_guard<mutex> guard(name_map_lock);
+	vector<MappingIndex> table_name_maps;
+	for (auto &entry : new_name_maps.name_maps) {
+		if (entry.second->table_id == table_id) {
+			table_name_maps.push_back(entry.first);
+		}
+	}
+	for (auto &mapping_id : table_name_maps) {
+		new_name_maps.Remove(mapping_id);
+	}
+}
+
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
 	auto start = std::chrono::steady_clock::now();
@@ -3746,28 +3829,34 @@ void DuckLakeTransaction::DropSchema(DuckLakeSchemaEntry &schema) {
 	}
 }
 
-static void DropLocalEntry(map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &local_entries, SchemaIndex schema_id,
-                           const Identifier &name) {
+static unique_ptr<CatalogEntry> DropLocalEntry(map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &local_entries,
+                                               SchemaIndex schema_id, const Identifier &name) {
 	auto schema_entry = local_entries.find(schema_id);
 	if (schema_entry == local_entries.end()) {
 		throw InternalException("Dropping a transaction local entry %s that does not exist", name);
 	}
-	schema_entry->second->DropEntry(name);
+	auto dropped_entry = schema_entry->second->DropEntry(name);
 	if (schema_entry->second->GetEntries().empty()) {
 		local_entries.erase(schema_entry);
 	}
+	return dropped_entry;
 }
 
-void DuckLakeTransaction::DropTable(ClientContext &context, DuckLakeTableEntry &table) {
+void DuckLakeTransaction::DropTable(ClientContext &context, DuckLakeTableEntry &table, bool replacing) {
 	catalog_version = ducklake_catalog.GetNewUncommittedCatalogVersion();
 	auto table_id = table.GetTableId();
 	if (table.IsTransactionLocal()) {
-		DropLocalEntry(state->new_tables, table.GetSchemaId(), table.name);
+		auto dropped_entry = DropLocalEntry(state->new_tables, table.GetSchemaId(), table.name);
 		// if we have written any files for this table - clean them up
 		if (state->files_owned_by_client) {
 			state->local_changes.Forget(table_id);
+		} else if (replacing) {
+			// the statement that replaces the table can read from it, so it stays readable until the commit
+			state->replaced_tables.push_back(std::move(dropped_entry));
+			state->local_changes.Retire(table_id);
 		} else {
 			state->local_changes.CleanupFiles(context, table_id);
+			ForgetDroppedTable(table_id);
 		}
 	}
 
@@ -3847,7 +3936,7 @@ bool DuckLakeTransaction::FileIsDropped(DataFileIndex file_id) const {
 	return state->dropped_files.find(file_id) != state->dropped_files.end();
 }
 
-void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry) {
+void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry, bool replacing) {
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
@@ -3855,7 +3944,7 @@ void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry)
 	metadata_manager->OnDropEntry(entry);
 	switch (entry.type) {
 	case CatalogType::TABLE_ENTRY:
-		DropTable(context, entry.Cast<DuckLakeTableEntry>());
+		DropTable(context, entry.Cast<DuckLakeTableEntry>(), replacing);
 		break;
 	case CatalogType::VIEW_ENTRY:
 		DropView(entry.Cast<DuckLakeViewEntry>());

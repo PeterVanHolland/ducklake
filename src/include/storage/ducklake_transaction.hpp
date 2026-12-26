@@ -140,6 +140,10 @@ public:
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
+	//! Sets the changes of a replaced table aside, they stay readable and no commit writes them
+	void Retire(TableIndex table_id);
+	//! Removes the changes that were set aside and the files written for them
+	void CleanupRetired(ClientContext &context);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
 	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
@@ -189,12 +193,15 @@ public:
 	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
 
 private:
+	//! The changes to write to, the retired ones for a replaced table
+	LocalTableDataChanges &GetOrCreate(TableIndex table_id);
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
 
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
+	map<TableIndex, LocalTableDataChanges> retired_changes;
 	//! The files that were created before a change could name them
 	vector<string> pending_files;
 };
@@ -280,7 +287,7 @@ public:
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
-	void DropEntry(ClientContext &context, CatalogEntry &entry);
+	void DropEntry(ClientContext &context, CatalogEntry &entry, bool replacing = false);
 	bool IsDeleted(CatalogEntry &entry);
 	bool IsRenamed(CatalogEntry &entry);
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
@@ -332,7 +339,7 @@ public:
 	//! Get all inlined file deletions for commit
 
 	void DropSchema(DuckLakeSchemaEntry &schema);
-	void DropTable(ClientContext &context, DuckLakeTableEntry &table);
+	void DropTable(ClientContext &context, DuckLakeTableEntry &table, bool replacing);
 	void DropView(DuckLakeViewEntry &view);
 	void DropScalarMacro(DuckLakeScalarMacroEntry &macro);
 	void DropTableMacro(DuckLakeTableMacroEntry &macro);
@@ -365,6 +372,8 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Forgets the flushes and the name maps of a dropped table whose changes are discarded
+	void ForgetDroppedTable(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot

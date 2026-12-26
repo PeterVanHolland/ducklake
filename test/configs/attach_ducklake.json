@@ -96,8 +96,7 @@
     {
       "reason": "Serialization unsupported",
       "paths": [
-        "test/sql/json/test_json_serialize_plan.test",
-        "test/sql/json/test_json_serialize_sql.test"
+        "test/sql/json/test_json_serialize_plan.test"
       ]
     },
     {
@@ -110,12 +109,6 @@
       "reason": "Asserts DuckDB's native storage-version restriction on nested schemas, which does not apply to DuckLake metadata.",
       "paths": [
         "test/sql/catalog/nested_schema/nested_schema_storage_version.test"
-      ]
-    },
-    {
-      "reason": "Parquet Included",
-      "paths": [
-        "test/sql/copy/csv/zstd_crash.test"
       ]
     },
     {
@@ -177,10 +170,8 @@
         "test/optimizer/test_aggregate_function_rewrite.test",
         "test/optimizer/row_number_virtual_column.test",
         "test/sql/window/test_streaming_window.test",
-        "test/sql/transactions/test_cardinality_estimation_uncommitted.test",
         "test/sql/filter/test_struct_pushdown.test",
         "test/optimizer/compressed_materialization_grouping_sets.test",
-        "test/optimizer/joins/fkpk_composite_key_ce.test",
         "test/optimizer/partitioned_execution_coverage.test",
         "test/sql/cte/materialized/materialized_cte_order_preservation.test",
         "test/sql/cte/materialized/materialized_cte_parallel_buffered.test",
@@ -405,8 +396,7 @@
         "test/sql/storage/wal/wal_uhugeint_storage.test",
         "test/sql/transactions/types/test_uhugeint_transactions.test",
         "test/sql/transactions/types/test_hugeint_transactions.test",
-        "test/sql/types/hugeint/test_hugeint_ops.test",
-        "test/sql/types/bignum/test_int_varchar_bignum_compatibility.test"
+        "test/sql/types/hugeint/test_hugeint_ops.test"
       ]
     },
     {
@@ -661,7 +651,6 @@
     {
       "reason": "Unsupported variant type in Parquet",
       "paths": [
-        "test/sql/function/variant/variant_typeof.test",
         "test/sql/storage/types/variant/test_all_types_single_object.test",
         "test/sql/storage/types/variant/struct_of_variant.test",
         "test/sql/storage/types/variant/test_all_types_single_table.test",
@@ -780,11 +769,9 @@
         "test/optimizer/pushdown/composite_join_bloom.test",
         "test/optimizer/statistics/statistics_additive_duplication.test",
         "test/sql/join/hash_join/perfect_hash_join_backend.test",
-        "test/sql/join/hash_join/perfect_hash_join_bitmap_budget.test",
         "test/sql/join/hash_join/perfect_hash_join_boundaries.test",
         "test/sql/join/hash_join/perfect_hash_join_columnar.test",
         "test/sql/join/hash_join/perfect_hash_join_compressed.test",
-        "test/sql/join/hash_join/perfect_hash_join_compressed_modes.test",
         "test/sql/join/hash_join/perfect_hash_join_dictionary_payload.test",
         "test/sql/join/hash_join/perfect_hash_join_lifecycle.test",
         "test/sql/join/hash_join/perfect_hash_join_match_tracking.test",
@@ -803,11 +790,7 @@
       "reason": "Asserts DuckDB-native table memory accounting (BASE_TABLE, IN_MEMORY_TABLE) via duckdb_memory().",
       "paths": [
         "test/sql/storage/prefetch/async_native_scan_read_ahead_pruning.test",
-        "test/sql/delete/bulk_delete_version_info_memory.test",
         "test/sql/delete/delete_compression_blocked_by_old_snapshot.test",
-        "test/sql/delete/partial_delete_version_info_memory.test",
-        "test/sql/storage/partial_delete_pending_compress.test",
-        "test/sql/storage/partial_delete_checkpoint_mask.test",
         "test/sql/storage/adaptive_segment_rollback.test",
         "test/sql/storage/external_file_cache/external_file_cache_metadata_memory.test"
       ]
@@ -912,12 +895,6 @@
       ]
     },
     {
-      "reason": "FIXME: inlined data flush renders shredded-variant struct values with empty keys as positional arguments in generated SQL.",
-      "paths": [
-        "test/sql/storage/types/variant/variant_shredding_empty_keys.test"
-      ]
-    },
-    {
       "reason": "Native geometry statistics propagation differs through parquet storage.",
       "paths": [
         "test/sql/types/geo/geometry_from_wkb_stats.test",
@@ -941,12 +918,6 @@
         "test/sql/json/test_json_deserialize_invalid_shapes.test",
         "test/sql/json/test_serialize_empty_alias.test",
         "test/sql/tpch/dbgen_search_path_shorthand.test"
-      ]
-    },
-    {
-      "reason": "icu is statically loaded, enabling TIMESTAMPTZ casts the test expects to fail.",
-      "paths": [
-        "test/sql/cast/timestamp_casts.test"
       ]
     },
     {
@@ -1010,12 +981,6 @@
       "paths": [
         "test/sql/settings/operator_memory_limit.test",
         "test/sql/storage/test_eviction_queue_dead_nodes_underflow.test"
-      ]
-    },
-    {
-      "reason": "FIXME: fails on DuckDB itself, timestamps in the lowest hours of the int64 range cannot be converted to strings for statistics (pdet/ducklake_internal#202)",
-      "paths": [
-        "test/sql/optimizer/monotone_preimage_tz.test"
       ]
     },
     {

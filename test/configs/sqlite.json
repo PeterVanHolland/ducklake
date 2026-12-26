@@ -46,12 +46,6 @@
       ]
     },
     {
-      "reason": "Not implemented Error: Unsupported catalog type for duckdb_columns",
-      "paths": [
-        "test/sql/ducklake_basic.test"
-      ]
-    },
-    {
       "reason": "SQLite databases do not support creating new schemas",
       "paths": [
         "test/sql/general/read_only_attach_create_migrate.test",
@@ -113,7 +107,6 @@
     {
       "reason": "SELECT name FROM sqlite_master WHERE length(sql) > 0 AND type='table'",
       "paths": [
-        "test/sql/initialize/read_only_mode.test",
         "test/sql/migration/v01.test",
         "test/sql/migration/v01_partitioned.test"
       ]

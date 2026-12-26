@@ -122,7 +122,10 @@ bool DuckLakeMetadataManager::ShowsConcurrentCommits() const {
 }
 
 bool DuckLakeMetadataManager::MetadataCatalogIsReadCommitted() const {
-	auto &context = *transaction.GetConnection().context;
+	return MetadataCatalogIsReadCommitted(*transaction.GetConnection().context);
+}
+
+bool DuckLakeMetadataManager::MetadataCatalogIsReadCommitted(ClientContext &context) const {
 	auto &metadata_catalog = Catalog::GetCatalog(context, transaction.GetCatalog().MetadataDatabaseName());
 	auto isolation_level =
 	    DuckLakeUtil::FindAttachOption(metadata_catalog.GetAttached().GetAttachOptions(), "isolation_level");

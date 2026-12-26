@@ -236,12 +236,12 @@ dev_late	true
 dev_repeatable	true
 dev_shared	true
 
-# the read only attaches issue the statements of the attaches at the default level and one listing of the branches more
+# the read only attaches issue the statements of the attaches at the default level
 query I
 SELECT count(DISTINCT statements)
 FROM (SELECT catalog, list(query ORDER BY timestamp) AS statements FROM dev_statements() GROUP BY ALL)
 ----
-2
+1
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -368,16 +368,16 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the second read checks the cached timestamp for an expiry again where its catalog reads READ COMMITTED
+# the second read uses the cached timestamp, a transaction keeps one snapshot and checks for an expiry once
 query TT
 SELECT catalog, count(*) FILTER (WHERE query LIKE '%expired_snapshot:%') > 1
 FROM dev_statements() GROUP BY ALL ORDER BY ALL
 ----
-dev	true
+dev	false
 dev_first	false
 dev_late	false
 dev_repeatable	false
-dev_shared	true
+dev_shared	false
 
 statement ok
 CALL truncate_duckdb_logs()

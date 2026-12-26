@@ -1066,6 +1066,9 @@ void DuckLakeTransaction::BeginMetadataTransaction() {
 	connection->context->transaction.SetInvalidationPolicy(
 	    TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
 	metadata_transaction_released = false;
+	if (ducklake_catalog.OnBranch()) {
+		metadata_manager->StartBranchTransaction(*connection);
+	}
 }
 
 void DuckLakeTransaction::ReleaseMetadataTransaction() {
@@ -1104,8 +1107,7 @@ bool DuckLakeTransaction::SupportsBranches() const {
 }
 
 bool DuckLakeTransaction::SupportsBranchWrites() const {
-	// a transaction of several statements that shows concurrent commits runs one read at several states
-	return !metadata_manager->ShowsConcurrentCommits() || metadata_manager->CommitsEachStatement();
+	return metadata_manager->CommitsEachStatement() || !metadata_manager->MetadataCatalogIsReadCommitted();
 }
 
 void DuckLakeTransaction::ThrowUnsupportedBranchWrites() const {

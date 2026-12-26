@@ -63,16 +63,16 @@ SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_fi
 statement ok
 BEGIN
 
-statement ok
-INSERT INTO dev.t VALUES (100)
-
-# the refusal stands right behind the prefix of a failed commit, without the advice of a retry and without the hint
+# dev keeps the database it attached, which is replaced, so the insert is refused before a commit and its rules
 statement error
-COMMIT
+INSERT INTO dev.t VALUES (100)
 ----
-<REGEX>:.*transaction\.\nA DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
+The metadata database "meta_twin" of DuckLake "dev" was detached
 
-# the refused commit left no file and no snapshot of dev in the lake in Postgres
+statement ok
+COMMIT
+
+# the refused insert left no file and no snapshot of dev in the lake in Postgres
 query II
 SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
        (SELECT count(*) FROM meta_dl.ducklake_snapshot WHERE branch_id = 1)

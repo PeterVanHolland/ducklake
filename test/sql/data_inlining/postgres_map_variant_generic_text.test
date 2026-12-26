@@ -1,0 +1,134 @@
+# name: test/sql/data_inlining/postgres_map_variant_generic_text.test
+# description: Inlined maps of VARIANT that the generic metadata manager stored on PostgreSQL read as it wrote them
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CONNECTION postgres:dbname=ducklakedb
+
+test-env DATA_PATH {TEST_DIR}
+
+# a META_TYPE that is not in lower case runs the generic metadata manager, which stores a map as the text of its values
+statement ok
+ATTACH 'ducklake:dbname=ducklakedb' AS dl
+(DATA_PATH '{DATA_PATH}/postgres_map_variant_generic_text', META_TYPE 'POSTGRES', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+# the text of row 5 holds an escape that is not the one of a zero byte
+statement ok
+INSERT INTO dl.t VALUES (1, MAP {'k': 'hello'::VARIANT}), (2, MAP {'k': 42::VARIANT, 'n': NULL}), (3, MAP {}),
+(4, NULL), (5, MAP {'k': '[=''\\x'']'::VARIANT})
+
+statement ok
+CREATE TABLE dl.nested (id INTEGER, l MAP(VARCHAR, VARIANT[]), s MAP(INTEGER, STRUCT("a b" VARIANT, b INTEGER)),
+n MAP(VARCHAR, MAP(VARCHAR, VARIANT)))
+
+statement ok
+INSERT INTO dl.nested VALUES (1, MAP {'k': ['hello'::VARIANT, 42::VARIANT]},
+MAP {7: {'a b': 'two words'::VARIANT, 'b': 1}}, MAP {'k': MAP {'i': 'hello'::VARIANT}})
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:postgres:dbname=ducklakedb' AS dl
+(DATA_PATH '{DATA_PATH}/postgres_map_variant_generic_text', DATA_INLINING_ROW_LIMIT 10)
+
+query III
+SELECT id, v, length(v['k']::VARCHAR) FROM dl.t ORDER BY id
+----
+1	{k=hello}	5
+2	{k=42, n=NULL}	2
+3	{}	NULL
+4	NULL	NULL
+5	{k=[='\\x']}	8
+
+# rows of this manager in the same tables hold the bytes of their values, row 8 holds none
+statement ok
+INSERT INTO dl.t VALUES (6, MAP {'k': '\x01\x00\x00\x05s'::VARIANT}), (7, MAP {'n': NULL, 'k': 42::VARIANT}),
+(8, MAP {'k': NULL})
+
+statement ok
+INSERT INTO dl.nested VALUES (2, MAP {'k': ['hello'::VARIANT, 42::VARIANT]},
+MAP {7: {'a b': 'two words'::VARIANT, 'b': 1}}, MAP {'k': MAP {'i': 'hello'::VARIANT}})
+
+query IIIII
+SELECT id, v, variant_typeof(v['k']), length(v['k']::VARCHAR), v['k'] IS NULL FROM dl.t WHERE id >= 6 ORDER BY id
+----
+6	{k=\x01\x00\x00\x05s}	VARCHAR	17	false
+7	{n=NULL, k=42}	INT32	2	false
+8	{k=NULL}	VARIANT_NULL	NULL	true
+
+query IIII
+SELECT id, l, s, n FROM dl.nested ORDER BY id
+----
+1	{k=[hello, 42]}	{7={'a b': two words, 'b': 1}}	{k={i=hello}}
+2	{k=[hello, 42]}	{7={'a b': two words, 'b': 1}}	{k={i=hello}}
+
+query III
+SELECT variant_typeof(l['k'][2]), variant_typeof(s[7]."a b"), variant_typeof(n['k']['i']) FROM dl.nested WHERE id = 2
+----
+INT32	VARCHAR	VARCHAR
+
+query III
+SELECT snapshot_id, id, v['k']::VARCHAR FROM dl.table_changes('t', 2, 5) WHERE id IN (1, 6) ORDER BY id
+----
+2	1	hello
+5	6	\x01\x00\x00\x05s
+
+# texts set by hand, the forms that other versions of DuckDB wrote and that the attaches above no longer write
+statement ok
+CREATE TABLE dl.by_hand (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.by_hand VALUES (1, MAP {'k': 'x'::VARIANT}), (2, MAP {'k': 'x'::VARIANT}), (3, MAP {'k': 'x'::VARIANT}),
+(4, MAP {'k': 'x'::VARIANT}), (5, MAP {'k': 'x'::VARIANT}), (6, MAP {'k': 7::VARIANT}), (7, MAP {'k': 'x'::VARIANT})
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=hello}'' WHERE _ducklake_row_id = 0')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=42}'' WHERE _ducklake_row_id = 1')
+
+# DuckDB 2.0.1 writes a string with a comma as a quoted string
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=''''a, b=c}''''}'' WHERE _ducklake_row_id = 2')
+
+# before DuckDB quoted a string with a backslash, this manager wrote the bytes of hello without quotes
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=\x01\x00\x00\x15hello}'' WHERE _ducklake_row_id = 3')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=[=''''\\x'''']}'' WHERE _ducklake_row_id = 4')
+
+# the generic manager reads every value back as a string
+query IIII
+SELECT id, v['k']::VARCHAR, variant_typeof(v['k']), length(v['k']::VARCHAR) FROM dl.by_hand WHERE id < 7 ORDER BY id
+----
+1	hello	VARCHAR	5
+2	42	VARCHAR	2
+3	a, b=c}	VARCHAR	7
+4	hello	VARCHAR	5
+5	[='\\x']	VARCHAR	8
+6	7	INT32	1
+
+# a text that is no map fails as it does for the generic manager
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=a, b=c}}'' WHERE _ducklake_row_id = 6')
+
+statement error
+SELECT v FROM dl.by_hand
+----
+can't be cast to the destination type MAP(VARCHAR, VARIANT)

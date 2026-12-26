@@ -362,6 +362,19 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 	}
 }
 
+string PostgresMetadataManager::ReadInlinedVariants(const string &column, const LogicalType &type,
+                                                    const LogicalType &storage_type) {
+	if (type.id() != LogicalTypeId::MAP) {
+		return DuckLakeMetadataManager::ReadInlinedVariants(column, type, storage_type);
+	}
+	// the metadata of an encoded VARIANT always holds a zero byte
+	auto bytes = "CASE WHEN contains(" + column + ", '\\x00') THEN " + column + " END";
+	// the cast is in the first WHEN so that CSE can share it
+	return "CASE WHEN CAST(" + bytes + " AS " + storage_type.ToString() + ") IS NOT NULL THEN " +
+	       DuckLakeMetadataManager::ReadInlinedVariants(bytes, type, storage_type) + " ELSE CAST(" + column + " AS " +
+	       type.ToString() + ") END";
+}
+
 bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
 	for (auto end = message.find("_pkey"); end != string::npos; end = message.find("_pkey", end + 1)) {

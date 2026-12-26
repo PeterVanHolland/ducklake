@@ -1,0 +1,25 @@
+# name: benchmark/micro/fixtures/inlined_variant_map.benchmark.in
+# description: Read-only lake with a table of 20000 inlined rows that hold a map of VARIANT values
+# group: [fixtures]
+
+argument lake inlined_variant_map
+
+cache_file ${lake}_ready.marker
+
+load
+@create ${lake}
+@attach ${lake} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 100000);
+CREATE TABLE lake.m (i BIGINT, v MAP(VARCHAR, VARIANT));
+INSERT INTO lake.m
+SELECT i, MAP {'a': i::VARIANT, 'b': ('value_' || i)::VARIANT, 'c': {'x': i, 'y': [i, i + 1]}::VARIANT}
+FROM range(20000) t(i);
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'm')) <> 0
+THEN error('the rows of the fixture were not inlined') END;
+DETACH lake;
+@seal ${lake}
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@attach ${lake} AS lake (READ_ONLY)
+
+reload
+@attach ${lake} AS lake (READ_ONLY)

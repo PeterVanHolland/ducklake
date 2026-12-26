@@ -68,3 +68,30 @@ SELECT i, s FROM dl.t ORDER BY i
 1	u
 5	b
 42	c
+
+# a session variable as a parameter does not bind, the function that reads the variable does
+statement ok
+SET VARIABLE kv = 100
+
+statement error
+ALTER TABLE dl.t ALTER COLUMN i SET DEFAULT $kv
+----
+DEFAULT values cannot contain parameters
+
+statement ok
+INSERT INTO dl.t (s) VALUES ('d')
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN i SET DEFAULT getvariable('kv')
+
+statement ok
+INSERT INTO dl.t (s) VALUES ('e')
+
+query IT
+SELECT i, s FROM dl.t ORDER BY i, s
+----
+1	u
+5	b
+42	c
+42	d
+100	e

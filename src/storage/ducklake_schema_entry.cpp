@@ -19,7 +19,7 @@
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "storage/ducklake_macro_entry.hpp"
 #include "common/ducklake_util.hpp"
-#include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
+#include "duckdb/parser/catalog_name_stripper.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -135,7 +135,8 @@ DuckLakeSchemaEntry::CreateTableExtended(CatalogTransaction transaction, BoundCr
 		table_entry->SetPartitionData(std::move(prebuilt_partition_data));
 	} else if (!base_info.partition_keys.empty()) {
 		table_entry->SetPartitionData(DuckLakeTableEntry::BuildPartitionData(
-		    duck_transaction, table_entry->GetColumns(), table_entry->GetFieldData(), base_info.partition_keys));
+		    transaction.GetContext(), duck_transaction, table_entry->GetColumns(), table_entry->GetFieldData(),
+		    base_info.partition_keys));
 	}
 	if (prebuilt_sort_data) {
 		table_entry->SetSortData(std::move(prebuilt_sort_data));
@@ -193,6 +194,9 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	auto &ducklake_catalog = ParentCatalog().Cast<DuckLakeCatalog>();
 	auto version = ducklake_catalog.GetDuckLakeVersion();
 	for (auto &macro : create_macro_info.macros) {
+		if (macro->return_type.id() != LogicalTypeId::UNKNOWN) {
+			throw NotImplementedException("DuckLake does not support macros with a RETURNS type");
+		}
 		for (auto &type : macro->types) {
 			DuckLakeTypes::CheckSupportedType(type, version);
 			if (DuckLakeTypes::IsNested(type) && !ducklake_catalog.SupportsV1_1Metadata()) {
@@ -213,6 +217,13 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 	}
 	if (info.type != CatalogType::MACRO_ENTRY && info.type != CatalogType::TABLE_MACRO_ENTRY) {
 		throw NotImplementedException("DuckLake does not support %s functions", CatalogTypeToString(info.type));
+	}
+	auto macro_type = info.type == CatalogType::MACRO_ENTRY ? MacroType::SCALAR_MACRO : MacroType::TABLE_MACRO;
+	for (auto &macro : create_macro_info.macros) {
+		if (macro->type != macro_type) {
+			throw InvalidInputException("Macro %s cannot mix scalar and table implementations",
+			                            SQLIdentifier::ToString(info.GetFunctionName()));
+		}
 	}
 	auto macro_entry = MacroCatalogEntry::Create(ParentCatalog(), *this, create_macro_info);
 	// We check if there is a conflict, as multi-macro implementations are only supported if they do not exist yet
@@ -237,7 +248,7 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateIndex(CatalogTransaction t
 static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_name);
 
 static void StripCatalogFromPivots(ParsedExpression &expr, const Identifier &catalog_name) {
-	RemotePushdownOptimizer::StripCatalogName(expr, catalog_name);
+	CatalogNameStripper::Strip(expr, catalog_name);
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		StripCatalogFromPivots(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, catalog_name);
 	}
@@ -250,7 +261,7 @@ static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_na
 		StripCatalogFromPivots(*expr, catalog_name);
 	};
 	auto strip_ref = [&](TableRef &ref) {
-		RemotePushdownOptimizer::StripCatalogName(ref, catalog_name);
+		CatalogNameStripper::Strip(ref, catalog_name);
 		if (ref.type != TableReferenceType::PIVOT) {
 			return;
 		}
@@ -294,7 +305,8 @@ static bool HasSameTypes(const vector<LogicalType> &left, const vector<LogicalTy
 }
 
 static bool IsIdenticalView(DuckLakeViewEntry &view, const CreateViewInfo &info, const string &query_sql) {
-	if (view.GetQuerySQL() != query_sql || info.binding_mode != CreateViewBindingMode::BIND_ON_CREATE ||
+	if (!IsDuckDBDialect(view.GetDialect()) || view.GetQuerySQL() != query_sql ||
+	    info.binding_mode != CreateViewBindingMode::BIND_ON_CREATE ||
 	    view.name.GetIdentifierName() != info.GetViewName().GetIdentifierName() ||
 	    !HasSameSpelling(view.aliases, info.aliases) || !Value::NotDistinctFrom(view.comment, info.comment) ||
 	    view.tags != info.tags || view.HasColumnComments() || !info.column_comments_map.empty()) {
@@ -374,7 +386,7 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	auto &context = catalog_transaction.GetContext();
 	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
 	// recorded before the alter is applied, applying it can move expressions out of the info
-	transaction.GetMetadataManager().OnAlterEntry(*entry, info);
+	transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
 	auto new_entry = entry->Cast<T>().Alter(context, transaction, info);
 	if (new_entry && old_name != new_entry->name && schema.GetEntry(catalog_transaction, T::Type, new_entry->name)) {
 		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
@@ -577,7 +589,7 @@ void DuckLakeSchemaEntry::DropEntry(ClientContext &context, DropInfo &info, bool
 		ThrowIfTableCallsMacro(context, catalog, identifier_set_t {Identifier(catalog_entry->name)});
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
-	transaction.DropEntry(*catalog_entry);
+	transaction.DropEntry(context, *catalog_entry);
 }
 
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LookupEntry(CatalogTransaction transaction,
@@ -655,7 +667,7 @@ void DuckLakeSchemaEntry::TryDropSchema(CatalogTransaction transaction, bool cas
 	}
 	auto &duck_transaction = transaction.transaction->Cast<DuckLakeTransaction>();
 	for (idx_t i = entries.size(); i > 0; i--) {
-		duck_transaction.DropEntry(entries[i - 1].get());
+		duck_transaction.DropEntry(transaction.GetContext(), entries[i - 1].get());
 	}
 }
 

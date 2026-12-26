@@ -1,0 +1,215 @@
+# name: test/sql/branches/branch_flush_drop_table_same_transaction.test
+# description: a branch keeps the rows of a table that one transaction of main flushes, alters and drops or replaces
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.commented (i INTEGER)
+
+statement ok
+INSERT INTO dl.commented VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.renamed (i INTEGER)
+
+statement ok
+INSERT INTO dl.renamed VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.widened (i INTEGER)
+
+statement ok
+INSERT INTO dl.widened VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.redefined (i INTEGER)
+
+statement ok
+INSERT INTO dl.redefined VALUES (1), (2), (3)
+
+statement ok
+CREATE SCHEMA dl.s
+
+statement ok
+CREATE TABLE dl.s.cascaded (i INTEGER)
+
+statement ok
+INSERT INTO dl.s.cascaded VALUES (1), (2), (3)
+
+# a file of 100 rows with 5 inlined deletions
+statement ok
+CREATE TABLE dl.deleted AS SELECT range::INTEGER AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.deleted WHERE i < 5
+
+statement ok
+CREATE TABLE dl.replaced AS SELECT range::INTEGER AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.replaced WHERE i < 5
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+# main flushes a table, comments on it and drops it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'commented')
+
+statement ok
+COMMENT ON TABLE dl.commented IS 'x'
+
+statement ok
+DROP TABLE dl.commented
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.commented
+----
+3	6
+
+# a rename in front of the drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'renamed')
+
+statement ok
+ALTER TABLE dl.renamed RENAME TO renamed2
+
+statement ok
+DROP TABLE dl.renamed2
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.renamed
+----
+3	6
+
+# an added column in front of the drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'widened')
+
+statement ok
+ALTER TABLE dl.widened ADD COLUMN j INTEGER
+
+statement ok
+DROP TABLE dl.widened
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.widened
+----
+3	6
+
+# a replacement by a definition in place of the drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'redefined')
+
+statement ok
+COMMENT ON TABLE dl.redefined IS 'x'
+
+statement ok
+CREATE OR REPLACE TABLE dl.redefined (j VARCHAR)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.redefined
+----
+3	6
+
+# a drop of the schema with CASCADE
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', schema_name => 's', table_name => 'cascaded')
+
+statement ok
+COMMENT ON TABLE dl.s.cascaded IS 'x'
+
+statement ok
+DROP SCHEMA dl.s CASCADE
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.s.cascaded
+----
+3	6
+
+# the inlined deletions of a file, flushed in front of the drop
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'deleted')
+
+statement ok
+COMMENT ON TABLE dl.deleted IS 'x'
+
+statement ok
+DROP TABLE dl.deleted
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.deleted
+----
+95	4940
+
+# and in front of a replacement of the table from itself
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'replaced')
+
+statement ok
+COMMENT ON TABLE dl.replaced IS 'x'
+
+statement ok
+CREATE OR REPLACE TABLE dl.replaced AS SELECT i + 1000 AS i FROM dl.replaced
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM dev.replaced
+----
+95	4940

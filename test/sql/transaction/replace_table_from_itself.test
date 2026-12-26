@@ -198,6 +198,11 @@ ALTER TABLE dl.undone ADD COLUMN n INTEGER
 statement ok
 CREATE OR REPLACE TABLE dl.undone AS SELECT * FROM dl.undone WHERE id % 2 = 0
 
+query IIII
+SELECT * FROM dl.undone
+----
+1002	2.0	2	NULL
+
 statement ok
 ROLLBACK
 

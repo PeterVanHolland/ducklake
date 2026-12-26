@@ -63,8 +63,54 @@ SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_fi
 statement ok
 BEGIN
 
-statement ok
+# dev keeps the database it attached, which is replaced, so the insert is refused before a commit and its rules
+statement error
 INSERT INTO dev.t VALUES (100)
+----
+The metadata database "meta_twin" of DuckLake "dev" was detached
+
+statement ok
+COMMIT
+
+# the refused insert left no file and no snapshot of dev in the lake in Postgres
+query II
+SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta_dl.ducklake_snapshot WHERE branch_id = 1)
+----
+0	0
+
+# an attach of dev on the lake in Postgres, whose metadata catalog is attached again by hand under READ COMMITTED
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev_dl', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DETACH meta_dev_dl
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_dev_dl (ISOLATION_LEVEL 'READ COMMITTED')
+
+statement error
+INSERT INTO dev_dl.t VALUES (100)
+----
+The metadata database "meta_dev_dl" of DuckLake "dev_dl" was detached
+
+# another DuckLake of that lake attaches the catalog, which binds dev_dl to it and leaves it writable
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_dev_dl', DATA_INLINING_ROW_LIMIT 0)
+
+query TT
+SELECT (SELECT * FROM postgres_query('meta_dev_dl', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT readonly FROM duckdb_databases() WHERE database_name = 'dev_dl')
+----
+read committed	false
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev_dl.t VALUES (100)
 
 # the refusal stands right behind the prefix of a failed commit, without the advice of a retry and without the hint
 statement error
@@ -72,9 +118,29 @@ COMMIT
 ----
 <REGEX>:.*transaction\.\nA DuckLake attached at a branch does not support writes while its metadata catalog reads at READ COMMITTED.*
 
-# the refused commit left no file and no snapshot of dev in the lake in Postgres
+# an insert in autocommit and a delete that matches no row are refused at their commit as well
+statement error
+INSERT INTO dev_dl.t VALUES (100)
+----
+<REGEX>:.*COMMITTED yet: attach the branch with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to write it\n
+
+statement error
+DELETE FROM dev_dl.t WHERE i = 999
+----
+<REGEX>:.*Failed to commit: A DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+# the refused commits left no file and no snapshot of dev in the lake in Postgres
 query II
 SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
        (SELECT count(*) FROM meta_dl.ducklake_snapshot WHERE branch_id = 1)
 ----
 0	0
+
+# the other DuckLake commits through that catalog
+statement ok
+INSERT INTO dl_other.t VALUES (-1)
+
+query II
+SELECT count(*), min(i) FROM dl.t
+----
+11	-1

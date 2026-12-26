@@ -244,14 +244,14 @@ SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDAT
 statement ok con2
 SET immediate_transaction_mode = true
 
-# a DuckLake without its metadata catalog fails the snapshot read of an immediate transaction start
+# a DuckLake whose metadata catalog was detached refuses an immediate transaction start
 statement ok con2
 DETACH __ducklake_metadata_lake
 
 statement error con2
 BEGIN
 ----
-Failed to query most recent snapshot for DuckLake
+The metadata database "__ducklake_metadata_lake" of DuckLake "lake" was detached
 
 statement ok con2
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/attach_name_used_first.db' AS lake

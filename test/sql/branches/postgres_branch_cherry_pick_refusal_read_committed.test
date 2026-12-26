@@ -359,11 +359,11 @@ SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snap
 0	[0, 1, 2, 3, 4, 5, 6]
 1	[3, 4]
 
-# the writable attach of a branch is refused the pick as main is, the text from its class to the way out
+# tgt keeps the database it attached, which is detached, so the pick is refused before it reads a level
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 3)
 ----
-Not implemented Error: A DuckLake whose metadata catalog reads at READ COMMITTED does not support cherry picking yet
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -374,64 +374,65 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 3)
 ----
-<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 statement ok
 CALL disable_logging()
 
-# the refused call reads the head of the lineage of tgt and the branch rows for its transaction, no row of the commit
+# the refused call sends no statement
 query TT
 SELECT catalog, list(CASE WHEN query LIKE '%OR branch_id = 2) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %'
                           THEN 'head of tgt' ELSE call_read(query) END ORDER BY timestamp)
 FROM duckdb_logs_parsed('DuckLakeMetadata') GROUP BY catalog ORDER BY catalog
 ----
-tgt	[head of tgt, branch rows]
 
 statement ok
 SET VARIABLE branch_files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# also in a transaction, which the refused call ends behind an insert of the branch that wrote a file
+# also in a transaction, which the refused insert of the branch ends without a file
 statement ok
 BEGIN
 
-statement ok
+statement error
 INSERT INTO tgt.t VALUES (4, 4)
-
-query I
-SELECT count(*) - getvariable('branch_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-1
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 statement error
 CALL ducklake_cherry_pick('tgt', 'dev', 3)
 ----
-<REGEX>:.*picking yet: attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick\n
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 statement error
 SELECT count(*) FROM tgt.t
 ----
-Current transaction is aborted
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
-# its COMMIT lands neither the insert ahead of the call nor a row of the commit, the file of the insert is removed
+# its COMMIT lands nothing, the insert wrote no file
 statement ok
 COMMIT
 
-query TI
+query I
+SELECT count(*) - getvariable('branch_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0
+
+statement error
 SELECT (SELECT list(id ORDER BY id) FROM tgt.t),
        (SELECT count(*) - getvariable('branch_files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-[1, 2, 3]	0
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 # and prepared, with its arguments when it is prepared and with parameters when it is executed
 statement error
 PREPARE pick_branch AS SELECT * FROM ducklake_cherry_pick('tgt', 'dev', 3)
 ----
-attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 statement error
 EXECUTE pick_bound('tgt', 'dev', 3)
 ----
-attach it with a METADATA_CATALOG of its own and no META_ISOLATION_LEVEL to cherry pick
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
 
 # no refused call wrote a snapshot of main or of a branch
 query IT
@@ -450,7 +451,7 @@ CALL ducklake_cherry_pick('tgt_own', 'dev', 3)
 ----
 main	t	1	0	0
 
-# the pick is snapshot 4 of tgt and no snapshot of main, the attach at READ COMMITTED reads its row
+# the pick is snapshot 4 of tgt and no snapshot of main, tgt itself stays refused
 query IT
 SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot GROUP BY branch_id ORDER BY ALL
 ----
@@ -458,8 +459,13 @@ SELECT branch_id, list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snap
 1	[3, 4]
 2	[4]
 
-query III
+statement error
 SELECT rowid, id, a FROM tgt.t ORDER BY rowid
+----
+The metadata database "meta_tgt" of DuckLake "tgt" was detached
+
+query III
+SELECT rowid, id, a FROM tgt_own.t ORDER BY rowid
 ----
 0	1	1
 1	2	2

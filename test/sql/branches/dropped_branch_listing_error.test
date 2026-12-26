@@ -1,0 +1,67 @@
+# name: test/sql/branches/dropped_branch_listing_error.test
+# description: The error of a listing beside a DuckLake that is attached at a dropped branch names the way out
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+statement ok
+INSERT INTO br.t VALUES (3)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the listings of every attached database fail until the attachment of the merged branch is detached
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+The branch "dev" that DuckLake "br" is attached at was dropped: detach it
+
+statement error
+SELECT count(*) FROM information_schema.tables
+----
+The branch "dev" that DuckLake "br" is attached at was dropped: detach it
+
+statement error
+SELECT count(*) FROM br.t
+----
+The branch "dev" that DuckLake "br" is attached at was dropped: detach it
+
+statement ok
+DETACH br
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name = 't'
+----
+1
+
+query I
+SELECT count(*) > 0 FROM information_schema.tables
+----
+true
+
+query I
+SELECT count(*) FROM dl.t
+----
+3

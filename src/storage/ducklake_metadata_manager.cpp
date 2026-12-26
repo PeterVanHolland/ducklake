@@ -6903,7 +6903,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 string DuckLakeMetadataManager::ReadInlinedVariants(const string &column, const LogicalType &type,
                                                     const LogicalType &storage_type) {
 	return DuckLakeUtil::InlinedVariantExpression("CAST(" + column + " AS " + storage_type.ToString() + ")", type,
-	                                              false);
+	                                              "variant_bytes_to_variant");
 }
 
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,

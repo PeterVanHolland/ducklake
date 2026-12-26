@@ -369,10 +369,11 @@ string PostgresMetadataManager::ReadInlinedVariants(const string &column, const 
 	}
 	// the metadata of an encoded VARIANT always holds a zero byte
 	auto bytes = "CASE WHEN contains(" + column + ", '\\x00') THEN " + column + " END";
-	// the cast is in the first WHEN so that CSE can share it
-	return "CASE WHEN CAST(" + bytes + " AS " + storage_type.ToString() + ") IS NOT NULL THEN " +
-	       DuckLakeMetadataManager::ReadInlinedVariants(bytes, type, storage_type) + " ELSE CAST(" + column + " AS " +
-	       type.ToString() + ") END";
+	auto stored = "CAST(" + bytes + " AS " + storage_type.ToString() + ")";
+	auto decoded = "TRY(" + DuckLakeUtil::InlinedVariantExpression(stored, type, "ducklake_variant_from_bytes") + ")";
+	// the decoded map is in the first WHEN so that CSE can share it
+	return "CASE WHEN " + decoded + " IS NULL THEN CAST(" + column + " AS " + type.ToString() + ") ELSE " + decoded +
+	       " END";
 }
 
 bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {

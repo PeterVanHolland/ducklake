@@ -47,7 +47,7 @@ SELECT id, v, length(v['k']::VARCHAR) FROM dl.t ORDER BY id
 2	{k=42, n=NULL}	2
 3	{}	NULL
 4	NULL	NULL
-5	{k=[='\\x']}	8
+5	{k='[=\'\\\\x\']'}	8
 
 # rows of this manager in the same tables hold the bytes of their values, row 8 holds none
 statement ok
@@ -61,7 +61,7 @@ MAP {7: {'a b': 'two words'::VARIANT, 'b': 1}}, MAP {'k': MAP {'i': 'hello'::VAR
 query IIIII
 SELECT id, v, variant_typeof(v['k']), length(v['k']::VARCHAR), v['k'] IS NULL FROM dl.t WHERE id >= 6 ORDER BY id
 ----
-6	{k=\x01\x00\x00\x05s}	VARCHAR	17	false
+6	{k='\\x01\\x00\\x00\\x05s'}	VARCHAR	17	false
 7	{n=NULL, k=42}	INT32	2	false
 8	{k=NULL}	VARIANT_NULL	NULL	true
 

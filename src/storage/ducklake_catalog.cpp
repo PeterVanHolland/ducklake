@@ -1640,8 +1640,8 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 	}
 	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
 	if (branch || !allow_missing) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
-		                            GetName().GetIdentifierName());
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped: detach it",
+		                            branch_name, GetName().GetIdentifierName());
 	}
 }
 

@@ -558,7 +558,7 @@ SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_N
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "once" that DuckLake "once" is attached at was dropped\s*
+<REGEX>:.*transaction\.\nThe branch "once" that DuckLake "once" is attached at was dropped: detach it\s*
 
 # the refused commit removed its file
 query I

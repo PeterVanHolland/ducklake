@@ -811,9 +811,10 @@ vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                         DuckLakeSnapshot snapshot,
                                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                        optional_ptr<const DuckLakeBranchChain> read_chain, bool include_file_ids) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
 	D_ASSERT(!read_chain);
+	D_ASSERT(!include_file_ids);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
 }
 

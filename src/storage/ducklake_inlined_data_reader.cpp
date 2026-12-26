@@ -157,6 +157,7 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 			GetColumnToRead(read_info, metadata_manager, col_names, columns[column_id.GetPrimaryIndex()], column, type);
 			columns_to_read.push_back(std::move(column));
 			expected_types.push_back(std::move(type));
+			source_columns.push_back(columns[column_id.GetPrimaryIndex()].name);
 		}
 		// every projected column is copied from the page, the row id and begin snapshot that order the pages follow
 		for (idx_t i = 0; i < columns_to_read.size(); i++) {
@@ -296,7 +297,7 @@ unique_ptr<QueryResult> DuckLakeInlinedDataReader::ReadPage(const DuckLakeInline
 		                                                 columns_to_read, query_page);
 	case DuckLakeScanType::SCAN_FOR_FLUSH:
 		return metadata_manager.ReadAllInlinedDataForFlush(read_info.snapshot, table_name, read_info.table,
-		                                                   read_info.flush_sort_order_sql, columns_to_read, query_page);
+		                                                   columns_to_read, query_page);
 	default:
 		throw InternalException("Unknown DuckLake scan type");
 	}
@@ -310,15 +311,24 @@ bool DuckLakeInlinedDataReader::ReadNextKeys() {
 	key_page.type = DuckLakeInlinedPageType::NEXT_KEYS;
 	key_page.limit = KEYS_PER_QUERY;
 	auto result = ReadPage(key_page);
-	auto key_data = read_info.GetTransaction()->GetMetadataManager().TransformInlinedData(
-	    *result, {LogicalType::BIGINT, LogicalType::BIGINT}, table_name);
+	auto transaction = read_info.GetTransaction();
+	vector<LogicalType> key_types {LogicalType::BIGINT, LogicalType::BIGINT};
+	bool on_branch = transaction->GetCatalog().OnBranch();
+	if (on_branch) {
+		key_types.push_back(LogicalType::BIGINT);
+	}
+	auto key_data = transaction->GetMetadataManager().TransformInlinedData(*result, key_types, table_name);
 	keys.clear();
+	key_branches.clear();
 	key_position = 0;
 	for (auto &chunk : key_data->data->Chunks()) {
 		auto row_ids = FlatVector::GetData<int64_t>(chunk.data[0]);
 		auto begin_snapshots = FlatVector::GetData<int64_t>(chunk.data[1]);
 		for (idx_t r = 0; r < chunk.size(); r++) {
 			keys.emplace_back(NumericCast<idx_t>(row_ids[r]), NumericCast<idx_t>(begin_snapshots[r]));
+			if (on_branch) {
+				key_branches.push_back(NumericCast<idx_t>(FlatVector::GetData<int64_t>(chunk.data[2])[r]));
+			}
 		}
 	}
 	read_all_keys = keys.size() < KEYS_PER_QUERY;
@@ -347,17 +357,20 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		constant_size = constant_size && TypeIsConstantSize(type.InternalType());
 		constant_row_bytes += constant_size ? GetTypeIdSize(type.InternalType()) : 0;
 	}
-	// the catalog query sorts the rows of a sorted flush, so each page would sort every row again
-	bool single_page =
-	    !metadata_manager.ReadsInlinedDataInPages() ||
-	    (read_info.scan_type == DuckLakeScanType::SCAN_FOR_FLUSH && !read_info.flush_sort_order_sql.empty());
+	// the feeds and the flush of an attach at a branch are one query
+	bool pages_scan =
+	    read_info.scan_type == DuckLakeScanType::SCAN_TABLE || !read_info.GetTransaction()->GetCatalog().OnBranch();
+	bool single_page = !pages_scan || !metadata_manager.ReadsInlinedDataInPages();
 	if (!page_type_set) {
 		page_type_set = true;
 		if (constant_size) {
 			row_bytes = constant_row_bytes;
 		} else if (!single_page) {
-			// the size of the rows is unknown, a first page of one row measures it
-			read_by_keys = true;
+			// rows that fit a page for certain need no keys, otherwise a first page of one row measures their size
+			vector<LogicalType> source_types(expected_types.begin(),
+			                                 expected_types.begin() + NumericCast<int64_t>(source_columns.size()));
+			fits_one_page = metadata_manager.InlinedDataFits(table_name, source_columns, source_types, page_bytes);
+			read_by_keys = !fits_one_page;
 		}
 	}
 	if (read_by_keys && key_position == keys.size() && !ReadNextKeys()) {
@@ -368,7 +381,7 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		return false;
 	}
 	idx_t limit;
-	if (single_page) {
+	if (single_page || fits_one_page) {
 		limit = 0;
 	} else if (!read_by_keys) {
 		limit = MaxValue<idx_t>(1, page_bytes / MaxValue<idx_t>(1, row_bytes));
@@ -397,6 +410,7 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		auto page_end = MinValue<idx_t>(keys.size(), key_position + limit);
 		rows_page.keys.assign(keys.begin() + NumericCast<int64_t>(key_position),
 		                      keys.begin() + NumericCast<int64_t>(page_end));
+		rows_page.listed_branch_id = key_branches.empty() ? 0 : key_branches[key_position];
 		key_position = page_end;
 		query_result = ReadPage(rows_page);
 	}
@@ -413,6 +427,11 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 	if (row_count == 0) {
 		return read_by_keys ? LoadNextPage(context) : false;
 	}
+	if (read_all_pages) {
+		// no page follows the last one, so its last key and the size of its rows are not needed
+		MapDeletedRows();
+		return true;
+	}
 	DataChunk last_chunk;
 	data->data->InitializeScanChunk(last_chunk);
 	data->data->FetchChunk(data->data->ChunkCount() - 1, last_chunk);
@@ -421,6 +440,13 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 	page.after_row_id = NumericCast<idx_t>(last_chunk.data[key_column].GetValue(last_row).GetValue<int64_t>());
 	page.after_begin_snapshot =
 	    NumericCast<idx_t>(last_chunk.data[key_column + 1].GetValue(last_row).GetValue<int64_t>());
+	if (!read_by_keys && metadata_manager.ReadsInlinedPagesByKeys()) {
+		// the scan applies the bounds of a range of keys, a page behind a row would transfer every later row
+		read_by_keys = true;
+		key_page.after_row_id = page.after_row_id;
+		key_page.after_begin_snapshot = page.after_begin_snapshot;
+		largest_row_bytes = row_bytes;
+	}
 	if (!constant_size) {
 		idx_t measured_bytes = 0;
 		for (auto &chunk : data->data->Chunks()) {

@@ -1,0 +1,66 @@
+# name: test/sql/sorted_table/data_inlining_flush_sorted_struct_field.test
+# description: a flush sorts rows inlined before a struct column got a field by the keys that they can evaluate
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_flush_sorted_struct_field',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.old_field (id INTEGER, s STRUCT(a INTEGER));
+
+statement ok
+INSERT INTO dl.old_field VALUES (1, {'a': 3}), (2, {'a': 1}), (3, {'a': 2});
+
+statement ok
+ALTER TABLE dl.old_field ADD COLUMN s.b INTEGER;
+
+statement ok
+ALTER TABLE dl.old_field SET SORTED BY (struct_extract(s, 'a') DESC);
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'old_field')
+
+# the key reads the field of the struct as the rows were inlined
+query II
+SELECT id, s.a FROM dl.old_field
+----
+1	3
+3	2
+2	1
+
+statement ok
+CREATE TABLE dl.new_field (id INTEGER, s STRUCT(a INTEGER));
+
+statement ok
+INSERT INTO dl.new_field VALUES (1, {'a': 3}), (2, {'a': 1}), (3, {'a': 2});
+
+statement ok
+ALTER TABLE dl.new_field ADD COLUMN s.b INTEGER;
+
+statement ok
+ALTER TABLE dl.new_field SET SORTED BY (struct_extract(s, 'b') DESC);
+
+# the inlined rows have no such field, they are flushed without a sort
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'new_field')
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'new_field')
+----
+1
+
+query II
+SELECT id, s.b FROM dl.new_field ORDER BY id
+----
+1	NULL
+2	NULL
+3	NULL

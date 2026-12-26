@@ -20,12 +20,6 @@
   ],
   "skip_tests": [
     {
-      "reason": "Inlined data is read in pages only from DuckDB catalogs, whose scans apply the filters of a page before reading values",
-      "paths": [
-        "test/sql/data_inlining/inlined_data_paged_reads_memory.test"
-      ]
-    },
-    {
       "reason": "Only DuckDB catalogs drop the empty inlined data table that an ALTER supersedes",
       "paths": [
         "test/sql/alter/alter_drops_empty_inlined_tables.test"
@@ -262,6 +256,7 @@
         "test/sql/branches/branch_write_beside_main_read_committed_postgres.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/data_inlining/postgres_inlined_pages_filter_pushdown.test",
         "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_functions_read_committed_postgres.test",

@@ -7,6 +7,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
+#include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
 namespace duckdb {
@@ -36,20 +37,17 @@ static void MapToInlinedColumns(unique_ptr<ParsedExpression> &expr, const DuckLa
 	}
 }
 
-string DuckLakeSort::BuildSortOrderSQL(ClientContext &context, const vector<BoundOrderByNode> &orders,
-                                       const DuckLakeTableEntry &current_table,
-                                       const DuckLakeTableEntry &inlined_table) {
+vector<OrderByNode> DuckLakeSort::MapToInlinedTable(ClientContext &context, const vector<BoundOrderByNode> &orders,
+                                                    const DuckLakeTableEntry &current_table,
+                                                    const DuckLakeTableEntry &inlined_table) {
 	BoundExpressionSQLExportContext export_context;
 	export_context.client_context = &context;
 	export_context.resolve_binding = [&](const ColumnBinding &binding) -> optional<ResolvedSQLColumnReference> {
 		const auto &column = current_table.GetColumns().GetColumn(LogicalIndex(binding.column_index.GetIndex()));
 		return ResolvedSQLColumnReference {{Identifier("inlined_data"), column.Name()}, column.Type(), {}};
 	};
-	string result;
+	vector<OrderByNode> result;
 	for (const auto &order : orders) {
-		if (!result.empty()) {
-			result += ", ";
-		}
 		// Export the bound expression so macros are expanded in the user's transaction.
 		auto exported = BoundExpressionSQLExporter::Export(*order.expression, export_context);
 		if (exported.HasError()) {
@@ -58,9 +56,9 @@ string DuckLakeSort::BuildSortOrderSQL(ClientContext &context, const vector<Boun
 		}
 		auto expression = std::move(exported.GetValue());
 		MapToInlinedColumns(expression, current_table, inlined_table);
-		result += expression->ToString();
-		result += (order.type == OrderType::ASCENDING) ? " ASC" : " DESC";
-		result += (order.null_order == OrderByNullType::NULLS_FIRST) ? " NULLS FIRST" : " NULLS LAST";
+		// the exported key holds its collation, binding it again must not push another one
+		expression = SQLExportHelpers::OrderExpression(order.expression->GetReturnType(), std::move(expression));
+		result.emplace_back(order.type, order.null_order, std::move(expression));
 	}
 	return result;
 }

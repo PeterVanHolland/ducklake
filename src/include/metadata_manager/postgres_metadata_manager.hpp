@@ -25,9 +25,12 @@ public:
 	bool SupportsAppender() const override {
 		return false;
 	}
-	bool ReadsInlinedDataInPages() const override {
-		return false;
+	bool ReadsInlinedDataInPages() const override;
+	bool ReadsInlinedPagesByKeys() const override {
+		return true;
 	}
+	bool InlinedDataFits(const Identifier &inlined_table_name, const vector<Identifier> &columns,
+	                     const vector<LogicalType> &types, idx_t bytes) override;
 	bool DroppedTablesStayReadable() const override {
 		return false;
 	}

@@ -91,9 +91,13 @@ private:
 	idx_t largest_row_bytes = 0;
 	//! Whether the rows are read by their keys, read ahead of their values, since a row can be large
 	bool read_by_keys = false;
+	bool fits_one_page = false;
+	vector<Identifier> source_columns;
 	bool page_type_set = false;
 	DuckLakeInlinedDataPage key_page;
 	vector<pair<idx_t, idx_t>> keys;
+	//! The branch of each key, set for a branch attach
+	vector<idx_t> key_branches;
 	idx_t key_position = 0;
 	bool read_all_keys = false;
 	//! The deleted row ids, ascending

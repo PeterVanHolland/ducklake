@@ -232,6 +232,15 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
     : DuckLakeMetadataManager(transaction) {
 }
 
+bool PostgresMetadataManager::ReadsInlinedDataInPages() const {
+	// without the filter pushdown of the scanner every page would transfer the whole table
+	Value filter_pushdown;
+	auto &context = *transaction.GetConnection().context;
+	return DuckLakeMetadataManager::ReadsInlinedDataInPages() &&
+	       context.TryGetCurrentSetting("pg_enable_filter_pushdown", filter_pushdown) && !filter_pushdown.IsNull() &&
+	       BooleanValue::Get(filter_pushdown);
+}
+
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
@@ -575,6 +584,33 @@ void PostgresMetadataManager::ClearCache() {
 static string PostgresQuery(const string &remote_query) {
 	return StringUtil::Format("SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s)",
 	                          SQLString(remote_query));
+}
+
+bool PostgresMetadataManager::InlinedDataFits(const Identifier &inlined_table_name, const vector<Identifier> &columns,
+                                              const vector<LogicalType> &types, idx_t bytes) {
+	// a stored row takes 28 bytes or more, and a compressed value at most 255 times its stored size in memory
+	static constexpr idx_t MIN_STORED_ROW_BYTES = 28;
+	static constexpr idx_t MAX_EXPANSION = 255;
+	auto row_bytes = InlinedRowFixedBytes(types);
+	auto bytes_sql = InlinedDataBytesSql(inlined_table_name, columns, types);
+	if (bytes_sql.empty()) {
+		return false;
+	}
+	auto table = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()) + "." +
+	             SQLQuotedIdentifier::ToString(inlined_table_name);
+	auto fitting_table_size = bytes / (MAX_EXPANSION + row_bytes.GetIndex() / MIN_STORED_ROW_BYTES + 1);
+	// the size of the table bounds its rows in constant time, the lengths are read without a value stored out of line
+	auto remote_query =
+	    StringUtil::Format("SELECT CASE WHEN pg_table_size(%s::regclass) <= %llu THEN TRUE ELSE (%s) <= %llu END",
+	                       SQLString::ToString(table), fitting_table_size, bytes_sql, bytes);
+	auto result = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
+	if (result->HasError()) {
+		return false;
+	}
+	for (auto &row : *result) {
+		return !row.IsNull(0) && row.GetValue<bool>(0);
+	}
+	return false;
 }
 
 bool PostgresMetadataManager::ProbeMetadataColumns() {

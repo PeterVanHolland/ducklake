@@ -16,14 +16,16 @@ namespace duckdb {
 class DuckLakeTableEntry;
 class ClientContext;
 struct BoundOrderByNode;
+struct OrderByNode;
 
 struct DuckLakeSort {
 	idx_t sort_id = 0;
 	vector<DuckLakeSortFieldInfo> fields;
 
-	//! Build a SQL ORDER BY clause from the bound sort orders, mapping inlined columns
-	static string BuildSortOrderSQL(ClientContext &context, const vector<BoundOrderByNode> &orders,
-	                                const DuckLakeTableEntry &current_table, const DuckLakeTableEntry &inlined_table);
+	//! Map bound sort orders to the columns of an inlined table
+	static vector<OrderByNode> MapToInlinedTable(ClientContext &context, const vector<BoundOrderByNode> &orders,
+	                                             const DuckLakeTableEntry &current_table,
+	                                             const DuckLakeTableEntry &inlined_table);
 };
 
 } // namespace duckdb

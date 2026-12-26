@@ -23,6 +23,19 @@ CREATE TABLE src.staging.items AS SELECT 5 AS j
 statement ok
 CREATE VIEW src.of_copied AS SELECT j FROM src.staging.items
 
+# a pivot and a SUMMARIZE over a table of that schema, main has a table of the same name with another value
+statement ok
+CREATE TABLE src.staging.kv AS SELECT 'x' AS k, 7 AS v
+
+statement ok
+CREATE TABLE src.main.kv AS SELECT 'x' AS k, 19 AS v
+
+statement ok
+CREATE VIEW src.of_copied_pivot AS PIVOT src.staging.kv ON k IN ('x') USING sum(v)
+
+statement ok
+CREATE VIEW src.of_copied_summarize AS SELECT "max" FROM (SUMMARIZE src.staging.kv) WHERE column_name = 'v'
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS sales (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
 
@@ -112,6 +125,12 @@ query I
 SELECT j FROM other.of_copied
 ----
 5
+
+# a copied pivot and a copied SUMMARIZE read the table of the copied schema as well
+query II
+SELECT x, "max" FROM other.of_copied_pivot, other.of_copied_summarize
+----
+7	7
 
 statement ok
 DETACH other

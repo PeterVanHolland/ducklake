@@ -37,41 +37,50 @@ INSERT INTO dl.t VALUES (-1), (-2)
 
 concurrentloop threadid 0 3
 
-# thread 2 locks a table that the file list of the feed reads and a flush does not
+# thread 2 holds a table of the feed's file list and waits for the inlined data table, which the open flush read
+onlyif threadid=2
+statement ok
+SELECT sleep_ms(1000)
+
 onlyif threadid=2
 statement ok
 BEGIN
 
 onlyif threadid=2
 statement ok
-CALL postgres_execute('pg', 'LOCK TABLE feed_between_statements.ducklake_delete_file IN ACCESS EXCLUSIVE MODE')
-
-onlyif threadid=2
-statement ok
-SELECT sleep_ms(3000)
+CALL postgres_execute('pg', 'LOCK TABLE feed_between_statements.ducklake_delete_file,
+	feed_between_statements.ducklake_inlined_data_1_1 IN ACCESS EXCLUSIVE MODE')
 
 onlyif threadid=2
 statement ok
 COMMIT
 
-# thread 0 has read the inlined rows when its file list waits for the lock, and lists the file of the flush after it
+# thread 0 reads the inlined rows behind that request, so it lists the files after the commit of the flush
 onlyif threadid=0
 statement ok
-SELECT sleep_ms(500)
+SELECT sleep_ms(2000)
 
 onlyif threadid=0
 statement ok
 SELECT CASE WHEN c = 102 AND d = 102 THEN true ELSE error('the feed read ' || c || ' rows, ' || d || ' distinct') END
 FROM (SELECT count(*) AS c, count(DISTINCT i) AS d FROM ducklake_table_insertions('dl', 'main', 't', 2, 3))
 
-# thread 1 flushes while the feed waits
+# thread 1 flushes and commits when the others wait
 onlyif threadid=1
 statement ok
-SELECT sleep_ms(1500)
+BEGIN
 
 onlyif threadid=1
 statement ok
 CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(3000)
+
+onlyif threadid=1
+statement ok
+COMMIT
 
 endloop
 

@@ -71,5 +71,55 @@ No snapshot found at timestamp
 statement ok
 ROLLBACK
 
+# a REST client attaches no metadata catalog, so the snapshot times cannot be set there
+statement ok
+SET VARIABLE direct_attach = [NOT starts_with('{DUCKLAKE_CONNECTION}', 'rest:')]
+
+foreach direct_attach <variable:direct_attach>
+
+onlyif direct_attach=true
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET snapshot_time = TIMESTAMPTZ '2020-01-01 12:00:00+00'
+
+onlyif direct_attach=true
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+onlyif direct_attach=true
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET snapshot_time = TIMESTAMPTZ '2020-01-01 18:00:00+00'
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot)
+
+onlyif direct_attach=true
+statement ok
+SET TimeZone = 'UTC'
+
+onlyif direct_attach=true
+statement ok
+BEGIN
+
+onlyif direct_attach=true
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+onlyif direct_attach=true
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+# 13:00 in Los Angeles lies behind the second insert, read as UTC it lies before it
+onlyif direct_attach=true
+query I
+SELECT count(*) FROM lake.t AT (TIMESTAMP => TIMESTAMP '2020-01-01 13:00:00')
+----
+2
+
+onlyif direct_attach=true
+statement ok
+ROLLBACK
+
+endloop
+
 statement ok
 RESET TimeZone

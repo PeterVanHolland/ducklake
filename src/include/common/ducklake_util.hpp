@@ -79,8 +79,8 @@ public:
 	//! that sub-expression, or nullptr when the filter reads none or several.
 	static optional_ptr<const Expression> GetFilterSubject(const Expression &expr);
 
-	//! Create the data path directory if it does not yet exist
-	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
+	//! Create the data path directory if it does not yet exist, and sync the entries of the directories this creates
+	static void EnsureDirectoryExists(ClientContext &context, const string &data_path);
 	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
 	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
 

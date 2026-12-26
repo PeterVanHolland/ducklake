@@ -1,4 +1,5 @@
 #include "storage/ducklake_catalog.hpp"
+#include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "storage/ducklake_puffin.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/map.hpp"
@@ -83,7 +84,10 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 		types_to_write.push_back(LogicalType::BIGINT);
 	}
 
-	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
+	DuckLakeUtil::EnsureDirectoryExists(input.context, input.data_path);
+	// the file is removed when its write or its sync fails, and synced with its directory entry when both succeed
+	CopyOutputLifecycle output(input.context, true);
+	auto fsync = output.RegisterFile(delete_file_path);
 
 	cow_ptr<FunctionData> function_data =
 	    copy_fun.function.copy_to_bind(context, bind_input, names_to_write, types_to_write);
@@ -100,6 +104,7 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 	CopyToPropagateStatsInput stats_input {context, function_data, column_stats};
 	copy_fun.function.copy_to_propagate_statistics(stats_input);
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
+	copy_global_state->fsync = fsync;
 
 	// set up stats to get them from function
 	CopyFunctionFileStatistics stats;
@@ -141,6 +146,8 @@ static DuckLakeDeleteFile WriteParquetDeleteFile(InputType &input) {
 
 	copy_fun.function.copy_to_combine(execution_context, *function_data, *copy_global_state, *copy_local_state);
 	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
+	output.SyncDirectories();
+	output.MarkSuccessful();
 
 	// add to the written files
 	DuckLakeDeleteFile delete_file;
@@ -171,8 +178,14 @@ static DuckLakeDeleteFile WritePuffinDeleteFile(InputType &input,
 		input.on_create(delete_file_path);
 	}
 
-	DuckLakeUtil::EnsureDirectoryExists(input.fs, input.data_path);
-	auto result = DuckLakePuffinWriter::Write(input.context, input.fs, delete_file_path, input.data_file_path, blobs);
+	DuckLakeUtil::EnsureDirectoryExists(input.context, input.data_path);
+	// the file is removed when its write or its sync fails, and synced with its directory entry when both succeed
+	CopyOutputLifecycle output(input.context, true);
+	auto fsync = output.RegisterFile(delete_file_path);
+	auto result =
+	    DuckLakePuffinWriter::Write(input.context, input.fs, delete_file_path, input.data_file_path, blobs, fsync);
+	output.SyncDirectories();
+	output.MarkSuccessful();
 
 	DuckLakeDeleteFile delete_file;
 	delete_file.data_file_path = input.data_file_path;

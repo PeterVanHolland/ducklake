@@ -1,5 +1,5 @@
 # name: test/sql/quack/expired_snapshot_reader_branch_dropped.test
-# description: A Quack reader of a dropped branch gets the expiry error once the snapshot the branch continued from goes
+# description: A Quack reader of a dropped branch is refused, also once the snapshot the branch continued from goes
 # group: [quack]
 
 require ducklake
@@ -47,7 +47,7 @@ CALL ducklake_expire_snapshots('lake', older_than => now())
 statement error con1
 SELECT count(*) FROM dev.t
 ----
-Snapshot 1 of the DuckLake catalog has been expired by another connection
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 statement ok con1
 ROLLBACK

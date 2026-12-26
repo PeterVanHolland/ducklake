@@ -6,7 +6,7 @@ require ducklake
 
 require parquet
 
-test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
@@ -77,8 +77,146 @@ FROM ducklake.replaced
 ----
 2	hello world
 
-# the added file is not removed with the table
+# a table that is replaced without a read takes the name map with it as well
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.redefined(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'redefined', '{DATA_PATH}/my_file.parquet')
+
+statement ok
+CREATE OR REPLACE TABLE ducklake.redefined(col3 VARCHAR)
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake.redefined
+----
+0
+
+# a table that keeps its added file commits beside one that is dropped
+statement ok
+COPY (SELECT 2 col1, 'second file' col2) TO '{DATA_PATH}/my_second_file.parquet';
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.kept(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CREATE TABLE ducklake.discarded(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'kept', '{DATA_PATH}/my_file.parquet')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'discarded', '{DATA_PATH}/my_second_file.parquet')
+
+statement ok
+DROP TABLE ducklake.discarded
+
+statement ok
+COMMIT
+
+query II
+FROM ducklake.kept
+----
+1	hello world
+
+# a table that is renamed and altered before it is dropped
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.renamed(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'renamed', '{DATA_PATH}/my_file.parquet')
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME TO renamed_again
+
+statement ok
+ALTER TABLE ducklake.renamed_again ADD COLUMN col3 INTEGER
+
+statement ok
+DROP TABLE ducklake.renamed_again
+
+statement ok
+COMMIT
+
+# a table that is dropped with the schema of its transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA ducklake.created
+
+statement ok
+CREATE TABLE ducklake.created.dropped(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dropped', '{DATA_PATH}/my_file.parquet', schema => 'created')
+
+statement ok
+DROP SCHEMA ducklake.created CASCADE
+
+statement ok
+COMMIT
+
+# a table that is created again with the same file
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.recreated(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'recreated', '{DATA_PATH}/my_file.parquet')
+
+statement ok
+DROP TABLE ducklake.recreated
+
+statement ok
+CREATE TABLE ducklake.recreated(col1 INTEGER, col2 VARCHAR);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'recreated', '{DATA_PATH}/my_file.parquet')
+
+statement ok
+COMMIT
+
+query II
+FROM ducklake.recreated
+----
+1	hello world
+
+# the added files are not removed with the tables
 query II
 FROM ducklake.test
 ----
+1	hello world
+
+query II
+FROM '{DATA_PATH}/my_second_file.parquet'
+----
+2	second file
+
+# a new attach reads the tables that are left
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_add_files_transaction_local');
+
+query II
+SELECT * FROM ducklake.test UNION ALL SELECT * FROM ducklake.kept UNION ALL SELECT * FROM ducklake.recreated
+----
+1	hello world
+1	hello world
 1	hello world

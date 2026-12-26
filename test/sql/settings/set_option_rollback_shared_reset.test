@@ -1,5 +1,5 @@
 # name: test/sql/settings/set_option_rollback_shared_reset.test
-# description: a rolled back set_option keeps a reset of the same option that another transaction committed
+# description: rolled back set_option calls keep a reset of the same option that committed before them
 # group: [settings]
 
 require ducklake
@@ -22,20 +22,24 @@ CREATE TABLE lake.r (i INTEGER)
 statement ok
 CALL lake.set_option('parquet_compression', 'snappy', table_name => 'r')
 
-statement ok a
-BEGIN
-
-statement ok a
+statement ok
 ALTER TABLE lake.r RESET (parquet_compression)
 
+# two transactions set the option after the reset, the first one rolls back first
+statement ok a
+BEGIN
+
+statement ok a
+CALL lake.set_option('parquet_compression', 'zstd', table_name => 'r')
+
 statement ok b
 BEGIN
 
 statement ok b
-CALL lake.set_option('parquet_compression', 'zstd', table_name => 'r')
+CALL lake.set_option('parquet_compression', 'gzip', table_name => 'r')
 
 statement ok a
-COMMIT
+ROLLBACK
 
 statement ok b
 ROLLBACK

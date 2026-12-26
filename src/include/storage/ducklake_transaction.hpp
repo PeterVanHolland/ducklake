@@ -278,8 +278,6 @@ public:
 	idx_t GetNewestVisibleSnapshotId();
 	//! Whether the transaction has read its latest snapshot
 	bool HasLatestSnapshot();
-	//! Whether the autocommit statement that runs now read the latest snapshot of the transaction
-	bool HeadReadByThisStatement();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
 	//! The same check on branch rows the caller has listed, without them it lists the branches itself
@@ -688,14 +686,10 @@ private:
 	//! The start of the transaction, which judges the expiry times of tags as now() does
 	timestamp_tz_t start_time;
 	DuckLakeSnapshot GetLatestSnapshot();
-	//! The query of the caller that runs now, if any
-	optional_idx ActiveCallerQuery() const;
 	//! The latest snapshot in DuckLake when the transaction first looked, the snapshot of the transaction unless the
 	//! catalog is opened at a fixed snapshot
 	mutex snapshot_lock;
 	unique_ptr<DuckLakeSnapshot> snapshot;
-	//! The query of the caller that read the latest snapshot, if it ran inside one
-	optional_idx snapshot_query;
 	//! The snapshot written by the commit of this transaction
 	DuckLakeSnapshot committed_snapshot;
 	idx_t local_catalog_id;

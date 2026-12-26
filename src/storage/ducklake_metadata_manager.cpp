@@ -6770,16 +6770,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::QuerySnapshotData(DuckLakeSnaps
 	                            snapshot_id);
 }
 
-idx_t DuckLakeMetadataManager::MainSnapshot(idx_t snapshot_id) const {
-	// an expiry takes the snapshots of main, a snapshot of a branch reads main at the one its chain continues from
-	return transaction.GetCatalog().AttachedChain().SnapshotBound(0, snapshot_id);
-}
-
 bool DuckLakeMetadataManager::BranchKeepsSnapshot(idx_t snapshot_id) {
 	auto &chain = transaction.GetCatalog().AttachedChain();
-	// the autocommit statement that read the head found its branch standing, which keeps the snapshot it continues from
-	bool branch_stands = !CommitsEachStatement() && transaction.HeadReadByThisStatement();
-	return branch_stands && chain.SegmentCap(0) == optional_idx(MainSnapshot(snapshot_id));
+	// a branch keeps the snapshot it continues from until it is dropped, checked where each statement commits
+	auto fork = CommitsEachStatement() ? optional_idx() : chain.SegmentCap(0);
+	// only the snapshots of main are looked up, not those of a branch
+	return chain.OwnerOf(snapshot_id) != 0 || fork == optional_idx(snapshot_id);
 }
 
 bool DuckLakeMetadataManager::SnapshotCanExpire(idx_t snapshot_id) {
@@ -6796,12 +6792,8 @@ vector<idx_t> DuckLakeMetadataManager::GetExpirableSnapshots(DuckLakeSnapshot sn
 		return snapshot_ids;
 	}
 	for (auto snapshot_id : {snapshot.snapshot_id, start_snapshot.IsValid() ? start_snapshot.GetIndex() : 0}) {
-		if (snapshot_id == 0 || !SnapshotCanExpire(snapshot_id)) {
-			continue;
-		}
-		auto main_snapshot = MainSnapshot(snapshot_id);
-		if (std::find(snapshot_ids.begin(), snapshot_ids.end(), main_snapshot) == snapshot_ids.end()) {
-			snapshot_ids.push_back(main_snapshot);
+		if (snapshot_id > 0 && SnapshotCanExpire(snapshot_id)) {
+			snapshot_ids.push_back(snapshot_id);
 		}
 	}
 	return snapshot_ids;
@@ -6833,14 +6825,9 @@ bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool 
 	if (result->RowCount() > 0) {
 		return true;
 	}
-	auto main_snapshot = MainSnapshot(snapshot.snapshot_id);
 	if (expirable_read && concurrent && SnapshotCanExpire(snapshot.snapshot_id) &&
-	    !transaction.ExpiredSnapshotInMetadataTransaction(main_snapshot)) {
-		if (main_snapshot == snapshot.snapshot_id) {
-			ThrowExpiredSnapshot(main_snapshot);
-		}
-		// a drop removes the snapshots of a branch, so the snapshot of main is looked up before it is named
-		VerifySnapshotsRemain(snapshot, optional_idx());
+	    !transaction.ExpiredSnapshotInMetadataTransaction(snapshot.snapshot_id)) {
+		ThrowExpiredSnapshot(snapshot.snapshot_id);
 	}
 	return false;
 }

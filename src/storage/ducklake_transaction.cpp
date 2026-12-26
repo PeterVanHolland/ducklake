@@ -3402,18 +3402,11 @@ Identifier DuckLakeTransaction::GetDefaultSchemaName() {
 	return *default_schema;
 }
 
-optional_idx DuckLakeTransaction::ActiveCallerQuery() const {
-	// a function that runs outside a query has no number of its own
-	auto query = GetActiveQuery();
-	return query == MAXIMUM_QUERY_ID ? optional_idx() : optional_idx(query);
-}
-
 DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	lock_guard<mutex> guard(snapshot_lock);
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
-		snapshot_query = ActiveCallerQuery();
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -3446,16 +3439,6 @@ void DuckLakeTransaction::VerifyAttachedBranchRowIn(optional_ptr<const vector<Du
 void DuckLakeTransaction::SetSnapshot(DuckLakeSnapshot new_snapshot) {
 	lock_guard<mutex> guard(snapshot_lock);
 	snapshot = make_uniq<DuckLakeSnapshot>(new_snapshot);
-	snapshot_query = ActiveCallerQuery();
-}
-
-bool DuckLakeTransaction::HeadReadByThisStatement() {
-	auto caller_context = starting_context.lock();
-	if (!caller_context || !caller_context->transaction.IsAutoCommit()) {
-		return false;
-	}
-	lock_guard<mutex> guard(snapshot_lock);
-	return snapshot && snapshot_query.IsValid() && snapshot_query == ActiveCallerQuery();
 }
 
 DuckLakeSnapshot DuckLakeTransaction::GetCommittedSnapshot() const {

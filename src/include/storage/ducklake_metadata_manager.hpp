@@ -1401,13 +1401,11 @@ protected:
 
 	//! The query for the newest snapshot a chain reads
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
-	//! The snapshot of main that a read at the snapshot depends on
-	idx_t MainSnapshot(idx_t snapshot_id) const;
-	//! Whether the statement found the attached branch standing, which keeps that snapshot of main from an expiry
+	//! Whether the attached branch keeps the snapshot from an expiry while its row stands
 	bool BranchKeepsSnapshot(idx_t snapshot_id);
-	//! Whether another connection can expire the snapshot of main that a read at the snapshot depends on
+	//! Whether another connection can expire the snapshot of a read
 	bool SnapshotCanExpire(idx_t snapshot_id);
-	//! The snapshots of main that a data read depends on and another connection can expire
+	//! The snapshots of a data read that another connection can expire
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! Throws if another connection has expired one of those snapshots
 	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);

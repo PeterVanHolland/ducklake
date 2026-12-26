@@ -6373,10 +6373,14 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	// Determine the effective max file size threshold for filtering
 	idx_t effective_max_file_size =
 	    options.max_file_size.IsValid() ? options.max_file_size.GetIndex() : options.target_file_size;
+	// read the row group count only for a table that has a partition spec now
+	auto partition_data = table.GetPartitionData();
+	bool reads_row_group_count = partition_data && !partition_data->fields.empty();
 	string data_select_list = "data.data_file_id, data.record_count, data.row_id_start, data.begin_snapshot, "
 	                          "data.end_snapshot, data.mapping_id, sr.schema_version , data.partial_max, "
 	                          "data.partition_id, partition_info.keys, " +
-	                          GetRowGroupCountColumn("data") + ", " + GetDataFileSelectList("data");
+	                          (reads_row_group_count ? GetRowGroupCountColumn("data") + ", " : string()) +
+	                          GetDataFileSelectList("data");
 	string delete_select_list = "del.data_file_id AS del_data_file_id,"
 	                            "del.delete_file_id AS del_delete_file_id, "
 	                            "del.delete_count, "
@@ -6504,9 +6508,11 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 			}
 		}
 		col_idx++;
-		auto row_group_count = OptIdx(row, col_idx++);
+		auto row_group_count = reads_row_group_count ? OptIdx(row, col_idx++) : optional_idx();
 		new_entry.file.data = ReadDataFile(table, row, col_idx, IsEncrypted());
-		new_entry.file.data.row_group_count = row_group_count;
+		if (reads_row_group_count) {
+			new_entry.file.data.row_group_count = row_group_count;
+		}
 		if (files.empty() || files.back().file.id != new_entry.file.id) {
 			// new file - push it into the file list
 			files.push_back(std::move(new_entry));

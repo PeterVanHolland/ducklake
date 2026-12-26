@@ -188,3 +188,71 @@ query I
 SELECT k FROM ducklake.r WHERE c = 255
 ----
 1
+
+# so does a merge after the spec was replaced by one without such a bucket, and after it was reset
+foreach tbl n d
+
+statement ok
+CREATE TABLE ducklake.{tbl} (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.{tbl} SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ducklake.{tbl} VALUES (255, 1)
+
+statement ok
+INSERT INTO ducklake.{tbl} VALUES (255, 2)
+
+statement ok
+UPDATE meta.ducklake_file_partition_value SET partition_value = '3'
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{tbl}')
+
+statement ok
+UPDATE meta.ducklake_data_file SET row_group_count = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{tbl}')
+
+endloop
+
+statement ok
+SET VARIABLE bucket_spec = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+statement ok
+ALTER TABLE ducklake.n SET PARTITIONED BY (k)
+
+statement ok
+ALTER TABLE ducklake.d RESET PARTITIONED BY
+
+foreach tbl n d
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', '{tbl}')
+
+query III
+SELECT partition_id, (SELECT count(*) FROM meta.ducklake_file_partition_value v WHERE v.data_file_id = f.data_file_id),
+    row_group_count
+FROM meta.ducklake_data_file f
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = '{tbl}')
+ORDER BY data_file_id DESC LIMIT 1
+----
+NULL	0	1
+
+query I
+SELECT k FROM ducklake.{tbl} WHERE c = 255 ORDER BY k
+----
+1
+2
+
+# a read at the snapshot of the bucket spec finds the rows in the merged file
+query I
+SELECT k FROM ducklake.{tbl} AT (VERSION => getvariable('bucket_spec')) WHERE c = 255 ORDER BY k
+----
+1
+2
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.{tbl} AT (VERSION => getvariable('bucket_spec')) WHERE c = 255
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+endloop

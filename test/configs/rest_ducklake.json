@@ -144,6 +144,8 @@
       "paths": [
         "test/sql/add_files/add_files_cached_path_reused_compaction.test",
         "test/sql/add_files/add_files_iceberg_row_lineage_compaction.test",
+        "test/sql/data_inlining/inlined_data_paged_reads.test",
+        "test/sql/data_inlining/inlined_data_paged_flush_row_groups.test_slow",
         "test/sql/add_files/add_files_overlapping_globs.test",
         "test/sql/add_files/add_files_row_lineage_columns.test",
         "test/sql/add_files/add_removed_files.test",
@@ -1325,6 +1327,12 @@
         "test/sql/list_files/list_files_encrypted.test",
         "test/sql/secrets/ducklake_secret_null_options.test",
         "test/sql/transaction/transaction_conflict_inlining.test"
+      ]
+    },
+    {
+      "reason": "Inlined data is read in pages only from DuckDB catalogs, the REST server returns the inlined rows of a scan at once",
+      "paths": [
+        "test/sql/data_inlining/inlined_data_paged_reads_memory.test"
       ]
     },
     {

@@ -50,9 +50,15 @@ SELECT sql FROM duckdb_views() WHERE database_name = 'sales' AND view_name = 'of
 ----
 CREATE VIEW of_schema AS SELECT i, sales.bump(i) AS bumped FROM sales.orders;
 
-# the binder leaves the source of a pivot as it is, sales.orders is what is left of it
-statement ok
+# the binder turns the source of a pivot into sales.orders as well and takes that for ambiguous
+statement error
 CREATE VIEW sales.of_pivot AS PIVOT sales.sales.orders ON i IN (42) USING count(*)
+----
+Ambiguous reference to catalog or schema "sales"
+
+# a view that is not bound keeps sales.orders as the source of its pivot
+statement ok
+CREATE VIEW sales.of_pivot WITH (DEFER_BINDING) AS PIVOT sales.sales.orders ON i IN (42) USING count(*)
 
 statement ok
 DETACH sales
@@ -106,3 +112,33 @@ query I
 SELECT j FROM other.of_copied
 ----
 5
+
+statement ok
+DETACH other
+
+# a view of a pivot that is not bound keeps the schema of its source, it does not read the table in main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
+
+statement ok
+CREATE SCHEMA dl.dl
+
+statement ok
+CREATE TABLE dl.dl.t AS SELECT 'x' AS k, 7 AS v
+
+statement ok
+CREATE TABLE dl.main.t AS SELECT 'x' AS k, 19 AS v
+
+statement ok
+CREATE VIEW dl.of_deferred_pivot WITH (DEFER_BINDING) AS PIVOT dl.dl.t ON k IN ('x') USING sum(v)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/view_schema_named_like_catalog')
+
+query I
+SELECT x FROM other.of_deferred_pivot
+----
+7

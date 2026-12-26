@@ -1,0 +1,175 @@
+# name: test/sql/migration/sqlite_v20_user_view_migration.test
+# description: a user view that stops the migration to 2.0-dev1 leaves a SQLite catalog that attaches at 1.1
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+DETACH dl
+
+# the user keeps a view over the snapshot table in the catalog file
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS meta (TYPE sqlite)
+
+statement ok
+CREATE VIEW meta.mon_snapshots AS SELECT snapshot_id, snapshot_time FROM meta.ducklake_snapshot
+
+statement ok
+DETACH meta
+
+# sqlite refuses a statement of the second batch, its error names the view
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    AUTOMATIC_MIGRATION TRUE)
+----
+error in view mon_snapshots
+
+# the tables of the first batch have their names again and the view reads its table
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS meta (TYPE sqlite)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'meta' AND
+    (table_name LIKE 'ducklake_snapshot%' OR table_name LIKE 'ducklake_data_file%' OR
+     table_name LIKE 'ducklake_delete_file%') ORDER BY ALL
+----
+ducklake_data_file
+ducklake_delete_file
+ducklake_snapshot
+ducklake_snapshot_changes
+
+query I
+SELECT count(*) FROM meta.mon_snapshots
+----
+4
+
+statement ok
+DETACH meta
+
+# the lake attaches without the migration and takes a commit
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	6
+
+statement ok
+DETACH dl
+
+# a second migration ends the same way
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    AUTOMATIC_MIGRATION TRUE)
+----
+error in view mon_snapshots
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+DETACH dl
+
+# without the view the migration finishes
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}.db' AS meta (TYPE sqlite)
+
+statement ok
+DROP VIEW meta.mon_snapshots
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	6
+
+statement ok
+DETACH dl
+
+# a view that names a column the migration drops stops the same batch at another statement
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_files.db' AS dl (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_files.db' AS meta (TYPE sqlite)
+
+statement ok
+CREATE VIEW meta.mon_files AS SELECT data_file_id, begin_snapshot, end_snapshot FROM meta.ducklake_data_file
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_files.db' AS dl (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', AUTOMATIC_MIGRATION TRUE)
+----
+error in view mon_files after drop column
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_files.db' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_files.db' AS meta (TYPE sqlite)
+
+query I
+SELECT count(*) FROM meta.mon_files
+----
+1
+
+statement ok
+DETACH meta

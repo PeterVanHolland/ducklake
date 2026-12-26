@@ -110,6 +110,7 @@
         "test/sql/migration/postgres_id_counter_retried_attach.test",
         "test/sql/migration/postgres_column_id_counter_retried_attach.test",
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
+        "test/sql/migration/postgres_v20_user_objects_migration.test",
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/benchmark/postgres_catalog.test",
         "test/sql/issues/issue_843_postgres_legacy_inlined_types.test",
@@ -623,6 +624,12 @@
       "paths": [
         "test/sql/branches/branch_cherry_pick_orphan_cleanup.test",
         "test/sql/data_inlining/flush_failure_removes_delete_files.test"
+      ]
+    },
+    {
+      "reason": "A quack catalog commits each statement and cannot roll back the second batch of a migration, test/sql/quack/v20_failed_batch_keeps_renames.test covers the catalog",
+      "paths": [
+        "test/sql/migration/v20_failed_batch_moves_renames_back.test"
       ]
     },
     {

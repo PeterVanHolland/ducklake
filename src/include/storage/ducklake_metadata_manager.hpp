@@ -1349,6 +1349,8 @@ public:
 	bool HasListedFileDeletions(const string &deletion_table);
 	//! The renames that move the tables of the first batch back, while nothing else of the migration ran
 	string V2_0RenameUndoSql(const V2_0Layout &layout);
+	//! Moves the first batch back and commits, so the catalog attaches at its version
+	void UndoV2_0Renames(const V2_0Layout &layout, const string &from_version);
 	//! Verifies the inlined step, a refused catalog gets its first batch moved back and attaches at its version
 	void VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout

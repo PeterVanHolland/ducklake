@@ -1,0 +1,63 @@
+# name: test/sql/quack/v20_failed_batch_keeps_renames.test
+# description: a failed second batch of the migration to 2.0-dev1 keeps its renames on a Quack catalog
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_failed_batch', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+# a table of the user under a name that the second batch creates behind its first statement
+statement ok
+CREATE TABLE meta.ducklake_branch (note VARCHAR)
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_failed_batch', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_branch
+
+# the statements in front of the failed one are committed, so the catalog stays between the layouts
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_failed_batch', METADATA_CATALOG 'meta')
+----
+a migration to 2.0-dev1 has begun on it
+
+# without the table the migration finishes behind the renames
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_check
+
+statement ok
+DROP TABLE meta_check.ducklake_branch
+
+statement ok
+DETACH meta_check
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_failed_batch', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query I
+SELECT i FROM dl.t
+----
+42

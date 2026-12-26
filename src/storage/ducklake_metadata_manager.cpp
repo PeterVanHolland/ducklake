@@ -864,20 +864,17 @@ string DuckLakeMetadataManager::ChosenDeleteFiles(const DuckLakeBranchChain &cha
 	D_ASSERT(chain.OnBranch());
 	// the files of the segment nearest the leaf are cumulative for the reader, an older release could leave several
 	string partition = "del_src.data_file_id";
-	string order = "del_src.begin_segment DESC";
 	if (per_begin_snapshot) {
-		// those with one begin hold the same deletions of that snapshot
 		partition += ", del_src.begin_snapshot";
-		order = "del_src.begin_segment DESC, del_src.delete_file_id DESC";
 	}
 	return StringUtil::Format(R"(SELECT *
     FROM (
-        SELECT del_src.*, RANK() OVER (PARTITION BY %s ORDER BY %s) AS delete_file_rank
+        SELECT del_src.*, RANK() OVER (PARTITION BY %s ORDER BY del_src.begin_segment DESC) AS delete_file_rank
         FROM %s del_src
         WHERE %s
     ) ranked
     WHERE delete_file_rank = 1)",
-	                          partition, order, source, filter);
+	                          partition, source, filter);
 }
 
 bool DuckLakeMetadataManager::WritesFileVisibilityEvents() const {
@@ -5819,7 +5816,7 @@ DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeS
 	                                        table_id.index, start_snapshot.snapshot_id);
 	string delete_files;
 	if (on_branch) {
-		// the join matches the begins, so a branch chooses one delete file per data file and begin
+		// the join matches the begins, so a branch chooses the delete files of one segment per data file and begin
 		delete_files = ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), delete_filter, true);
 	} else {
 		delete_files =
@@ -6216,7 +6213,7 @@ void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, 
 		file_filters.push_back(StringUtil::Format("(data_file_id = %d AND begin_snapshot < %d)", entry.file_id.index,
 		                                          entry.snapshot_id.GetIndex()));
 	}
-	// one file per begin below the chosen file, the later segment and id are the cumulative one of an equal begin
+	// the files per begin below the chosen file, those of the later segment are the cumulative ones of an equal begin
 	auto filter = StringUtil::Format("table_id = %d AND (%s)", table_id.index, StringUtil::Join(file_filters, " OR "));
 	auto query = StringUtil::Format(
 	    "SELECT earlier.data_file_id, earlier.begin_snapshot, earlier.begin_segment, %s\nFROM (%s) earlier",

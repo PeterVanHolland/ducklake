@@ -1,0 +1,13 @@
+# name: test/sql/transaction/commit_lists_inlined_deletion_tables_once.test
+# description: the conflict checks of a commit list the inlined deletion tables of a remote catalog once per attempt
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/commit_lists_inlined_deletion_tables_once.test_template

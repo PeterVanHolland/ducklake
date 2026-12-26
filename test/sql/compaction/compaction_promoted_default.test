@@ -219,6 +219,12 @@ SELECT count(*) FROM ducklake_rewrite_data_files('dl', 'd', delete_threshold => 
 statement ok
 DELETE FROM dl.d WHERE id >= 10
 
+# the delete leaves the file, the rewrite retires it
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'd')
+----
+1
+
 statement ok
 CALL ducklake_rewrite_data_files('dl', 'd', delete_threshold => 0)
 
@@ -258,6 +264,38 @@ query II
 SELECT id, b FROM dl.s
 ----
 1	5
+
+# so is a FLOAT default that reads the same as a DOUBLE
+statement ok
+CREATE TABLE dl.f (id INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.f VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN b FLOAT DEFAULT 0.25
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.f ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM dl.f WHERE id = 2
+
+query TTII
+SELECT * FROM ducklake_rewrite_data_files('dl', 'f', delete_threshold => 0)
+----
+main	f	1	1
+
+query IT
+SELECT id, b::VARCHAR FROM dl.f
+----
+1	0.25
 
 # a time zone type reads a stored DATE in the zone of the session, the default is one instant
 statement ok

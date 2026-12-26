@@ -1,0 +1,70 @@
+# name: test/sql/branches/branch_merge_written_files_synced.test
+# description: The files a merge of a branch writes again are synced before the catalog references them
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the syncs cover local files only, so the data path stays local when DATA_PATH is overridden with a remote one
+test-env LOCAL_DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging('FileSystem')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{LOCAL_DATA_PATH}/branch_merge_synced', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{LOCAL_DATA_PATH}/branch_merge_synced', METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# the merged file holds the snapshot of each row, and its delete file the snapshot of the delete
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement ok
+DELETE FROM dev.t WHERE i = 10
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the merge moves the snapshots of the branch and writes both files again
+query I
+SELECT sum(rewritten_files) FROM ducklake_merge_branch('dl', 'dev')
+----
+2
+
+query I
+SELECT DISTINCT regexp_replace(regexp_replace(regexp_replace(path, '^.*/branch_merge_synced', 'DATA'), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'UUID', 'g'), '-delete\.(parquet|puffin)$', '-delete.FILE') AS path FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path LIKE '%/branch_merge_synced/%' ORDER BY ALL
+----
+DATA/main/t
+DATA/main/t/ducklake-UUID-delete.FILE
+DATA/main/t/ducklake-UUID.parquet
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+1
+2
+11

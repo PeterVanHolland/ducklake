@@ -26,6 +26,7 @@
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
+#include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/join/physical_join.hpp"
 #include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
@@ -694,7 +695,11 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	CopyFunctionBindInput bind_input(*info);
 	auto function_data = copy_fun.function.copy_to_bind(context, bind_input, names, written_types);
 	on_create(file_name);
+	// the file is removed when its write or its sync fails, and synced with its directory entry when both succeed
+	CopyOutputLifecycle output(context, true);
+	auto fsync = output.RegisterFile(file_name);
 	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, file_name);
+	copy_global_state->fsync = fsync;
 	CopyFunctionFileStatistics stats;
 	copy_fun.function.copy_to_get_written_statistics(context, *function_data, *copy_global_state, stats);
 	// a row group is written when it holds the rows or the bytes its table sets
@@ -762,6 +767,8 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	}
 	write_row_group();
 	copy_fun.function.copy_to_finalize(context, *function_data, *copy_global_state);
+	output.SyncDirectories();
+	output.MarkSuccessful();
 
 	DuckLakeDataFile written_file;
 	written_file.file_name = file_name;

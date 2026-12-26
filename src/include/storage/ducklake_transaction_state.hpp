@@ -49,6 +49,11 @@ struct DuckLakeCommitContext {
 	    };
 	//! Whether expiring snapshots is the only change of the transaction
 	bool only_expires_snapshots = false;
+	//! The snapshot that the transaction started from, a cleanup beside the transaction raises its version
+	DuckLakeSnapshot transaction_snapshot;
+	//! Finds one of the files that is among the removals or gone, unset for a server without the files
+	std::function<string(const vector<string> &files, const vector<DuckLakePath> &removals, bool check_existence)>
+	    find_removed_file;
 	//! Writes a delete file of a merged or rebased branch again with its snapshots above the fork moved by the offset
 	std::function<DuckLakeDeleteFile(const DuckLakeMergedDeleteFile &, idx_t, idx_t)> rewrite_merged_delete_file;
 	//! Writes a data file of a merged or rebased branch again with its row snapshots above the fork moved by the offset
@@ -405,6 +410,11 @@ public:
 	void KeepMergedFiles();
 	//! The files this transaction wrote that no committed snapshot names yet, and on request those it only adds
 	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
+	//! Fails when a cleanup behind the verified snapshot took a file, otherwise the next attempt goes on from here
+	void VerifyWrittenFiles(const DuckLakeCommitState &commit_state, const DuckLakeCommitContext &context,
+	                        DuckLakeSnapshot &verified_snapshot);
+	//! Whether a server refused the commit as it cannot check the files, which stay for a commit of the client
+	static bool LeftFilesUnchecked(const ErrorData &error);
 	//! The rows of the data files that were written again name the new files, the old files are scheduled for deletion
 	string MergedDataFilesSql(const DuckLakeBranchMerge &merge, const DuckLakeCommitContext &context,
 	                          DuckLakeCommitState &commit_state) const;
@@ -588,8 +598,8 @@ public:
 	mutable mutex merged_files_lock;
 	//! The schema version of main that a merge of the commit attempt left behind, unset when it kept the version
 	optional_idx merged_schema_version;
-	//! Whether the commit attempt ended with a refusal of a merge or a rebase, a text that no rule for a retry reads
-	bool merge_refused = false;
+	//! Whether the commit attempt ended with a final refusal, a text that no rule for a retry reads
+	bool commit_refused = false;
 	//! The commits of branches this transaction picked
 	vector<DuckLakePickedCommit> picked_commits;
 	//! The cherry picks whose steps began to run and that this transaction has not recorded

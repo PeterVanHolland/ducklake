@@ -84,9 +84,9 @@ public:
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
-	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than) override;
+	void GetOldFilesForCleanup(ClientContext &context, DuckLakeFileCleanup &cleanup) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;
-	vector<string> GetKnownFilePaths(CleanupType type, const string &older_than) override;
+	vector<string> GetKnownFilePaths(DuckLakeFileCleanup &cleanup) override;
 	idx_t SetConfigOption(const DuckLakeConfigOption &option) override;
 	bool ResetConfigOption(const DuckLakeConfigOption &option) override;
 	vector<DuckLakeTableSizeInfo> GetTableSizes(DuckLakeSnapshot snapshot) override;
@@ -100,7 +100,6 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr) override;
-	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) override;
 	optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot) override;
 	idx_t GetNextColumnId(TableIndex table_id) override;
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,

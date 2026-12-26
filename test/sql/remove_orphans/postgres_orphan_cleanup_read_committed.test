@@ -1,0 +1,88 @@
+# name: test/sql/remove_orphans/postgres_orphan_cleanup_read_committed.test
+# description: under READ COMMITTED a commit notices the removal of a file it adds that ends between two of its reads
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# the text protocol reads with a SELECT, which sees what was committed while it waited for a lock
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', META_USE_TEXT_PROTOCOL true,
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+# the cleanup of another process has begun to remove this file
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/added' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+VALUES (4611686018427388004, 'added/data_0.parquet', true, now())
+
+statement ok
+INSERT INTO meta.ducklake_metadata (key, value) VALUES ('cleanup_version', '101')
+
+include test/template/postgres_wait_for.test_template
+
+concurrentloop threadid 0 2
+
+# the removal ends once the commit waits to read what is being removed
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'DO $$
+BEGIN
+    PERFORM wait_for(''ducklake_metadata WHERE key = ''''file removed'''''');
+    LOCK TABLE ducklake_files_scheduled_for_deletion IN ACCESS EXCLUSIVE MODE;
+    PERFORM wait_for(''pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))'');
+    DELETE FROM ducklake_files_scheduled_for_deletion;
+    UPDATE ducklake_metadata SET value = ''102'' WHERE key = ''cleanup_version'';
+END $$')
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/added/data_0.parquet')
+
+onlyif threadid=1
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/added' (FORMAT csv, PER_THREAD_OUTPUT, OVERWRITE)
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('meta', 'INSERT INTO ducklake_metadata (key, value) VALUES (''file removed'', '''')',
+    use_transaction = false)
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for($$pg_locks WHERE mode = ''AccessExclusiveLock''
+    AND relation = ''ducklake_files_scheduled_for_deletion''::regclass$$)', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+statement error
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+endloop
+
+query I
+SELECT list(i) FROM lake.t
+----
+[0]

@@ -83,6 +83,8 @@ public:
 	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
 	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
 	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
+	//! Removes a file that another process can remove at the same time
+	static void RemoveFileIfExists(FileSystem &fs, const string &path);
 
 	//! Replace occurrences of `from` with `to`, skipping content inside
 	//! single-quoted string literals and double-quoted identifiers.
@@ -117,6 +119,9 @@ public:
 	static void ValidateCanEnableInlining(const ColumnList &columns, const DuckLakeCatalog &catalog,
 	                                      const Identifier &table_name);
 
+	//! Runs the function in a transaction of its own, on a connection with the extension settings of the context
+	static void RunInOwnTransaction(ClientContext &context,
+	                                const std::function<void(ClientContext &own_context)> &function);
 	//! Copy extension-registered settings from one context onto another. Core engine settings
 	//! are not copied, and settings that change the types read are turned off.
 	//! The extension settings that are set on the connection

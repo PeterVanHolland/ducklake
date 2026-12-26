@@ -1407,6 +1407,9 @@ optional_ptr<BoundAtClause> DuckLakeCatalog::CatalogSnapshot() const {
 }
 
 void DuckLakeCatalog::OnDetach(ClientContext &context) {
+	if (auto transaction = Transaction::TryGet(context, GetAttached())) {
+		transaction->Cast<DuckLakeTransaction>().CleanUpFilesBeforeDetach(context);
+	}
 	EvictCacheEntries();
 	// the metadata database stays attached while another DuckLake uses it
 	if (!UnregisterCatalog() || !OwnsMetadataDatabase()) {

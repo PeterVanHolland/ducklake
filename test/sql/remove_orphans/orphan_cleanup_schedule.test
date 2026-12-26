@@ -1,0 +1,214 @@
+# name: test/sql/remove_orphans/orphan_cleanup_schedule.test
+# description: an orphan cleanup marks its files on the schedule until they are removed, a commit with such a file fails
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/file_cleanup_gates.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (0)
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/second_stray.parquet'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT list(parse_filename(path) ORDER BY path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+[second_stray.parquet, stray.parquet]
+
+# the first step puts both files on the schedule under the ids of files whose removal has begun
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO %ducklake_files_scheduled_for_deletion%(4611686018427387905, %(4611686018427387906, %'
+----
+1
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# the removed files are off the schedule, their file ids stay taken and both steps of the cleanup raised the version
+query I
+SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion
+----
+0
+
+query II
+SELECT value, next_file_id FROM meta.ducklake_metadata, meta.ducklake_id_counter WHERE key = 'cleanup_version'
+----
+4	3
+
+query II
+SELECT value, description IS NOT NULL FROM lake.options() WHERE option_name = 'cleanup_version'
+----
+4	true
+
+statement error
+CALL lake.set_option('cleanup_version', 0)
+----
+Unsupported option cleanup_version
+
+query I
+SELECT max(snapshot_id) FROM lake.snapshots()
+----
+2
+
+# a merge of a branch gives a file it wrote again the id it had and schedules the old path under a new one
+statement ok
+COPY (SELECT 0 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/written_again.parquet'
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+WITH planned AS MATERIALIZED (INSERT INTO gates SELECT length(write_log('cleanup planned')::VARCHAR) RETURNING seen),
+	committed AS MATERIALIZED (INSERT INTO gates SELECT seen FROM wait_for('files committed') RETURNING seen)
+INSERT INTO deleted SELECT parse_filename(path)
+FROM planned, committed, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleanup planned')
+
+onlyif threadid=1
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+SELECT 3, 'main/t/' || path, true, now() FROM meta.ducklake_data_file
+
+onlyif threadid=1
+statement ok
+UPDATE meta.ducklake_data_file SET path = 'written_again.parquet'
+
+onlyif threadid=1
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 4
+
+onlyif threadid=1
+statement ok
+SELECT write_log('files committed')
+
+endloop
+
+query I
+SELECT count(*) FROM deleted
+----
+0
+
+# the cleanup of another process began and has not removed the file of a transaction yet
+statement ok
+SET ducklake_debug_hide_open_transactions = true
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO meta.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+SELECT 4611686018427387908, 'main/t/' || parse_filename(path), true, now()
+FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = '7' WHERE key = 'cleanup_version'
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 5
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+# the next orphan cleanup finds a file that an interrupted one left
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion SET path = 'main/t/stray.parquet'
+WHERE data_file_id = 4611686018427387908
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+stray.parquet
+
+# a transaction that adds a file after its removal began, whatever moved the file ids since
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion SET path_is_relative = false,
+    path = (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_added/*.parquet'))
+WHERE data_file_id = 4611686018427387908
+
+statement error
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added/*.parquet')
+----
+is missing, or a cleanup has begun to remove it
+
+# a file of the same name in another directory
+statement ok
+COPY (SELECT 3 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_other' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_other/*.parquet')
+
+# the removal ends while the transaction is open
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added/*.parquet')
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added' (FORMAT csv, PER_THREAD_OUTPUT, OVERWRITE)
+
+statement ok
+DELETE FROM meta.ducklake_files_scheduled_for_deletion WHERE data_file_id = 4611686018427387908
+
+statement ok
+UPDATE meta.ducklake_metadata SET value = value::BIGINT + 1 WHERE key = 'cleanup_version'
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+query I
+SELECT list(parse_filename(path) ORDER BY data_file_id) FROM meta.ducklake_data_file
+----
+[written_again.parquet, data_0.parquet]
+
+# without its id counter the catalog takes no commit, and a cleanup removes nothing
+statement ok
+DELETE FROM meta.ducklake_id_counter
+
+statement error
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+the id counter does not hold one row
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*')
+----
+1

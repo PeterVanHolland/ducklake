@@ -47,7 +47,10 @@ idx_t DuckLakeCommitState::TakeCatalogId() {
 
 idx_t DuckLakeCommitState::TakeFileId() {
 	EnsureIdCounter();
-	took_file_id = true;
+	if (!took_file_id) {
+		first_file_id = commit_snapshot.next_file_id;
+		took_file_id = true;
+	}
 	return commit_snapshot.next_file_id++;
 }
 
@@ -904,6 +907,67 @@ void DuckLakeTransactionState::GetWrittenFiles(vector<string> &result, bool incl
 	result.insert(result.end(), merged_files.begin(), merged_files.end());
 }
 
+//! The refusal of a server that commits for a client and does not see the files of the client
+static constexpr const char *UNCHECKED_FILES_REFUSAL =
+    "a cleanup of files ran while the transaction was open, and the server cannot check the files of the transaction";
+
+bool DuckLakeTransactionState::LeftFilesUnchecked(const ErrorData &error) {
+	return StringUtil::Contains(error.RawMessage(), UNCHECKED_FILES_REFUSAL);
+}
+
+void DuckLakeTransactionState::VerifyWrittenFiles(const DuckLakeCommitState &commit_state,
+                                                  const DuckLakeCommitContext &context,
+                                                  DuckLakeSnapshot &verified_snapshot) {
+	// a server cannot tell whether its client wrote the files or added them
+	bool adds_files = files_owned_by_client || local_changes.HasAddedFiles();
+	auto known_version = verified_snapshot.cleanup_version;
+	// a cleanup behind the snapshot would have moved the next file id
+	bool began_beside = commit_state.first_file_id > verified_snapshot.next_file_id;
+	// an older client does not say whether a removal was open at its snapshot
+	bool open_before = !known_version.IsValid() || DuckLakeSnapshot::HasOpenRemovals(known_version.GetIndex());
+	if (!began_beside && !(adds_files && open_before)) {
+		return;
+	}
+	if (!context.find_removed_file && !known_version.IsValid()) {
+		// an older client does not commit itself behind the refusal
+		return;
+	}
+	vector<string> files;
+	GetWrittenFiles(files, true);
+	if (files.empty()) {
+		return;
+	}
+	auto cleanup_version = DuckLakeMetadataManager::ReadCleanupVersion(context.query_metadata);
+	bool ran_beside = known_version.IsValid() && cleanup_version > known_version.GetIndex();
+	vector<DuckLakePath> removals;
+	if (DuckLakeSnapshot::HasOpenRemovals(cleanup_version) && (adds_files || ran_beside)) {
+		removals = DuckLakeMetadataManager::ReadBegunRemovals(context.query_metadata);
+		// a cleanup that took its files off the schedule before that read raised the version
+		ran_beside =
+		    ran_beside || DuckLakeMetadataManager::ReadCleanupVersion(context.query_metadata) != cleanup_version;
+	}
+	// the next attempt only looks for what began behind these reads
+	verified_snapshot.next_file_id = commit_state.first_file_id;
+	verified_snapshot.cleanup_version = cleanup_version;
+	if (!ran_beside && removals.empty()) {
+		return;
+	}
+	if (!context.find_removed_file) {
+		files_owned_by_client = true;
+		throw TransactionException(UNCHECKED_FILES_REFUSAL);
+	}
+	auto removed_file = context.find_removed_file(files, removals, ran_beside);
+	if (!removed_file.empty()) {
+		commit_refused = true;
+		throw TransactionException(
+		    "Transaction conflict - the file \"%s\" of this transaction is missing, or a cleanup has begun to remove "
+		    "it. Run the transaction again, and call ducklake_delete_orphaned_files and ducklake_cleanup_old_files "
+		    "with an older_than that exceeds the time a transaction takes. A cleanup that was interrupted ends with a "
+		    "call of ducklake_cleanup_old_files with cleanup_all",
+		    removed_file);
+	}
+}
+
 void DuckLakeTransactionState::AddMergedFile(const string &path) {
 	lock_guard<mutex> guard(merged_files_lock);
 	merged_files.push_back(path);
@@ -918,7 +982,7 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 	auto &fs = FileSystem::GetFileSystem(db);
 	// only the committing thread changes the list, the files stay listed until they are gone
 	for (const auto &file_name : merged_files) {
-		fs.TryRemoveFile(file_name);
+		DuckLakeUtil::RemoveFileIfExists(fs, file_name);
 	}
 	KeepMergedFiles();
 }
@@ -926,9 +990,9 @@ void DuckLakeTransactionState::RemoveMergedFiles() {
 void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &context,
                                                   const DuckLakeSnapshot &commit_snapshot) {
 	// an attempt that did not commit planned for another head of main, a file of it that cannot be removed is final
-	merge_refused = true;
+	commit_refused = true;
 	RemoveMergedFiles();
-	merge_refused = false;
+	commit_refused = false;
 	for (auto &merge : branch_merges) {
 		if (merge.snapshot_offset == 0) {
 			continue;
@@ -1002,7 +1066,7 @@ void DuckLakeTransactionState::RewriteMergedFiles(const DuckLakeCommitContext &c
 			}
 		} catch (...) {
 			// what the rewrite of a file finds is final, its text holds a path
-			merge_refused = true;
+			commit_refused = true;
 			throw;
 		}
 	}
@@ -3381,7 +3445,7 @@ string DuckLakeTransactionState::WriteBranchMerge(const DuckLakeBranchMerge &mer
 			for (auto &row : *inlined_rows) {
 				if (row.GetValue<bool>(0)) {
 					// the text holds the name of the branch
-					merge_refused = true;
+					commit_refused = true;
 					throw NotImplementedException("Cannot %s branch \"%s\" yet, it holds inlined rows", merge.Verb(),
 					                              merge.branch.name);
 				}
@@ -5184,6 +5248,8 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	// an attempt that starts over is not counted as a retry
 	idx_t retries = 0;
 	idx_t start_overs = 0;
+	// the cleanups before the transaction left its files alone
+	auto verified_snapshot = context.transaction_snapshot;
 	bool locks_snapshots = false;
 	auto begin_retry = [&]() {
 		locks_snapshots = true;
@@ -5201,7 +5267,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 		auto attempt_dropped_file_stats = dropped_file_stats;
 		try {
 			can_retry = false;
-			merge_refused = false;
+			commit_refused = false;
 			if (locks_snapshots) {
 				locks_snapshots = context.lock_snapshots();
 			}
@@ -5282,6 +5348,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			if (wrote_snapshot) {
 				// the changes take the ids of the commit, so they are rendered before the batch names its counters
 				auto changes = CommitChanges(commit_state, attempt_changes, stats, context, attempt_dropped_file_stats);
+				VerifyWrittenFiles(commit_state, context, verified_snapshot);
 				// write the new snapshot
 				batch_queries = DuckLakeMetadataManager::InsertSnapshotSql(context.SupportsBranching());
 				// the parent snapshots are inserted before the id counter moves, the order of a commit on a branch
@@ -5357,9 +5424,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			// a role can limit the wait for a lock, and the retry of an expiry can hold its lock for longer
 			retryable_metadata_error =
 			    retryable_metadata_error || lock_timeout || context.is_retryable_metadata_error(error.RawMessage());
-			// a refusal of a merge or a rebase is final, a name or a path in its text can hold a word of a conflict
-			bool retryable = !merge_refused && (retryable_metadata_error ||
-			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
+			// a refusal is final, a name or a path in its text can hold a word of a conflict
+			bool retryable = !commit_refused && (retryable_metadata_error ||
+			                                     (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
 			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
@@ -5411,7 +5478,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 					    "Consider increasing the value with: e.g., \"SET ducklake_max_retry_count = %d;\"\n",
 					    retry_config.max_retry_count, suggested_count);
 				}
-				if (!merge_refused) {
+				if (!commit_refused) {
 					error_message += context.commit_error_hint(error.Message());
 				}
 				// an internal error and an error that invalidates the database keep their type and their text

@@ -33,6 +33,10 @@ structure Snapshot {
     /// The id counter the snapshot recorded for files.
     @required
     next_file_id: UInt64
+
+    /// The version of the last cleanup of files when the snapshot was read, `0` before the first cleanup. A commit that
+    /// is based on the snapshot fails if a later cleanup removed one of its files.
+    cleanup_version: UInt64
 }
 
 /// The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that

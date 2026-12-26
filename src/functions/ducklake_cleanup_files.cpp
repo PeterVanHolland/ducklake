@@ -1,36 +1,22 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_file_cleanup.hpp"
 #include "storage/ducklake_transaction.hpp"
 
 namespace duckdb {
 
-struct CleanupBindData : public MetadataBindData {
-	explicit CleanupBindData(DuckLakeCatalog &catalog, CleanupType type) : catalog(catalog), type(type) {
-	}
-
-	string GetFunctionName() const {
-		switch (type) {
-		case CleanupType::OLD_FILES:
-			return "ducklake_cleanup_old_files";
-		case CleanupType::ORPHANED_FILES:
-			return "ducklake_delete_orphaned_files";
-		default:
-			throw InternalException("Unknown Cleanup type for GetFunctionName()");
-		}
+struct CleanupBindData : public TableFunctionData {
+	explicit CleanupBindData(DuckLakeCatalog &catalog, CleanupType type) : catalog(catalog), cleanup(type) {
 	}
 
 	DuckLakeCatalog &catalog;
-	vector<DuckLakeFileForCleanup> files;
+	DuckLakeFileCleanup cleanup;
 	//! If we are going to delete the files for real or not
 	bool dry_run = false;
-
-	CleanupType type;
-	string timestamp_filter;
 };
 
 static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctionBindInput &input,
@@ -38,6 +24,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
                                             CleanupType type) {
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto result = make_uniq<CleanupBindData>(ducklake_catalog, type);
+	auto &cleanup = result->cleanup;
 
 	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
 
@@ -53,14 +40,14 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		throw InvalidInputException(
 		    "%s: either cleanup_all OR older_than must be specified.\nYou can also set a default value for file "
 		    "deletion via e.g., CALL ducklake.set_option('delete_older_than', '1 week');",
-		    result->GetFunctionName());
+		    cleanup.FunctionName());
 	}
 
 	if (has_timestamp) {
 		auto from_timestamp = older_than.GetValue<timestamp_tz_t>();
-		result->timestamp_filter = DuckLakeTableFunctionUtil::FormatTimestampISO8601(timestamp_t(from_timestamp.value));
+		cleanup.older_than = DuckLakeTableFunctionUtil::FormatTimestampISO8601(timestamp_t(from_timestamp.value));
 	} else if (!cleanup_all && !older_than_default.empty()) {
-		result->timestamp_filter =
+		cleanup.older_than =
 		    DuckLakeTableFunctionUtil::FormatTimestampOlderThan("delete_older_than", older_than_default);
 	}
 
@@ -72,19 +59,15 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			throw InvalidInputException("%s cannot delete files in a transaction that expired snapshots, since a "
 			                            "rollback of the expiry would keep the snapshots without their files. Commit "
 			                            "the expiry first",
-			                            result->GetFunctionName());
+			                            cleanup.FunctionName());
 		}
 		if (type == CleanupType::ORPHANED_FILES && transaction.MigratedCatalog()) {
 			throw InvalidInputException("%s cannot run in the transaction that migrated the DuckLake, since it "
 			                            "reads the committed catalog for the files of other transactions. Commit "
 			                            "the migration first",
-			                            result->GetFunctionName());
+			                            cleanup.FunctionName());
 		}
-		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
-		for (auto &file : result->files) {
-			result->rows.push_back({Value(file.path)});
-		}
+		transaction.GetMetadataManager().GetFilesForCleanup(context, cleanup);
 	}
 
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -107,25 +90,17 @@ static unique_ptr<FunctionData> DuckLakeCleanupOrphanedFilesBind(ClientContext &
 void DuckLakeCleanupExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<CleanupBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
-	if (state.offset >= data.files.size()) {
-		return;
-	}
-	if (!state.executed && !data.dry_run) {
-		// delete the files
-		auto &fs = FileSystem::GetFileSystem(context);
-		vector<string> paths;
-		paths.reserve(data.files.size());
-		for (const auto &file : data.files) {
-			paths.push_back(file.path);
+	if (!state.executed) {
+		auto cleanup = data.cleanup;
+		if (!data.dry_run && !cleanup.files.empty()) {
+			DuckLakeTransaction::Get(context, data.catalog).CleanUpFiles(context, cleanup);
 		}
-		fs.RemoveFiles(paths);
-		if (data.type == CleanupType::OLD_FILES) {
-			// If we are removing old files, we need to remove them from the catalog
-			DuckLakeTransaction::Get(context, data.catalog).RemoveFilesScheduledForCleanup(data.files);
+		for (auto &file : cleanup.files) {
+			state.rows.push_back({Value(file.path)});
 		}
 		state.executed = true;
 	}
-	DuckLakeBaseMetadataFunction::ScanRows(data.rows, state.offset, output);
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 }
 
 static FunctionSignature CleanupSignature() {

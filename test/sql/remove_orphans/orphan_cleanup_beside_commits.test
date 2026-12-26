@@ -1,0 +1,56 @@
+# name: test/sql/remove_orphans/orphan_cleanup_beside_commits.test
+# description: an orphan cleanup that removes a file repeats its own commit when other connections commit beside it
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the inserts write no files, the cleanup would take one that a statement still writes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i FROM range(100)
+
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+statement ok
+SET ducklake_max_retry_count = 1000
+
+concurrentloop threadid 0 4
+
+loop i 0 10
+
+onlyif threadid>0
+statement ok
+INSERT INTO lake.t VALUES ({threadid})
+
+onlyif threadid=0
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray_{i}.parquet'
+
+onlyif threadid=0
+query I
+SELECT parse_filename(path) = 'stray_{i}.parquet' FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+true
+
+endloop
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+130	60
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0

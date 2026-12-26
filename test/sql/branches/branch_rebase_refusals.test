@@ -540,8 +540,17 @@ SELECT branch_id, parent_branch_snapshot FROM ducklake_branches('dl') WHERE bran
 ----
 9	5
 
+# a cleanup of orphaned files is no change of the transaction
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
 statement ok
 BEGIN
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+stray.parquet
 
 statement ok
 CALL ducklake_rebase_branch('dl', 'late')
@@ -551,6 +560,11 @@ CALL ducklake_set_commit_message('dl', 'the rebaser', 'late follows main')
 
 statement ok
 COMMIT
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*')
+----
+0
 
 query ITTT
 SELECT snapshot_id, author, commit_message, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5

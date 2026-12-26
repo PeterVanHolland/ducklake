@@ -125,7 +125,7 @@ CALL ducklake_cherry_pick('dev', 'main', 8)
 ----
 main	t	0	1	0
 
-# main expires snapshot 8 and cleans up behind the call of a pick of snapshot 9, whose rows the call read
+# main expires snapshot 8 behind the call of a pick of snapshot 9, whose rows the call read
 statement ok con1
 BEGIN
 
@@ -138,9 +138,6 @@ query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [8])
 ----
 8
-
-statement ok
-CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
 
 # an attempt that reads the rows of its call lands what the call read, one that reads the rows of now ends the pick
 statement maybe con1
@@ -159,7 +156,7 @@ CALL ducklake_cherry_pick('dev', 'main', 9)
 ----
 Cannot cherry pick snapshot 9 of branch "main": snapshot 8, the snapshot before it, was expired
 
-# main expires snapshot 10 behind the call of a pick of it
+# main expires snapshot 10 and cleans up behind the call of a pick of it
 statement ok con1
 BEGIN
 
@@ -176,8 +173,8 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('lake', versions => [10])
 statement ok
 CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
 
-# the same two ends, with the text of the picked snapshot
-statement maybe con1
+# the cleanup took file ids, so the commit of the pick is sent again and reads the rows of now
+statement error con1
 COMMIT
 ----
 <REGEX>:.*attempting to cherry pick snapshot 10 of branch main - but another transaction has removed the snapshot\n
@@ -185,7 +182,7 @@ COMMIT
 query II
 SELECT (SELECT count(*) FROM dev.t WHERE id = 6), (SELECT id FROM dev.current_snapshot()) - 6 - {view_lands}
 ----
-{view_lands}	{view_lands}
+0	0
 
 statement error
 CALL ducklake_cherry_pick('dev', 'main', 10)

@@ -179,6 +179,10 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}
+	if (result->HasError() && DuckLakeTransactionState::LeftFilesUnchecked(result->GetErrorObject())) {
+		flush_transaction.RunCommitLoop(context, transaction_snapshot, transaction_changes, retry_config);
+		return;
+	}
 	if (result->HasError()) {
 		auto &error = result->GetErrorObject();
 		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {

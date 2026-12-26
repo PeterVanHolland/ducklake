@@ -1,0 +1,247 @@
+# name: test/sql/cleanup/sqlite_cleanup_other_process.test
+# description: on a SQLite catalog a cleanup of files either records the files it removes or removes none
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+# the SQLite config skips errors about locks, which only the statement that expects one may raise
+set ignore_error_messages
+
+# the cleanup knows no open transaction, like one of another process
+statement ok
+SET ducklake_debug_hide_open_transactions = true
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+foreach lake,mode wal,wal journal,delete
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_{lake}.db' AS {lake} (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{lake}_files', META_JOURNAL_MODE '{mode}', META_BUSY_TIMEOUT 100,
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE {lake}.t AS SELECT 0 AS i
+
+statement ok
+CREATE TABLE {lake}.dropped (i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_{lake}.parquet'
+
+statement ok
+CALL ducklake_add_data_files('{lake}', 'dropped', '{TEST_DIR}/{BASE_TEST_NAME}_{lake}.parquet')
+
+statement ok
+DROP TABLE {lake}.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('{lake}', older_than => now())
+
+endloop
+
+# the transaction adds the scheduled file
+foreach function ducklake_cleanup_old_files ducklake_delete_orphaned_files
+
+statement ok con1
+BEGIN
+
+onlyif function=ducklake_cleanup_old_files
+statement ok con1
+CALL ducklake_add_data_files('wal', 't', '{TEST_DIR}/{BASE_TEST_NAME}_wal.parquet')
+
+onlyif function=ducklake_delete_orphaned_files
+statement ok con1
+INSERT INTO wal.t VALUES (2)
+
+query I con2
+SELECT count(*) FROM {function}('wal', cleanup_all => true)
+----
+1
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+# the rollback journal holds the commit of the cleanup back, so it leaves the file alone
+statement ok con1
+BEGIN
+
+onlyif function=ducklake_cleanup_old_files
+statement ok con1
+CALL ducklake_add_data_files('journal', 't', '{TEST_DIR}/{BASE_TEST_NAME}_journal.parquet')
+
+onlyif function=ducklake_delete_orphaned_files
+statement ok con1
+INSERT INTO journal.t VALUES (2)
+
+statement error con2
+CALL {function}('journal', cleanup_all => true)
+----
+cannot commit while another transaction is open on it
+
+statement ok con1
+COMMIT
+
+endloop
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM wal.t), (SELECT list(i ORDER BY i) FROM journal.t)
+----
+[0]	[0, 1, 2]
+
+# the statement ends its own read of the catalog before its cleanup commits
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_journal_files/main/t/stray.parquet'
+
+query II
+SELECT parse_filename(path), (SELECT count(*) FROM journal.t)
+FROM ducklake_delete_orphaned_files('journal', cleanup_all => true)
+----
+stray.parquet	3
+
+# so does a transaction that detaches the DuckLake
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_journal_files/main/t/stray.parquet'
+
+statement ok
+BEGIN
+
+query II
+SELECT parse_filename(path), (SELECT count(*) FROM journal.t)
+FROM ducklake_delete_orphaned_files('journal', cleanup_all => true)
+----
+stray.parquet	3
+
+statement ok
+DETACH journal
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_journal_files/main/t/stray.parquet')
+----
+0
+
+# a transaction that calls the cleanup reads the same snapshot behind it
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_wal_files/main/t/stray.parquet'
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM wal.t
+----
+[0]
+
+query I con1
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('wal', cleanup_all => true)
+----
+stray.parquet
+
+statement ok con2
+INSERT INTO wal.t VALUES (3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM wal.t
+----
+[0]
+
+statement ok con1
+COMMIT
+
+# a transaction holds the write lock of the catalog until it commits, then its cleanup runs
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_wal_files/main/t/stray.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL wal.set_option('target_file_size', '10MB')
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('wal', cleanup_all => true)
+----
+stray.parquet
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), list(i ORDER BY i) FROM wal.t, glob('{TEST_DIR}/{BASE_TEST_NAME}_wal_files/main/t/*')
+----
+4	[0, 0, 3, 3]
+
+# another process writes to the catalog before each write of the cleanup, whose retry begins with a write
+statement ok
+SET ducklake_max_retry_count = 3
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_wal_files/main/t/stray.parquet'
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_wal.db' AS writer (TYPE sqlite)
+
+# the cleanup reads these rows for a while
+statement ok
+INSERT INTO writer.ducklake_files_scheduled_for_deletion BY NAME
+SELECT i AS data_file_id, 'main/t/' || i || '.parquet' AS path, 1 AS path_is_relative, now() AS schedule_start
+FROM range(50000) scheduled(i)
+
+concurrentloop thread 0 2
+
+onlyif thread=0
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('wal', cleanup_all => true)
+----
+stray.parquet
+
+loop i 0 30
+
+onlyif thread=1
+statement maybe
+UPDATE writer.ducklake_id_counter SET next_file_id = next_file_id + 1
+----
+
+onlyif thread=1
+statement ok
+SELECT sleep_ms(50)
+
+endloop
+
+endloop
+
+# another transaction holds the write lock for longer than the cleanup tries
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_wal_files/main/t/stray.parquet'
+
+statement ok con2
+BEGIN
+
+statement ok con2
+UPDATE writer.ducklake_metadata SET value = value WHERE key = 'version'
+
+statement error
+CALL ducklake_delete_orphaned_files('wal', cleanup_all => true)
+----
+database is locked
+
+statement ok con2
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_wal_files/main/t/stray.parquet')
+----
+1

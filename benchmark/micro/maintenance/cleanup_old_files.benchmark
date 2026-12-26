@@ -1,0 +1,52 @@
+# name: benchmark/micro/maintenance/cleanup_old_files.benchmark
+# description: ducklake_cleanup_old_files takes 5000 files off the schedule of a lake with 200001 data files
+# group: [maintenance]
+
+name Cleanup Old Files
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake cleanup_old_files
+
+argument work cleanup_old_files_work
+
+cache_file ${lake}_ready.marker
+
+# A cleanup reads the paths of all data files, so copies of the row of one file stand in for them
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.t (id BIGINT);
+INSERT INTO lake.t VALUES (1);
+INSERT INTO __ducklake_metadata_lake.ducklake_data_file
+SELECT f.* REPLACE (1000 + i AS data_file_id, 'f' || i || '.parquet' AS path)
+FROM __ducklake_metadata_lake.ducklake_data_file f, range(200000) r(i);
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 1000000;
+UPDATE __ducklake_metadata_lake.ducklake_id_counter SET next_file_id = 1000000;
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+# The scheduled files are not on storage, so the runs time the catalog
+run
+INSERT INTO __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+    (data_file_id, path, path_is_relative, schedule_start)
+SELECT 500000 + i, 'scheduled/' || i || '.parquet', true, now() FROM range(5000) r(i);
+SELECT count(*) AS removed FROM ducklake_cleanup_old_files('lake', cleanup_all => true);
+
+result_query I
+SELECT removed FROM __answer
+----
+5000

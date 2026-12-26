@@ -253,7 +253,7 @@ SELECT list(kind ORDER BY timestamp) FROM (
 	SELECT timestamp,
 	       CASE WHEN regexp_matches(query, 'MAX\(snapshot_id\) FROM \S+ducklake_snapshot WHERE branch_id = \d+;')
 	                THEN 'head'
-	            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'head of main'
+	            WHEN query LIKE '%ducklake_metadata WHERE key = %version%UNION ALL%' THEN 'head of main'
 	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
 	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
 	            WHEN query LIKE '%s.path_is_relative AS s_path_is_relative%' THEN 'table paths'

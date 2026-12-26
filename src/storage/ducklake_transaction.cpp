@@ -98,6 +98,12 @@ void LocalTableDataChanges::AddWrittenFiles(vector<string> &data_files, vector<s
 	}
 }
 
+bool LocalTableDataChanges::HasAddedFiles() const {
+	// only an added file has a name map, which the client of a server also sends
+	return std::any_of(new_data_files.begin(), new_data_files.end(),
+	                   [](const DuckLakeDataFile &file) { return file.mapping_id.IsValid(); });
+}
+
 void LocalTableChanges::Clear() {
 	lock_guard<mutex> guard(lock);
 	changes.clear();
@@ -117,7 +123,7 @@ void LocalTableChanges::CleanupFiles(DatabaseInstance &db) {
 		vector<string> written_files;
 		table_changes.AddWrittenFiles(written_files, written_files, false);
 		for (auto &file_name : written_files) {
-			fs.TryRemoveFile(file_name);
+			DuckLakeUtil::RemoveFileIfExists(fs, file_name);
 		}
 		table_changes.new_data_files.clear();
 		table_changes.new_delete_files.clear();
@@ -152,6 +158,20 @@ void LocalTableChanges::GetWrittenFiles(vector<string> &result, bool include_add
 	for (auto &entry : changes) {
 		entry.second.AddWrittenFiles(result, result, include_added_files);
 	}
+}
+
+bool LocalTableChanges::HasAddedFiles() const {
+	lock_guard<mutex> guard(lock);
+	for (auto &entry : changes) {
+		if (entry.second.HasAddedFiles()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void LocalTableChanges::GetPendingFiles(vector<string> &result) const {
+	lock_guard<mutex> guard(lock);
 	result.insert(result.end(), pending_files.begin(), pending_files.end());
 }
 
@@ -962,6 +982,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
 		DeleteUnreachableInlinedRowsAfterCommit();
 	}
+	auto cleanups = std::move(file_cleanups);
 	ClearMaintenanceChanges();
 	if (rewrote_config_options) {
 		// the retried commit wrote its options last, also where another transaction set them meanwhile
@@ -980,6 +1001,21 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	config_option_undo.clear();
 	SetRequiresNewInlinedTable(false);
 	ClearSchemaCachePins();
+	ErrorData cleanup_error;
+	for (auto &cleanup : cleanups) {
+		try {
+			cleanup.Run(context, *this);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			auto message = cleanup_error.HasError() ? cleanup_error.RawMessage() : "The transaction was committed.";
+			message += StringUtil::Format("\nThen %s failed: %s", cleanup.FunctionName(), error.RawMessage());
+			cleanup_error = ErrorData(error.Type(), message);
+		}
+	}
+	if (cleanup_error.HasError()) {
+		// the client gets it from COMMIT, which stands
+		context.transaction.SetAutocheckpointError(std::move(cleanup_error));
+	}
 }
 
 void DuckLakeTransaction::Rollback() {
@@ -1096,7 +1132,7 @@ bool DuckLakeTransaction::ChangesMade() const {
 bool DuckLakeTransaction::HasPendingWrites() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return ChangesMade() || !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
-	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty();
+	       !file_cleanups.empty() || !state->flushed_inlined_tables.empty();
 }
 
 bool DuckLakeTransaction::SupportsBranches() const {
@@ -1140,8 +1176,11 @@ bool DuckLakeTransaction::CommitChangesMade() const {
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {
+	bool removes_old_files =
+	    std::any_of(file_cleanups.begin(), file_cleanups.end(),
+	                [](const DuckLakeFileCleanup &cleanup) { return cleanup.type == CleanupType::OLD_FILES; });
 	return CommitChangesMade() || ExpiresSnapshotsOnCommit() || !config_option_undo.empty() || metadata_written ||
-	       removed_scheduled_files || HasPickedCommits();
+	       removes_old_files || HasPickedCommits();
 }
 
 bool DuckLakeTransaction::ExpiresSnapshotsOnCommit() const {
@@ -1675,8 +1714,13 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 	};
 	forget_columns_with_values();
 	if (metadata_manager->CanSkipSnapshotFetch(transaction_changes)) {
-		lock_guard<mutex> guard(snapshot_lock);
-		auto transaction_snapshot = snapshot ? *snapshot : DuckLakeSnapshot();
+		DuckLakeSnapshot transaction_snapshot;
+		{
+			lock_guard<mutex> guard(snapshot_lock);
+			if (snapshot) {
+				transaction_snapshot = *snapshot;
+			}
+		}
 		metadata_manager->FlushChangesServerSide(context, *this, transaction_snapshot, transaction_changes,
 		                                         retry_config);
 	} else {
@@ -1789,12 +1833,6 @@ void DuckLakeTransaction::DeleteUnreachableInlinedRowsAfterCommit() {
 void DuckLakeTransaction::ReportPostCommitError(const string &message) {
 	DUCKDB_LOG_WARNING(db, StringUtil::Format("DuckLake post-commit cleanup failed: %s", message));
 }
-
-//! What a commit attempt holds of the commit attempt lock of its catalog
-struct CommitAttemptGuard {
-	annotated_shared_lock<StorageLock> shared;
-	annotated_unique_lock<StorageLock> alone;
-};
 
 void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeSnapshot transaction_snapshot,
                                         const TransactionChangeInformation &transaction_changes,
@@ -1970,6 +2008,11 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		state->GetWrittenFiles(created_files, false);
 		return metadata_manager->ReadCommitOutcome(commit_snapshot, created_files);
 	};
+	context.transaction_snapshot = transaction_snapshot;
+	context.find_removed_file = [&](const vector<string> &files, const vector<DuckLakePath> &removals,
+	                                bool check_existence) {
+		return metadata_manager->FindRemovedFile(client_context, files, removals, check_existence);
+	};
 	context.try_rollback = [&]() {
 		auto ended_attempt = std::move(attempt_guard);
 		ErrorData rollback_error;
@@ -2002,9 +2045,6 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	context.rewrite_before_retry = [&]() {
 		RewriteConfigOptions();
-		if (!cleaned_up_files.empty()) {
-			metadata_manager->RemoveFilesScheduledForCleanup(cleaned_up_files);
-		}
 	};
 	context.query_metadata = [&](string q) {
 		return metadata_manager->Query(q);
@@ -2197,12 +2237,11 @@ void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) 
 void DuckLakeTransaction::ClearMaintenanceChanges() {
 	lock_guard<mutex> guard(maintenance_lock);
 	expired_in_metadata_transaction = false;
-	cleaned_up_files.clear();
+	file_cleanups.clear();
 }
 
 string DuckLakeTransaction::ConfigOptionLockSql() const {
-	// a commit that failed on the lock would restore expired snapshots whose files are gone, so it takes none
-	if (config_option_undo.empty() || removed_files_after_expiry) {
+	if (config_option_undo.empty()) {
 		return string();
 	}
 	return metadata_manager->ConfigOptionLockSql();
@@ -3174,7 +3213,6 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 		// the commit deletes the inlined rows, after its snapshot or after it committed
 		metadata_manager.DeleteSnapshots(expired, !metadata_manager.CommitsEachStatement());
 		if (!metadata_manager.CommitsEachStatement()) {
-			snapshots_expired = true;
 			if (!ExpiresSnapshotsOnCommit()) {
 				// without snapshot tags a retried commit does not expire again
 				MarkMetadataWritten();
@@ -3226,18 +3264,38 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	return expired;
 }
 
-void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files) {
-	auto &metadata_manager = GetMetadataManager();
-	metadata_manager.RemoveFilesScheduledForCleanup(files);
-	removed_scheduled_files = true;
-	MarkMetadataWritten();
-	if (snapshots_expired) {
-		removed_files_after_expiry = true;
-	}
-	if (!metadata_manager.CommitsEachStatement()) {
-		// a retried commit removes them from the schedule again
+bool DuckLakeTransaction::WritesDuckLake(ClientContext &context) {
+	return MetaTransaction::Get(context).ModifiedDatabase() == &ducklake_catalog.GetAttached() || HasPendingWrites();
+}
+
+void DuckLakeTransaction::CleanUpFiles(ClientContext &context, DuckLakeFileCleanup &cleanup) {
+	if (!context.transaction.IsAutoCommit() || WritesDuckLake(context)) {
 		lock_guard<mutex> guard(maintenance_lock);
-		cleaned_up_files.insert(cleaned_up_files.end(), files.begin(), files.end());
+		file_cleanups.push_back(cleanup);
+		return;
+	}
+	// an open transaction can lock out the ones that the cleanup runs in
+	ReleaseMetadataTransaction();
+	cleanup.Run(context, *this);
+}
+
+void DuckLakeTransaction::CleanUpFilesBeforeDetach(ClientContext &context) {
+	vector<DuckLakeFileCleanup> cleanups;
+	auto swap_cleanups = [&]() {
+		lock_guard<mutex> guard(maintenance_lock);
+		cleanups.swap(file_cleanups);
+	};
+	swap_cleanups();
+	if (WritesDuckLake(context)) {
+		// files are not removed ahead of the writes, so these cleanups go on waiting
+		swap_cleanups();
+	}
+	if (cleanups.empty()) {
+		return;
+	}
+	ReleaseMetadataTransaction();
+	for (auto &cleanup : cleanups) {
+		cleanup.Run(context, *this);
 	}
 }
 
@@ -3579,8 +3637,19 @@ void DuckLakeTransaction::AddPendingFile(const string &path) {
 	state->local_changes.AddPendingFile(path);
 }
 
+//! Whether a test asked for a cleanup like one of another process, with ducklake_debug_hide_open_transactions
+static bool DebugHideOpenTransactions(DatabaseInstance &db) {
+	Value setting;
+	db.TryGetCurrentSetting(Identifier("ducklake_debug_hide_open_transactions"), setting);
+	return !setting.IsNull() && setting.GetValue<bool>();
+}
+
 void DuckLakeTransaction::GetWrittenFiles(vector<string> &result) const {
+	if (DebugHideOpenTransactions(db)) {
+		return;
+	}
 	state->GetWrittenFiles(result, true);
+	state->local_changes.GetPendingFiles(result);
 }
 
 vector<DuckLakeDataFile> DuckLakeTransaction::GetTransactionLocalFiles(TableIndex table_id) const {

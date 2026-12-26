@@ -91,8 +91,10 @@ public:
 	                  Binder &binder, TableIndex table_id, CompactionType type, uint64_t max_files,
 	                  DuckLakeMergeAdjacentOptions options, double delete_threshold);
 	void GenerateCompactions(DuckLakeTableEntry &table, vector<unique_ptr<LogicalOperator>> &compactions);
+	//! `version_table` is the table of the schema version of the files, when the caller resolved it
 	unique_ptr<LogicalOperator> GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry> source_files,
-	                                                      bool bind_to_latest_schema = false);
+	                                                      bool bind_to_latest_schema = false,
+	                                                      optional_ptr<DuckLakeTableEntry> version_table = nullptr);
 	//! Sort the scan of a schema version of the table by the sort of its latest version
 	static unique_ptr<LogicalOperator> InsertSort(Binder &binder, unique_ptr<LogicalOperator> &plan,
 	                                              DuckLakeTableEntry &table, const DuckLakeTableEntry &latest_table,

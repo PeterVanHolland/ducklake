@@ -4,6 +4,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/exception.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 #include "httplib.hpp"
 
@@ -196,7 +197,7 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 			throw IOException("DuckLake REST request \"%s %s\" failed with status %d", route.method, target, status);
 		} // LCOV_EXCL_STOP
 		auto type = Exception::StringToExceptionType(error.error.type);
-		ErrorData(type, error.error.message).Throw();
+		ErrorData(type, catalog ? catalog->ServedCatalogError(error.error.message) : error.error.message).Throw();
 	}
 	return result;
 }

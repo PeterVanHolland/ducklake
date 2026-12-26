@@ -20,6 +20,7 @@ class Client;
 } // namespace duckdb_httplib
 
 namespace duckdb {
+class DuckLakeCatalog;
 
 //! Sends requests to a DuckLake REST server, the connections to the server are pooled
 class DuckLakeRESTClient : public DuckLakeRESTClientAPI {
@@ -42,6 +43,10 @@ public:
 	//! default
 	string GetProperty(const string &name, const string &client_value = string()) const;
 
+	//! The DuckLake of this client, errors of the server about its catalog are rewritten to name it
+	void SetCatalog(const DuckLakeCatalog &catalog_p) {
+		catalog = catalog_p;
+	}
 	//! The client has another view of the data path than the server: paths are mapped between the two
 	void SetPathMapping(string client_path, string server_path);
 	optional_ptr<const RESTPathMapper> GetPathMapper() const override {
@@ -83,6 +88,7 @@ private:
 	string token;
 	//! Whether the server confirmed the branch that the client named
 	bool at_branch = false;
+	optional_ptr<const DuckLakeCatalog> catalog;
 	//! The database for the contexts of the conversions of Arrow. A context holds its database, so the client, which
 	//! the database owns, cannot hold a context
 	weak_ptr<DatabaseInstance> db;

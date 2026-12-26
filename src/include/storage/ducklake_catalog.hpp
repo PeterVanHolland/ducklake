@@ -436,6 +436,10 @@ public:
 	}
 	//! Fails for an attach whose branch was reset or dropped, allow_missing passes a dropped branch whose row is gone
 	void VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing = false) const;
+	//! The error of a REST server for a catalog that it serves and no longer has
+	static string UnservedCatalogMessage(const string &served_name);
+	//! Rewrites an error of the REST server about its catalog to name this DuckLake
+	string ServedCatalogError(const string &message) const;
 	//! Fails when the rows no longer give the attached branch its name and its chain
 	void VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const;
 

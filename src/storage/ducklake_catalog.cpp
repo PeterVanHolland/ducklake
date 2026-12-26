@@ -48,6 +48,8 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "common/ducklake_util.hpp"
 
+#include "re2/re2.h"
+
 namespace duckdb {
 
 namespace {
@@ -380,6 +382,7 @@ void DuckLakeCatalog::ConnectREST() {
 	// the branch that the client names to the server, none for main
 	auto branch_name = StringUtil::CIEquals(options.branch_name, "main") ? string() : options.branch_name;
 	auto client = make_uniq<DuckLakeRESTClient>(GetDatabase(), std::move(url), std::move(token));
+	client->SetCatalog(*this);
 	// the server tells the client the prefix of the catalog, and which requests it supports
 	client->Discover(catalog_name, branch_name);
 	rest_client = std::move(client);
@@ -1623,6 +1626,13 @@ void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string 
 	throw NotImplementedException(message);
 }
 
+static constexpr const char *ENDED_BRANCH_FORMAT = "The branch \"%s\" that DuckLake \"%s\" is attached at was %s";
+static constexpr const char *UNSERVED_CATALOG_FORMAT =
+    "The catalog \"%s\" that the server serves is not attached any more";
+//! What a client of that server gets, a server that relays the catalog passes it on
+static constexpr const char *LOST_CATALOG_FORMAT =
+    "The DuckLake REST server no longer has the catalog that DuckLake \"%s\" is attached to: detach it";
+
 void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing) const {
 	if (!OnBranch()) {
 		return;
@@ -1634,15 +1644,41 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 	}
 	// a reset leaves the name under another id, a drop leaves no row of the name
 	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
-		                            "and attach it again",
-		                            branch_name, GetName().GetIdentifierName());
+		throw InvalidInputException(ENDED_BRANCH_FORMAT, branch_name, GetName().GetIdentifierName(),
+		                            "reset: detach and attach it again");
 	}
 	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
 	if (branch || !allow_missing) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped: detach it",
-		                            branch_name, GetName().GetIdentifierName());
+		throw InvalidInputException(ENDED_BRANCH_FORMAT, branch_name, GetName().GetIdentifierName(),
+		                            "dropped: detach it");
 	}
+}
+
+string DuckLakeCatalog::UnservedCatalogMessage(const string &served_name) {
+	return StringUtil::Format(UNSERVED_CATALOG_FORMAT, served_name);
+}
+
+//! Matches the messages of a format, with a group for each of its arguments, a name can have a line break
+static string MessagePattern(const string &format) {
+	return "(?s)" + StringUtil::Replace(duckdb_re2::RE2::QuoteMeta(format), "\\%s", "(.*)");
+}
+
+string DuckLakeCatalog::ServedCatalogError(const string &message) const {
+	if (!initialized) {
+		// an attach that fails has no DuckLake to detach
+		return message;
+	}
+	const auto &lake_name = GetName().GetIdentifierName();
+	string ending;
+	// the names of the server are not read, a name can hold the words between them
+	if (duckdb_re2::RE2::FullMatch(message, MessagePattern(ENDED_BRANCH_FORMAT), nullptr, nullptr, &ending)) {
+		return StringUtil::Format(ENDED_BRANCH_FORMAT, AttachedBranchName(), lake_name, ending);
+	}
+	if (duckdb_re2::RE2::FullMatch(message, MessagePattern(UNSERVED_CATALOG_FORMAT)) ||
+	    duckdb_re2::RE2::FullMatch(message, MessagePattern(LOST_CATALOG_FORMAT))) {
+		return StringUtil::Format(LOST_CATALOG_FORMAT, lake_name);
+	}
+	return message;
 }
 
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {

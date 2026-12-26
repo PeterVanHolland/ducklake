@@ -1,0 +1,217 @@
+# name: test/sql/rest/rest_client_ended_branch.test
+# description: A REST client whose branch or catalog the server no longer has gets an error that names its DuckLake
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS srvdev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('srvdev'))
+
+set variable dev_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{dev_server}' AS cdev (BRANCH 'dev')
+
+query I
+SELECT count(*) FROM cdev.t
+----
+2
+
+# the server merges the branch, its own attachment at the branch stays
+statement ok rest_db:rest_server_con
+CALL ducklake_merge_branch('dl', 'dev')
+
+# the listings and the read of the client name its DuckLake, which it can detach
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+The branch "dev" that DuckLake "cdev" is attached at was dropped: detach it
+
+statement error
+SELECT count(*) FROM cdev.t
+----
+The branch "dev" that DuckLake "cdev" is attached at was dropped: detach it
+
+# a request without the client gets the error of the server
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{dev_server}', 'GET', '/v1/snapshots/latest', '')
+----
+400	The branch "dev" that DuckLake "srvdev" is attached at was dropped: detach it
+
+statement ok
+DETACH cdev
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'cdev'
+----
+0
+
+# the branch is created again, the server attaches it under another name and serves that under a prefix
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok rest_db:rest_server_con
+DETACH srvdev
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS srvdev2 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE pub_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('srvdev2', prefix := 'pub',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable pub_server <variable:rest_server_con:pub_listen_uri>
+
+# the client writes the name of the branch in another case, its error has the name as it wrote it
+statement ok
+ATTACH 'ducklake:rest:{pub_server}' AS cdev (BRANCH 'DEV')
+
+query I
+SELECT count(*) FROM cdev.t
+----
+2
+
+# a branch that is dropped and created again is another branch than the one that the two are attached at
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('dl', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'dev')
+
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+The branch "DEV" that DuckLake "cdev" is attached at was reset: detach and attach it again
+
+statement ok rest_db:rest_server_con
+DETACH srvdev2
+
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+The DuckLake REST server no longer has the catalog that DuckLake "cdev" is attached to: detach it
+
+# catalog errors leave the transaction usable under this policy
+statement ok
+BEGIN
+
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+Catalog Error: The DuckLake REST server no longer has the catalog that DuckLake "cdev" is attached to
+
+query I
+SELECT 42
+----
+42
+
+statement ok
+ROLLBACK
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{pub_server}', 'GET', '/v1/pub/snapshots/latest', '')
+----
+404	The catalog "srvdev2" that the server serves is not attached any more
+
+statement ok
+DETACH cdev
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'cdev'
+----
+0
+
+# the name of a branch can have a line break
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('dl', 'two' || chr(10) || 'lines')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS srvdev3 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'two
+lines')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE lines_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('srvdev3',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable lines_server <variable:rest_server_con:lines_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{lines_server}' AS clines (BRANCH 'two
+lines')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('dl', 'two' || chr(10) || 'lines')
+
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+lines" that DuckLake "clines" is attached at was dropped: detach it
+
+statement ok
+DETACH clines
+
+# a second server serves a DuckLake that is a client of main on the first one
+statement ok rest_db:rest_server_con
+SET VARIABLE main_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable main_server <variable:rest_server_con:main_listen_uri>
+
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{main_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{relay_server}' AS crelay
+
+# the first server detaches its catalog, the client of the second one gets the error for its own DuckLake
+statement ok rest_db:rest_server_con
+DETACH dl
+
+statement error
+SELECT count(*) FROM duckdb_tables()
+----
+The DuckLake REST server no longer has the catalog that DuckLake "crelay" is attached to: detach it
+
+statement ok
+DETACH crelay
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

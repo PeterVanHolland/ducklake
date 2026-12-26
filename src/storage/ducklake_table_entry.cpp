@@ -346,9 +346,11 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 	named_argument_map_t param_map;
 	// the column types come from the catalog, so a session setting must not turn BLOB columns into VARCHAR
 	param_map.insert(Identifier("binary_as_string"), Value::BOOLEAN(false));
-	// the bounds of a file of another writer do not cover its NaN values
+	// a file of another writer can hold NaN outside its bounds, otherwise the session setting of the reader holds
 	auto &function_info = function.function_info->Cast<DuckLakeFunctionInfo>();
-	param_map.insert(Identifier("can_have_nan"), Value::BOOLEAN(function_info.CanHaveNaN()));
+	if (function_info.CanHaveNaN()) {
+		param_map.insert(Identifier("can_have_nan"), Value::BOOLEAN(true));
+	}
 	vector<LogicalType> return_types;
 	vector<Identifier> input_table_names;
 	TableFunctionRef empty_ref;

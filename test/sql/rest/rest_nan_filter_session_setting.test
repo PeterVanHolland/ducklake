@@ -1,0 +1,61 @@
+# name: test/sql/rest/rest_nan_filter_session_setting.test
+# description: The session setting finds the NaN rows of a snapshot behind table statistics that a later commit narrowed
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (f FLOAT, d DOUBLE)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (0, 0), (200, 200)
+
+# written by Arrow with the bounds -1 and 1 and without a NaN count
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake', 't', 'duckdb/data/parquet-testing/arrow_nan.parquet')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+SELECT * FROM ducklake_current_snapshot('dl')
+
+# the transaction keeps the snapshot with the added file
+statement ok
+BEGIN
+
+statement ok
+SELECT * FROM ducklake_current_snapshot('dl')
+
+# without the added file the statistics of the table rule NaN out
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE filename LIKE '%arrow_nan.parquet'
+
+# the statistics are those of the later snapshot, so the scan trusts the bounds of the file
+query I
+SELECT d FROM dl.t WHERE d > 100 ORDER BY d
+----
+200.0
+
+statement ok
+SET parquet_can_have_nan = true
+
+query I
+SELECT d FROM dl.t WHERE d > 100 ORDER BY d
+----
+200.0
+nan
+
+statement ok
+RESET parquet_can_have_nan
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -3295,7 +3295,10 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
-	auto &connection = GetConnection();
+	return ExecuteRaw(GetConnection(), std::move(query));
+}
+
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(Connection &connection, string query) {
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
@@ -3309,10 +3312,7 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 			head_connection = NewMetadataConnection();
 		}
 	}
-	auto start = std::chrono::steady_clock::now();
-	auto result = head_connection->Query(query);
-	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
-	return std::move(result);
+	return ExecuteRaw(*head_connection, std::move(query));
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {

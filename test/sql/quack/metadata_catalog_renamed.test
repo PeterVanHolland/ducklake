@@ -1,0 +1,57 @@
+# name: test/sql/quack/metadata_catalog_renamed.test
+# description: on a Quack catalog an open transaction commits after the metadata catalog was renamed, new ones fail
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'quack_meta',
+    METADATA_SCHEMA 'metadata_catalog_renamed', DATA_PATH '{DATA_PATH}/metadata_catalog_renamed')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+# the first delete creates the table of the inlined deletions
+statement ok
+DELETE FROM lake.t WHERE i = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+ALTER DATABASE quack_meta SET ALIAS TO renamed_quack_meta
+
+# the open transaction commits through the database it began on
+statement ok con1
+COMMIT
+
+statement error
+SELECT count(*) FROM lake.t
+----
+The metadata database "quack_meta" of the DuckLake was renamed
+
+statement error
+DELETE FROM lake.t WHERE i = 2
+----
+The metadata database "quack_meta" of the DuckLake was renamed
+
+# the DuckLake works again under the name it was attached with
+statement ok
+ALTER DATABASE renamed_quack_meta SET ALIAS TO quack_meta
+
+query II
+SELECT count(*), min(i) FROM lake.t
+----
+98	2
+
+statement ok
+DETACH lake

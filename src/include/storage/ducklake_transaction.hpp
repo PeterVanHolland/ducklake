@@ -62,6 +62,10 @@ public:
 public:
 	//! The database that every transaction of the connection finds under the name of the metadata database
 	shared_ptr<AttachedDatabase> metadata_database;
+	//! The name the DuckLake attached it under, which the statements of the connection use
+	Identifier metadata_database_name;
+	//! Whether the last transaction of the connection began after the database got another name
+	bool metadata_database_renamed = false;
 };
 
 //! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
@@ -258,6 +262,8 @@ public:
 	void ReleaseMetadataTransaction();
 	//! Binds the metadata connection and the catalog to the metadata database that the connection attached
 	void BindMetadataDatabase(const unique_lock<mutex> &metadata_database_lock);
+	//! The error of a statement that would name a renamed metadata database, nullptr when it can run
+	unique_ptr<QueryResult> MetadataDatabaseRenamedResult(Connection &metadata_connection);
 
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,

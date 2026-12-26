@@ -1044,6 +1044,7 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 	    result->context->GetContext().GetRegisteredState().GetOrCreate<DuckLakeInternalConnectionState>(
 	        DuckLakeInternalConnectionState::KEY);
 	connection_state->metadata_database = std::move(metadata_database);
+	connection_state->metadata_database_name = ducklake_catalog.MetadataDatabaseName();
 	DuckLakeUtil::ApplyExtensionSettings(extension_settings, *result->context);
 	if (!metadata_manager->IsRemote()) {
 		DuckLakeUtil::ResetExtensionSettings(*result->context, ducklake_catalog.MetadataProfile().reset_settings);
@@ -1072,8 +1073,15 @@ unique_ptr<Connection> DuckLakeTransaction::NewMetadataConnection() {
 }
 
 void DuckLakeInternalConnectionState::TransactionBegin(MetaTransaction &transaction, ClientContext &context) {
-	if (metadata_database) {
-		transaction.UseDatabase(metadata_database);
+	if (!metadata_database) {
+		return;
+	}
+	transaction.UseDatabase(metadata_database);
+	metadata_database_renamed =
+	    transaction.GetReferencedDatabase(metadata_database_name).get() != metadata_database.get();
+	if (metadata_database_renamed) {
+		// a statement that names the database would find whatever has the name now
+		ValidChecker::Invalidate(transaction, "The metadata database of the DuckLake was renamed");
 	}
 }
 
@@ -1086,6 +1094,29 @@ Connection &DuckLakeTransaction::GetConnection() {
 		BeginMetadataTransaction();
 	}
 	return *connection;
+}
+
+unique_ptr<QueryResult> DuckLakeTransaction::MetadataDatabaseRenamedResult(Connection &metadata_connection) {
+	auto connection_state =
+	    metadata_connection.context->GetContext().GetRegisteredState().Get<DuckLakeInternalConnectionState>(
+	        DuckLakeInternalConnectionState::KEY);
+	auto &metadata_database = connection_state->metadata_database;
+	if (!metadata_database) {
+		return nullptr;
+	}
+	bool renamed;
+	if (metadata_connection.HasActiveTransaction()) {
+		renamed = connection_state->metadata_database_renamed;
+	} else {
+		// a statement outside a transaction begins one of its own, too late to keep it from being bound
+		renamed = metadata_database->GetName() != connection_state->metadata_database_name;
+	}
+	if (!renamed) {
+		return nullptr;
+	}
+	CatalogException error("The metadata database %s of the DuckLake was renamed",
+	                       ducklake_catalog.MetadataDatabaseName());
+	return make_uniq<QueryResult>(ErrorData(error));
 }
 
 void DuckLakeTransaction::BeginMetadataTransaction() {
@@ -3349,6 +3380,10 @@ bool DuckLakeTransaction::InlinedFileDeletionsFlushed(TableIndex table_id) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	auto &connection = GetConnection();
+	auto renamed = MetadataDatabaseRenamedResult(connection);
+	if (renamed) {
+		return renamed;
+	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
@@ -3362,6 +3397,10 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 			head_connection = NewMetadataConnection();
 		}
 	}
+	auto renamed = MetadataDatabaseRenamedResult(*head_connection);
+	if (renamed) {
+		return renamed;
+	}
 	auto start = std::chrono::steady_clock::now();
 	auto result = head_connection->Query(query);
 	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
@@ -3370,6 +3409,10 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {
 	auto &connection = GetConnection();
+	auto renamed = MetadataDatabaseRenamedResult(connection);
+	if (renamed) {
+		return renamed;
+	}
 	auto query = statement->query;
 	auto start = std::chrono::steady_clock::now();
 	auto result = connection.Query(std::move(statement));

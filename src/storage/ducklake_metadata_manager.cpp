@@ -1081,12 +1081,17 @@ void DuckLakeMetadataManager::MigrateMergedPartialMax() {
 	}
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
 	// its rows are older than the snapshot that wrote it and than the next one that changed the fields of its table
+	// a later merge lost that bound, the last compaction by DuckLake 0.3 or the last gap of an expiry gives it back
 	auto column_name = DuckLakeUtil::WithBinaryCollation("column_name");
 	auto result = Execute(StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
 SET partial_max = merged.partial_max
 FROM (
-	SELECT f.data_file_id, LEAST(created.snapshot_id, changed.snapshot_id) - 1 AS partial_max
+	SELECT f.data_file_id, LEAST(
+		CASE WHEN f.partial_max IS NULL THEN created.snapshot_id
+		ELSE GREATEST(compacted.snapshot_id, expired.snapshot_id, 0) END,
+		changed.snapshot_id
+	) - 1 AS partial_max
 	FROM {METADATA_CATALOG}.ducklake_data_file f
 	ASOF JOIN {METADATA_CATALOG}.ducklake_snapshot own ON own.snapshot_id >= f.begin_snapshot
 	ASOF JOIN (
@@ -1094,21 +1099,30 @@ FROM (
 		FROM {METADATA_CATALOG}.ducklake_snapshot GROUP BY next_file_id
 	) created ON created.next_file_id > f.data_file_id
 	ASOF LEFT JOIN (
+		SELECT snapshot_id,
+			TRY_CAST(UNNEST(regexp_extract_all(changes_made, 'compacted_table:(\d+)', 1)) AS BIGINT) AS table_id
+		FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+	) compacted ON compacted.table_id = f.table_id AND compacted.snapshot_id < created.snapshot_id
+	ASOF LEFT JOIN (
+		SELECT snapshot_id - 1 AS snapshot_id FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+		QUALIFY LAG(snapshot_id) OVER (ORDER BY snapshot_id ASC) < snapshot_id - 1
+	) expired ON expired.snapshot_id < created.snapshot_id
+	ASOF LEFT JOIN (
 		SELECT table_id, snapshot_id FROM (
 			SELECT table_id, column_id, %s AS column_name, column_type, begin_snapshot AS snapshot_id
 			FROM {METADATA_CATALOG}.ducklake_column
 			UNION ALL
 			SELECT table_id, column_id, %s, column_type, end_snapshot FROM {METADATA_CATALOG}.ducklake_column
 		) GROUP BY table_id, snapshot_id, column_id, column_name, column_type HAVING COUNT(*) = 1
-	) changed ON changed.table_id = f.table_id AND changed.snapshot_id > f.begin_snapshot
+	) changed ON changed.table_id = f.table_id AND changed.snapshot_id > COALESCE(f.partial_max, f.begin_snapshot)
 	LEFT JOIN (
 		SELECT table_id, end_snapshot, SUM(record_count) AS record_count
 		FROM {METADATA_CATALOG}.ducklake_data_file GROUP BY table_id, end_snapshot
 	) ended ON ended.table_id = f.table_id AND ended.end_snapshot = f.begin_snapshot
-	WHERE f.partial_max IS NULL AND f.data_file_id >= own.next_file_id
-	AND (f.row_id_start IS NOT NULL OR f.record_count >= COALESCE(ended.record_count, 0))
+	WHERE f.data_file_id >= own.next_file_id
+	AND (f.partial_max IS NOT NULL OR f.row_id_start IS NOT NULL OR f.record_count >= COALESCE(ended.record_count, 0))
 ) merged
-WHERE data.data_file_id = merged.data_file_id;
+WHERE data.data_file_id = merged.data_file_id AND COALESCE(data.partial_max, -1) < merged.partial_max;
 )",
 	                                         column_name, column_name));
 	result->ThrowIfError("Failed to set the newest snapshot of merged files while migrating DuckLake: ");

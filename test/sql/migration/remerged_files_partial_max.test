@@ -1,0 +1,66 @@
+# name: test/sql/migration/remerged_files_partial_max.test
+# description: A migration raises the partial_max of the files that a later release merged out of files of DuckDB 1.4
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# DuckDB 1.4.4 merged small files of t, c and d in snapshots 21 to 23
+# DuckDB 1.5.6 merged each result with a larger file, merged the files of u and expired the snapshots before 6
+unzip data/old_ducklake/remerged_files_v10.db.gz {TEST_DIR}/remerged_files_v10.db
+
+# DuckDB 1.4.4 merged small files of w in snapshot 6 and expired it, DuckDB 2.0.1 merged the result with a larger file
+# the name of the other table looks like the record of a merge
+unzip data/old_ducklake/remerged_files_v11.db.gz {TEST_DIR}/remerged_files_v11.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/remerged_files_v10.db' AS x
+(DATA_PATH 'data/old_ducklake/remerged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# before the merge of DuckDB 1.4.4 for t and d, before the snapshot that added a column for c
+# the file of u, which only DuckDB 1.5.6 merged, keeps its own
+query II
+SELECT table_name, partial_max
+FROM __ducklake_metadata_x.ducklake_data_file JOIN __ducklake_metadata_x.ducklake_table USING (table_id)
+WHERE partial_max IS NOT NULL ORDER BY ALL
+----
+c	13
+d	22
+t	20
+u	3
+
+# the rows 1000 and 1001 are of snapshots 9 and 10 in t, of 12 and 13 in c and of 17 and 20 in d
+query III
+SELECT (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 9) WHERE id >= 300),
+       (SELECT list(id ORDER BY id) FROM x.c AT (VERSION => 12) WHERE id >= 300),
+       (SELECT list(id ORDER BY id) FROM x.d AT (VERSION => 17) WHERE id >= 300)
+----
+[1000]	[1000]	[1000]
+
+query II
+SELECT (SELECT count(*) FROM x.t AT (VERSION => 9)), (SELECT count(*) FROM x.t AT (VERSION => 10))
+----
+301	302
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM ducklake_table_insertions('x', 'main', 't', 9, 9)),
+       (SELECT list(id ORDER BY id) FROM ducklake_table_insertions('x', 'main', 't', 10, 10))
+----
+[1000]	[1001]
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/remerged_files_v11.db' AS y
+(DATA_PATH 'data/old_ducklake/remerged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# DuckDB 2.0.1 merged files of w from before and after snapshot 3, which added the column v
+query II
+SELECT table_name, partial_max
+FROM __ducklake_metadata_y.ducklake_data_file JOIN __ducklake_metadata_y.ducklake_table USING (table_id)
+----
+w	5
+
+query I
+SELECT list((id, v) ORDER BY id) FROM y.w AT (VERSION => 4) WHERE id >= 300
+----
+[(1000, 1)]

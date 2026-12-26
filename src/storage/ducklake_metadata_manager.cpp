@@ -2542,6 +2542,83 @@ void DuckLakeMetadataManager::VerifyV2_0RowCompanions(const V2_0RowCompanions &r
 	}
 }
 
+static constexpr idx_t REFUSED_COLUMN_ENTRIES = 10;
+
+void DuckLakeMetadataManager::VerifyV2_0ColumnRows(const V2_0RowCompanions &rows) {
+	if (!RowWriteOrderColumn().empty()) {
+		return;
+	}
+	for (auto &row : rows.kinds) {
+		if (row.kind != "column" || (!row.has_end_column && !row.has_fenced_end_column)) {
+			continue;
+		}
+		auto end = row.has_end_column ? string("end_snapshot") : FencedEndColumn();
+		auto result = Query(StringUtil::Format(R"(
+SELECT c.table_id, c.column_id, c.begin_snapshot, c.column_name, c.column_type, c.default_value, c.nulls_allowed,
+    c.default_value_type
+FROM {METADATA_CATALOG}.ducklake_column c
+JOIN (
+    SELECT table_id, column_id, begin_snapshot
+    FROM {METADATA_CATALOG}.ducklake_column
+    WHERE %s IS NULL OR %s > begin_snapshot
+    GROUP BY table_id, column_id, begin_snapshot
+    HAVING COUNT(*) > 1
+) same_begin USING (table_id, column_id, begin_snapshot)
+WHERE c.%s IS NULL OR c.%s > c.begin_snapshot
+ORDER BY c.table_id, c.column_id, c.begin_snapshot, c.column_name, c.column_type,
+    COALESCE(NULLIF(c.default_value, 'NULL'), ''), COALESCE(c.default_value_type, ''), c.nulls_allowed;)",
+		                                       end, end, end, end));
+		result->ThrowIfError("Failed to probe the version rows of ducklake_column in DuckLake: ");
+		vector<string> keys;
+		vector<vector<string>> versions;
+		idx_t columns = 0;
+		string last_key;
+		for (auto &version : *result) {
+			auto key =
+			    StringUtil::Format("table_id %llu, column_id %llu, begin_snapshot %llu", version.GetValue<idx_t>(0),
+			                       version.GetValue<idx_t>(1), version.GetValue<idx_t>(2));
+			if (key != last_key) {
+				last_key = key;
+				columns++;
+				if (columns <= REFUSED_COLUMN_ENTRIES) {
+					keys.push_back(key);
+					versions.emplace_back();
+				}
+			}
+			if (columns > REFUSED_COLUMN_ENTRIES) {
+				continue;
+			}
+			auto definition = version.GetValue<string>(3) + " " + version.GetValue<string>(4);
+			// a column without a default holds no value or the text NULL
+			if (!version.IsNull(5) && version.GetValue<string>(5) != "NULL") {
+				auto value = version.GetValue<string>(5);
+				bool expression = !version.IsNull(7) && version.GetValue<string>(7) == "expression";
+				definition += " DEFAULT " + (expression ? value : SQLString::ToString(value));
+			}
+			if (!version.IsNull(6) && !version.GetValue<bool>(6)) {
+				definition += " NOT NULL";
+			}
+			versions.back().push_back(std::move(definition));
+		}
+		if (columns == 0) {
+			continue;
+		}
+		vector<string> entries;
+		for (idx_t i = 0; i < keys.size(); i++) {
+			entries.push_back(keys[i] + " (" + StringUtil::Join(versions[i], ", ") + ")");
+		}
+		if (columns > REFUSED_COLUMN_ENTRIES) {
+			entries.push_back(StringUtil::Format("and %llu more", columns - REFUSED_COLUMN_ENTRIES));
+		}
+		throw InvalidInputException(
+		    "Cannot migrate this DuckLake catalog: an earlier version wrote several rows of ducklake_column for one "
+		    "column and begin_snapshot, and this catalog does not record which of them was written last: %s. Set "
+		    "%s to begin_snapshot in the rows that do not hold the definition the column has from that snapshot on, "
+		    "then attach again",
+		    StringUtil::Join(entries, "; "), end);
+	}
+}
+
 bool DuckLakeMetadataManager::TableHasRows(const string &table) {
 	auto probe =
 	    Query(StringUtil::Format("SELECT COUNT(*) FROM (SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1) t", table));
@@ -3029,6 +3106,7 @@ string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
 
 void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, const string &from_version) {
 	try {
+		VerifyV2_0ColumnRows(layout.rows);
 		VerifyV2_0InlinedCompanion(layout);
 	} catch (std::exception &) {
 		// a writer of the previous layout can commit until the first batch, its rows are flushed at that version

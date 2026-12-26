@@ -1,0 +1,170 @@
+# name: test/sql/migration/postgres_same_begin_columns_refused.test
+# description: a PostgreSQL catalog is not migrated while a column has two live version rows with one begin snapshot
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS same_begin_columns CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'same_begin_columns', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+test-env COLUMN_ROWS meta.same_begin_columns.ducklake_column
+
+include test/template/same_begin_columns.test_template
+
+# rows that ended at their begin are not refused and not listed
+statement ok
+INSERT INTO meta.same_begin_columns.ducklake_column
+SELECT * REPLACE ('x0' AS column_name, begin_snapshot AS end_snapshot) FROM meta.same_begin_columns.ducklake_column
+WHERE column_name = 'x'
+
+statement ok
+INSERT INTO meta.same_begin_columns.ducklake_column
+SELECT * REPLACE ('a0' AS column_name, begin_snapshot AS end_snapshot) FROM meta.same_begin_columns.ducklake_column
+WHERE column_name = 'a' AND column_type = 'int8'
+
+# rows of a column can differ in their default alone, a literal is quoted and an expression is not
+statement ok
+INSERT INTO meta.same_begin_columns.ducklake_column
+SELECT * REPLACE ('7' AS default_value, 'literal' AS default_value_type)
+FROM meta.same_begin_columns.ducklake_column WHERE column_name = 'x' AND default_value = 'NULL'
+
+statement ok
+INSERT INTO meta.same_begin_columns.ducklake_column
+SELECT * REPLACE ('now()' AS default_value, 'expression' AS default_value_type)
+FROM meta.same_begin_columns.ducklake_column WHERE column_name = 'x' AND default_value = 'NULL'
+
+statement ok
+DETACH dl
+
+# the message names the live rows of each column
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'same_begin_columns', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+----
+written last: table_id 1, column_id 1, begin_snapshot 1 (a int32, a int8); table_id 1, column_id 2,
+
+# every attempt is refused the same way
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'same_begin_columns', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+----
+table_id 1, column_id 2, begin_snapshot 1 (k int32, k2 int32); table_id 2, column_id 1, begin_snapshot 3
+
+# the list ends with the column of the last table
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'same_begin_columns', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+----
+(x int32, x int32 DEFAULT '7', x int32 DEFAULT now()); table_id 3, column_id 1, begin_snapshot 10 (e1 int32, e2 int32).
+
+# the refusal changes nothing
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'same_begin_columns', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT (SELECT value FROM meta.same_begin_columns.ducklake_metadata WHERE key = 'version'),
+       (SELECT count(*) FROM meta.same_begin_columns.ducklake_column)
+----
+1.1	14
+
+# the user ends the rows that are not the column at their begin
+statement ok
+UPDATE meta.same_begin_columns.ducklake_column SET end_snapshot = begin_snapshot
+WHERE (column_name = 'a' AND column_type = 'int8') OR column_name IN ('k', 'e1')
+    OR (column_name = 'x' AND default_value IN ('7', 'now()'))
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns', METADATA_CATALOG 'meta',
+    METADATA_SCHEMA 'same_begin_columns', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+# the rows that ended at their birth went with the migration
+query I
+SELECT count(*) FROM meta.same_begin_columns.ducklake_column
+WHERE column_name IN ('x0', 'a0', 'k', 'e1') OR column_type = 'int8' OR default_value IN ('7', 'now()')
+----
+0
+
+# only the retyped column loses its bounds
+query III
+SELECT column_id, min_value, max_value FROM meta.same_begin_columns.ducklake_file_column_stats
+WHERE table_id = 1 AND data_file_id = 0 ORDER BY column_id
+----
+1	NULL	NULL
+2	5	5
+
+include test/template/same_begin_columns_migrated.test_template
+
+statement ok
+DETACH dl
+
+# a message lists ten columns and counts the others
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS same_begin_columns_many CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns_many',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'same_begin_columns_many', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.m AS SELECT * FROM (SELECT range AS c FROM range(11))
+    PIVOT (max(c) FOR c IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+
+statement ok
+INSERT INTO meta.same_begin_columns_many.ducklake_column
+SELECT * REPLACE (column_name || 'b' AS column_name) FROM meta.same_begin_columns_many.ducklake_column
+WHERE column_id <= 10
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns_many',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'same_begin_columns_many', AUTOMATIC_MIGRATION TRUE)
+----
+table_id 1, column_id 10, begin_snapshot 1 (9 int64, 9b int64). Set end_snapshot to begin_snapshot
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns_many',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'same_begin_columns_many', DUCKLAKE_VERSION '1.1')
+
+statement ok
+INSERT INTO meta.same_begin_columns_many.ducklake_column
+SELECT * REPLACE (column_name || 'b' AS column_name) FROM meta.same_begin_columns_many.ducklake_column
+WHERE column_id = 11
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/same_begin_columns_many',
+    METADATA_CATALOG 'meta', METADATA_SCHEMA 'same_begin_columns_many', AUTOMATIC_MIGRATION TRUE)
+----
+table_id 1, column_id 10, begin_snapshot 1 (9 int64, 9b int64); and 1 more. Set end_snapshot
+
+# other tests list the columns of every schema of the database
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA same_begin_columns_many CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA same_begin_columns CASCADE')

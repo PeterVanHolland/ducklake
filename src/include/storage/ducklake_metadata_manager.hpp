@@ -1261,6 +1261,8 @@ public:
 	V2_0RowCompanions ProbeV2_0RowCompanions();
 	//! Refuses a kind whose end column and companion are both gone while its table holds rows
 	void VerifyV2_0RowCompanions(const V2_0RowCompanions &rows);
+	//! Refuses live version rows of a column that share a begin_snapshot where the catalog keeps no write order
+	void VerifyV2_0ColumnRows(const V2_0RowCompanions &rows);
 	//! Whether a metadata table holds a row
 	bool TableHasRows(const string &table);
 	//! Renames the filled companion of a kind into place, the last statement of the step for the kind

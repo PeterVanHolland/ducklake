@@ -1,0 +1,53 @@
+# One version row is left for each begin snapshot of a column, read through {COLUMN_ROWS}
+
+query IIII
+SELECT c.column_name, c.column_type, c.begin_snapshot, v.end_snapshot FROM {COLUMN_ROWS} c
+LEFT JOIN {COLUMN_ROWS}_visibility v
+    ON c.table_id = v.table_id AND c.column_id = v.column_id AND c.begin_snapshot = v.row_snapshot
+WHERE c.column_name <> 'x' ORDER BY c.table_id, c.column_id, c.begin_snapshot
+----
+a	int32	1	7
+a1	int32	7	NULL
+k2	int32	1	5
+k3	int32	5	NULL
+e	int32	8	10
+e2	int32	10	NULL
+
+query III
+SELECT a, typeof(a), k2 FROM dl.t AT (VERSION => 2)
+----
+1	INTEGER	5
+
+# a snapshot before the later change loads for every table of the lake
+query I
+SELECT * FROM dl.u AT (VERSION => 4)
+----
+7
+
+# the column that no later change ended
+query I
+SELECT string_agg(column_name, ',') FROM (DESCRIBE dl.w)
+----
+e2
+
+statement ok
+INSERT INTO dl.w VALUES (10)
+
+# the files of every schema version bind to a table that loads
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+statement ok
+CHECKPOINT dl
+
+query II
+SELECT * FROM dl.t ORDER BY a1
+----
+1	5
+2	6
+
+query I
+SELECT * FROM dl.w ORDER BY e2
+----
+9
+10

@@ -1,0 +1,132 @@
+# name: test/sql/migration/v20_failed_batch_moves_renames_back.test
+# description: a migration to 2.0-dev1 whose second batch fails leaves a catalog that attaches at 1.1
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+INSERT INTO dl.t VALUES (43)
+
+# a table of the user under a name that the second batch creates
+statement ok
+CREATE TABLE meta.ducklake_branch (note VARCHAR)
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_branch
+
+# the renames of the first batch are moved back, the lake attaches and takes a commit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
+----
+1.1
+
+query I
+SELECT count(*) > 0 FROM meta.ducklake_snapshot
+----
+true
+
+statement ok
+INSERT INTO dl.t VALUES (44)
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+42
+43
+44
+
+statement ok
+DETACH dl
+
+# a second migration ends the same way
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_branch
+
+# renames that this attach did not make stay, another attach may be in its second batch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+statement ok
+ALTER TABLE meta.ducklake_data_file RENAME TO ducklake_data_file_ranges
+
+statement ok
+ALTER TABLE meta.ducklake_delete_file RENAME TO ducklake_delete_file_ranges
+
+statement ok
+DETACH dl
+
+# the session holds the metadata catalog, so it stays attached when the batch is rolled back
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+----
+ducklake_branch
+
+statement ok
+DETACH meta
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+----
+a migration to 2.0-dev1 has begun on it
+
+# without the table the migration finishes behind the renames
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS meta_check
+
+statement ok
+DROP TABLE meta_check.ducklake_branch
+
+statement ok
+DETACH meta_check
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query I
+SELECT i FROM dl.t ORDER BY i
+----
+42
+43
+44

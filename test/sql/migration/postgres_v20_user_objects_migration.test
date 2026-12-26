@@ -1,0 +1,170 @@
+# name: test/sql/migration/postgres_v20_user_objects_migration.test
+# description: a user object that stops the migration to 2.0-dev1 leaves a Postgres catalog that attaches at 1.1
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS v20_user_objects CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+DETACH dl
+
+# the user keeps a view over the snapshot table in the catalog schema
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW v20_user_objects.mon_snapshots AS
+    SELECT snapshot_id, snapshot_time FROM v20_user_objects.ducklake_snapshot')
+
+# Postgres refuses the drop of the table the view reads, its error names the view
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', AUTOMATIC_MIGRATION TRUE)
+----
+view v20_user_objects.mon_snapshots depends on table v20_user_objects.ducklake_snapshot_old
+
+# the tables of the first batch have their names again and the view reads its table
+query I
+SELECT * FROM postgres_query('pg',
+    'SELECT value FROM v20_user_objects.ducklake_metadata WHERE key = ''version''')
+----
+1.1
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT tablename::VARCHAR FROM pg_tables
+    WHERE schemaname = ''v20_user_objects'' AND (tablename LIKE ''ducklake_snapshot%'' OR
+    tablename LIKE ''ducklake_data_file%'' OR tablename LIKE ''ducklake_delete_file%'') ORDER BY 1')
+----
+ducklake_data_file
+ducklake_delete_file
+ducklake_snapshot
+ducklake_snapshot_changes
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM v20_user_objects.mon_snapshots')
+----
+4
+
+# the lake attaches without the migration and takes a commit
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	6
+
+statement ok
+DETACH dl
+
+# a second migration ends the same way
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', AUTOMATIC_MIGRATION TRUE)
+----
+view v20_user_objects.mon_snapshots depends on table v20_user_objects.ducklake_snapshot_old
+
+statement ok
+CALL postgres_execute('pg', 'DROP VIEW v20_user_objects.mon_snapshots')
+
+# a foreign key of a user table stops the same statement
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE v20_user_objects.user_notes (
+    snapshot_id BIGINT REFERENCES v20_user_objects.ducklake_snapshot (snapshot_id))')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', AUTOMATIC_MIGRATION TRUE)
+----
+constraint user_notes_snapshot_id_fkey on table v20_user_objects.user_notes depends on table
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE v20_user_objects.user_notes')
+
+# a view that names a column the migration drops stops the batch at another statement
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW v20_user_objects.mon_files AS
+    SELECT data_file_id, begin_snapshot, end_snapshot FROM v20_user_objects.ducklake_data_file')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', AUTOMATIC_MIGRATION TRUE)
+----
+view v20_user_objects.mon_files depends on column begin_snapshot of table
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects')
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	6
+
+statement ok
+DETACH dl
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM v20_user_objects.mon_files')
+----
+3
+
+# without the objects the migration finishes
+statement ok
+CALL postgres_execute('pg', 'DROP VIEW v20_user_objects.mon_files')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/v20_user_objects',
+    METADATA_SCHEMA 'v20_user_objects', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+3	6
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA v20_user_objects CASCADE')

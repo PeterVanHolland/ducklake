@@ -586,7 +586,7 @@ public:
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr, bool include_file_ids = false);
 	virtual vector<DuckLakeDeleteScanEntry>
 	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                  bool include_local_changes = true,

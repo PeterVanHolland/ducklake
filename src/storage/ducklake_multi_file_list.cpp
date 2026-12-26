@@ -704,12 +704,13 @@ void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinitio
 	}
 }
 
-vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLakeTransaction &transaction) const {
+vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLakeTransaction &transaction,
+                                                                        bool include_file_ids) const {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	switch (read_info.scan_type) {
 	case DuckLakeScanType::SCAN_INSERTIONS:
 		return metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                           GetProjection(), read_info.chain.get());
+		                                           GetProjection(), read_info.chain.get(), include_file_ids);
 	case DuckLakeScanType::SCAN_DELETIONS: {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
@@ -781,7 +782,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			inlined_rows[table.table_name] =
 			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
 		}
-		auto result = ListCommittedFiles(transaction);
+		auto result = ListCommittedFiles(transaction, true);
 		// a flush of main since the id was read wrote a file with that id or above, a file of a branch is not one
 		bool written_since = next_file_id.IsValid() &&
 		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {

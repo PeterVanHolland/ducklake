@@ -1,0 +1,57 @@
+# name: test/sql/quack/expired_head_lake_option.test
+# description: A lake option is set and committed in a transaction whose snapshot another client expired
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_head_lake_option')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# the other client is a database of its own, so this client has not loaded the catalog of the snapshot it writes
+statement ok other:con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_head_lake_option')
+
+statement ok other:con2
+CREATE TABLE lake.w (i INTEGER)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT id FROM ducklake_current_snapshot('lake')
+----
+2
+
+statement ok other:con2
+DROP TABLE lake.w
+
+statement ok other:con2
+CALL ducklake_expire_snapshots('lake', versions => [2])
+
+query I con1
+SELECT count(*) FROM ducklake_snapshots('lake') WHERE snapshot_id = 2
+----
+0
+
+# the option reads no entry of the lake, so the catalog of the expired snapshot is not needed whole
+statement ok con1
+CALL ducklake_set_option('lake', 'parquet_compression', 'zstd')
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT value FROM lake.options() WHERE option_name = 'parquet_compression'
+----
+zstd

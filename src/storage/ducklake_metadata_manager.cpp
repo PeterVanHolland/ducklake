@@ -11582,6 +11582,7 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(const vector<Fl
                                                                  const DuckLakeInlinedColNames &col_names,
                                                                  bool row_visibility) {
 	string result;
+	set<pair<idx_t, idx_t>> ended_tables;
 	for (auto &flushed : flushed_tables) {
 		if (!flushed.wrote_files) {
 			// a concurrent schema change can drop an inlined table without rows
@@ -11596,15 +11597,13 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(const vector<Fl
 			                       col_names.end_snapshot, col_names.end_snapshot, flushed.flush_snapshot_id);
 			continue;
 		}
-		// the ends of main up to the flush go first, the delete file of the flushed file dates its deletes by them
-		auto kind = InlinedRowKind(table_name, col_names);
-		result += StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
-WHERE e.branch_id = 0 AND e.end_snapshot <= %d AND EXISTS (
-    SELECT 1 FROM {METADATA_CATALOG}.%s d
-    WHERE %s AND d.%s = e.row_branch_id AND d.%s = e.row_snapshot);
-)",
-		                             flushed.flush_snapshot_id, table_name, KeyMatches(kind, "e", "d"),
-		                             col_names.branch_id, col_names.begin_snapshot);
+		// every row version that main ended up to the flush is flushed, so those ends go once per table
+		auto table_id = InlinedTableId(table_name);
+		if (ended_tables.insert(make_pair(table_id, flushed.flush_snapshot_id)).second) {
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility "
+			                             "WHERE table_id = %d AND branch_id = 0 AND end_snapshot <= %d;\n",
+			                             table_id, flushed.flush_snapshot_id);
+		}
 		if (!flushed.rehomed_ends.empty()) {
 			// the ends of other branches on the moved versions, rehomed as deletion rows of the written files
 			vector<string> ends;
@@ -11618,12 +11617,13 @@ DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility
 WHERE table_id = %d AND row_branch_id = 0
   AND (branch_id, row_id, row_snapshot) IN (SELECT branch_id, row_id, row_snapshot FROM ends);
 )",
-				                          values, InlinedTableId(table_name));
+				                          values, table_id);
 			});
 		}
 		string later_ends;
 		if (deleted_payloads.count(table_name)) {
 			// the versions this commit deleted were not flushed and stay with their end at the commit snapshot
+			auto kind = InlinedRowKind(table_name, col_names);
 			later_ends = StringUtil::Format(R"( AND NOT EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility e
     WHERE e.branch_id = 0 AND %s AND e.row_branch_id = d.%s AND e.row_snapshot = d.%s AND e.end_snapshot > %d))",

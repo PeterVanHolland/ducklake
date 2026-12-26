@@ -1,0 +1,32 @@
+# name: benchmark/micro/maintenance/flush_inlined_ends_second_table.benchmark
+# description: Delete 5k of 50k inlined rows and flush the table, with catalog statistics of the ends of another table
+# group: [maintenance]
+
+name Flush Inlined Ends Second Table
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument work flush_ends_second_table_work
+
+include benchmark/micro/fixtures/inlined_ends_one_table.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+DELETE FROM lake.second WHERE id % 10 = 0;
+SELECT sum(rows_flushed) AS flushed FROM ducklake_flush_inlined_data('lake', table_name => 'second');
+
+# The flushed file holds every row version, the deleted ones in its delete file, the first table stays inlined
+result_query IIIII
+SELECT flushed,
+(SELECT sum(delete_count) FROM __ducklake_metadata_lake.ducklake_delete_file),
+(SELECT count(*) || ' ' || sum(id) FROM lake.second),
+(SELECT count(*) FROM lake.first),
+(SELECT count(*) FROM ducklake_list_files('lake', 'first'))
+FROM __answer
+----
+50000	5000	45000 1125000000	16000	0

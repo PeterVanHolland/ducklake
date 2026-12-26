@@ -3513,7 +3513,9 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	// a timestamp reads in the current time zone of the session, the metadata connection copied an older one
 	unique_ptr<BoundAtClause> timestamp_clause;
-	if (context && at_clause->Unit() == "timestamp" && version.type().id() != LogicalTypeId::TIMESTAMP_TZ) {
+	// an internal connection of DuckDB, as of a filter query, does not inherit the time zone of its caller
+	bool session_context = context && context->GetConnectionType() != ConnectionType::INTERNAL;
+	if (session_context && at_clause->Unit() == "timestamp" && version.type().id() != LogicalTypeId::TIMESTAMP_TZ) {
 		timestamp_clause =
 		    make_uniq<BoundAtClause>(at_clause->Unit(), version.CastAs(*context, LogicalType::TIMESTAMP_TZ));
 		at_clause = timestamp_clause.get();
@@ -3525,6 +3527,10 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	if (at_clause->Unit() != "version") {
 		// a version is the same snapshot for both bounds
 		values.push_back(make_pair(Identifier("bound"), Value::UTINYINT(static_cast<uint8_t>(bound))));
+	}
+	if (timestamp_clause) {
+		// the instant of a session never shares an entry with a value as written
+		values.push_back(make_pair(Identifier("instant"), Value::BOOLEAN(true)));
 	}
 	auto snapshot_value = Value::STRUCT(std::move(values));
 

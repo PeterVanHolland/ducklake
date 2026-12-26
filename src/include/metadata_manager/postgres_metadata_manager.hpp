@@ -55,6 +55,10 @@ public:
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
+	string RowWriteOrderColumn() const override {
+		// an update moves a row, so its place does not tell when it was written
+		return string();
+	}
 
 	using DuckLakeMetadataManager::Query;
 	unique_ptr<QueryResult> Query(string &query) override;

@@ -1416,6 +1416,12 @@ unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(ClientContext &contex
 	if (orders.empty()) {
 		return nullptr;
 	}
+	for (auto &order : orders) {
+		// a subquery under TRY binds, and no write can sort by it
+		if (order.expression->HasSubquery()) {
+			throw BinderException("subqueries are not allowed in ORDER_BY");
+		}
+	}
 	// bind the sort keys as writes do, so that a sort key no write can evaluate is not stored
 	auto binder = Binder::CreateBinder(context);
 	DuckLakeCompactor::BindSortOrders(*binder, schema, columns, table_name, TableIndex(0), orders);

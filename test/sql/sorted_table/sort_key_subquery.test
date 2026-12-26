@@ -68,3 +68,31 @@ query I
 SELECT i FROM ducklake.s
 ----
 1
+
+# a subquery under TRY binds, and no write can evaluate it either
+statement ok
+CREATE TABLE ducklake.o (k INTEGER)
+
+statement ok
+CREATE TABLE ducklake.y (i INTEGER)
+
+statement error
+ALTER TABLE ducklake.y SET SORTED BY (TRY((SELECT max(k) FROM ducklake.o)))
+----
+subqueries are not allowed in ORDER_BY
+
+statement ok
+INSERT INTO ducklake.y VALUES (1)
+
+query I
+SELECT i FROM ducklake.y
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'y')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'y')
+----
+1

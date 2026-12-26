@@ -381,6 +381,8 @@ public:
 	bool InlinedTableFits(idx_t column_count) const;
 	bool CanInlineColumns(const vector<DuckLakeColumnInfo> &columns);
 
+	//! Reads an inlined column whose type holds a VARIANT on a catalog that stores it as bytes
+	virtual string ReadInlinedVariants(const string &column, const LogicalType &type, const LogicalType &storage_type);
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
 	//! The inlined rows to flush with typed columns, without those this transaction deleted

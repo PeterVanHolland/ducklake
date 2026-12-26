@@ -399,8 +399,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 		// a request at a branch that read no head checks its branch as the head read does
 		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
 		    !request.transaction->HasLatestSnapshot()) {
-			auto &metadata_manager = request.GetMetadataManager();
-			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
+			request.catalog->VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
 		}
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
@@ -469,9 +468,49 @@ void DuckLakeRESTServer::RunCommits(const ServedCatalog &served,
 	}
 }
 
+//! The options of a listening socket, in place of the SO_REUSEPORT of the library that lets servers share a port
+static void SetListenSocketOptions(socket_t sock) {
+#ifndef _WIN32
+	// a server can bind while connections of an earlier one close, on Windows the option would share the port
+	duckdb_httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
+}
+
+//! The address that a server of a host with several addresses listens on: the first one that can be bound
+static string ListenAddress(const string &host) {
+	// an empty host is not a name: the library binds it to a loopback address
+	if (host.empty()) {
+		return host;
+	}
+	vector<string> addresses;
+	duckdb_httplib::hosted_at(host, addresses);
+	if (addresses.size() < 2) {
+		return host;
+	}
+	// the library would go on to the next address also when only the port is taken on this one
+	for (const auto &address : addresses) {
+		duckdb_httplib::Server probe;
+		auto probe_port = probe.bind_to_any_port(address);
+		probe.stop();
+		if (probe_port >= 0) {
+			return address;
+		}
+	}
+	return host;
+}
+
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
+#ifdef _WIN32
+	// parking can delay requests here as its wake-up socket lacks TCP_NODELAY, so up to 1024 connections hold a thread
+	server->new_task_queue = []() {
+		return make_uniq<duckdb_httplib::ThreadPool>(CPPHTTPLIB_THREAD_POOL_COUNT, 1024).release();
+	};
+#else
+	// an idle connection does not hold a thread, so clients can keep more connections than the server has threads
+	server->set_keep_alive_parking(true);
+#endif
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {
 			if (with_prefix && route.no_prefix) {
@@ -521,14 +560,18 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 			                "application/json");
 		}
 	});
+	server->set_socket_options(SetListenSocketOptions);
+	auto address = ListenAddress(host);
 	int32_t bound_port;
 	if (port == 0) {
-		bound_port = server->bind_to_any_port(host);
+		bound_port = server->bind_to_any_port(address);
 	} else {
-		bound_port = server->bind_to_port(host, NumericCast<int32_t>(port)) ? NumericCast<int32_t>(port) : -1;
+		bound_port = server->bind_to_port(address, NumericCast<int32_t>(port)) ? NumericCast<int32_t>(port) : -1;
 	}
 	if (bound_port < 0) {
-		throw IOException("Failed to start DuckLake REST server on %s:%llu", host, port);
+		throw IOException("Failed to start DuckLake REST server on %s:%llu, the address may be in use, not permitted "
+		                  "or not valid",
+		                  host, port);
 	}
 	listen_uri = StringUtil::Format("http://%s:%d", host, bound_port);
 	server_thread = std::thread([this]() { server->listen_after_bind(); });
@@ -562,7 +605,7 @@ static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info)
 	if (expression != info.parsed_options.end()) {
 		auto binder = Binder::CreateBinder(context);
 		TableFunctionBinder option_binder(*binder, context, "Attach", "Attach parameter");
-		auto bound_expression = option_binder.Bind(expression->second);
+		auto bound_expression = option_binder.Bind(*expression->second);
 		auto branch = ExpressionExecutor::EvaluateScalar(context, *bound_expression, true);
 		if (branch.IsNull()) {
 			throw BinderException("ducklake_rest_serve: BRANCH cannot be NULL");
@@ -752,6 +795,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		throw BinderException("ducklake_rest_serve: files_per_page has to be larger than 0");
 	}
 
+	auto defaults = ToStringMap(defaults_val);
+	auto overrides = ToStringMap(overrides_val);
+
 	auto &registry = DuckLakeRESTServerRegistry::Get();
 	// a server that already listens on this address serves the catalog as well
 	optional_ptr<DuckLakeRESTServer> server;
@@ -798,7 +844,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		server->SetFilesPerPage(files_per_page_val.GetValue<idx_t>());
 	}
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
-		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
+		server->SetClientProperties(std::move(defaults), std::move(overrides));
 	}
 	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path));
 	auto listen_uri = server->ListenURI() + "/" + prefix;
@@ -871,10 +917,15 @@ static int32_t SendRawRequest(ClientContext &context, TableFunctionBindInput &in
 		}
 	}
 	auto token = GetNamedParameter(input, "token");
+	auto request_content_type = GetNamedParameter(input, "content_type");
 	DuckLakeRESTClient client(*context.db, StringValue::Get(input.inputs[0]),
 	                          token.IsNull() ? string() : StringValue::Get(token));
+	// a BLOB is sent as it is, e.g. a multipart message with Arrow tables
+	const auto &body = input.inputs[3];
 	return client.SendRaw(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]),
-	                      StringValue::Get(input.inputs[3]), response, content_type, accept);
+	                      body.type().id() == LogicalTypeId::BLOB ? StringValue::Get(body) : body.ToString(), response,
+	                      content_type, accept,
+	                      request_content_type.IsNull() ? "application/json" : StringValue::Get(request_content_type));
 }
 
 static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, TableFunctionBindInput &input,
@@ -885,6 +936,12 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	auto status =
 	    SendRawRequest(context, input, "ducklake_rest_request",
 	                   accept.IsNull() ? "application/json" : StringValue::Get(accept), response, content_type);
+	if (response.size() > string_t::MAX_STRING_SIZE) { // LCOV_EXCL_START
+		// a test would need a response of more than 4 GiB
+		throw OutOfRangeException("ducklake_rest_request: the response has %d bytes, the maximum supported string size "
+		                          "is %d bytes",
+		                          response.size(), string_t::MAX_STRING_SIZE);
+	} // LCOV_EXCL_STOP
 	ValidateResponse(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]), status,
 	                 content_type, response);
 	names.emplace_back("status");
@@ -931,10 +988,12 @@ DuckLakeRESTRequestFunction::DuckLakeRESTRequestFunction()
                         .AddPositionalOnly("listen_uri", LogicalType::VARCHAR)
                         .AddPositionalOnly("method", LogicalType::VARCHAR)
                         .AddPositionalOnly("path", LogicalType::VARCHAR)
-                        .AddPositionalOnly("body", LogicalType::VARCHAR),
+                        .AddPositionalOnly("body", LogicalType::ANY),
                     DuckLakeRESTExecute, DuckLakeRESTRequestBind, DuckLakeRunOnceState::Init) {
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
-		options.Add("token", LogicalType::VARCHAR).Add("accept", LogicalType::VARCHAR);
+		options.Add("token", LogicalType::VARCHAR)
+		    .Add("accept", LogicalType::VARCHAR)
+		    .Add("content_type", LogicalType::VARCHAR);
 	});
 }
 

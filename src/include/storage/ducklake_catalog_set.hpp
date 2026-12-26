@@ -32,10 +32,20 @@ public:
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
 	void CreateEntry(const string &key, unique_ptr<CatalogEntry> entry);
-	optional_ptr<CatalogEntry> GetEntry(const string &name);
-	unique_ptr<CatalogEntry> DropEntry(const string &name);
+	//! Entries are keyed by their name, except in the set of schemas created by a transaction, which holds schemas of
+	//! every depth and so keys them by their path key
+	optional_ptr<CatalogEntry> GetEntry(const string &key);
+	optional_ptr<CatalogEntry> GetEntry(const Identifier &name) {
+		return GetEntry(name.GetIdentifierName());
+	}
+	unique_ptr<CatalogEntry> DropEntry(const string &key);
+	unique_ptr<CatalogEntry> DropEntry(const Identifier &name) {
+		return DropEntry(name.GetIdentifierName());
+	}
 	optional_ptr<CatalogEntry> GetEntryById(SchemaIndex index);
+	//! Tables and views
 	optional_ptr<CatalogEntry> GetEntryById(TableIndex index);
+	optional_ptr<CatalogEntry> GetEntryById(MacroIndex index);
 	void AddEntry(DuckLakeSchemaEntry &schema, TableIndex id, unique_ptr<CatalogEntry> entry);
 	void AddEntry(DuckLakeSchemaEntry &schema, MacroIndex id, unique_ptr<CatalogEntry> entry);
 	void MoveEntriesTo(vector<unique_ptr<CatalogEntry>> &result);
@@ -51,6 +61,19 @@ public:
 	}
 	idx_t TotalEntryCount() const {
 		return catalog_entries.size() + table_entry_map.size() + macro_entry_map.size();
+	}
+	//! An entry of a transaction with the entries it replaced, newest first
+	template <class ENTRY>
+	static vector<reference<ENTRY>> EntryChain(CatalogEntry &newest) {
+		vector<reference<ENTRY>> chain;
+		reference<CatalogEntry> entry = newest;
+		while (true) {
+			chain.push_back(entry.get().Cast<ENTRY>());
+			if (!entry.get().HasChild()) {
+				return chain;
+			}
+			entry = entry.get().Child();
+		}
 	}
 
 private:

@@ -34,6 +34,7 @@
 
 namespace duckdb {
 class ColumnList;
+class Connection;
 class DuckLakeCatalogSet;
 class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
@@ -303,8 +304,12 @@ public:
 	}
 	//! Whether metadata reads inside a transaction can show commits of other transactions
 	virtual bool ShowsConcurrentCommits() const;
+	//! Called before the first read of a metadata transaction of an attach at a branch
+	virtual void StartBranchTransaction(Connection &connection) {
+	}
 	//! Whether the metadata catalog was attached at READ COMMITTED
 	bool MetadataCatalogIsReadCommitted() const;
+	bool MetadataCatalogIsReadCommitted(ClientContext &context) const;
 	//! The type of a metadata column that a migration adds for a timestamp with time zone
 	string TimestampTzColumnType() const;
 	//! Whether transactions that started before a metadata table was dropped still read it

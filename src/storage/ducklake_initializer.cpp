@@ -294,6 +294,9 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,
 	                                     catalog.MetadataProfile().reset_settings);
+	if (!options.branch_name.empty() && !StringUtil::CIEquals(options.branch_name, "main")) {
+		transaction.GetMetadataManager().StartBranchTransaction(transaction.GetConnection());
+	}
 	// a rollback of the transaction can undo the attach and the creation or migration of the catalog
 	transaction.MarkMetadataWritten();
 }

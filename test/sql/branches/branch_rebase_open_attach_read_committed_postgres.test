@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_rebase_open_attach_read_committed_postgres.test
-# description: under READ COMMITTED a statement of a reader of a branch that is open across a rebase is refused
+# description: under READ COMMITTED a reader of a branch that is open across a rebase answers what it read before
 # group: [branches]
 
 require ducklake
@@ -23,9 +23,9 @@ SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isola
 ----
 read committed
 
-# the reading attach shares the catalog of main, a statement of it reads what is committed when it runs
+# the reading attach shares the catalog of main, a transaction of it reads what its first statement found
 statement ok
-SET VARIABLE reader_reads = ['committed']
+SET VARIABLE reader_reads = ['snapshot']
 
 set variable reader_catalog meta
 

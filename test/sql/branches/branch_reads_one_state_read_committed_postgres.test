@@ -1,0 +1,187 @@
+# name: test/sql/branches/branch_reads_one_state_read_committed_postgres.test
+# description: under READ COMMITTED the reads of a transaction at a branch share one state of the metadata
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10000)
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u SELECT range FROM range(5000)
+
+# the rows 10, 11 and 12 of t are inserted by the snapshots 5, 7 and 9 and each is deleted by the next one
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+loop row 10 13
+
+statement ok
+INSERT INTO dl.t VALUES ({row})
+
+statement ok
+DELETE FROM dl.t WHERE i = {row}
+
+endloop
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a scan of a table whose pages the server has counted could read them over several connections
+statement ok
+CALL postgres_execute('pg', 'ANALYZE ducklake_inlined_data_1_1')
+
+statement ok
+SET GLOBAL pg_pages_per_task = 1
+
+# one attach has a metadata catalog of its own, the other one shares the catalog of main
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_shared (BRANCH 'dev', METADATA_CATALOG 'meta')
+
+# an expiry or a flush locks the inlined rows of t behind its deletes and commits once a read of them waits
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION hold_delete() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    LOCK TABLE ducklake_inlined_data_2_2 IN ACCESS EXCLUSIVE MODE;
+    FOR tick IN 1..1200 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks WHERE relation = ''ducklake_inlined_data_2_2''::regclass AND NOT granted) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no read waited'';
+END $f$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER hold_delete AFTER DELETE ON ducklake_inlined_data_visibility
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_delete()')
+
+# main expires the insert of a deleted row or flushes both tables between two reads of a statement at the branch
+foreach held scan changes flush
+
+concurrentloop threadid 0 2
+
+# the statement starts once the rows are locked
+onlyif threadid=0
+statement ok
+CALL postgres_execute('pg', 'DO $w$
+BEGIN
+    FOR tick IN 1..1200 LOOP
+        IF EXISTS (SELECT 1 FROM pg_locks WHERE relation = ''ducklake_inlined_data_2_2''::regclass
+                   AND mode = ''AccessExclusiveLock'' AND granted) THEN
+            RETURN;
+        END IF;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+    RAISE EXCEPTION ''no delete was held'';
+END $w$')
+
+onlyif threadid=0
+onlyif held=scan
+query I
+SELECT list(i ORDER BY i) FROM dev.t
+----
+[1, 2, 3]
+
+onlyif threadid=0
+onlyif held=changes
+query I
+SELECT list(change_type || ' ' || i ORDER BY snapshot_id) FROM ducklake_table_changes('dev_shared', 'main', 't', 7, 8)
+----
+[insert 11, delete 11]
+
+onlyif threadid=0
+onlyif held=flush
+statement ok
+BEGIN
+
+onlyif threadid=0
+onlyif held=flush
+query III
+SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT count(*) FROM dev.u),
+    (SELECT list(i ORDER BY i) FROM ducklake_table_deletions('dev', 'main', 't', 9, 10))
+----
+[1, 2, 3]	5000	[12]
+
+onlyif threadid=0
+onlyif held=flush
+query I
+SELECT count(*) FROM dev.u
+----
+5000
+
+onlyif threadid=0
+onlyif held=flush
+statement ok
+COMMIT
+
+onlyif threadid=1
+onlyif held=scan
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [5])
+----
+5
+
+onlyif threadid=1
+onlyif held=changes
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [7])
+----
+7
+
+onlyif threadid=1
+onlyif held=flush
+query I
+SELECT count(*) FROM ducklake_flush_inlined_data('dl')
+----
+2
+
+endloop
+
+endloop
+
+# the state is the one of the attach where the transaction attaches the branch
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev_open (BRANCH 'dev', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+statement ok con1
+CALL ducklake_create_branch('dl', 'later')
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dev_open')
+----
+[main, dev]
+
+statement ok
+COMMIT
+
+query I
+SELECT list(branch_name ORDER BY branch_id) FROM ducklake_branches('dev_open')
+----
+[main, dev, later]

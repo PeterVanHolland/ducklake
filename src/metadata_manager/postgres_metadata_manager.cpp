@@ -235,12 +235,28 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
-		return DuckLakeMetadataManager::ShowsConcurrentCommits();
+		// the reads of a transaction share one snapshot at any isolation level
+		return false;
 	}
 	// READ COMMITTED metadata reads see the commits of other transactions
 	auto &parameters = catalog.MetadataParameters();
 	auto isolation_level = parameters.find("isolation_level");
 	return isolation_level != parameters.end() && IsReadCommitted(isolation_level->second);
+}
+
+void PostgresMetadataManager::StartBranchTransaction(Connection &connection) {
+	auto &context = *connection.context;
+	auto &metadata_name = transaction.GetCatalog().MetadataDatabaseName();
+	if (!Catalog::GetCatalogEntry(context, metadata_name) || !MetadataCatalogIsReadCommitted(context)) {
+		return;
+	}
+	// a commit of main does not conflict with a read of a branch, so the reads of a transaction share one snapshot
+	auto result = connection.Query(StringUtil::Format(
+	    "CALL postgres_execute(%s, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', prepare=FALSE)",
+	    SQLString(metadata_name.GetIdentifierName())));
+	result->ThrowIfError("Failed to start a transaction in the PostgreSQL metadata catalog: ");
+	// the scanner reads a large table over further connections, whose transactions stay at READ COMMITTED
+	DuckLakeUtil::SetExtensionSetting(context, "pg_use_ctid_scan", Value::BOOLEAN(false));
 }
 
 bool PostgresMetadataManager::InsertsInlinedRowsAfterBatch(idx_t row_count) const {

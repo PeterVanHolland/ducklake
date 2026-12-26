@@ -7,6 +7,8 @@ SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_fi
 statement ok
 INSERT INTO dl.o VALUES (3)
 
+foreach reads <variable:reader_reads>
+
 # a scan of the reading attach waits at its read of the inlined data tables while its branch moves
 foreach event rebase reset drop merge
 
@@ -50,9 +52,10 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_{event}.csv', 1, {wait})
 
 endloop
 
-# the scan lists its files behind the move and is refused, a rebase and a reset to the fork leave the name
+# where the reading attach reads what is committed the scan is refused, a rebase and a reset to the fork leave the name
 onlyif threadid=0
 onlyif event=rebase
+onlyif reads=committed
 statement error
 SELECT list(i ORDER BY i) FROM held_rebase_reader.n
 ----
@@ -60,6 +63,7 @@ The branch "held_rebase" that DuckLake "held_rebase_reader" is attached at was r
 
 onlyif threadid=0
 onlyif event=reset
+onlyif reads=committed
 statement error
 SELECT list(i ORDER BY i) FROM held_reset_reader.n
 ----
@@ -68,6 +72,7 @@ The branch "held_reset" that DuckLake "held_reset_reader" is attached at was res
 # a drop and a merge leave no row of the name
 onlyif threadid=0
 onlyif event=drop
+onlyif reads=committed
 statement error
 SELECT list(i ORDER BY i) FROM held_drop_reader.n
 ----
@@ -75,6 +80,7 @@ The branch "held_drop" that DuckLake "held_drop_reader" is attached at was dropp
 
 onlyif threadid=0
 onlyif event=merge
+onlyif reads=committed
 statement error
 SELECT list(i ORDER BY i) FROM held_merge_reader.n
 ----
@@ -82,10 +88,26 @@ The branch "held_merge" that DuckLake "held_merge_reader" is attached at was dro
 
 # the engine ends the statement behind the refused one and the commit rolls back
 onlyif threadid=0
+onlyif reads=committed
 statement error
 SELECT 42
 ----
 Current transaction is aborted (please ROLLBACK)
+
+# where it holds one snapshot the scan answers what its transaction read and so does the next one
+onlyif threadid=0
+onlyif reads=snapshot
+query T
+SELECT list(i ORDER BY i) FROM held_{event}_reader.n
+----
+[40, 41, 50]
+
+onlyif threadid=0
+onlyif reads=snapshot
+query T
+SELECT list(i ORDER BY i) FROM held_{event}_reader.n
+----
+[40, 41, 50]
 
 onlyif threadid=0
 statement ok
@@ -146,7 +168,7 @@ DETACH held_{event}
 
 endloop
 
-# the same scan in autocommit waits behind its head read and is refused behind the rebase
+# the same scan in autocommit waits behind its head read while its branch is rebased
 statement ok
 CALL ducklake_create_branch('dl', 'held_auto', version => 15)
 
@@ -176,10 +198,18 @@ SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_armed_auto.csv', 1, {wait})
 endloop
 
 onlyif threadid=0
+onlyif reads=committed
 statement error
 SELECT list(i ORDER BY i) FROM held_auto_reader.n
 ----
 The branch "held_auto" that DuckLake "held_auto_reader" is attached at was reset: detach and attach it again
+
+onlyif threadid=0
+onlyif reads=snapshot
+query T
+SELECT list(i ORDER BY i) FROM held_auto_reader.n
+----
+[40, 41, 50]
 
 loop wait 0 60
 
@@ -216,6 +246,8 @@ DETACH held_auto_reader
 
 statement ok
 DETACH held_auto
+
+endloop
 
 foreach reads <variable:writer_reads>
 

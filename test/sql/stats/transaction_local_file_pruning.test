@@ -41,14 +41,14 @@ EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id = 7
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
 
-# the row ids are the ones of a scan of all files
-query I
-SELECT max(rowid) FILTER (id = 7) FROM dl.t
+# the row ids are the ones of a scan of all files, which the aggregate without a filter keeps whole
+query II
+SELECT max(rowid) FILTER (id = 7), count(*) FROM dl.t
 ----
-1000000000000000006
+1000000000000000006	9
 
 query II
-EXPLAIN ANALYZE SELECT max(rowid) FILTER (id = 7) FROM dl.t
+EXPLAIN ANALYZE SELECT max(rowid) FILTER (id = 7), count(*) FROM dl.t
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 9[^0-9].*
 

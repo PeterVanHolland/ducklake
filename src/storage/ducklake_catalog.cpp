@@ -1423,7 +1423,7 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 		}
 	}
 	// the schema and the snapshot of the attached DuckLake also count when the statement leaves them out
-	for (const string name : {"metadata_schema", "snapshot_version", "snapshot_time"}) {
+	for (const string name : {"metadata_schema", "meta_schema", "snapshot_version", "snapshot_time"}) {
 		if (options.attach_options.count(name) && !DuckLakeUtil::FindAttachOption(attach_options.options, name)) {
 			return true;
 		}

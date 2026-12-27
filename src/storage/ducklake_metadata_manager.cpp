@@ -860,7 +860,7 @@ string DuckLakeMetadataManager::DeleteFileSource(bool file_events, const DuckLak
 }
 
 string DuckLakeMetadataManager::ChosenDeleteFiles(const DuckLakeBranchChain &chain, const string &source,
-                                                  const string &filter, bool per_begin_snapshot) {
+                                                  const string &filter, bool per_begin_snapshot, bool count_files) {
 	D_ASSERT(chain.OnBranch());
 	// the file of the segment nearest the leaf is cumulative for the reader, the later begin and id break ties
 	string partition = "del_src.data_file_id";
@@ -869,14 +869,15 @@ string DuckLakeMetadataManager::ChosenDeleteFiles(const DuckLakeBranchChain &cha
 		partition += ", del_src.begin_snapshot";
 		order = "del_src.begin_segment DESC, del_src.delete_file_id DESC";
 	}
+	string file_count = count_files ? ", COUNT(*) OVER (PARTITION BY del_src.data_file_id) AS delete_file_count" : "";
 	return StringUtil::Format(R"(SELECT *
     FROM (
-        SELECT del_src.*, ROW_NUMBER() OVER (PARTITION BY %s ORDER BY %s) AS delete_file_rank
+        SELECT del_src.*, ROW_NUMBER() OVER (PARTITION BY %s ORDER BY %s) AS delete_file_rank%s
         FROM %s del_src
         WHERE %s
     ) ranked
     WHERE delete_file_rank = 1)",
-	                          partition, order, source, filter);
+	                          partition, order, file_count, source, filter);
 }
 
 bool DuckLakeMetadataManager::WritesFileVisibilityEvents() const {
@@ -5889,7 +5890,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// the id breaks the tie of an equal segment and begin, as the choice of the current file does
 	string delete_id_order = on_branch ? ", delete_file_id DESC" : "";
 	string delete_file_segments = on_branch ? ", current_delete.begin_segment, previous_delete.begin_segment, "
-	                                          "data.begin_segment, current_delete.partial_max"
+	                                          "data.begin_segment, current_delete.delete_file_count"
 	                                        : "";
 	string file_delete_segments = on_branch ? ", CAST(NULL AS BIGINT), previous_delete.begin_segment, "
 	                                          "data.begin_segment, CAST(NULL AS BIGINT)"
@@ -5897,6 +5898,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	string inlined_segments = on_branch ? ", CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), data.begin_segment, "
 	                                      "CAST(NULL AS BIGINT)"
 	                                    : "";
+	string count_column = on_branch ? ", delete_file_count" : "";
 
 	// Check if we have an inlined deletion table for this table (usually cached, no DB hit)
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes, read_chain);
@@ -5944,8 +5946,9 @@ main_results AS (
 	auto current_filter = StringUtil::Format("table_id = %d AND begin_snapshot <= {SNAPSHOT_ID}", table_id.index);
 	string current_delete_files;
 	if (on_branch) {
-		current_delete_files =
-		    StringUtil::Format("(%s) chosen", ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), current_filter));
+		// only a data file with several delete files in the view has earlier ones that can date its rows
+		current_delete_files = StringUtil::Format(
+		    "(%s) chosen", ChosenDeleteFiles(chain, DeleteFiles(table_id, chain), current_filter, false, true));
 	} else {
 		current_delete_files = StringUtil::Format("{DELETE_FILES}\n\tWHERE %s", current_filter);
 	}
@@ -5988,7 +5991,7 @@ USING (data_file_id))",
 	    R"(
 SELECT %s, current_delete.begin_snapshot, false AS file_deleted%s FROM (
 	SELECT data_file_id, begin_snapshot%s, path, path_is_relative, file_size_bytes, footer_size, encryption_key, format,
-		partial_max{FILE_COUNTS}
+		partial_max{FILE_COUNTS}%s
 	FROM %s
 ) AS current_delete
 %s
@@ -6016,7 +6019,7 @@ SELECT %s, data.end_snapshot, true%s FROM (
 		CAST(NULL AS VARCHAR) format{NULL_FILE_COUNTS}
 ) current_delete
 )",
-	    select_list, delete_file_segments, segment_column, current_delete_files,
+	    select_list, delete_file_segments, segment_column, count_column, current_delete_files,
 	    previous_delete("< " + to_string(start_snapshot.snapshot_id), to_string(start_snapshot.snapshot_id)),
 	    table_id.index, delete_file_in_range, select_list, file_delete_segments, table_id.index,
 	    start_snapshot.snapshot_id, rewrite_end_filter, previous_delete("<= data.end_snapshot", "data.end_snapshot"));
@@ -6085,7 +6088,7 @@ FROM main_results
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
 	unordered_set<idx_t> files_with_inlined_deletions;
-	vector<idx_t> undated_entries;
+	vector<idx_t> chosen_entries;
 	for (auto &row : *result) {
 		DuckLakeDeleteScanEntry entry;
 		idx_t col_idx = 0;
@@ -6108,7 +6111,7 @@ FROM main_results
 			auto current_segment = OptIdx(row, col_idx++);
 			auto previous_segment = OptIdx(row, col_idx++);
 			auto data_segment = OptIdx(row, col_idx++);
-			auto partial_max = OptIdx(row, col_idx++);
+			auto delete_file_count = OptIdx(row, col_idx++);
 			entry.end_snapshot = chain.SnapshotBound(current_segment, end_snapshot.snapshot_id);
 			if (previous_segment.IsValid()) {
 				entry.previous_delete_snapshot_max = chain.SegmentCap(previous_segment.GetIndex());
@@ -6117,10 +6120,10 @@ FROM main_results
 			    chain.SegmentCap(data_segment.GetIndex()).IsValid()) {
 				entry.row_snapshot_max = chain.SnapshotBound(data_segment, end_snapshot.snapshot_id);
 			}
-			// an undated chosen file that begins in the range copied rows the earlier files of the view date
-			if (!entry.delete_file.path.empty() && !partial_max.IsValid() &&
+			// a chosen file that begins in the range copied rows the earlier files of the view date
+			if (delete_file_count.IsValid() && delete_file_count.GetIndex() > 1 &&
 			    entry.snapshot_id.GetIndex() > start_snapshot.snapshot_id) {
-				undated_entries.push_back(files.size());
+				chosen_entries.push_back(files.size());
 			}
 		}
 
@@ -6139,8 +6142,8 @@ FROM main_results
 
 		files.push_back(std::move(entry));
 	}
-	if (!undated_entries.empty()) {
-		ReadEarlierDeleteFiles(table, end_snapshot, files, undated_entries, chain);
+	if (!chosen_entries.empty()) {
+		ReadEarlierDeleteFiles(table, end_snapshot, files, chosen_entries, chain);
 	}
 	if (!has_inlined_table) {
 		return files;
@@ -6188,12 +6191,12 @@ WHERE %sbegin_snapshot < %d AND file_id IN (%s)
 
 void DuckLakeMetadataManager::ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
                                                      vector<DuckLakeDeleteScanEntry> &files,
-                                                     const vector<idx_t> &undated_entries,
+                                                     const vector<idx_t> &chosen_entries,
                                                      const DuckLakeBranchChain &chain) {
 	auto table_id = table.GetTableId();
 	unordered_map<idx_t, reference<DuckLakeDeleteScanEntry>> entries;
 	vector<string> file_filters;
-	for (auto position : undated_entries) {
+	for (auto position : chosen_entries) {
 		auto &entry = files[position];
 		entries.emplace(entry.file_id.index, entry);
 		file_filters.push_back(StringUtil::Format("(data_file_id = %d AND begin_snapshot < %d)", entry.file_id.index,

@@ -791,8 +791,8 @@ enum CompactionType {
     FLUSH_INLINED_DATA = "flush_inlined_data"
 }
 
-/// An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
-/// the earlier file tells when they were deleted.
+/// An earlier delete file of a data file. A later delete file copied its deleted rows, the earlier file tells when
+/// they were deleted.
 @cppClass("DuckLakeEarlierDeleteFile")
 structure EarlierDeleteFile {
     /// The delete file.
@@ -862,7 +862,7 @@ structure DeleteScanEntry {
     row_snapshot_max: UInt64
 
     /// The earlier delete files of the data file. They date the deleted rows that the delete file copied from
-    /// them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range.
+    /// them. Set for a catalog at a branch when the delete file was added in the range.
     earlier_delete_files: EarlierDeleteFileList
 
     /// The id of the data file.

@@ -313,7 +313,7 @@ void DuckLakeDeleteFilter::AddDeleteFiles(ClientContext &context, const vector<D
 	Initialize(deletes);
 }
 
-//! The rows an undated delete file copied from the earlier files keep their dates, the range then applies to every row
+//! Keeps the deletion snapshots of the rows a delete file copied from the earlier files, then applies the range
 static void DateCopiedDeletes(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan,
                               const DeleteFileScanResult &current_deletes, unsafe_unique_array<bool> &rows_to_scan,
                               unordered_map<idx_t, idx_t> &position_to_snapshot) {
@@ -356,7 +356,6 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 	// Scanning deletes - we need to scan the opposite (i.e. only the rows that were deleted)
 	// rows_to_scan[i] = true means row i was deleted and should be returned
 	auto rows_to_scan = make_unsafe_uniq_array<bool>(delete_scan.row_count);
-	bool has_embedded_snapshots = false;
 
 	auto &position_to_snapshot = delete_data->scan_snapshot_map;
 	auto start_snapshot = delete_scan.start_snapshot.GetIndex();
@@ -398,11 +397,10 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		// Partial delete, read deletions from the delete file
 		memset(rows_to_scan.get(), 0, sizeof(bool) * delete_scan.row_count);
 		auto current_deletes = scan_range_deletes(delete_scan.delete_file, delete_scan.snapshot_id.GetIndex());
-		has_embedded_snapshots = current_deletes.has_embedded_snapshots;
 		for (auto &delete_file : delete_scan.other_delete_files) {
 			scan_range_deletes(delete_file, delete_file.snapshot_id);
 		}
-		if (!has_embedded_snapshots && !delete_scan.earlier_delete_files.empty()) {
+		if (!delete_scan.earlier_delete_files.empty()) {
 			DateCopiedDeletes(context, delete_scan, current_deletes, rows_to_scan, position_to_snapshot);
 		}
 	} else if (delete_scan.file_deleted) {
@@ -430,7 +428,7 @@ void DuckLakeDeleteFilter::Initialize(ClientContext &context, const DuckLakeDele
 		}
 	}
 
-	// the earlier files of an undated file name the rows deleted before the range themselves
+	// the earlier files of a chosen file name the rows deleted before the range themselves
 	if (delete_scan.earlier_delete_files.empty()) {
 		// a previous file names rows deleted before the range, its dates past its writer's cap never applied here
 		auto skip_previous_deletes = [&](const DuckLakeFileData &previous_delete_file) {

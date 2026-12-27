@@ -1117,7 +1117,7 @@ deleted entirely, were deleted before. An entry is repeated with every delete fi
 | `end_snapshot` | `uint64` (optional) | The last snapshot of the range. |
 | `previous_delete_snapshot_max` | `uint64` (optional) | Only the deletes of the previous delete file that are dated up to this snapshot were made before the range. Set for a catalog at a branch when a branch that it continues from wrote the previous delete file. |
 | `row_snapshot_max` | `uint64` (optional) | Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own snapshots. |
-| `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range. |
+| `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file was added in the range. |
 | `file_id` | `uint64` (optional) | The id of the data file. |
 | `inlined_file_deletions` | list of `uint64` (default `[]`) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. |
 
@@ -1152,8 +1152,8 @@ A data file that is deleted entirely.
 
 ### `EarlierDeleteFile`
 
-An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
-the earlier file tells when they were deleted.
+An earlier delete file of a data file. A later delete file copied its deleted rows, the earlier file tells when
+they were deleted.
 
 | Field | Type | Description |
 |-------|------|-------------|

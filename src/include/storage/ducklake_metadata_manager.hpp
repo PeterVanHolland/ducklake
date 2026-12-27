@@ -485,9 +485,10 @@ public:
 	static string VisibilityEventRanges(const string &visibility_table, const string &file_id_column,
 	                                    const DuckLakeBranchChain &chain, const string &prefix,
 	                                    const string &file_ids = string());
-	//! The delete files the filter selects on a branch, one per data file (and begin) with the writer nearest the leaf
+	//! The delete files the filter selects on a branch, one per data file (and begin) with the writer nearest the leaf.
+	//! When asked for, each comes with the count of the files of its data file before the choice
 	static string ChosenDeleteFiles(const DuckLakeBranchChain &chain, const string &source, const string &filter,
-	                                bool per_begin_snapshot = false);
+	                                bool per_begin_snapshot = false, bool count_files = false);
 	bool WritesFileVisibilityEvents() const;
 	//! The file sources of the attached chain, with the table filter pushed into the events when given
 	string DataFiles() const;
@@ -592,9 +593,9 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! The earlier delete files of the view dating the rows the undated chosen files of the entries copied
+	//! Reads the earlier delete files of the entries, which date the rows that their chosen files copied
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &undated_entries,
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &chosen_entries,
 	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,

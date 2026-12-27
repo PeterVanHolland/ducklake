@@ -656,7 +656,7 @@ struct DuckLakeFileListEntry {
 	shared_ptr<DuckLakeCommittedInlinedRows> inlined_rows;
 };
 
-//! An earlier delete file of the view, dating the rows an undated chosen file copied from it
+//! An earlier delete file of the view, dating the rows a chosen file copied from it
 struct DuckLakeEarlierDeleteFile {
 	DuckLakeFileData file;
 	//! The begin of the file, the date of its rows when it carries none
@@ -678,7 +678,7 @@ struct DuckLakeDeleteScanEntry {
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
 	DuckLakeFileData previous_delete_file;
-	//! The earlier files dating the rows an undated chosen file copied, read on a branch when it begins in the range
+	//! The earlier files dating the rows a chosen file copied, read on a branch when it begins in the range
 	vector<DuckLakeEarlierDeleteFile> earlier_delete_files;
 	//! The other delete files of the data file with deletes of the range
 	vector<DuckLakeDeleteScanFile> other_delete_files;

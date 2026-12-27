@@ -60,7 +60,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# a statement of its own found dev standing, it counts no range that ends at a snapshot dev keeps
+# a statement of its own counts the snapshots of main in such a range, as a transaction does
 query II
 SELECT (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)),
     (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 5))
@@ -71,7 +71,7 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot WHERE snapshot_id BETWEEN %'
 ----
-0
+4
 
 # a transaction counts the snapshots of main in a range that ends at a snapshot of dev, at the fork or below it
 statement ok con1
@@ -170,6 +170,38 @@ SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
 
 statement ok con1
 ROLLBACK
+
+# a range above the snapshot dev continues from holds no snapshot of main, an expiry on main sends no count for it
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 'keep', 6, 7)
+----
+2
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [4])
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 'keep', 6, 7)
+----
+2
+
+statement ok con1
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE '%ducklake_snapshot WHERE snapshot_id BETWEEN 6 AND %'
+----
+0
 
 statement ok
 DETACH dev

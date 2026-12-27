@@ -91,6 +91,46 @@ SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 6)
 statement ok con1
 ROLLBACK
 
+# a range that ends at the snapshot dev continues from is counted too
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 5)
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [4])
+
+statement error con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 5)
+----
+A snapshot between 2 and 5 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+# a range above the snapshot dev continues from holds no snapshot of main, an expiry on main leaves it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 'keep', 6, 6)
+----
+1
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [2])
+
+query I con1
+SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 'keep', 6, 6)
+----
+1
+
+statement ok con1
+ROLLBACK
+
 statement ok
 DETACH dev
 

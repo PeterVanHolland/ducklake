@@ -68,7 +68,7 @@ SELECT database_size = '{server_size}' FROM pragma_database_size() WHERE databas
 ----
 true
 
-# the server runs one statement for a listing and lists the files of no table
+# the server runs one statement for the sizes of a listing and lists the files of no table
 statement ok rest_db:rest_server_con
 CALL enable_logging('DuckLakeMetadata', storage = 'memory')
 
@@ -152,11 +152,112 @@ FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/sizes', '{}')
 ----
 200	[a, b, c, empty]
 
+# the relay looks the snapshot of a request up at its server
+statement ok
+SET VARIABLE head_request = (SELECT '{"snapshot": ' || (response->>'$.snapshot') || '}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+query II
+SELECT status, list_sort(json_extract_string(response, '$.tables[*].table_name'))
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/tables/sizes', getvariable('head_request'))
+----
+200	[a, b, c, empty]
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 
 statement ok relay_db:relay_con
 DETACH relay
+
+# a transaction whose snapshot the server expired gets an error, not the sizes that the expiry left
+statement ok held_info
+BEGIN
+
+statement ok held_size
+BEGIN
+
+statement ok held_scan
+BEGIN
+
+query I held_info
+SELECT count(*) FROM client.a
+----
+105
+
+query I held_size
+SELECT count(*) FROM client.a
+----
+105
+
+query I held_scan
+SELECT count(*) FROM client.a
+----
+105
+
+statement ok rest_db:rest_server_con
+SET VARIABLE held = (SELECT max(snapshot_id) FROM rest_lake.snapshots())
+
+set variable held <variable:rest_server_con:held>
+
+statement ok rest_db:rest_server_con
+DROP TABLE rest_lake.s.c
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.a SELECT range FROM range(5)
+
+# the transactions list their snapshot while the server has it
+query II held_info
+SELECT count(*), sum(file_count) FROM ducklake_table_info('client')
+----
+4	4
+
+statement ok held_size
+SELECT database_size FROM pragma_database_size() WHERE database_name = 'client'
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.snapshots() WHERE snapshot_id = getvariable('held')
+----
+0
+
+query II held_scan
+SELECT count(*), sum(i) FROM client.a
+----
+105	4960
+
+statement error held_info
+SELECT count(*), sum(file_count) FROM ducklake_table_info('client')
+----
+Invalid Input Error: No snapshot found at version {held}
+
+statement error held_size
+SELECT database_size FROM pragma_database_size() WHERE database_name = 'client'
+----
+Invalid Input Error: No snapshot found at version {held}
+
+statement ok held_info
+ROLLBACK
+
+statement ok held_size
+ROLLBACK
+
+statement ok held_scan
+ROLLBACK
+
+# a new transaction lists the rows that the attach of the server lists
+statement ok rest_db:rest_server_con
+SET VARIABLE listing = (SELECT md5(string_agg(t::VARCHAR, ';' ORDER BY table_id))
+    FROM ducklake_table_info('rest_lake') t)
+
+set variable server_listing <variable:rest_server_con:listing>
+
+query II
+SELECT count(*), md5(string_agg(t::VARCHAR, ';' ORDER BY table_id)) = '{server_listing}'
+FROM ducklake_table_info('client') t
+----
+3	true
 
 statement ok
 DETACH client

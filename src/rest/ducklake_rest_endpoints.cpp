@@ -675,8 +675,15 @@ RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest
 
 RESTListTableSizesResponse DuckLakeRESTEndpoints::ListTableSizes(DuckLakeRESTRequest &request,
                                                                  const RESTListTableSizesRequest &parameters) {
+	auto snapshot = request.GetSnapshot(parameters);
+	auto &metadata_manager = request.GetMetadataManager();
 	RESTListTableSizesResponse result;
-	result.tables = request.GetMetadataManager().GetTableSizes(request.GetSnapshot(parameters));
+	result.tables = metadata_manager.GetTableSizes(snapshot);
+	if (!RESTIsNull(parameters.snapshot)) {
+		// an expired snapshot has lost rows, one that is found behind the listing was there when the sizes were read
+		BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot.snapshot_id));
+		metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot.snapshot_id);
+	}
 	return result;
 }
 

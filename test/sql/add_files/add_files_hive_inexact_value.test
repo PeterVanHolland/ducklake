@@ -189,3 +189,99 @@ query II
 SELECT id, d FROM lake.dc
 ----
 1	2024-01-01
+
+# a refused value leaves the table to the exact files, also for the readers behind a later type change
+statement ok
+CREATE TABLE lake.w (id INTEGER, p INTEGER);
+
+statement ok
+COPY (SELECT 1 AS id, '1' AS p) TO '{DATA_PATH}/add_files_hive_inexact_value_src14' (FORMAT parquet, PARTITION_BY (p));
+
+statement ok
+CALL ducklake_add_data_files('lake', 'w', '{DATA_PATH}/add_files_hive_inexact_value_src14/**/*.parquet', hive_partitioning => true);
+
+statement ok
+COPY (SELECT 2 AS id, '1.1234567890123' AS p) TO '{DATA_PATH}/add_files_hive_inexact_value_src15' (FORMAT parquet, PARTITION_BY (p));
+
+statement error
+CALL ducklake_add_data_files('lake', 'w', '{DATA_PATH}/add_files_hive_inexact_value_src15/**/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1.1234567890123", but this value does not convert exactly to the column type "INTEGER"
+
+statement ok
+ALTER TABLE lake.w ALTER COLUMN p SET DATA TYPE DECIMAL(38,13);
+
+query IT
+SELECT id, p::DOUBLE::VARCHAR FROM lake.w
+----
+1	1.0
+
+query T
+SELECT DISTINCT p::DOUBLE::VARCHAR FROM lake.w
+----
+1.0
+
+# a filter of a DELETE behind the type change removes the rows it matches
+statement ok
+CREATE TABLE lake.x (id INTEGER, p INTEGER);
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, '1'), (2, '2')) v(id, p)) TO '{DATA_PATH}/add_files_hive_inexact_value_src16' (FORMAT parquet, PARTITION_BY (p));
+
+statement ok
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/add_files_hive_inexact_value_src16/**/*.parquet', hive_partitioning => true);
+
+statement ok
+COPY (SELECT 3 AS id, '1.1' AS p) TO '{DATA_PATH}/add_files_hive_inexact_value_src17' (FORMAT parquet, PARTITION_BY (p));
+
+statement error
+CALL ducklake_add_data_files('lake', 'x', '{DATA_PATH}/add_files_hive_inexact_value_src17/**/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1.1", but this value does not convert exactly to the column type "INTEGER"
+
+statement ok
+ALTER TABLE lake.x ALTER COLUMN p TYPE DECIMAL(18,1);
+
+query I
+SELECT count(*) FROM lake.x WHERE p > 1.05
+----
+1
+
+statement ok
+DELETE FROM lake.x WHERE p < 1.05
+
+query II
+SELECT id, p FROM lake.x ORDER BY id
+----
+2	2.0
+
+# a date that became a time stamp groups by its hour
+statement ok
+CREATE TABLE lake.h (id INTEGER, p DATE);
+
+statement ok
+COPY (SELECT 1 AS id, '2024-01-01' AS p) TO '{DATA_PATH}/add_files_hive_inexact_value_src18' (FORMAT parquet, PARTITION_BY (p));
+
+statement ok
+CALL ducklake_add_data_files('lake', 'h', '{DATA_PATH}/add_files_hive_inexact_value_src18/**/*.parquet', hive_partitioning => true);
+
+statement ok
+COPY (SELECT 2 AS id, '2024-01-01 12:00:00' AS p) TO '{DATA_PATH}/add_files_hive_inexact_value_src19' (FORMAT parquet, PARTITION_BY (p));
+
+statement error
+CALL ducklake_add_data_files('lake', 'h', '{DATA_PATH}/add_files_hive_inexact_value_src19/**/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "2024-01-01 12:00:00", but this value does not convert exactly to the column type "DATE"
+
+statement ok
+ALTER TABLE lake.h ALTER COLUMN p TYPE TIMESTAMP;
+
+query II
+SELECT hour(p), count(*) FROM lake.h GROUP BY hour(p)
+----
+0	1
+
+query II
+SELECT id, p FROM lake.h
+----
+1	2024-01-01 00:00:00

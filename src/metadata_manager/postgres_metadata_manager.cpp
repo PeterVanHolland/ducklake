@@ -68,6 +68,8 @@ static string GetPostgresStatsType(const LogicalType &type) {
 	case LogicalTypeId::UBIGINT:
 	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::DECIMAL:
+		// a decimal bound can exceed the precision of the column
 		return "NUMERIC";
 	case LogicalTypeId::FLOAT:
 		return "REAL";
@@ -85,8 +87,6 @@ static string GetPostgresStatsType(const LogicalType &type) {
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return "TIMESTAMPTZ";
-	case LogicalTypeId::DECIMAL:
-		return type.ToString();
 	default:
 		// LCOV_EXCL_START
 		return string();

@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -163,13 +164,6 @@ struct InlinedValueBindData : public FunctionData {
 	}
 };
 
-struct InlinedValueLocalState : public FunctionLocalState {
-	explicit InlinedValueLocalState(unique_ptr<FunctionLocalState> cast_state) : cast_state(std::move(cast_state)) {
-	}
-
-	unique_ptr<FunctionLocalState> cast_state;
-};
-
 //! The second argument only carries the type of the result, as NULL::type
 static unique_ptr<FunctionData> InlinedValueBind(BindScalarFunctionInput &input) {
 	auto &type = input.GetArguments()[1]->GetReturnType();
@@ -184,23 +178,22 @@ static unique_ptr<FunctionData> InlinedValueBind(BindScalarFunctionInput &input)
 	return make_uniq<InlinedValueBindData>(type, casts.GetCastFunction(LogicalType::VARCHAR, type, cast_input));
 }
 
-static unique_ptr<FunctionLocalState>
-InlinedValueInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr, FunctionData *bind_data) {
+static unique_ptr<FunctionLocalState> InlinedValueInitLocalState(ExpressionState &state,
+                                                                 const BoundFunctionExpression &expr,
+                                                                 optional_ptr<const FunctionData> bind_data) {
 	auto &cast = bind_data->Cast<InlinedValueBindData>().cast;
-	unique_ptr<FunctionLocalState> cast_state;
-	if (cast.HasInitLocalState()) {
-		CastLocalStateParameters parameters(state.GetContext(), cast.GetCastData());
-		cast_state = cast.InitLocalState(parameters);
+	if (!cast.RequiresLocalState()) {
+		return nullptr;
 	}
-	return make_uniq<InlinedValueLocalState>(std::move(cast_state));
+	return CastLocalState::Initialize(cast, state.root.executor->TryGetClientContext());
 }
 
 static void InlinedValueFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &cast = func_expr.BindInfo()->Cast<InlinedValueBindData>().cast;
-	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<InlinedValueLocalState>();
+	auto lstate = ExecuteFunctionState::GetFunctionState(state);
 	string error;
-	CastParameters parameters(cast.GetCastData(), false, &error, lstate.cast_state.get());
+	CastParameters parameters(cast, false, &error, lstate ? &lstate->Cast<CastLocalState>() : nullptr);
 	if (!cast.Cast(args.data[0], result, args.size(), parameters)) {
 		throw ConversionException("Cannot read the inlined value: %s", error);
 	}

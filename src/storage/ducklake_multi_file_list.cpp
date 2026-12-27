@@ -14,6 +14,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
+#include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -24,6 +25,8 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "storage/ducklake_table_entry.hpp"
+
+#include <cmath>
 
 namespace duckdb {
 
@@ -366,6 +369,95 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::BuildFilterTree(ClientCont
 	return state.AddLeaves(*node) ? std::move(node) : nullptr;
 }
 
+//! Lower bound of the selectivity DuckDB gives a filter of a column with this many distinct values
+static double MinFilterSelectivity(const Expression &expr, idx_t distinct_count) {
+	if (ExpressionFilter::IsRootOptionalExpression(expr)) {
+		// DuckDB does not rate a filter that only prunes
+		return 1;
+	}
+	double selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			selectivity = MinValue(selectivity, MinFilterSelectivity(*child, distinct_count));
+		}
+		return selectivity;
+	}
+	auto type = expr.GetExpressionType();
+	bool equality = type == ExpressionType::COMPARE_EQUAL || type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+	if (!equality || distinct_count == 0) {
+		return selectivity;
+	}
+	// DuckDB counts distinct values for a comparison of the column itself with a constant
+	if (!ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), type)) {
+		return selectivity;
+	}
+	// an equality gets the share of one distinct value, IS NOT DISTINCT FROM after a fifth is set aside for NULLs
+	auto share = type == ExpressionType::COMPARE_EQUAL ? 1 : 1 - selectivity;
+	return MinValue(selectivity, share / static_cast<double>(distinct_count));
+}
+
+//! Lower bound of the selectivity DuckDB gives the filter of a column
+static double MinSelectivity(ClientContext &context, DuckLakeTableEntry &table, column_t column_id,
+                             const Expression &expr) {
+	idx_t distinct_count = 0;
+	auto stats = table.GetStatistics(context, column_id);
+	if (stats) {
+		distinct_count = stats->GetDistinctCount();
+	}
+	if (stats && distinct_count == 0) {
+		auto value_range = RelationStatisticsHelper::NumericStatsDistinctCount(*stats);
+		distinct_count = value_range.IsValid() ? value_range.GetIndex() : 0;
+	}
+	return MinFilterSelectivity(expr, distinct_count);
+}
+
+//! Lower bounds of the selectivity DuckDB gives the filters of a pushdown, starting from the earlier ones
+static DuckLakeFilterSelectivity RateFilters(ClientContext &context, DuckLakeTableEntry &table,
+                                             MultiFilePushdownInfo &info, FilterCombiner &combiner,
+                                             TableFilterSet &table_filters,
+                                             const vector<FilterPushdownResult> &pushdown_results,
+                                             DuckLakeFilterSelectivity selectivity) {
+	if (selectivity.scan == 0) {
+		selectivity.scan = 1;
+	}
+	// the table filters of the combiner are rated in the scan
+	for (auto &entry : table_filters.ColumnFilters()) {
+		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "DuckLakeMultiFileList::RateFilters");
+		selectivity.scan = MinValue(selectivity.scan, MinSelectivity(context, table, column_id, *filter.expr));
+	}
+	// the filters it leaves stay above the scan where FilterPushdown::PushdownGet keeps them there
+	idx_t position = 0;
+	combiner.GenerateFilters([&](unique_ptr<Expression> filter) {
+		bool pushed =
+		    position < pushdown_results.size() && pushdown_results[position] != FilterPushdownResult::NO_PUSHDOWN;
+		position++;
+		bool above = pushed || filter->IsVolatile() || filter->CanThrow() ||
+		             (filter->GetExpressionType() == ExpressionType::COMPARE_IN &&
+		              InClauseRewriter::HasRewritableInClause(*filter));
+		// the one column of the filter, as LogicalGet::GetExpressionColumn finds it
+		ProjectionIndex column;
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    *filter, [&](const BoundColumnRefExpression &ref) {
+			    auto &binding = ref.Binding();
+			    if (ref.Depth() > 0 || binding.table_index != info.table_index ||
+			        binding.column_index >= info.column_ids.size() ||
+			        (column.IsValid() && column != binding.column_index)) {
+				    above = true;
+				    return;
+			    }
+			    column = binding.column_index;
+		    });
+		if (above) {
+			selectivity.above = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
+		} else if (column.IsValid()) {
+			auto column_id = info.column_ids[column];
+			selectivity.scan = MinValue(selectivity.scan, MinSelectivity(context, table, column_id, *filter));
+		}
+	});
+	return selectivity;
+}
+
 unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientContext &context,
                                                                        const MultiFileOptions &options,
                                                                        MultiFilePushdownInfo &info,
@@ -384,6 +476,12 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 	table_filter_set.Finalize();
 
 	auto pushdown_info = filter_info ? filter_info->Copy() : make_uniq<FilterPushdownInfo>();
+	// only a scan that a join reads is counted, DuckDB rates its filters then
+	auto selectivity = min_selectivity;
+	if (read_info.feeds_join) {
+		selectivity =
+		    RateFilters(context, read_info.table, info, combiner, table_filter_set, pushdown_results, selectivity);
+	}
 
 	for (auto &entry : table_filter_set.ColumnFilters()) {
 		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];
@@ -427,11 +525,15 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 	}
 
 	if (pushdown_info->Empty()) {
+		// a later pushdown starts from the filters that prune no file
+		min_selectivity = selectivity;
 		return nullptr;
 	}
 
-	return make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
-	                                        std::move(pushdown_info));
+	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
+	                                               std::move(pushdown_info));
+	result->min_selectivity = selectivity;
+	return std::move(result);
 }
 
 FileExpandResult DuckLakeMultiFileList::GetExpandResult() const {
@@ -442,53 +544,14 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 	return GetFiles().size();
 }
 
-//! Whether DuckDB rates the filter by the distinct values or the NULLs of its column
-static bool RatedByColumnStatistics(const Expression &expr, BaseStatistics &stats) {
-	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-			if (RatedByColumnStatistics(*child, stats)) {
-				return true;
-			}
-		}
-		return false;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-	    expr.Cast<BoundFunctionExpression>().Function().GetName() == "!~~") {
-		return !stats.CanHaveNull();
-	}
-	if (!BoundComparisonExpression::IsComparison(expr) || expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
-		return false;
-	}
-	auto distinct_count = stats.GetDistinctCount();
-	if (distinct_count == 0) {
-		auto value_range = RelationStatisticsHelper::NumericStatsDistinctCount(stats);
-		distinct_count = value_range.IsValid() ? value_range.GetIndex() : 0;
-	}
-	return distinct_count > 1;
-}
-
-idx_t DuckLakeMultiFileList::GetPrunedRecordCount(ClientContext &context, idx_t cardinality) const {
+idx_t DuckLakeMultiFileList::GetPrunedRecordCount(ClientContext &context) const {
 	lock_guard<mutex> l(file_lock);
-	if (pruned_record_count.IsValid()) {
-		return pruned_record_count.GetIndex();
-	}
-	auto counted_filters = filter_info->Copy();
-	for (auto &entry : filter_info->column_filters) {
-		auto &filter = entry.second;
-		auto column = read_info.table.GetRootField(FieldIndex(filter.column_field_index));
-		auto stats = column ? read_info.table.GetStatistics(context, *column) : nullptr;
-		// DuckDB rates such a filter itself, the files it rules out would count twice
-		if (stats && cardinality > 1 && RatedByColumnStatistics(*filter.table_filter->expr, *stats)) {
-			counted_filters->column_filters.erase(entry.first);
-		}
-	}
-	optional_idx pruned;
-	if (!counted_filters->Empty()) {
+	if (!pruned_record_count.IsValid()) {
 		auto &metadata_manager =
 		    DuckLakeTransaction::Get(context, read_info.table.ParentCatalog()).GetMetadataManager();
-		pruned = metadata_manager.GetPrunedRecordCount(read_info.table, read_info.snapshot, *counted_filters);
+		auto pruned = metadata_manager.GetPrunedRecordCount(read_info.table, read_info.snapshot, *filter_info);
+		pruned_record_count = pruned.IsValid() ? pruned.GetIndex() : 0;
 	}
-	pruned_record_count = pruned.IsValid() ? pruned.GetIndex() : 0;
 	return pruned_record_count.GetIndex();
 }
 
@@ -506,16 +569,25 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 		return nullptr;
 	}
 	idx_t cardinality = record_count.GetIndex();
-	if (filter_info && read_info.feeds_join && !IsTransactionLocal(read_info.table_id)) {
-		cardinality -= MinValue(cardinality, GetPrunedRecordCount(context, cardinality));
-	}
+	idx_t local_rows = 0;
 	for (auto &file : transaction_local_files) {
-		cardinality += file.AddedRowCount();
+		local_rows += file.AddedRowCount();
 	}
 	if (transaction_local_data) {
-		cardinality += transaction_local_data->Count();
+		local_rows += transaction_local_data->Count();
 	}
-	return make_uniq<NodeStatistics>(cardinality);
+	// an estimate of one row cannot fall
+	auto selectivity = min_selectivity.scan * min_selectivity.above;
+	bool counted = filter_info && selectivity * static_cast<double>(cardinality + local_rows) > 1;
+	if (counted && !IsTransactionLocal(read_info.table_id)) {
+		// with this count the estimate of DuckDB stays at or above the rows that no filter rules out
+		auto kept = cardinality - MinValue(cardinality, GetPrunedRecordCount(context)) + local_rows;
+		auto capped = std::ceil(static_cast<double>(kept) / selectivity);
+		if (capped < static_cast<double>(cardinality + local_rows)) {
+			return make_uniq<NodeStatistics>(RelationStatisticsHelper::CardinalityFromDouble(capped));
+		}
+	}
+	return make_uniq<NodeStatistics>(cardinality + local_rows);
 }
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
@@ -603,6 +675,8 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
 	                                               std::move(filter_copy));
 	result->files = GetFiles();
+	result->pruned_record_count = pruned_record_count;
+	result->min_selectivity = min_selectivity;
 	result->has_projection = has_projection;
 	result->projection = projection;
 	result->read_file_list = read_file_list;

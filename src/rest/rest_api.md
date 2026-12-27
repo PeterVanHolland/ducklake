@@ -432,6 +432,9 @@ Returns the sizes of the tables of a snapshot.
 Every table of the snapshot has an entry with the number and the total size of its data files and of its delete
 files, as `ducklake_table_info` lists them.
 
+The request fails for a `snapshot` that the catalog does not have, e.g. because it expired, as it does for an
+unknown `snapshot_id`, where the other requests use a `snapshot` as-is.
+
 `POST /v1/tables/sizes`
 
 Request:

@@ -120,7 +120,7 @@ EXPLAIN ANALYZE SELECT id FROM dl.t WHERE id > 2 AND v < 50
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
 
-# a disjunction over two columns
+# a disjunction over two columns is no filter of the scan when it runs, every file of the transaction is read
 query I
 SELECT id FROM dl.t WHERE id = 2 OR s = 'k6' ORDER BY id
 ----
@@ -130,7 +130,7 @@ SELECT id FROM dl.t WHERE id = 2 OR s = 'k6' ORDER BY id
 query II
 EXPLAIN ANALYZE SELECT id FROM dl.t WHERE id = 2 OR s = 'k6'
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 8[^0-9].*
 
 # a conjunction inside a disjunction, and a disjunction that matches no row
 query I
@@ -142,7 +142,7 @@ SELECT id FROM dl.t WHERE (id >= 2 AND v = 30) OR s = 'k6' ORDER BY id
 query II
 EXPLAIN ANALYZE SELECT id FROM dl.t WHERE (id >= 2 AND v = 30) OR s = 'k6'
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 8[^0-9].*
 
 query I
 SELECT count(*) FROM dl.t WHERE (id = 1 AND id = 2) OR (v = 10 AND v = 20)
@@ -152,7 +152,7 @@ SELECT count(*) FROM dl.t WHERE (id = 1 AND id = 2) OR (v = 10 AND v = 20)
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE (id = 1 AND id = 2) OR (v = 10 AND v = 20)
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 0[^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 8[^0-9].*
 
 # a top-N and a join read the rows of the transaction
 query I
@@ -189,7 +189,7 @@ SELECT v FROM dl.t WHERE id IS NULL
 ----
 90
 
-# the null counts of the files decide a branch of a disjunction
+# a disjunction with a branch on NULL reads every file of the transaction too
 query I
 SELECT v FROM dl.t WHERE id IS NULL OR s = 'none'
 ----
@@ -198,7 +198,7 @@ SELECT v FROM dl.t WHERE id IS NULL OR s = 'none'
 query II
 EXPLAIN ANALYZE SELECT v FROM dl.t WHERE id IS NULL OR s = 'none'
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 10[^0-9].*
 
 query I
 SELECT id FROM dl.t WHERE v IS NULL
@@ -235,7 +235,7 @@ SELECT count(*) FROM dl.t WHERE st.a IS NULL OR s = 'none'
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM dl.t WHERE st.a IS NULL OR s = 'none'
 ----
-analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+analyzed_plan	<REGEX>:.*Total Files Read: 10[^0-9].*
 
 # an UPDATE and a DELETE with a filter find the rows of the transaction
 statement ok

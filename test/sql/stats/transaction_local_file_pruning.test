@@ -432,3 +432,110 @@ SELECT id FROM dl.n WHERE w > 0.1 ORDER BY id
 1
 2
 3
+
+# two joins that differ in one filter share one scan of the files the transaction wrote
+statement ok
+CREATE TABLE dl.j (k INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE dl.jc (k INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.jc VALUES (1, 0)
+
+statement ok
+CREATE TABLE dl.d1 (k INTEGER)
+
+statement ok
+INSERT INTO dl.d1 VALUES (1)
+
+statement ok
+CREATE TABLE dl.d100 (k INTEGER)
+
+statement ok
+INSERT INTO dl.d100 SELECT 1 FROM range(100)
+
+statement ok
+BEGIN
+
+loop i 0 3
+
+statement ok
+INSERT INTO dl.j VALUES (1, {i})
+
+endloop
+
+statement ok
+INSERT INTO dl.jc VALUES (1, 1)
+
+statement ok
+INSERT INTO dl.jc VALUES (1, 2)
+
+# the other table has one row, the shared scan gets the filter of the join
+query II
+SELECT * FROM (SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 0) a,
+(SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 1) b
+----
+1	1
+
+# the other table has 100 rows, the shared scan gets no filter
+query II
+SELECT * FROM (SELECT count(*) FROM dl.j t JOIN dl.d100 d ON t.k = d.k WHERE t.b = 0) a,
+(SELECT count(*) FROM dl.j t JOIN dl.d100 d ON t.k = d.k WHERE t.b = 1) b
+----
+100	100
+
+# three joins
+query III
+SELECT * FROM (SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 0) a,
+(SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 1) b,
+(SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 2) c
+----
+1	1	1
+
+# a committed file beside two files of the transaction
+query III
+SELECT * FROM (SELECT count(*) FROM dl.jc t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 0) a,
+(SELECT count(*) FROM dl.jc t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 1) b,
+(SELECT count(*) FROM dl.jc t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 2) c
+----
+1	1	1
+
+# ranges
+query II
+SELECT * FROM (SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b < 1) a,
+(SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b >= 1) b
+----
+1	2
+
+# the joins as the parts of a union
+query I
+SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 0
+UNION ALL
+SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 1
+----
+1
+1
+
+# a join on an inequality
+query II
+SELECT * FROM (SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k <= d.k WHERE t.b = 0) a,
+(SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k <= d.k WHERE t.b = 1) b
+----
+1	1
+
+# the same joins without the shared scan
+statement ok
+SET disabled_optimizers = 'common_subplan'
+
+query II
+SELECT * FROM (SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 0) a,
+(SELECT count(*) FROM dl.j t JOIN dl.d1 d ON t.k = d.k WHERE t.b = 1) b
+----
+1	1
+
+statement ok
+RESET disabled_optimizers
+
+statement ok
+ROLLBACK

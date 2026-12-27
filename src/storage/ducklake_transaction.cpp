@@ -3328,7 +3328,14 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAndRollback(const vector<
 		}
 	}
 	if (own_connection->HasActiveTransaction()) {
-		own_connection->Rollback();
+		try {
+			own_connection->Rollback();
+		} catch (const std::exception &ex) {
+			// the error of a query stands in front of an error of its rollback that is not severe
+			if (!result || !result->HasError() || DuckLakeTransactionState::IsSevereError(ErrorData(ex))) {
+				throw;
+			}
+		}
 	}
 	return result;
 }

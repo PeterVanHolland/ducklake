@@ -5,6 +5,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "common/ducklake_types.hpp"
@@ -917,16 +918,25 @@ bool PostgresMetadataManager::ServerTakesInlinedRows(ClientContext &context, Dat
 	    StringUtil::Format("BEGIN EXECUTE %s; EXECUTE %s; %s EXCEPTION WHEN program_limit_exceeded THEN %s "
 	                       "WHEN OTHERS THEN %s END",
 	                       SQLString(create), SQLString(insert), answer("fits"), answer("too big"), answer("unknown"));
+	// the wait for a lock outlasts the default deadlock_timeout, after which an autovacuum gives way
+	auto question = "SET LOCAL lock_timeout = '1500ms'; DO " + SQLString::ToString(block);
 	vector<string> queries;
 	queries.push_back(StringUtil::Format("CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, %s, prepare=FALSE)",
-	                                     SQLString("DO " + SQLString::ToString(block))));
+	                                     SQLString(question)));
 	queries.push_back(PostgresQuery(StringUtil::Format("SELECT current_setting(%s, true)", SQLString(probe_setting))));
 	for (auto &query : queries) {
 		SubstituteCatalogPlaceholders(query);
 	}
 	// a transaction of its own keeps the table and a failure of the block away from the transaction of the insert
-	auto result = transaction.ExecuteRawAndRollback(queries);
-	if (result->HasError()) {
+	unique_ptr<QueryResult> result;
+	try {
+		result = transaction.ExecuteRawAndRollback(queries);
+		result->ThrowIfError();
+	} catch (const std::exception &ex) {
+		// a severe error is thrown, any other failure of the question is no answer
+		if (DuckLakeTransactionState::IsSevereError(ErrorData(ex))) {
+			throw;
+		}
 		return true;
 	}
 	for (auto &row : *result) {

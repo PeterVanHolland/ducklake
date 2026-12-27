@@ -6874,9 +6874,18 @@ void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, o
 	}
 }
 
+idx_t DuckLakeMetadataManager::ChangeFeedBound(idx_t end_snapshot) const {
+	// a snapshot of a branch reads main up to the one its chain continues from
+	return transaction.GetCatalog().AttachedChain().SnapshotBound(0, end_snapshot);
+}
+
 bool DuckLakeMetadataManager::ChangeFeedCanShrink(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
-	return start_snapshot.IsValid() && start_snapshot.GetIndex() <= snapshot.snapshot_id &&
-	       SnapshotCanExpire(snapshot.snapshot_id);
+	if (!start_snapshot.IsValid() || start_snapshot.GetIndex() > ChangeFeedBound(snapshot.snapshot_id)) {
+		return false;
+	}
+	// a range whose end the branch keeps can still lose a snapshot of main below it
+	return SnapshotCanExpire(snapshot.snapshot_id) ||
+	       (BranchKeepsSnapshot(snapshot.snapshot_id) && SnapshotCanExpire(start_snapshot.GetIndex()));
 }
 
 string DuckLakeMetadataManager::ExpiredChangeFeedSnapshotMessage(idx_t start_snapshot, idx_t end_snapshot) {
@@ -6888,13 +6897,13 @@ string DuckLakeMetadataManager::ExpiredChangeFeedSnapshotMessage(idx_t start_sna
 string DuckLakeMetadataManager::ChangeFeedSnapshotCountQuery(idx_t start_snapshot, idx_t end_snapshot) const {
 	return StringUtil::Format(
 	    "SELECT count(*) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id BETWEEN %llu AND %llu%s",
-	    start_snapshot, end_snapshot, MainSnapshotFilter());
+	    start_snapshot, ChangeFeedBound(end_snapshot), MainSnapshotFilter());
 }
 
 idx_t DuckLakeMetadataManager::CountChangeFeedSnapshots(idx_t start_snapshot, idx_t end_snapshot) {
 	auto result = Query(ChangeFeedSnapshotCountQuery(start_snapshot, end_snapshot));
 	result->ThrowIfError("Failed to count the snapshots of a change feed in DuckLake: ");
-	auto count = transaction.ExpiredSnapshotCountInMetadataTransaction(start_snapshot, end_snapshot);
+	auto count = transaction.ExpiredSnapshotCountInMetadataTransaction(start_snapshot, ChangeFeedBound(end_snapshot));
 	for (auto &row : *result) {
 		count += row.GetValue<idx_t>(0);
 	}

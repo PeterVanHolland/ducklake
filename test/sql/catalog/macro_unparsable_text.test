@@ -168,3 +168,106 @@ query III
 SELECT lake.plus_one(1), lake.add(1), (SELECT count(*) FROM lake.t)
 ----
 3	2	3
+
+# DuckDB 2.0.0 and 2.0.1 stored the query of a table macro without the parentheses in front of its modifiers
+statement ok
+CREATE MACRO lake.newest() AS TABLE (SELECT id FROM lake.t ORDER BY id DESC LIMIT 2) ORDER BY id LIMIT 1
+
+statement ok
+CREATE MACRO lake.newest_dropped() AS TABLE (SELECT id FROM lake.t ORDER BY id DESC LIMIT 2) ORDER BY id LIMIT 1
+
+query I
+SELECT * FROM lake.newest()
+----
+2
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_macro_impl
+SET sql = 'SELECT id FROM lake.t ORDER BY id DESC LIMIT 2 ORDER BY id LIMIT 1' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_lake.ducklake_macro WHERE macro_name IN ('newest', 'newest_dropped'))
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+query I
+SELECT count(*) FROM lake.t
+----
+3
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement error
+SELECT * FROM lake.newest()
+----
+<REGEX>:.*Binder Error.*newest has no implementation.*one that DuckDB cannot parse \(syntax error.*
+
+statement ok
+CREATE OR REPLACE MACRO lake.newest() AS TABLE
+SELECT id FROM (SELECT id FROM lake.t ORDER BY id DESC LIMIT 2) ORDER BY id LIMIT 1
+
+statement ok
+DROP MACRO TABLE lake.newest_dropped
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+query II
+SELECT (SELECT id FROM lake.newest()), (SELECT count(*) FROM lake.t)
+----
+3	4
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE database_name = 'lake' AND function_name = 'newest_dropped'
+----
+0
+
+# a view with such a text fails when it is used and can be dropped
+statement ok
+CREATE VIEW lake.newest_view AS (SELECT id FROM lake.t ORDER BY id DESC LIMIT 2) ORDER BY id LIMIT 1
+
+query I
+SELECT * FROM lake.newest_view
+----
+3
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_view
+SET sql = 'SELECT id FROM t ORDER BY id DESC LIMIT 2 ORDER BY id LIMIT 1' WHERE view_name = 'newest_view'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+query I
+SELECT count(*) FROM lake.t
+----
+4
+
+statement error
+SELECT * FROM lake.newest_view
+----
+<REGEX>:.*Parser Error.*syntax error.*
+
+statement ok
+DROP VIEW lake.newest_view
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/macro_unparsable_text')
+
+query II
+SELECT (SELECT count(*) FROM lake.t), count(*)
+FROM duckdb_views() WHERE database_name = 'lake' AND view_name = 'newest_view'
+----
+4	0

@@ -1,0 +1,30 @@
+# name: benchmark/micro/read/join_aggregated_range_filtered_fact.benchmark
+# description: Join the groups of 5000 fact rows, a range that leaves one of 24 files, with 1,800,000 dimension rows
+# group: [read]
+
+name Join Aggregated Range Filtered Fact
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/fact_by_day.benchmark.in
+
+# Each join checks its own count, since only the first result is verified
+run
+SELECT count(*) AS matches, sum(g.total) AS total, sum(length(d.name)) AS names
+FROM (SELECT f.k, sum(f.v) AS total FROM lake.fact f WHERE f.v >= 2500000 AND f.v < 2505000 GROUP BY f.k) g
+JOIN lake.dim d ON g.k = d.k WHERE d.k < 1800000;
+@for q in range(1, 125)
+SELECT CASE WHEN count(*) > 2500 THEN sum(g.total) + sum(length(d.name))
+ELSE error('the join must return the groups of three fifths of the dimension') END
+FROM (SELECT f.k, sum(f.v) AS total FROM lake.fact f WHERE f.v >= @{q * 190000} AND f.v < @{q * 190000 + 5000}
+GROUP BY f.k) g JOIN lake.dim d ON g.k = d.k WHERE d.k < 1800000;
+@end
+
+result_query I
+SELECT matches FROM __answer
+----
+3030

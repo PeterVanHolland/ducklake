@@ -1,6 +1,7 @@
 #include "storage/ducklake_inlined_data_reader.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
@@ -11,15 +12,121 @@
 namespace duckdb {
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
-                                                     string table_name_p, vector<MultiFileColumnDefinition> columns_p)
+                                                     Identifier table_name_p,
+                                                     vector<MultiFileColumnDefinition> columns_p)
     : BaseFileReader(info), read_info(read_info), table_name(std::move(table_name_p)) {
 	columns = std::move(columns_p);
 }
+
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
                                                      shared_ptr<DuckLakeInlinedData> data_p,
                                                      vector<MultiFileColumnDefinition> columns_p)
     : BaseFileReader(info), read_info(read_info), data(std::move(data_p)) {
 	columns = std::move(columns_p);
+}
+
+void DuckLakeInlinedDataReader::SetCommittedRows(shared_ptr<DuckLakeCommittedInlinedRows> rows) {
+	committed_rows = std::move(rows);
+}
+
+void DuckLakeInlinedDataReader::GetColumnToRead(const DuckLakeFunctionInfo &read_info,
+                                                DuckLakeMetadataManager &metadata_manager,
+                                                const DuckLakeInlinedColNames &col_names,
+                                                const MultiFileColumnDefinition &col, string &column,
+                                                LogicalType &type) {
+	if (!col.identifier.IsNull() && col.identifier.type().id() == LogicalTypeId::INTEGER) {
+		Identifier virtual_column;
+		switch (IntegerValue::Get(col.identifier)) {
+		case MultiFileReader::ORDINAL_FIELD_ID:
+		case MultiFileReader::ROW_ID_FIELD_ID:
+			virtual_column = col_names.row_id;
+			break;
+		case MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID:
+			if (read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS) {
+				// when scanning deletions end_snapshot is the snapshot marker
+				virtual_column = col_names.end_snapshot;
+			} else {
+				virtual_column = col_names.begin_snapshot;
+			}
+			break;
+		default:
+			break;
+		}
+		if (!virtual_column.empty()) {
+			column = SQLIdentifier::ToString(virtual_column);
+			type = LogicalType::BIGINT;
+			return;
+		}
+	}
+	column = SQLIdentifier::ToString(col.name);
+	if (read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
+		// the flush source already casts its columns
+		column = metadata_manager.CastColumnToTarget(column, col.type);
+	}
+	type = col.type;
+}
+
+shared_ptr<DuckLakeCommittedInlinedRows>
+DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, const Identifier &table_name,
+                                             const vector<MultiFileColumnDefinition> &columns,
+                                             optional_idx &next_file_id) {
+	auto transaction = read_info.GetTransaction();
+	auto &metadata_manager = transaction->GetMetadataManager();
+	auto col_names = metadata_manager.InlinedColNames();
+	auto result = make_shared_ptr<DuckLakeCommittedInlinedRows>();
+	vector<LogicalType> types;
+	for (auto &col : columns) {
+		string column;
+		LogicalType type;
+		GetColumnToRead(read_info, metadata_manager, col_names, col, column, type);
+		result->columns.push_back(std::move(column));
+		types.push_back(std::move(type));
+	}
+	if (transaction->GetCatalog().SupportsBranching()) {
+		// a flush of main since the read takes its file id from the id counter row, at or above this counter
+		result->columns.push_back(
+		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
+	} else {
+		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+	}
+	types.push_back(LogicalType::BIGINT);
+	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
+	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
+	auto &rows = *result->rows->data;
+	if (rows.Count() > 0) {
+		auto file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
+		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
+			next_file_id = file_id;
+		}
+	}
+	return result;
+}
+
+//! Select the columns from rows read before, or return nullptr when one of them was not read
+static shared_ptr<DuckLakeInlinedData> ProjectCommittedRows(ClientContext &context,
+                                                            const DuckLakeCommittedInlinedRows &committed_rows,
+                                                            const vector<string> &columns_to_read) {
+	auto &source = *committed_rows.rows->data;
+	vector<column_t> column_ids;
+	vector<LogicalType> types;
+	for (auto &column : columns_to_read) {
+		auto entry = std::find(committed_rows.columns.begin(), committed_rows.columns.end(), column);
+		if (entry == committed_rows.columns.end()) {
+			return nullptr;
+		}
+		column_ids.push_back(NumericCast<column_t>(entry - committed_rows.columns.begin()));
+		types.push_back(source.Types()[column_ids.back()]);
+	}
+	auto result = make_shared_ptr<DuckLakeInlinedData>();
+	result->data = make_uniq<ColumnDataCollection>(context, types);
+	ColumnDataScanState scan_state;
+	source.InitializeScan(scan_state, column_ids);
+	DataChunk chunk;
+	chunk.Initialize(context, types);
+	while (source.Scan(scan_state, chunk)) {
+		result->data->Append(chunk);
+	}
+	return result;
 }
 
 bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
@@ -41,40 +148,11 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 		vector<string> columns_to_read;
 		vector<LogicalType> expected_types;
 		for (auto &column_id : column_indexes) {
-			auto index = column_id.GetPrimaryIndex();
-			auto &col = columns[index];
-			if (!col.identifier.IsNull() && col.identifier.type().id() == LogicalTypeId::INTEGER) {
-				auto identifier = IntegerValue::Get(col.identifier);
-				string virtual_column;
-				switch (identifier) {
-				case MultiFileReader::ORDINAL_FIELD_ID:
-				case MultiFileReader::ROW_ID_FIELD_ID:
-					virtual_column = col_names.row_id;
-					break;
-				case MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID:
-					if (read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS) {
-						// when scanning deletions end_snapshot is the snapshot marker
-						virtual_column = col_names.end_snapshot;
-					} else {
-						virtual_column = col_names.begin_snapshot;
-					}
-					break;
-				default:
-					break;
-				}
-				if (!virtual_column.empty()) {
-					columns_to_read.push_back(SQLIdentifier::ToString(virtual_column));
-					expected_types.push_back(LogicalType::BIGINT);
-					continue;
-				}
-			}
-			auto column_name = SQLIdentifier::ToString(columns[index].name.GetIdentifierName());
-			if (read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH) {
-				// the flush source already casts its columns
-				column_name = metadata_manager.CastColumnToTarget(column_name, col.type);
-			}
-			columns_to_read.push_back(column_name);
-			expected_types.push_back(col.type);
+			string column;
+			LogicalType type;
+			GetColumnToRead(read_info, metadata_manager, col_names, columns[column_id.GetPrimaryIndex()], column, type);
+			columns_to_read.push_back(std::move(column));
+			expected_types.push_back(std::move(type));
 		}
 		if (deletion_filter) {
 			// we have a deletion filter - the deletions are on row-ids, not on ordinals
@@ -100,27 +178,32 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 				virtual_columns.push_back(InlinedVirtualColumn::NONE);
 			}
 		}
-		unique_ptr<QueryResult> query_result;
-		switch (read_info.scan_type) {
-		case DuckLakeScanType::SCAN_TABLE:
-			query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
-			break;
-		case DuckLakeScanType::SCAN_INSERTIONS:
-			query_result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot,
-			                                                          table_name, columns_to_read);
-			break;
-		case DuckLakeScanType::SCAN_DELETIONS:
-			query_result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot,
-			                                                         table_name, columns_to_read);
-			break;
-		case DuckLakeScanType::SCAN_FOR_FLUSH:
-			query_result = metadata_manager.ReadAllInlinedDataForFlush(read_info.snapshot, table_name, read_info.table,
-			                                                           read_info.flush_sort_order_sql, columns_to_read);
-			break;
-		default:
-			throw InternalException("Unknown DuckLake scan type");
+		if (committed_rows) {
+			data = ProjectCommittedRows(context, *committed_rows, columns_to_read);
 		}
-		data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+		if (!data) {
+			unique_ptr<QueryResult> query_result;
+			switch (read_info.scan_type) {
+			case DuckLakeScanType::SCAN_TABLE:
+				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
+				break;
+			case DuckLakeScanType::SCAN_INSERTIONS:
+				query_result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot,
+				                                                          table_name, columns_to_read);
+				break;
+			case DuckLakeScanType::SCAN_DELETIONS:
+				query_result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot,
+				                                                         table_name, columns_to_read);
+				break;
+			case DuckLakeScanType::SCAN_FOR_FLUSH:
+				query_result = metadata_manager.ReadAllInlinedDataForFlush(
+				    read_info.snapshot, table_name, read_info.table, read_info.flush_sort_order_sql, columns_to_read);
+				break;
+			default:
+				throw InternalException("Unknown DuckLake scan type");
+			}
+			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+		}
 		if (!virtual_columns.empty()) {
 			auto scan_types = data->data->Types();
 			scan_chunk.Initialize(context, scan_types);
@@ -130,16 +213,15 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 			auto &filter = static_cast<DuckLakeDeleteFilter &>(*deletion_filter);
 			vector<idx_t> deleted_ordinals;
 			auto &deleted_row_ids = filter.delete_data->deleted_rows;
-			idx_t current_idx = 0;
 			idx_t ordinal_position = 0;
 			for (auto &chunk : data->data->Chunks()) {
 				auto &row_id_vector = chunk.data.back();
 				auto row_id_data = FlatVector::GetData<int64_t>(row_id_vector);
 				for (idx_t r = 0; r < chunk.size(); r++) {
+					// the rows of a REST catalog are not in row id order
 					auto row_id = NumericCast<idx_t>(row_id_data[r]);
-					if (current_idx < deleted_row_ids.size() && deleted_row_ids[current_idx] == row_id) {
+					if (std::binary_search(deleted_row_ids.begin(), deleted_row_ids.end(), row_id)) {
 						deleted_ordinals.push_back(ordinal_position);
-						current_idx++;
 					}
 					ordinal_position++;
 				}
@@ -266,7 +348,7 @@ AsyncResult DuckLakeInlinedDataReader::Scan(ClientContext &context, GlobalTableF
 			approved_tuple_count = deletion_filter->Filter(file_row_number, approved_tuple_count, sel);
 		}
 		if (filters) {
-			for (auto &entry : *filters) {
+			for (auto &entry : filters->ColumnFilters()) {
 				auto &filter = entry.Filter();
 				if (ExpressionFilter::IsRootOptionalFilter(filter)) {
 					continue;
@@ -293,8 +375,11 @@ void DuckLakeInlinedDataReader::AddVirtualColumn(column_t virtual_column_id) {
 	}
 }
 
+// only reached by pdet/ducklake_internal#112
+// LCOV_EXCL_START
 string DuckLakeInlinedDataReader::GetReaderType() const {
 	return "DuckLake Inlined Data";
 }
+// LCOV_EXCL_STOP
 
 } // namespace duckdb

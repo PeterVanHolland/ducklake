@@ -23,6 +23,8 @@ struct DuckLakeDeleteData {
 	             optional_idx snapshot_filter = optional_idx()) const;
 
 	bool HasEmbeddedSnapshots() const;
+	//! Drops the deletes dated past the snapshot
+	void TrimToSnapshot(idx_t snapshot_id);
 
 	optional_idx GetSnapshotForPosition(idx_t position) const;
 };
@@ -39,7 +41,6 @@ public:
 	DuckLakeDeleteFilter();
 
 	shared_ptr<DuckLakeDeleteData> delete_data;
-	optional_idx max_row_count;
 
 	optional_idx snapshot_filter;
 
@@ -47,7 +48,6 @@ public:
 	void Initialize(ClientContext &context, const DuckLakeFileData &delete_file);
 	void Initialize(const DuckLakeInlinedDataDeletes &inlined_deletes);
 	void Initialize(ClientContext &context, const DuckLakeDeleteScanEntry &delete_scan);
-	void SetMaxRowCount(idx_t max_row_count);
 	void SetSnapshotFilter(idx_t snapshot_filter);
 
 	static DeleteFileScanResult ScanDeleteFile(ClientContext &context, const DuckLakeFileData &delete_file,

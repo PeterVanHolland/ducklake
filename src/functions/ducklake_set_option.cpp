@@ -9,8 +9,7 @@
 namespace duckdb {
 
 static void ValidateCanEnableInlining(const DuckLakeCatalog &catalog, DuckLakeTableEntry &table) {
-	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog.SupportsV1_1Metadata(),
-	                                        table.name.GetIdentifierName());
+	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog, table.name);
 }
 
 static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
@@ -19,11 +18,11 @@ static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
 		auto &table = table_ref.get();
 		SchemaIndex override_scope_id;
 		if (global_scope) {
-			override_scope_id = table.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
+			override_scope_id = table.GetSchemaId();
 		}
 		string override_val;
-		if (catalog.TryGetScopedConfigOption("data_inlining_row_limit", override_val, override_scope_id,
-		                                     table.GetTableId(), &table.GetTableOptions()) &&
+		DuckLakeOptionScope scope(override_scope_id, table.GetTableId(), &table.GetTableOptions());
+		if (catalog.TryGetScopedConfigOption("data_inlining_row_limit", override_val, scope) &&
 		    std::stoull(override_val) == 0) {
 			continue;
 		}
@@ -45,14 +44,6 @@ static void ValidateNoReservedInliningColumns(ClientContext &context, DuckLakeCa
 	}
 }
 
-static string GetScopeName(const TableFunctionBindInput &input, const string &name) {
-	auto entry = input.named_parameters.find(Identifier(name));
-	if (entry == input.named_parameters.end() || entry->second.IsNull()) {
-		return string();
-	}
-	return StringValue::Get(entry->second);
-}
-
 struct DuckLakeSetOptionData : public TableFunctionData {
 	DuckLakeSetOptionData(DuckLakeCatalog &catalog, DuckLakeConfigOption option_p)
 	    : catalog(catalog), option(std::move(option_p)) {
@@ -65,6 +56,7 @@ struct DuckLakeSetOptionData : public TableFunctionData {
 static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, TableFunctionBindInput &input,
                                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, DatabaseModificationType::ALTER_TABLE);
 	DuckLakeConfigOption config_option;
 	auto &option = config_option.option.key;
 	auto &value = config_option.option.value;
@@ -76,8 +68,8 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 	auto &val = input.inputs[2];
 
 	value = DuckLakeUtil::ParseConfigOptionValue(context, option, val);
-	auto schema = GetScopeName(input, "schema");
-	auto table = GetScopeName(input, "table_name");
+	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema");
+	auto table = DuckLakeTableFunctionUtil::GetStringOption(input, "table_name");
 	DuckLakeUtil::ValidateConfigOptionScope(option, !schema.empty(), !table.empty());
 
 	optional_ptr<DuckLakeTableEntry> table_entry;
@@ -105,8 +97,7 @@ static unique_ptr<FunctionData> DuckLakeSetOptionBind(ClientContext &context, Ta
 		}
 	}
 
-	return_types.push_back(LogicalType::BOOLEAN);
-	names.push_back("Success");
+	DuckLakeTableFunctionUtil::SuccessReturnType(return_types, names);
 	return make_uniq<DuckLakeSetOptionData>(catalog, std::move(config_option));
 }
 

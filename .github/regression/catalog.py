@@ -16,6 +16,8 @@ ATTACH = re.compile(r"(IF NOT EXISTS\s+)?(\S+)\s+AS\s+(\w+)(?:\s*\((.*)\))?", re
 REFERENCE = re.compile(r"^\s*(?:include|template)\s+(\S+)", re.IGNORECASE | re.MULTILINE)
 VERBATIM = re.compile(r"^\s*(?:load|run|init|cleanup|reload)\s+(\S+)\s*$", re.IGNORECASE | re.MULTILINE)
 PLACEHOLDER = re.compile(r"\$\{\w+\}")
+# A REST client attaches to a server, which serves the lake whatever its metadata catalog
+DIRECT_ATTACH = re.compile(r"'ducklake:(?!rest:)")
 DATABASE = re.compile(r"[a-z0-9_-]+")
 BLOCK = re.compile(r"@(for|if|end)\b\s*(.*?)")
 LOOP = re.compile(r"(\w+)\s+in\s+range\((.*)\)")
@@ -65,6 +67,37 @@ class DuckDBCatalog:
 
     def rollback(self, source, target):
         return ["ROLLBACK;"]
+
+
+class SQLiteCatalog(DuckDBCatalog):
+    """Keeps detached, committed SQLite metadata files in the benchmark directory"""
+
+    def header(self):
+        return ["require sqlite_scanner", ""]
+
+    def reset_sidecars(self, store):
+        # Targets are detached; discard recovery state left by a killed benchmark before replacing its database.
+        return [
+            f"COPY (SELECT ''::BLOB AS content) TO '${{BENCHMARK_DIR}}/{store}.db{suffix}' (FORMAT blob);"
+            for suffix in ("-journal", "-wal", "-shm")
+        ]
+
+    def create(self, store):
+        # SQLite initializes a zero-byte database on attach.
+        return self.reset_sidecars(store) + [
+            f"COPY (SELECT ''::BLOB AS content) TO '${{BENCHMARK_DIR}}/{store}.db' (FORMAT blob);"
+        ]
+
+    def attach(self, if_not_exists, store, alias, options):
+        suffix = f" ({options})" if options else ""
+        return [f"ATTACH {if_not_exists}'ducklake:sqlite:${{BENCHMARK_DIR}}/{store}.db' AS {alias}{suffix};"]
+
+    def copy(self, source, target):
+        # Fixtures detach before copying, so SQLite has closed its journal.
+        return self.reset_sidecars(target) + [
+            f"COPY (SELECT content FROM read_blob('${{BENCHMARK_DIR}}/{source}.db'))",
+            f"TO '${{BENCHMARK_DIR}}/{target}.db' (FORMAT blob);",
+        ]
 
 
 class PostgresCatalog:
@@ -163,7 +196,7 @@ def iterations(directive, arguments, variables):
 def render_line(line, catalog, variables):
     line = SUBSTITUTION.sub(lambda value: str(evaluate(value.group(1), variables)), line)
     stripped = line.strip()
-    if "'ducklake:" in stripped:
+    if DIRECT_ATTACH.search(stripped):
         raise ValueError("attach DuckLake catalogs with @attach, so every metadata catalog can render them")
     if not stripped.startswith("@"):
         return [line]
@@ -222,12 +255,12 @@ def benchmark_path(path):
 
 
 def check_verbatim_files(repository, path, text):
-    """Rejects the SQL files that blocks read verbatim when they attach a DuckLake, since nothing renders them"""
+    """Rejects SQL files that blocks read verbatim when they attach a DuckLake directly, since nothing renders them"""
     for reference in VERBATIM.findall(text):
         # A template parameter can stand for any part of the name, so check every file the reference could name
         pattern = os.path.join(repository, PLACEHOLDER.sub("*", reference).lower())
         for file in glob.glob(pattern):
-            if os.path.isfile(file) and b"'ducklake:" in Path(file).read_bytes():
+            if os.path.isfile(file) and DIRECT_ATTACH.search(Path(file).read_text(encoding="utf-8", errors="replace")):
                 name = os.path.relpath(file, repository)
                 raise ValueError(f"{path}: {name} attaches a DuckLake directly; attach it with @attach instead")
 
@@ -262,12 +295,16 @@ def render_root(repository, root, benchmarks, catalog):
 
 
 def create_catalog(name, database):
-    return PostgresCatalog(database) if name == "postgres" else DuckDBCatalog()
+    if name == "postgres":
+        return PostgresCatalog(database)
+    if name == "sqlite":
+        return SQLiteCatalog()
+    return DuckDBCatalog()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--catalog", choices=("duckdb", "postgres"), default="duckdb")
+    parser.add_argument("--catalog", choices=("duckdb", "postgres", "sqlite"), default="duckdb")
     parser.add_argument("--postgres-database", default="ducklake_regression", help="default pg_database argument")
     parser.add_argument("root", type=Path, help="new directory to pass to the benchmark runner as --root-dir")
     parser.add_argument("benchmarks", nargs="+", help="benchmark files to render")

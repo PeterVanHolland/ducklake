@@ -57,19 +57,16 @@ static string GetPostgresStatsType(const LogicalType &type) {
 		return "BOOLEAN";
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::SMALLINT:
-		return "SMALLINT";
 	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::USMALLINT:
-		return "INTEGER";
-	case LogicalTypeId::BIGINT:
 	case LogicalTypeId::UINTEGER:
-		return "BIGINT";
 	case LogicalTypeId::UBIGINT:
 	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::UHUGEINT:
 	case LogicalTypeId::DECIMAL:
-		// a decimal bound can exceed the precision of the column
+		// a bound can exceed the range or the precision of the column
 		return "NUMERIC";
 	case LogicalTypeId::FLOAT:
 		return "REAL";
@@ -205,6 +202,23 @@ static string PostgresSafeTemporalStatsCast(const string &stats, const LogicalTy
 	    stats, regex, valid_date, value, GetPostgresStatsType(type), stats, stats, GetPostgresStatsType(type));
 }
 
+//! A file can have bounds of another type of its column, they give NULL where this type cannot hold them
+static string PostgresSafeStatsCast(const string &stats, const LogicalType &type) {
+	auto cast = stats + "::" + GetPostgresStatsType(type);
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+		return StringUtil::Format("(CASE WHEN %s IN ('true', 'false', '1', '0') THEN %s END)", stats, cast);
+	case LogicalTypeId::FLOAT:
+		cast = StringUtil::Format("CASE WHEN abs(%s::DOUBLE PRECISION) BETWEEN 1.2e-38 AND 3.4e38 "
+		                          "OR %s::DOUBLE PRECISION = 0 THEN %s END",
+		                          stats, stats, cast);
+		break;
+	default:
+		break;
+	}
+	return StringUtil::Format("(CASE WHEN %s NOT IN ('true', 'false') THEN %s END)", stats, cast);
+}
+
 string PostgresMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type,
                                                   StatsCastType cast_type) {
 	if (IsPostgresTemporalStatsType(type)) {
@@ -220,7 +234,7 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 		return BoundOrInfinity(cast, GetPostgresStatsType(type), cast_type);
 	}
 	if (CanCastPostgresStatsForValueComparison(type)) {
-		return stats + "::" + GetPostgresStatsType(type);
+		return PostgresSafeStatsCast(stats, type);
 	}
 	if (type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::UUID) {
 		return DuckLakeUtil::WithBinaryCollation(stats);

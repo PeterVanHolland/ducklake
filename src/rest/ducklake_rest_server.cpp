@@ -510,6 +510,10 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 #else
 	// an idle connection does not hold a thread, so clients can keep more connections than the server has threads
 	server->set_keep_alive_parking(true);
+	// one worker stays, more start with the requests and end when idle, as each worker keeps freed memory
+	server->new_task_queue = []() {
+		return make_uniq<duckdb_httplib::ThreadPool>(1, CPPHTTPLIB_THREAD_POOL_MAX_COUNT).release();
+	};
 #endif
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {

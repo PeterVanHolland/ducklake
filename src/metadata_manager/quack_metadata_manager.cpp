@@ -16,17 +16,18 @@ namespace duckdb {
 QuackMetadataManager::QuackMetadataManager(DuckLakeTransaction &transaction) : DuckLakeMetadataManager(transaction) {
 }
 
+static string QuackQueryByName(const Identifier &database_name, const string &query) {
+	return StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)",
+	                          SQLString::ToString(database_name.GetIdentifierName()), SQLString(query));
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	lock_guard<std::recursive_mutex> guard(ducklake_catalog.GetMetadataQueryLock());
 	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
 	SubstituteCatalogPlaceholders(query, schema_identifier);
 
-	auto metadata_catalog_name_literal =
-	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
-	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
-	                                  SQLString(query));
-	auto result = transaction.ExecuteRaw(std::move(wrapper));
+	auto result = transaction.ExecuteRaw(QuackQueryByName(ducklake_catalog.MetadataDatabaseName(), query));
 	if (result->HasError()) {
 		// cleanup
 		string reset = "ROLLBACK; BEGIN TRANSACTION;";
@@ -52,6 +53,29 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 			break;
 		}
 		result = fresh_conn.Query(query);
+	}
+	if (result->HasError()) {
+		return std::move(result);
+	}
+	// the values of a lake are sent and read through Quack as a DuckDB database stores them
+	auto &metadata_name = transaction.GetCatalog().MetadataDatabaseName();
+	auto type_query = "SELECT type FROM duckdb_databases() WHERE " +
+	                  DuckLakeUtil::WithBinaryCollation("database_name") + " = current_database()";
+	auto type_result = fresh_conn.Query(QuackQueryByName(metadata_name, type_query));
+	if (type_result->HasError()) {
+		// LCOV_EXCL_START
+		return std::move(type_result);
+		// LCOV_EXCL_STOP
+	}
+	string database_type = "unknown";
+	for (auto &row : *type_result) {
+		database_type = row.GetValue<string>(0);
+	}
+	if (!StringUtil::CIEquals(database_type, "duckdb")) {
+		fresh_conn.Query("DETACH " + SQLQuotedIdentifier::ToString(metadata_name));
+		throw InvalidInputException("The Quack server serves a database of type \"%s\". DuckLake needs a DuckDB "
+		                            "database behind Quack, attach a database of another type directly instead",
+		                            database_type);
 	}
 	return std::move(result);
 }

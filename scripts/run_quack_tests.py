@@ -52,6 +52,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -68,6 +69,7 @@ DEFAULT_TOKEN = "ducklake-test-token"
 DEFAULT_TIMEOUT = 120  # seconds per test
 SIDECAR_STARTUP_TIMEOUT = 5.0  # seconds to wait for :PORT to listen
 SIDECAR_SHUTDOWN_TIMEOUT = 10.0  # seconds to wait for the sidecar to exit on its own
+SIDECAR_DATABASE_ENV = "QUACK_SIDECAR_DATABASE"  # a test names the database its sidecar serves with require-env
 
 
 @dataclass(frozen=True)
@@ -95,12 +97,7 @@ def discover_tests(sql_dir: Path, include_slow: bool) -> list[Path]:
     return sorted(found)
 
 
-def verify_local_quack(duckdb_bin: Path, local_extension_repo: Path) -> tuple[bool, str]:
-    # Pre-flight: confirm the locally-built quack loads, so CI fails fast with a clear
-    # message instead of every sidecar dying mid-run. Force-install from the build
-    # repository (never the network) via the same duckdb binary the sidecar uses, so both
-    # resolve to the same extension directory and a stale quack can't shadow this build's.
-    sql = f"FORCE INSTALL quack FROM '{local_extension_repo}'; LOAD quack; SELECT 1;"
+def run_sql(duckdb_bin: Path, sql: str) -> tuple[bool, str]:
     try:
         proc = subprocess.run(
             [str(duckdb_bin), "-unsigned", "-c", sql],
@@ -109,11 +106,19 @@ def verify_local_quack(duckdb_bin: Path, local_extension_repo: Path) -> tuple[bo
             timeout=120,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as ex:
-        return False, f"failed to invoke duckdb for quack install: {ex}"
+        return False, f"failed to invoke duckdb: {ex}"
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip()
-        return False, f"install/load returned {proc.returncode}:\n{tail}"
+        return False, f"duckdb returned {proc.returncode}:\n{tail}"
     return True, ""
+
+
+def verify_local_quack(duckdb_bin: Path, local_extension_repo: Path) -> tuple[bool, str]:
+    # Pre-flight: confirm the locally-built quack loads, so CI fails fast with a clear
+    # message instead of every sidecar dying mid-run. Force-install from the build
+    # repository (never the network) via the same duckdb binary the sidecar uses, so both
+    # resolve to the same extension directory and a stale quack can't shadow this build's.
+    return run_sql(duckdb_bin, f"FORCE INSTALL quack FROM '{local_extension_repo}'; LOAD quack; SELECT 1;")
 
 
 def load_skip_set(config_path: Path) -> set[str]:
@@ -152,7 +157,29 @@ def wait_for_port(port: int, timeout: float, sidecar: subprocess.Popen) -> bool:
     return False
 
 
-def start_sidecar(duckdb_bin: Path, port: int, token: str, log_path: Path) -> subprocess.Popen:
+def sidecar_database_type(test_path: Path) -> str:
+    pattern = rf"^require-env {SIDECAR_DATABASE_ENV} (\S+)$"
+    match = re.search(pattern, test_path.read_text(errors="replace"), re.MULTILINE)
+    return match[1] if match else ""
+
+
+def can_load_extension(duckdb_bin: Path, name: str) -> bool:
+    # A linked or installed extension loads as it is, one that the build only made loadable is installed first
+    installs = ("", f"FORCE INSTALL {name} FROM '{duckdb_bin.parent / 'repository'}'; ")
+    return any(run_sql(duckdb_bin, f"{install}LOAD {name};")[0] for install in installs)
+
+
+def create_sqlite_database(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    connection = sqlite3.connect(path)
+    # An empty file is no SQLite database, the version makes SQLite write its header
+    connection.execute("PRAGMA user_version = 1")
+    connection.close()
+
+
+def start_sidecar(
+    duckdb_bin: Path, port: int, token: str, log_path: Path, database: Path | None = None
+) -> subprocess.Popen:
     sql = (
         # The pre-flight installed the locally-built quack, which LOAD finds
         "LOAD httpfs;\n"
@@ -163,7 +190,7 @@ def start_sidecar(duckdb_bin: Path, port: int, token: str, log_path: Path) -> su
     # more input, without using the CPU, until we stop it.
     log_file = open(log_path, "wb")
     proc = subprocess.Popen(
-        [str(duckdb_bin), "-unsigned"],
+        [str(duckdb_bin), "-unsigned"] + ([str(database)] if database else []),
         stdin=subprocess.PIPE,
         stdout=log_file,
         stderr=subprocess.STDOUT,
@@ -258,7 +285,15 @@ def run_one_test(
     if port_in_use(worker.port):
         return TestResult(test_path, "infra", 0.0, f"port {worker.port} already in use")
 
-    sidecar = start_sidecar(duckdb_bin, worker.port, token, worker.sidecar_log)
+    database = None
+    env = None
+    if sidecar_database_type(test_path) == "sqlite":
+        if not can_load_extension(duckdb_bin, "sqlite_scanner"):
+            return TestResult(test_path, "skipped", 0.0)
+        database = worker.sidecar_log.with_suffix(".sqlite")
+        create_sqlite_database(database)
+        env = dict(os.environ, **{SIDECAR_DATABASE_ENV: "sqlite"})
+    sidecar = start_sidecar(duckdb_bin, worker.port, token, worker.sidecar_log, database)
     try:
         if not wait_for_port(worker.port, SIDECAR_STARTUP_TIMEOUT, sidecar):
             stop_sidecar(sidecar)
@@ -287,6 +322,7 @@ def run_one_test(
                 str(rel),
             ],
             cwd=str(REPO_ROOT),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

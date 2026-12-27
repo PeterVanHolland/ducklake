@@ -1,0 +1,48 @@
+# name: test/sql/quack/attach_server_database_type.test
+# description: a Quack server that serves a SQLite database is refused before DuckLake writes to it
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require quack
+
+require sqlite_scanner
+
+require-env QUACK_SIDECAR_DATABASE sqlite
+
+test-env DATA_PATH {TEST_DIR}
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_server_database_type')
+----
+serves a database of type "sqlite"
+
+# the refused attach created no table on the server and holds no connection to it
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS server
+
+query I
+SELECT count(*)
+FROM quack_query_by_name('server', 'SELECT 1 FROM duckdb_tables() WHERE database_name = current_database()')
+----
+0
+
+query I
+SELECT * FROM quack_query_by_name('server', 'SELECT count(*) FROM quack_active_connections()')
+----
+1
+
+# the name is free for a lake that attaches a database of that type itself
+statement ok
+ATTACH 'ducklake:sqlite:{DATA_PATH}/attach_server_database_type.sqlite' AS lake
+(DATA_PATH '{DATA_PATH}/attach_server_database_type')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+query I
+SELECT * FROM lake.t
+----
+42

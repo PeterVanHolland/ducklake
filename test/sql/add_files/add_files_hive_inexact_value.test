@@ -285,3 +285,157 @@ query II
 SELECT id, p FROM lake.h
 ----
 1	2024-01-01 00:00:00
+
+# a FLOAT and a DOUBLE read digits that are too small for a decimal, so such a number is not exact
+statement ok
+CREATE TABLE lake.e (id INTEGER, p INTEGER);
+
+statement ok
+CREATE TABLE lake.ed (id INTEGER, p DECIMAL(10,0));
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, '1e2'), (2, '1.0'), (3, '1e0'), (4, '-0'), (5, '+1')) v(id, p)) TO '{DATA_PATH}/add_files_hive_inexact_value_src20' (FORMAT parquet, PARTITION_BY (p));
+
+statement ok
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src20/**/*.parquet', hive_partitioning => true);
+
+statement ok
+CALL ducklake_add_data_files('lake', 'ed', '{DATA_PATH}/add_files_hive_inexact_value_src20/**/*.parquet', hive_partitioning => true);
+
+statement ok
+COPY (SELECT * FROM (VALUES (6, '1e-39'), (7, '1e-1'), (8, '0.4'), (9, '0.5'), (10, '1e-100'), (11, '16777217.00000000000000000000000000000001')) v(id, p)) TO '{DATA_PATH}/add_files_hive_inexact_value_src21' (FORMAT parquet, PARTITION_BY (p));
+
+statement error
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=1e-39/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1e-39", but this value does not convert exactly to the column type "INTEGER"
+
+statement error
+CALL ducklake_add_data_files('lake', 'ed', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=1e-39/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1e-39", but this value does not convert exactly to the column type "DECIMAL(10,0)"
+
+statement error
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=1e-1/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1e-1", but this value does not convert exactly to the column type "INTEGER"
+
+statement error
+CALL ducklake_add_data_files('lake', 'ed', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=1e-1/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1e-1", but this value does not convert exactly to the column type "DECIMAL(10,0)"
+
+statement error
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=0.4/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "0.4", but this value does not convert exactly to the column type "INTEGER"
+
+statement error
+CALL ducklake_add_data_files('lake', 'ed', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=0.4/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "0.4", but this value does not convert exactly to the column type "DECIMAL(10,0)"
+
+statement error
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=0.5/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "0.5", but this value does not convert exactly to the column type "INTEGER"
+
+statement error
+CALL ducklake_add_data_files('lake', 'ed', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=0.5/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "0.5", but this value does not convert exactly to the column type "DECIMAL(10,0)"
+
+# only a DOUBLE tells 1e-100 from 0, and only a FLOAT the last text from 16777217
+statement error
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=1e-100/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "1e-100", but this value does not convert exactly to the column type "INTEGER"
+
+statement error
+CALL ducklake_add_data_files('lake', 'e', '{DATA_PATH}/add_files_hive_inexact_value_src21/p=16777217.00000000000000000000000000000001/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "16777217.00000000000000000000000000000001", but this value does not convert exactly to the column type "INTEGER"
+
+statement ok
+ALTER TABLE lake.e ALTER COLUMN p TYPE DOUBLE;
+
+statement ok
+ALTER TABLE lake.ed ALTER COLUMN p TYPE DOUBLE;
+
+query IR
+SELECT id, p FROM lake.e ORDER BY id
+----
+1	100.0
+2	1.0
+3	1.0
+4	-0.0
+5	1.0
+
+query IR
+SELECT id, p FROM lake.ed ORDER BY id
+----
+1	100.0
+2	1.0
+3	1.0
+4	-0.0
+5	1.0
+
+query II
+SELECT (SELECT count(*) FROM lake.e WHERE p = 0), (SELECT count(*) FROM lake.ed WHERE p = 0)
+----
+1	1
+
+# infinity is the same instant in every time zone, so it imports without time zone casts
+statement ok
+SET disable_timestamptz_casts = true
+
+statement ok
+CREATE TABLE lake.i (id INTEGER, d DATE, ts TIMESTAMP);
+
+statement ok
+COPY (SELECT 1 AS id, 'infinity' AS d, '-infinity' AS ts) TO '{DATA_PATH}/add_files_hive_inexact_value_src22' (FORMAT parquet, PARTITION_BY (d, ts));
+
+statement ok
+CALL ducklake_add_data_files('lake', 'i', '{DATA_PATH}/add_files_hive_inexact_value_src22/**/*.parquet', hive_partitioning => true);
+
+query ITT
+SELECT id, d, ts FROM lake.i
+----
+1	infinity	-infinity
+
+statement ok
+ALTER TABLE lake.i ALTER COLUMN d TYPE TIMESTAMP;
+
+query ITT
+SELECT id, d, ts FROM lake.i
+----
+1	infinity	-infinity
+
+statement ok
+ALTER TABLE lake.i ALTER COLUMN d TYPE TIMESTAMP_NS;
+
+statement ok
+ALTER TABLE lake.i ALTER COLUMN ts TYPE TIMESTAMP_NS;
+
+query ITT
+SELECT id, d, ts FROM lake.i WHERE d = TIMESTAMP_NS 'infinity' AND ts = TIMESTAMP_NS '-infinity'
+----
+1	infinity	-infinity
+
+# epoch is midnight in UTC as a TIMESTAMPTZ, which is not the midnight of its date in another time zone
+statement ok
+SET disable_timestamptz_casts = false
+
+statement ok
+SET TimeZone = 'America/New_York'
+
+statement ok
+CREATE TABLE lake.ep (id INTEGER, p DATE);
+
+statement ok
+COPY (SELECT 1 AS id, 'epoch' AS p) TO '{DATA_PATH}/add_files_hive_inexact_value_src23' (FORMAT parquet, PARTITION_BY (p));
+
+statement error
+CALL ducklake_add_data_files('lake', 'ep', '{DATA_PATH}/add_files_hive_inexact_value_src23/**/*.parquet', hive_partitioning => true);
+----
+Column "p" exists as a hive partition with value "epoch", but this value does not convert exactly to the column type "DATE"

@@ -1,0 +1,40 @@
+# name: test/sql/stats/float_limit_bounds.test
+# description: bounds at the limits of FLOAT rule out files
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/float_limit_bounds', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE ducklake.t (f FLOAT)
+
+foreach bounds (5),(3.4028235e38) (-3.4028235e38),(-5) (5),('inf') ('-inf'),(-5) (1e-45),(1e-40) (0),(5)
+
+statement ok
+INSERT INTO ducklake.t VALUES {bounds}
+
+endloop
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM ducklake.t WHERE f = 1
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1 .*
+
+foreach limit 3.4028235e38 -3.4028235e38 inf -inf 1e-45
+
+query I
+SELECT count(*) FROM ducklake.t WHERE f = '{limit}'
+----
+1
+
+endloop

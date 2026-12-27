@@ -218,6 +218,10 @@ static bool CanSkipFileByRuntimeFilter(const DuckLakeFileListEntry &file_entry, 
 			continue;
 		}
 		const auto &column_stats = stats_entry->second;
+		if (column_stats.has_contains_nan && !column_filter.column_type.IsFloating()) {
+			// the file was written as FLOAT or DOUBLE, whose bounds are rounded for this type
+			continue;
+		}
 		if (CanSkipFileByTopNDynamicFilter(column_stats, column_filter) ||
 		    CanSkipFileByStatistics(column_stats, column_filter, context)) {
 			return true;

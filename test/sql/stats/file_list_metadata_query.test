@@ -182,8 +182,8 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      WHERE query LIKE 'select*frompostgres_query(%'
        AND query LIKE '%wherecolumn_id=1andtable_id=3%'
        AND query LIKE '%col_1_statsas(%'
-       AND query LIKE '%max_value::realendend)>%'
-       AND query LIKE '%orderby(casewhencol_1_stats.max_value%::realendend)descnullslast%')
+       AND query LIKE '%max_value::real>%'
+       AND query LIKE '%orderby(casewhen%thencol_1_stats.max_value::realend)descnullslast%')
     ELSE true END
 ----
 true
@@ -250,7 +250,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
        AND query LIKE '%wheredata.table_id=4and%'
        AND query LIKE '%col_1_stats.min_valueascol_1_stats_min_value,col_1_stats.max_valueascol_1_stats_max_value%'
        AND query LIKE '%col_2_stats.min_valueascol_2_stats_min_value,col_2_stats.max_valueascol_2_stats_max_value%'
-       AND query LIKE '%orderby(casewhencol_2_stats.max_value%::numericend)descnullslast%'
+       AND query LIKE '%orderby(casewhen%thencol_2_stats.max_value::numericend)descnullslast%'
        AND length(query) - length(replace(query, 'postgres_query', '')) = length('postgres_query')
        AND length(query) - length(replace(query, 'wherecolumn_id=1andtable_id=4', '')) =
            length('wherecolumn_id=1andtable_id=4')

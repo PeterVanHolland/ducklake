@@ -43,7 +43,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
 )
 
 # each column has a bound that its first type cannot hold
-foreach filter i=7 i<9 d=7 f=0.5 f<1
+foreach filter i=7 i<9 d=7 f=0.5 f<1 f>0.1
 
 query I
 SELECT count(*) FROM lake.t AT (VERSION => 7) WHERE {filter}
@@ -56,6 +56,15 @@ query I
 SELECT count(*) FROM lake.t AT (VERSION => 7) WHERE b = true
 ----
 0
+
+foreach filter i=123456792 b=4611686018427387904 n=123456792 coalesce(i,0)=123456792
+
+query I
+SELECT count(*) FROM lake.rounded AT (VERSION => 7) WHERE {filter}
+----
+2
+
+endloop
 
 foreach column i d f b s.x
 

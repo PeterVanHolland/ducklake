@@ -16,21 +16,31 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_
 statement ok
 COPY (SELECT true AS v, 1 AS p) TO '{DATA_PATH}/retyped_boolean' (FORMAT parquet, PARTITION_BY (p))
 
-statement ok
-CREATE TABLE ducklake.t (v BOOLEAN, p BOOLEAN)
+foreach type FLOAT DOUBLE
 
 statement ok
-CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/retyped_boolean/**/*.parquet', hive_partitioning => true)
+CREATE TABLE ducklake.t_{type} (v BOOLEAN, p BOOLEAN)
 
-foreach type INTEGER FLOAT DOUBLE
+statement ok
+CALL ducklake_add_data_files(
+	'ducklake', 't_{type}', '{DATA_PATH}/retyped_boolean/**/*.parquet', hive_partitioning => true
+)
 
 foreach column v p
 
 statement ok
-ALTER TABLE ducklake.t ALTER COLUMN {column} TYPE {type}
+ALTER TABLE ducklake.t_{type} ALTER COLUMN {column} TYPE INTEGER
 
 query I
-SELECT count(*) FROM ducklake.t WHERE {column} = 1
+SELECT count(*) FROM ducklake.t_{type} WHERE {column} = 1
+----
+1
+
+statement ok
+ALTER TABLE ducklake.t_{type} ALTER COLUMN {column} TYPE {type}
+
+query I
+SELECT count(*) FROM ducklake.t_{type} WHERE {column} = 1
 ----
 1
 

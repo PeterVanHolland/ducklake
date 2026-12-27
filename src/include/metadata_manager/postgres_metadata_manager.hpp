@@ -83,6 +83,7 @@ protected:
 	                          PartitionFiles &files) override;
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
+	string StatsCastCondition(const string &stats, const LogicalType &type) const override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 };
 

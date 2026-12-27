@@ -8,13 +8,14 @@ require parquet
 
 unzip data/old_ducklake/merged_retyped_columns.db.gz {TEST_DIR}/merged_retyped_columns.db
 
-# the file of the fixture is read where it is, new files go to the test directory
+# the files of the fixture are read where they are, new files go to the test directory
 statement ok
 ATTACH '{TEST_DIR}/merged_retyped_columns.db' AS raw
 
 statement ok
-UPDATE raw.ducklake_data_file
-SET path = 'data/old_ducklake/merged_retyped_columns/main/t/' || path, path_is_relative = false
+UPDATE raw.ducklake_data_file AS file
+SET path = 'data/old_ducklake/merged_retyped_columns/main/' || table_name || '/' || file.path, path_is_relative = false
+FROM raw.ducklake_table t WHERE t.table_id = file.table_id
 
 statement ok
 DETACH raw
@@ -30,7 +31,7 @@ SELECT * FROM lake.t ORDER BY id
 1	7	7.0	0.5	NULL	NULL
 2	7	7.0	0.5	NULL	NULL
 3	5000000000	7.5	1e+300	2	{'x': 5000000000}
-4	5000000000	7.5	1e-300	2	{'x': 5000000000}
+4	5000000000	inf	1e-300	2	{'x': 5000000000}
 
 # the columns have their first types, which cannot hold the values of the later rows
 query IIIIII
@@ -39,7 +40,7 @@ SELECT * FROM lake.t AT (VERSION => 7) ORDER BY id
 1	7	7	0.5	NULL	NULL
 2	7	7	0.5	NULL	NULL
 
-foreach filter i=7 i<9 d=7 f=0.5 f<1
+foreach filter i=7 i<9 d=7 f=0.5 f<1 f>0.1
 
 query I
 SELECT count(*) FROM lake.t AT (VERSION => 7) WHERE {filter}
@@ -67,6 +68,27 @@ SELECT count(*) FROM lake.t AT (VERSION => 7) JOIN (VALUES (7), (8)) keys(i) USI
 ----
 2
 
+# the later types hold these defaults exactly and print them with fewer digits
+foreach filter i=123456792 b=4611686018427387904 n=123456792 coalesce(i,0)=123456792
+
+query I
+SELECT count(*) FROM lake.rounded AT (VERSION => 7) WHERE {filter}
+----
+2
+
+endloop
+
+# the merge rounded this default to a number outside of the first type
+statement error
+SELECT m FROM lake.rounded AT (VERSION => 7)
+----
+can't be cast because the value is out of range for the destination type INT32
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.rounded AT (VERSION => 7) WHERE i IS NULL
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 0.*
+
 statement ok
 CALL ducklake_create_branch('lake', 'dev', version => 7)
 
@@ -92,3 +114,8 @@ query II
 SELECT id, f FROM dev.t WHERE i < 9
 ----
 1	2.0
+
+query I
+DELETE FROM dev.rounded WHERE b = 4611686018427387904
+----
+2

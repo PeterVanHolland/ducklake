@@ -6897,6 +6897,12 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 	if (storage_type != type) {
 		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
+		if (!type_overridden && !TypeIsNativelySupported(type) && IsDuckDBMetadataType(metadata_type)) {
+			// the profile creates another column type, a column of the type itself holds the values
+			auto type_name = type.ToString();
+			expression = StringUtil::Format("CASE WHEN typeof(%s) = %s THEN CAST(%s AS %s) ELSE %s END", column,
+			                                SQLString(type_name), column, type_name, expression);
+		}
 	}
 	return expression;
 }

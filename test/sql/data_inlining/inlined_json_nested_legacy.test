@@ -21,11 +21,11 @@ CREATE TABLE lk.t (id INTEGER, l JSON[], s STRUCT(j JSON, l JSON[]))
 statement ok
 INSERT INTO lk.t VALUES (1, ['{"id":1}'], {'j': '1', 'l': ['2']})
 
-# the current version writes the JSON leaves as strings, quoted when they hold anything but a plain word
+# a catalog before 2.0 keeps the JSON itself as the elements of a list
 query II
 SELECT l, s FROM __ducklake_metadata_lk.ducklake_inlined_data_1_1
 ----
-['{"id":1}']	{'j': 1, 'l': [2]}
+[{"id":1}]	{'j': 1, 'l': [2]}
 
 # older versions wrote the elements of a JSON list as the JSON itself, with NULL for a missing element and null for
 # a JSON null, and a JSON field of a struct quoted like any string
@@ -84,6 +84,12 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_json_nested_legacy.sqlite' AS lk
 
 statement ok
 INSERT INTO lk.t VALUES (5, ['{"id":5}'], {'j': '5', 'l': ['6']})
+
+# a 2.0 catalog writes the JSON leaves as strings, quoted when they hold anything but a plain word
+query II
+SELECT l, s FROM __ducklake_metadata_lk.ducklake_inlined_data_1_2
+----
+['{"id":5}']	{'j': 5, 'l': [6]}
 
 statement ok
 INSERT INTO __ducklake_metadata_lk.ducklake_inlined_data_1_2

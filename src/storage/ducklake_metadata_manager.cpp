@@ -6895,7 +6895,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 		expression = "decode(" + expression + ")";
 	}
 	if (DuckLakeUtil::InlinedNestedJSONAsText(*this, type)) {
-		// the text keeps the JSON leaves as quoted strings, older versions wrote the JSON itself
+		// the text keeps the JSON leaves as quoted strings, before 2.0 and in older rows it is the JSON itself
 		auto parsed_type = TypeVisitor::VisitReplace(type, [&](const LogicalType &child) -> LogicalType {
 			return child.id() == LogicalTypeId::VARIANT && !TypeIsNativelySupported(child) ? LogicalType::BLOB : child;
 		});

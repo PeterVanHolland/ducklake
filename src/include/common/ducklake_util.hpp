@@ -136,10 +136,11 @@ public:
 	//! The value of an option of an ATTACH, found by its name in any case
 	static optional_ptr<const Value> FindAttachOption(const unordered_map<string, Value> &options, const string &name);
 
-	//! Whether the JSON leaves of a nested column are stored as plain strings in the text of the value
+	//! Whether a nested column with JSON leaves is stored as text
 	static bool InlinedNestedJSONAsText(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
-	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native and
-	//! JSON inside a nested type becomes VARCHAR where nested types are stored as text
+	//! Whether that text is written with the JSON leaves as strings, from 2.0 on
+	static bool WritesInlinedJSONAsStrings(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
+	//! Storage type of an inlined column, a BLOB for VARIANT and VARCHAR for JSON leaves where the catalog stores those
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
 	//! SQL expression encoding or decoding VARIANT leaves in an inlined column
 	static string InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,

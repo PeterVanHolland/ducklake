@@ -541,14 +541,19 @@ static string ChunkRowToSQL(DuckLakeMetadataManager &metadata_manager, ClientCon
 }
 
 bool DuckLakeUtil::InlinedNestedJSONAsText(DuckLakeMetadataManager &metadata_manager, const LogicalType &type) {
-	// a catalog that stores nested values as text writes their JSON leaves as plain strings, quoted like any string
+	// a catalog that stores nested values as text holds their JSON leaves as quoted strings or as the JSON itself
 	return type.IsNested() && !metadata_manager.TypeIsNativelySupported(type) &&
 	       TypeVisitor::Contains(type, [](const LogicalType &child) { return child.IsJSONType(); });
 }
 
+bool DuckLakeUtil::WritesInlinedJSONAsStrings(DuckLakeMetadataManager &metadata_manager, const LogicalType &type) {
+	// versions that open a catalog before 2.0 read the text of a JSON list as JSON
+	return metadata_manager.InlinedColNames().has_branch_id && InlinedNestedJSONAsText(metadata_manager, type);
+}
+
 LogicalType DuckLakeUtil::GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type) {
 	bool variant_native = metadata_manager.TypeIsNativelySupported(LogicalType::VARIANT());
-	bool json_as_text = InlinedNestedJSONAsText(metadata_manager, type);
+	bool json_as_text = WritesInlinedJSONAsStrings(metadata_manager, type);
 	if (variant_native && !json_as_text) {
 		return type;
 	}
@@ -614,7 +619,7 @@ string DuckLakeUtil::InlinedStorageExpression(DuckLakeMetadataManager &metadata_
 	auto storage_type = GetInlinedStorageType(metadata_manager, type);
 	if (storage_type != type) {
 		expression = InlinedVariantExpression(expression, type, true);
-		if (InlinedNestedJSONAsText(metadata_manager, type)) {
+		if (WritesInlinedJSONAsStrings(metadata_manager, type)) {
 			// the JSON leaves become strings, so the text keeps them quoted and apart from missing values
 			expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 		}

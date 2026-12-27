@@ -14,6 +14,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/planner/bound_statement.hpp"
 #include "duckdb/planner/planner_extension.hpp"
+#include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
 
@@ -27,6 +28,7 @@ class Deserializer;
 class DuckLakeFunctions {
 public:
 	//! Table Functions
+	//! The scan of DuckLake tables, a copy of parquet_scan, or a function whose bind reports the missing extension
 	static TableFunction GetDuckLakeScanFunction(DatabaseInstance &instance);
 
 	static unique_ptr<FunctionData> BindDuckLakeScan(ClientContext &context, const TableFunction &function);
@@ -41,7 +43,7 @@ public:
 };
 
 //! Serialize/Deserialize callbacks for DuckLakeScan (used by table macro Copy)
-void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                            const BoundTableFunction &function);
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function);
 
@@ -69,6 +71,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	bool include_local_changes = true;
 	//! Whether a join reads the rows of the scan
 	bool feeds_join = false;
+	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer
+	unique_ptr<DuckLakeBranchChain> chain;
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();

@@ -6238,6 +6238,9 @@ DuckLakeMetadataManager::GetTableRewriteSnapshots(TableIndex table_id, DuckLakeS
 		if (snapshot_id == start_snapshot.snapshot_id) {
 			// what the rewrite that the range begins at lost is before the range
 			rewrite_snapshots.skipped.insert(snapshot_id);
+		} else if (ReadChain(read_chain).OwnerOf(snapshot_id) != 0) {
+			// a branch is written by a build whose expiry keeps the files that a rewrite ended
+			rewrite_snapshots.skipped.insert(snapshot_id);
 		} else {
 			rewrites.insert(snapshot_id);
 		}

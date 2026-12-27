@@ -294,25 +294,23 @@ static void GetDefaultsChangedInLatest(const vector<unique_ptr<DuckLakeFieldId>>
 	}
 }
 
-//! A default that reads as another value when it is stored in one type of its column and read in another
-struct DuckLakePromotedDefault {
+struct DuckLakeRetypedColumn {
 	FieldIndex column_id;
 	bool in_latest = false;
-	//! Whether an earlier type of the column reads the latest default as another value than its own default
-	bool changes_earlier_reads = false;
 	//! Whether the latest type reads the stored default of an earlier type as another value than its own default
 	bool changes_latest_read = false;
+	//! The files that hold the column, filled when one of its types reads the stored default of another differently
 	set<DataFileIndex> files;
 };
 
-static vector<DuckLakePromotedDefault> GetPromotedDefaults(DuckLakeMetadataManager &metadata_manager,
-                                                           TableIndex table_id, const DuckLakeFieldData &latest) {
-	vector<DuckLakePromotedDefault> result;
-	for (auto &entry : metadata_manager.GetPromotedInitialDefaults(table_id)) {
-		DuckLakePromotedDefault promoted;
-		promoted.column_id = entry.first;
+static vector<DuckLakeRetypedColumn> GetRetypedColumns(DuckLakeMetadataManager &metadata_manager, TableIndex table_id,
+                                                       const DuckLakeFieldData &latest) {
+	vector<DuckLakeRetypedColumn> result;
+	for (auto &entry : metadata_manager.GetRetypedColumnDefaults(table_id)) {
+		DuckLakeRetypedColumn retyped;
+		retyped.column_id = entry.first;
 		auto latest_field = latest.GetByFieldIndex(entry.first);
-		promoted.in_latest = latest_field;
+		retyped.in_latest = latest_field;
 		bool stored_reads_differ = false;
 		for (auto &stored_default : entry.second) {
 			for (auto &type_default : entry.second) {
@@ -321,23 +319,20 @@ static vector<DuckLakePromotedDefault> GetPromotedDefaults(DuckLakeMetadataManag
 					continue;
 				}
 				stored_reads_differ = true;
-				promoted.changes_earlier_reads |= latest_field && stored_default.type() == latest_field->Type();
-				promoted.changes_latest_read |= latest_field && type_default.type() == latest_field->Type();
+				retyped.changes_latest_read |= latest_field && type_default.type() == latest_field->Type();
 			}
 		}
 		if (stored_reads_differ) {
-			promoted.files = metadata_manager.GetFilesWithColumns(table_id, {entry.first});
-			result.push_back(std::move(promoted));
+			retyped.files = metadata_manager.GetFilesWithColumns(table_id, {entry.first});
 		}
+		result.push_back(std::move(retyped));
 	}
 	return result;
 }
 
-//! Whether `latest` has a top-level column with an initial default that `older` lacks
-static bool LacksDefaultedColumn(const DuckLakeFieldData &older, const DuckLakeFieldData &latest) {
+static bool LacksTopLevelColumn(const DuckLakeFieldData &older, const DuckLakeFieldData &latest) {
 	for (auto &latest_field : latest.GetFieldIds()) {
-		if (!latest_field->GetColumnData().initial_default.IsNull() &&
-		    !older.GetByFieldIndex(latest_field->GetFieldIndex())) {
+		if (!older.GetByFieldIndex(latest_field->GetFieldIndex())) {
 			return true;
 		}
 	}
@@ -384,19 +379,19 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		}
 		return entry->second;
 	};
-	// per schema version, the promoted defaults of the columns that it lacks
-	unique_ptr<vector<DuckLakePromotedDefault>> promoted_defaults;
-	map<pair<idx_t, bool>, vector<const_reference<DuckLakePromotedDefault>>> added_promoted_defaults;
+	// per schema version, the columns with several types that it lacks
+	unique_ptr<vector<DuckLakeRetypedColumn>> retyped_columns;
+	map<pair<idx_t, bool>, vector<const_reference<DuckLakeRetypedColumn>>> added_retyped_columns;
 	// a merge that can bind the latest schema resolves the version of every candidate in front of the grouping
 	const bool resolves_early = type == CompactionType::MERGE_ADJACENT_TABLES && catalog.SupportsV1_1Metadata();
-	auto get_added_promoted_defaults = [&](idx_t schema_version,
-	                                       bool merged_file) -> vector<const_reference<DuckLakePromotedDefault>> & {
+	auto get_added_retyped_columns = [&](idx_t schema_version,
+	                                     bool merged_file) -> vector<const_reference<DuckLakeRetypedColumn>> & {
 		auto key = make_pair(schema_version, merged_file);
-		auto cached = added_promoted_defaults.find(key);
-		if (cached != added_promoted_defaults.end()) {
+		auto cached = added_retyped_columns.find(key);
+		if (cached != added_retyped_columns.end()) {
 			return cached->second;
 		}
-		auto &result = added_promoted_defaults[key];
+		auto &result = added_retyped_columns[key];
 		if (schema_version == latest_schema_version) {
 			return result;
 		}
@@ -404,25 +399,25 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (!version_table) {
 			return result;
 		}
-		// the default of a column that the schema version lacks can be promoted, a merged file can hold a dropped one
-		bool lacks_default = LacksDefaultedColumn(version_table->GetFieldData(), latest_field_data);
-		if (!lacks_default && (!merged_file || !resolves_early || catalog.OnBranch())) {
+		// a column that the schema version lacks can have several types, a merged file can hold a dropped one
+		bool lacks_column = LacksTopLevelColumn(version_table->GetFieldData(), latest_field_data);
+		if (!lacks_column && (!merged_file || !resolves_early || catalog.OnBranch())) {
 			return result;
 		}
 		if (!catalog.OnBranch()) {
 			// a second type needs two changes of the table behind the schema version, a dropped column a third
 			auto last_change = catalog.GetTableSchemaVersions(transaction, table_id).last_change;
-			if (last_change.IsValid() && last_change.GetIndex() < schema_version + (lacks_default ? 2 : 3)) {
+			if (last_change.IsValid() && last_change.GetIndex() < schema_version + (lacks_column ? 2 : 3)) {
 				return result;
 			}
 		}
-		if (!promoted_defaults) {
-			promoted_defaults = make_uniq<vector<DuckLakePromotedDefault>>(
-			    GetPromotedDefaults(metadata_manager, table_id, latest_field_data));
+		if (!retyped_columns) {
+			retyped_columns = make_uniq<vector<DuckLakeRetypedColumn>>(
+			    GetRetypedColumns(metadata_manager, table_id, latest_field_data));
 		}
-		for (auto &promoted : *promoted_defaults) {
-			if (!version_table->GetFieldData().GetByFieldIndex(promoted.column_id)) {
-				result.push_back(promoted);
+		for (auto &retyped : *retyped_columns) {
+			if (!version_table->GetFieldData().GetByFieldIndex(retyped.column_id)) {
+				result.push_back(retyped);
 			}
 		}
 		return result;
@@ -439,28 +434,28 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 			// DuckLake 1.0 compaction derives the schema of a file from its begin snapshot
 			return false;
 		}
-		bool result = get_version_changes(schema_version).fields_preserved;
-		if (!result) {
+		if (!get_version_changes(schema_version).fields_preserved) {
 			return false;
 		}
-		// writing the latest default of a column that the files lack would change what its earlier types read
-		for (auto &promoted : get_added_promoted_defaults(schema_version, false)) {
-			result = result && !promoted.get().changes_earlier_reads;
+		// a version with an earlier type of a column cannot read it from a file with values of the latest type
+		for (auto &retyped : get_added_retyped_columns(schema_version, false)) {
+			if (retyped.get().in_latest) {
+				return false;
+			}
 		}
-		return result;
+		return true;
 	};
 	// a default stored by an earlier merge reads as another value once the file is written without the column
-	auto drops_stored_default = [&](const DuckLakeCompactionFileEntry &candidate, bool into_latest) -> bool {
+	auto drops_stored_default = [&](const DuckLakeCompactionFileEntry &candidate) -> bool {
 		// only a merge on 1.1 metadata stores the default of a column that the file's schema version lacks
 		if (!candidate.max_partial_file_snapshot.IsValid() || !catalog.SupportsV1_1Metadata()) {
 			return false;
 		}
-		for (auto &entry : get_added_promoted_defaults(candidate.schema_version, true)) {
-			auto &promoted = entry.get();
+		for (auto &entry : get_added_retyped_columns(candidate.schema_version, true)) {
+			auto &retyped = entry.get();
 			// a merged file is read at every version, a rewritten one from the rewrite on
-			bool changes_reads = type == CompactionType::MERGE_ADJACENT_TABLES ? !into_latest || !promoted.in_latest
-			                                                                   : promoted.changes_latest_read;
-			if (changes_reads && promoted.files.count(candidate.file.id)) {
+			bool changes_reads = type == CompactionType::MERGE_ADJACENT_TABLES || retyped.changes_latest_read;
+			if (changes_reads && retyped.files.count(candidate.file.id)) {
 				return true;
 			}
 		}
@@ -520,13 +515,12 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		if (resolves_early && candidate.delete_ratio < 1 && changes_default(candidate)) {
 			continue;
 		}
-		bool into_latest = can_merge_into_latest(candidate.schema_version);
-		if (resolves_early && candidate.delete_ratio < 1 && drops_stored_default(candidate, into_latest)) {
+		if (resolves_early && candidate.delete_ratio < 1 && drops_stored_default(candidate)) {
 			continue;
 		}
 		// construct the compaction group for this file - i.e. the set of candidate files we can compact it with
 		DuckLakeCompactionGroup group;
-		if (!into_latest) {
+		if (!can_merge_into_latest(candidate.schema_version)) {
 			// incompatible with the latest schema - keep this file isolated in its own schema_version group
 			group.schema_version = candidate.schema_version;
 		}
@@ -587,7 +581,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 					}
 					auto leaves_out = [&](idx_t file_idx) {
 						auto &file = files[file_idx];
-						return file.delete_ratio < 1 && (changes_default(file) || drops_stored_default(file, false));
+						return file.delete_ratio < 1 && (changes_default(file) || drops_stored_default(file));
 					};
 					auto first_kept = std::stable_partition(candidate_list.begin(), candidate_list.end(), leaves_out);
 					if (first_kept != candidate_list.begin()) {

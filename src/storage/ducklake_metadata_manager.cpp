@@ -6586,11 +6586,12 @@ HAVING COUNT(DISTINCT column_id) = %d)",
 	return files;
 }
 
-map<FieldIndex, vector<Value>> DuckLakeMetadataManager::GetPromotedInitialDefaults(TableIndex table_id) {
+map<FieldIndex, vector<Value>> DuckLakeMetadataManager::GetRetypedColumnDefaults(TableIndex table_id) {
+	// a file that lacks a nested column with its parent reads NULL, whatever the default
 	auto result = Query(StringUtil::Format(R"(
-SELECT DISTINCT column_id, column_type, initial_default
+SELECT DISTINCT column_id, column_type, CASE WHEN parent_column IS NULL THEN initial_default END
 FROM {METADATA_CATALOG}.ducklake_column
-WHERE table_id = %d AND parent_column IS NULL AND initial_default IS NOT NULL AND column_id IN (
+WHERE table_id = %d AND column_id IN (
 	SELECT column_id
 	FROM {METADATA_CATALOG}.ducklake_column
 	WHERE table_id = %d
@@ -6600,9 +6601,13 @@ WHERE table_id = %d AND parent_column IS NULL AND initial_default IS NOT NULL AN
 	result->ThrowIfError("Failed to get the defaults of the columns that changed their type from DuckLake: ");
 	map<FieldIndex, vector<Value>> defaults;
 	for (auto &row : *result) {
+		auto &column_defaults = defaults[FieldIndex(row.GetValue<idx_t>(0))];
+		if (row.IsNull(2)) {
+			column_defaults.emplace_back();
+			continue;
+		}
 		auto column_type = DuckLakeTypes::FromString(row.GetValue<string>(1));
-		defaults[FieldIndex(row.GetValue<idx_t>(0))].push_back(
-		    Value(row.GetValue<string>(2)).DefaultCastAs(column_type));
+		column_defaults.push_back(Value(row.GetValue<string>(2)).DefaultCastAs(column_type));
 	}
 	return defaults;
 }

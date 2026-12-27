@@ -7435,13 +7435,28 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	}
 
 	bool row_visibility = catalog.SupportsRowVisibility();
+	auto target = StringUtil::Format("%s.%s.%s", SQLQuotedIdentifier::ToString(catalog.MetadataDatabaseName()),
+	                                 SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
+	                                 SQLIdentifier::ToString(table_name));
+	bool duckdb_metadata = DuckLakeMetadataManager::IsDuckDBMetadataType(catalog.MetadataType());
+	bool native_variant = metadata_manager.TypeIsNativelySupported(LogicalType::VARIANT());
+	auto &overrides = metadata_manager.GetMetadataProfile().column_type_overrides;
 	vector<string> projections {"col" + to_string(types.size()), to_string(snapshot.snapshot_id)};
 	if (!row_visibility) {
 		projections.push_back("NULL");
 	}
 	for (idx_t c = 0; c < data.ColumnCount(); c++) {
-		projections.push_back(
-		    DuckLakeUtil::InlinedStorageExpression(metadata_manager, "col" + to_string(c + 1), data.Types()[c]));
+		auto &type = data.Types()[c];
+		auto value = "col" + to_string(c + 1);
+		auto expression = DuckLakeUtil::InlinedStorageExpression(metadata_manager, value, type);
+		auto storage_type = DuckLakeUtil::GetInlinedStorageType(metadata_manager, type);
+		if (duckdb_metadata && native_variant && storage_type != type && !overrides.count(storage_type.id())) {
+			// the profile creates a text column, a column of the type itself gets the text of the value
+			expression = StringUtil::Format(
+			    "CASE WHEN typeof((SELECT #%d FROM %s LIMIT 0)) = %s THEN CAST(%s AS VARCHAR) ELSE %s END",
+			    projections.size() + 1, target, SQLString(type.ToString()), value, expression);
+		}
+		projections.push_back(std::move(expression));
 	}
 	if (row_visibility) {
 		projections.push_back("0");
@@ -7455,11 +7470,8 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	statement->node->select_statement = make_uniq<SelectStatement>();
 	statement->node->select_statement->node = std::move(select);
 	// describe the statement for query logs without its rows
-	statement->query =
-	    StringUtil::Format("INSERT INTO %s.%s.%s SELECT %s FROM inlined_data /* %d rows */",
-	                       SQLQuotedIdentifier::ToString(catalog.MetadataDatabaseName()),
-	                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
-	                       SQLIdentifier::ToString(table_name), StringUtil::Join(projections, ", "), data.Count());
+	statement->query = StringUtil::Format("INSERT INTO %s SELECT %s FROM inlined_data /* %d rows */", target,
+	                                      StringUtil::Join(projections, ", "), data.Count());
 	return std::move(statement);
 }
 

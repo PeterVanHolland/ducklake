@@ -31,8 +31,9 @@ struct RESTArrowStream {
 //! A writer and a reader of Arrow IPC streams. They handle the types that DuckDB exports to Arrow without extension
 //! types, dictionaries and views.
 struct RESTArrowIPC {
-	//! The Arrow IPC stream of a table: the schema is a struct with a child per column, the batches are struct arrays
-	static string Write(const ArrowSchema &schema, const vector<ArrowArray> &batches);
+	//! Appends the Arrow IPC stream of a table, a struct schema with a child per column and struct arrays as batches
+	template <class OUT>
+	static void Write(const ArrowSchema &schema, const vector<ArrowArray> &batches, OUT &out);
 	//! Reads a stream from a region of the data. The arrays of the stream refer to the data
 	static unique_ptr<RESTArrowStream> Read(shared_ptr<const string> data, idx_t offset, idx_t size);
 };

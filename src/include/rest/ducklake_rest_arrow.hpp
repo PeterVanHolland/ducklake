@@ -18,8 +18,10 @@ class ClientContext;
 
 //! The tables that the REST API sends as Arrow IPC streams: the rows of the columns of a table
 struct RESTArrow {
-	//! The Arrow IPC stream of rows. Types that Arrow does not have (UUID, HUGEINT, GEOMETRY, ...) are extension types
-	static string Write(ClientContext &context, const vector<string> &names, const ColumnDataCollection &rows);
+	//! Appends the Arrow IPC stream of rows. Types that Arrow does not have (UUID, HUGEINT, GEOMETRY, ...) are
+	//! extension types
+	template <class OUT>
+	static void Write(ClientContext &context, const vector<string> &names, const ColumnDataCollection &rows, OUT &out);
 	//! Reads the rows of an Arrow IPC stream from a region of the data. The columns are cast to the types, if there
 	//! are any
 	static unique_ptr<ColumnDataCollection> Read(ClientContext &context, shared_ptr<const string> data, idx_t offset,

@@ -16,6 +16,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "common/ducklake_commit_outcome.hpp"
 #include "rest/ducklake_rest_api.hpp"
+#include "rest/ducklake_rest_bytes.hpp"
 #include "rest/ducklake_rest_multipart.hpp"
 
 #include <chrono>
@@ -119,6 +120,8 @@ public:
 	DuckLakeTransaction *transaction;
 	//! The content type of the response, set by the endpoint if it is not JSON
 	string content_type = "application/json";
+	//! The response of an endpoint that wrote a multipart message
+	RESTBytes response_bytes;
 	//! Whether the request published its changes: a failed commit only runs again if it published nothing
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 };
@@ -201,6 +204,9 @@ public:
 		token = std::move(token_p);
 	}
 	void Stop();
+	//! Counts a message that httplib writes from a provider, returns false if the server stops
+	bool StartProviderMessage();
+	void EndProviderMessage();
 	//! Blocks until the server is stopped
 	void Wait();
 
@@ -213,7 +219,7 @@ public:
 	int32_t HandleRequest(const RESTRoute &route, optional_ptr<const string> prefix, const vector<string> &path_values,
 	                      const vector<pair<string, string>> &query, const string &body,
 	                      const string &request_content_type, const string &accept, string &response,
-	                      string &content_type);
+	                      RESTBytes &response_bytes, string &content_type);
 
 private:
 	struct ServedCatalog {
@@ -248,6 +254,11 @@ private:
 	string token;
 	unique_ptr<duckdb_httplib::Server> server;
 	std::thread server_thread;
+	//! The messages that httplib writes from a provider, Stop waits for them as httplib writes none once it stops
+	mutex provider_lock;
+	std::condition_variable provider_messages_written;
+	idx_t provider_messages = 0;
+	bool stopping = false;
 	string listen_uri;
 };
 

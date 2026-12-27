@@ -1,5 +1,7 @@
 #include "rest/ducklake_rest_arrow_ipc.hpp"
 
+#include "rest/ducklake_rest_bytes.hpp"
+
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
@@ -604,8 +606,8 @@ struct ArrowIPCWriter {
 	}
 
 	//! A message of the stream: the header table is created by the callback
-	template <class HEADER>
-	static void AppendMessage(string &out, ArrowIPCHeader header_type, int64_t body_length, HEADER &&create_header,
+	template <class OUT, class HEADER>
+	static void AppendMessage(OUT &out, ArrowIPCHeader header_type, int64_t body_length, HEADER &&create_header,
 	                          FlatBufferBuilder &builder) {
 		auto header = create_header(builder);
 		builder.StartTable();
@@ -620,7 +622,7 @@ struct ArrowIPCWriter {
 		int32_t length = NumericCast<int32_t>(padded);
 		out.append(reinterpret_cast<const char *>(&marker), 4);
 		out.append(reinterpret_cast<const char *>(&length), 4);
-		out.append(metadata);
+		out.append(metadata.data(), metadata.size());
 		out.append(padded - metadata.size(), '\0');
 	}
 
@@ -1104,8 +1106,11 @@ RESTArrowStream::~RESTArrowStream() {
 	}
 }
 
-string RESTArrowIPC::Write(const ArrowSchema &schema, const vector<ArrowArray> &batches) {
-	string out;
+//! More than the fixed part of the header of a record batch message
+static constexpr idx_t MESSAGE_HEADER_SIZE = 256;
+
+template <class OUT>
+void RESTArrowIPC::Write(const ArrowSchema &schema, const vector<ArrowArray> &batches, OUT &out) {
 	{
 		FlatBufferBuilder builder;
 		ArrowIPCWriter::AppendMessage(
@@ -1123,17 +1128,30 @@ string RESTArrowIPC::Write(const ArrowSchema &schema, const vector<ArrowArray> &
 		    },
 		    builder);
 	}
+	vector<ArrowIPCWriter::BatchLayout> layouts;
+	idx_t stream_size = out.size() + 8;
 	for (auto &batch : batches) {
 		ArrowIPCWriter::BatchLayout layout;
 		for (int64_t i = 0; i < schema.n_children; i++) {
 			ArrowIPCWriter::AddArray(*schema.children[i], *batch.children[i], layout);
 		}
+		// the header of a batch has 16 bytes for each node and each buffer
+		stream_size += MESSAGE_HEADER_SIZE + 16 * (layout.nodes.size() + layout.buffers.size());
+		for (auto &buffer : layout.buffers) {
+			stream_size += AlignValue<idx_t, 8>(buffer.second);
+		}
+		layouts.push_back(std::move(layout));
+	}
+	out.reserve(stream_size);
+	for (idx_t batch_idx = 0; batch_idx < batches.size(); batch_idx++) {
+		auto &batch = batches[batch_idx];
+		auto &layout = layouts[batch_idx];
 		// the body, with its buffers padded to 8 bytes
 		vector<pair<int64_t, int64_t>> buffers;
 		idx_t body_length = 0;
 		for (auto &buffer : layout.buffers) {
 			buffers.emplace_back(NumericCast<int64_t>(body_length), NumericCast<int64_t>(buffer.second));
-			body_length += (buffer.second + 7) / 8 * 8;
+			body_length += AlignValue<idx_t, 8>(buffer.second);
 		}
 		FlatBufferBuilder builder;
 		ArrowIPCWriter::AppendMessage(
@@ -1168,8 +1186,10 @@ string RESTArrowIPC::Write(const ArrowSchema &schema, const vector<ArrowArray> &
 	// end of the stream
 	uint32_t end[2] = {ARROW_CONTINUATION, 0};
 	out.append(reinterpret_cast<const char *>(end), 8);
-	return out;
 }
+
+template void RESTArrowIPC::Write<string>(const ArrowSchema &, const vector<ArrowArray> &, string &);
+template void RESTArrowIPC::Write<RESTBytes>(const ArrowSchema &, const vector<ArrowArray> &, RESTBytes &);
 
 unique_ptr<RESTArrowStream> RESTArrowIPC::Read(shared_ptr<const string> data, idx_t offset, idx_t size) {
 	if (offset + size > data->size()) {

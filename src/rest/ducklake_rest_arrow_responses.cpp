@@ -2,6 +2,7 @@
 
 #include "rest/ducklake_rest_arrow.hpp"
 #include "rest/ducklake_rest_arrow_files.hpp"
+#include "rest/ducklake_rest_bytes.hpp"
 #include "rest/ducklake_rest_multipart.hpp"
 #include "rest/ducklake_rest_server.hpp"
 
@@ -17,12 +18,14 @@ namespace duckdb {
 namespace {
 
 //! The Arrow IPC stream of inlined rows
-string WriteInlinedRows(ClientContext &context, const RESTInlinedRows &rows) {
+RESTBytes WriteInlinedRows(ClientContext &context, const RESTInlinedRows &rows) {
 	vector<string> names;
 	for (auto &column : rows.columns) {
 		names.push_back(column.name);
 	}
-	return RESTArrow::Write(context, names, *rows.rows.rows);
+	RESTBytes stream;
+	RESTArrow::Write(context, names, *rows.rows.rows, stream);
+	return stream;
 }
 
 unique_ptr<RESTInlinedRows> ReadInlinedRows(ClientContext &context, const shared_ptr<const string> &body,
@@ -41,12 +44,12 @@ unique_ptr<RESTInlinedRows> ReadInlinedRows(ClientContext &context, const shared
 }
 
 template <class ENTRY>
-string WriteFiles(DuckLakeRESTRequest &request, const vector<ENTRY> &files) {
+RESTBytes WriteFiles(DuckLakeRESTRequest &request, const vector<ENTRY> &files) {
 	return RESTArrowFiles::Write(*request.connection.context, files, request.catalog->OnBranch());
 }
 
 //! The extended files have no bounds
-string WriteFiles(DuckLakeRESTRequest &request, const vector<DuckLakeFileListExtendedEntry> &files) {
+RESTBytes WriteFiles(DuckLakeRESTRequest &request, const vector<DuckLakeFileListExtendedEntry> &files) {
 	return RESTArrowFiles::Write(*request.connection.context, files);
 }
 
@@ -70,7 +73,7 @@ string WriteLists(DuckLakeRESTRequest &request, RESPONSE &value, vector<FIRST> R
 		return DuckLakeRESTSerializer::ToJSON(value);
 	}
 	auto &context = *request.connection.context;
-	RESTMultipartWriter multipart;
+	RESTMultipartWriter<RESTBytes> multipart;
 	vector<FIRST> first;
 	first.swap(value.*first_member);
 	vector<SECOND> second;
@@ -85,7 +88,8 @@ string WriteLists(DuckLakeRESTRequest &request, RESPONSE &value, vector<FIRST> R
 	if (value.inlined_data) {
 		multipart.AddPart("inlined_data", REST_ARROW_STREAM, WriteInlinedRows(context, *value.inlined_data));
 	}
-	return multipart.Finish(request.content_type);
+	request.response_bytes = multipart.Finish(request.content_type);
+	return string();
 }
 
 template <class RESPONSE, class FIRST, class SECOND>
@@ -183,7 +187,9 @@ void DuckLakeRESTSerializer::AddParts<RESTCommitTransactionRequest>(ClientContex
 		for (idx_t column = 0; column < rows.ColumnCount(); column++) {
 			names.push_back("column" + to_string(column));
 		}
-		parts.push_back({"rows." + to_string(i), RESTArrow::Write(context, names, rows)});
+		string stream;
+		RESTArrow::Write(context, names, rows, stream);
+		parts.push_back({"rows." + to_string(i), std::move(stream)});
 	}
 }
 

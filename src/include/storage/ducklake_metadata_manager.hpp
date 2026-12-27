@@ -1409,6 +1409,8 @@ protected:
 	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! Throws if another connection has expired one of those snapshots
 	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Fails when a change feed range holds fewer snapshots of main than at its first read in the transaction
+	void VerifyChangeFeedSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! Whether the snapshots of main in a change feed range are counted, the range has to hold one that can expire
 	bool ChangeFeedCanShrink(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The snapshot of main that the end of a change feed range depends on

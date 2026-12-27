@@ -6836,6 +6836,8 @@ bool DuckLakeMetadataManager::VerifyCatalogData(DuckLakeSnapshot snapshot, bool 
 void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
 	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
 	if (snapshot_ids.empty()) {
+		// a range without an end to look up can still lose a snapshot of main between its ends
+		VerifyChangeFeedSnapshots(snapshot, start_snapshot);
 		return;
 	}
 	// an expiry is one commit, so a snapshot that is still there after a read was there while the read ran
@@ -6864,6 +6866,10 @@ void DuckLakeMetadataManager::VerifySnapshotsRemain(DuckLakeSnapshot snapshot, o
 			ThrowExpiredSnapshot(snapshot_id);
 		}
 	}
+	VerifyChangeFeedSnapshots(snapshot, start_snapshot);
+}
+
+void DuckLakeMetadataManager::VerifyChangeFeedSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
 	if (!ChangeFeedCanShrink(snapshot, start_snapshot)) {
 		return;
 	}

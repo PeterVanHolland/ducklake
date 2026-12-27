@@ -60,7 +60,8 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
                                                                 optional_idx start_snapshot) {
 	// the read and the lookup of its snapshots share one server transaction
 	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
-	if (snapshot_ids.empty()) {
+	bool counted = ChangeFeedCanShrink(snapshot, start_snapshot);
+	if (snapshot_ids.empty() && !counted) {
 		return DuckLakeMetadataManager::Query(snapshot, query);
 	}
 	string expired_cases;
@@ -70,7 +71,7 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 		    "\n\t\tTHEN error('Snapshot %llu of the DuckLake catalog has been expired by another connection')",
 		    snapshot_id, snapshot_id);
 	}
-	if (ChangeFeedCanShrink(snapshot, start_snapshot)) {
+	if (counted) {
 		auto start_id = start_snapshot.GetIndex();
 		expired_cases += StringUtil::Format("\n\tWHEN (%s) < %llu\n\t\tTHEN error('%s')",
 		                                    ChangeFeedSnapshotCountQuery(start_id, snapshot.snapshot_id),
@@ -78,6 +79,12 @@ unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot
 		                                    ExpiredChangeFeedSnapshotMessage(start_id, snapshot.snapshot_id));
 	}
 	SubstituteTransactionPlaceholders(snapshot, query);
+	if (snapshot_ids.empty()) {
+		// a range without an end to look up sends its count alone
+		query = StringUtil::Format("SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END);\n%s;", expired_cases,
+		                           query);
+		return ExecuteInTransaction(query);
+	}
 	query =
 	    StringUtil::Format(R"(SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END
 	FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s);

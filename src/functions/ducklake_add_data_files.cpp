@@ -832,7 +832,17 @@ static bool EqualsAsFirstParsed(ClientContext &context, const string &value, con
 
 //! Whether a number converts to an integer or decimal value without rounding
 static bool NumberConvertsExactly(ClientContext &context, const string &value, const Value &imported) {
-	// the largest scale that holds the number comes first, since no promotion keeps more digits
+	// the digits of the value itself need no comparison
+	auto digits = imported.ToString();
+	if (value == digits) {
+		return true;
+	}
+	// a FLOAT and a DOUBLE tell apart numbers that a decimal of 38 digits rounds alike
+	if (!EqualsAsFirstParsed(context, value, Value(digits), {LogicalType::FLOAT}) ||
+	    !EqualsAsFirstParsed(context, value, Value(digits), {LogicalType::DOUBLE})) {
+		return false;
+	}
+	// the largest scale that holds the number comes first, since a lake has no decimal that keeps more digits
 	vector<LogicalType> types;
 	for (idx_t scale = Decimal::MAX_WIDTH_DECIMAL + 1; scale > 0; scale--) {
 		types.push_back(LogicalType::DECIMAL(Decimal::MAX_WIDTH_DECIMAL, NumericCast<uint8_t>(scale - 1)));
@@ -865,7 +875,8 @@ static bool NamesTimeZone(const string &value) {
 	bool has_offset = false;
 	string_t time_zone(nullptr, 0);
 	auto cast = Timestamp::TryConvertTimestampTZ(value.c_str(), value.size(), result, false, has_offset, time_zone);
-	return cast == TimestampCastResult::SUCCESS && (has_offset || time_zone.GetSize() > 0);
+	// the cast flags infinity like an offset, and infinity is the same in every time zone
+	return cast == TimestampCastResult::SUCCESS && result.IsFinite() && (has_offset || time_zone.GetSize() > 0);
 }
 
 //! A promotion to a time stamp with time zone reads the offset of the hive value, which the other types ignore

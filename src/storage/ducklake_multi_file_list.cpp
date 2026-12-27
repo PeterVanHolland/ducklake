@@ -861,6 +861,19 @@ void DuckLakeMultiFileList::SetProjection(vector<DuckLakeProjectedColumn> column
 	projection = std::move(columns);
 }
 
+void DuckLakeMultiFileList::ReadFilesBeforeCopy(ClientContext &context) const {
+	if (!read_info.GetTransaction()->GetMetadataManager().IsRemote()) {
+		return;
+	}
+	// a failed read is left to the copy, which reads the files without a time zone
+	try {
+		GetFiles(context);
+	} catch (std::exception &) { // NOLINT
+		lock_guard<mutex> l(file_lock);
+		files.clear();
+	}
+}
+
 const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles(optional_ptr<ClientContext> context) const {
 	lock_guard<mutex> l(file_lock);
 	if (!read_file_list) {

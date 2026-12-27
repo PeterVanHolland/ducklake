@@ -44,6 +44,8 @@ public:
 	vector<DuckLakeFileListExtendedEntry> GetFilesExtended(optional_ptr<ClientContext> context = nullptr) const;
 	//! The context of the statement that scans names the time zone of a REST request, callers without one pass none
 	const vector<DuckLakeFileListEntry> &GetFiles(optional_ptr<ClientContext> context = nullptr) const;
+	//! Reads the files of a remote catalog with the context of the statement, before a copy reads them without one
+	void ReadFilesBeforeCopy(ClientContext &context) const;
 	//! Sets the columns that the scan reads (field ids of top-level columns), before the file list is read: metadata
 	//! managers that return the inlined rows with the file list only have to return these columns
 	void SetProjection(vector<DuckLakeProjectedColumn> columns) const;

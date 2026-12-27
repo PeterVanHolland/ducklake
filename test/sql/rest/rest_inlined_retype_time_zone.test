@@ -529,6 +529,73 @@ SELECT count(*) FROM dl.s
 statement ok
 COMMIT
 
+# a read with a row limit finds the rows of an earlier read of its transaction though an unread column overflows
+statement ok
+CREATE TABLE dl.w (a INTEGER, b INTEGER, bad TIMESTAMP)
+
+statement ok
+INSERT INTO dl.w VALUES (1, 10, TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'w')
+
+statement ok
+INSERT INTO dl.w VALUES (2, 20, TIMESTAMP '294247-01-10 00:00:00')
+
+statement ok
+ALTER TABLE dl.w ALTER COLUMN bad TYPE TIMESTAMPTZ
+
+statement ok
+BEGIN
+
+query II
+SELECT a, b FROM dl.w ORDER BY a
+----
+1	10
+2	20
+
+query II
+SELECT a, b FROM dl.w ORDER BY a DESC LIMIT 1
+----
+2	20
+
+statement ok
+COMMIT
+
+# a read with a row limit lists its files once in the time zone of its connection and sends two scan requests
+statement ok rest_db:rest_server_con
+CALL enable_logging('QueryLog', storage = 'memory')
+
+statement ok rest_db:rest_server_con
+CREATE MACRO scan_requests() AS (
+	SELECT count(*) FROM duckdb_logs
+	WHERE type = 'QueryLog' AND message LIKE '%ducklake_file_partition_value%' AND message NOT LIKE '%duckdb_logs%'
+)
+
+query III
+SELECT id, d, t FROM dl.s ORDER BY id
+----
+1	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+query I rest_db:rest_server_con
+SELECT scan_requests()
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query III
+SELECT id, d, t FROM dl.s ORDER BY id DESC LIMIT 1
+----
+2	2024-01-01 00:00:00-08	2024-01-01 00:00:00-08
+
+query I rest_db:rest_server_con
+SELECT scan_requests()
+----
+2
+
 statement ok
 DETACH dl
 

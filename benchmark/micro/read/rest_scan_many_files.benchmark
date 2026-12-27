@@ -1,0 +1,35 @@
+# name: benchmark/micro/read/rest_scan_many_files.benchmark
+# description: Ask a REST server 300 times for the files of a scan of a table of ~4096 files
+# group: [read]
+
+name REST Scan Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+# The request of a client that plans a scan, the answer lists every file of the table
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', host := '127.0.0.1'));
+SET VARIABLE scan_path = (SELECT '/v1/tables/' || table_id || '/scan' FROM ducklake_table_info('lake')
+WHERE table_name = 'events');
+SELECT status FROM ducklake_rest_request(getvariable('rest_uri'), 'POST', getvariable('scan_path'), '{}',
+accept := 'multipart/mixed');
+@for i in range(1, 300)
+SELECT CASE WHEN status = 200 AND octet_length(response) > 500000 THEN status
+ELSE error('the scan must list the files of the table') END
+FROM ducklake_rest_request(getvariable('rest_uri'), 'POST', getvariable('scan_path'), '{}',
+accept := 'multipart/mixed');
+@end
+
+cleanup
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+result_query I
+SELECT * FROM __answer
+----
+200

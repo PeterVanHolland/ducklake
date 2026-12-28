@@ -1,0 +1,27 @@
+# name: benchmark/micro/write/update_one_file_in_list.benchmark
+# description: UPDATE 9.24M of the 10M rows of one data file through a list of twelve constants, with commit
+# group: [write]
+
+name Update One File In List
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work update_one_file_in_list_work
+
+include benchmark/micro/fixtures/update_one_file.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The optimizer turns a list of this length into a semi join
+run
+UPDATE lake.t SET g = g + 1 WHERE g % 13 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+
+# A missed reset adds 1 to the rows again
+result_query II
+SELECT count(*), sum(g) FROM lake.t
+----
+10000000	5004240000

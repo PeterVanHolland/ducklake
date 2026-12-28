@@ -45,6 +45,11 @@ inline bool SupportsRowVisibility(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V2_0_DEV1;
 }
 
+//! Whether buckets of DECIMAL, UUID and nanosecond timestamp keys are written with the hash of Iceberg
+inline bool WritesIcebergBucketHash(DuckLakeVersion version) {
+	return version >= DuckLakeVersion::V2_0_DEV1;
+}
+
 DuckLakeVersion DuckLakeVersionFromString(const string &version_str);
 //! The versions this build attaches without a migration, the releases and the version it writes
 bool DuckLakeVersionIsSupported(DuckLakeVersion version);

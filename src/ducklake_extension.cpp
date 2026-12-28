@@ -4,6 +4,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "storage/ducklake_storage.hpp"
+#include "common/ducklake_murmur3.hpp"
 #include "common/ducklake_version.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "functions/ducklake_table_functions.hpp"
@@ -17,7 +18,6 @@
 namespace duckdb {
 
 ScalarFunction DuckLakeUncallableMacroFunction();
-ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
 
 //! Refuses NULL for a setting that has a default value
@@ -181,7 +181,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(uncallable_macro_func);
 
 	// Register murmur3_32 scalar function for Iceberg-compatible bucket partitioning
-	loader.RegisterFunction(DuckLakeMurmur3Function());
+	loader.RegisterFunction(DuckLakeMurmur3Function(false));
 	loader.RegisterFunction(DuckLakeUnreadableMacroDefaultFunction());
 }
 

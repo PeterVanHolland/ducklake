@@ -215,7 +215,7 @@ SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_partition_info WHERE 
 4
 
 # type changes that keep the hash of every value, so the old files are still pruned
-foreach source,target INTEGER,BIGINT INTEGER,DECIMAL(18) FLOAT,DOUBLE UTINYINT,UBIGINT UINTEGER,HUGEINT UBIGINT,UHUGEINT UTINYINT,DECIMAL(38) HUGEINT,HUGEINT DECIMAL(4),DECIMAL(18) DECIMAL(20),DECIMAL(38)
+foreach source,target INTEGER,BIGINT FLOAT,DOUBLE UTINYINT,UBIGINT UINTEGER,HUGEINT UBIGINT,UHUGEINT HUGEINT,HUGEINT
 
 statement ok
 CREATE TABLE w (c {source}, k INTEGER)
@@ -238,6 +238,36 @@ query II
 EXPLAIN ANALYZE SELECT k FROM w WHERE c = 5
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+statement ok
+DROP TABLE w
+
+endloop
+
+# a DECIMAL has the bucket of the hash before the 2.0 format or the one of Iceberg, the filter reads both buckets
+foreach source,target INTEGER,DECIMAL(18) UTINYINT,DECIMAL(38) DECIMAL(4),DECIMAL(18) DECIMAL(20),DECIMAL(38)
+
+statement ok
+CREATE TABLE w (c {source}, k INTEGER)
+
+statement ok
+ALTER TABLE w SET PARTITIONED BY (bucket(16, c))
+
+statement ok
+INSERT INTO w SELECT i, i FROM range(64) t(i)
+
+statement ok
+ALTER TABLE w ALTER c TYPE {target}
+
+query I
+SELECT k FROM w WHERE c = 5
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT k FROM w WHERE c = 5
+----
+analyzed_plan	<REGEX>:.*Total Files Read: [12]\s.*
 
 statement ok
 DROP TABLE w

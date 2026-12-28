@@ -482,7 +482,8 @@ static unique_ptr<Expression> GetColumnReference(DuckLakeCopyInput &copy_input, 
 static unique_ptr<Expression> GetPartitionExpression(ClientContext &context, DuckLakeCopyInput &copy_input,
                                                      const DuckLakePartitionField &field) {
 	auto column_expr = GetColumnReference(copy_input, field.field_id);
-	return DuckLakePartitionUtils::ApplyPartitionTransform(context, std::move(column_expr), field);
+	return DuckLakePartitionUtils::ApplyPartitionTransform(context, std::move(column_expr), field,
+	                                                       !copy_input.catalog.WritesIcebergBucketHash());
 }
 
 static void GeneratePartitionExpressions(ClientContext &context, DuckLakeCopyInput &copy_input,

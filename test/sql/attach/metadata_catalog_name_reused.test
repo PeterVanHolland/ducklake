@@ -74,3 +74,27 @@ query I
 SELECT sum(i) FROM other.t
 ----
 10
+
+# a switch of the branch keeps the attached metadata database, also where the secret now spells its path differently
+statement ok
+CREATE SECRET c_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/metadata_catalog_name_reused_c.ducklake')
+
+statement ok
+ATTACH 'ducklake:c_secret' AS switched (DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE switched.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('switched', 'dev')
+
+statement ok
+CREATE OR REPLACE SECRET c_secret (TYPE ducklake, METADATA_PATH '{TEST_DIR}/./metadata_catalog_name_reused_c.ducklake')
+
+statement ok
+CALL ducklake_switch_branch('switched', 'dev')
+
+query I
+INSERT INTO switched.t SELECT i + 1 FROM switched.t
+----
+1

@@ -190,6 +190,10 @@ void LocalTableChanges::SetNoNullValues(TableIndex table_id, FieldIndex field_in
 		geo_stats.SetUnknownTypes();
 	}
 	for (auto &file : table_changes->new_data_files) {
+		if (file.max_partial_file_snapshot.IsValid()) {
+			// earlier snapshots can read NULL from the rows of a flushed file
+			continue;
+		}
 		// no snapshot holds newly inserted rows that the transaction deleted again
 		auto &stats = file.column_stats.emplace(field_index, unknown_stats).first->second;
 		if (stats.has_null_count) {

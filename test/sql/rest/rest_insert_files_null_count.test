@@ -451,6 +451,74 @@ ORDER BY ALL
 a
 d
 
+# the server flushes inlined rows in its own transaction, SET NOT NULL keeps what an earlier snapshot reads
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE dl.f (i INTEGER)
+
+statement ok
+CREATE TABLE dl.h (i INTEGER)
+
+statement ok
+INSERT INTO dl.f VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.h VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.f ADD COLUMN j INTEGER
+
+statement ok
+ALTER TABLE dl.h ADD COLUMN j INTEGER DEFAULT 5
+
+statement ok
+SET VARIABLE added = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+UPDATE dl.f SET j = 10 * i
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+ALTER TABLE dl.f ALTER j SET NOT NULL
+
+statement ok
+ALTER TABLE dl.h ALTER j SET NOT NULL
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM dl.f AT (VERSION => getvariable('added')) WHERE j IS NULL),
+    (SELECT count(*) FROM dl.h AT (VERSION => getvariable('added')) WHERE j IS NULL)
+----
+2	0
+
+query II
+SELECT (SELECT count(*) FILTER (WHERE j IS NULL) FROM dl.f AT (VERSION => getvariable('added'))),
+    (SELECT count(*) FILTER (WHERE j IS NULL) FROM dl.h AT (VERSION => getvariable('added')))
+----
+2	0
+
+query III
+SELECT i, f.j, h.j FROM dl.f f AT (VERSION => getvariable('added'))
+JOIN dl.h h AT (VERSION => getvariable('added')) USING (i) ORDER BY i
+----
+1	NULL	5
+2	NULL	5
+
+query III
+SELECT i, f.j, h.j FROM dl.f JOIN dl.h USING (i) ORDER BY i
+----
+1	10	5
+2	20	5
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 

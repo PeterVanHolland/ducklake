@@ -1,0 +1,157 @@
+# name: test/sql/data_inlining/flush_set_not_null.test
+# description: SET NOT NULL in the transaction of a flush keeps the NULL values that earlier snapshots read
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_not_null', DATA_INLINING_ROW_LIMIT 100)
+
+# the flushed file of the first rows lacks the added column
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN j INTEGER
+
+statement ok
+UPDATE lake.t SET j = 10 * i
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+ALTER TABLE lake.t ALTER j SET NOT NULL
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM lake.t AT (VERSION => 3) WHERE j IS NULL),
+    (SELECT count(*) FILTER (WHERE j IS NULL) FROM lake.t AT (VERSION => 3))
+----
+3	3
+
+query II
+SELECT i, j FROM lake.t AT (VERSION => 3) ORDER BY i
+----
+1	NULL
+2	NULL
+3	NULL
+
+query II
+SELECT i, j FROM lake.t ORDER BY i
+----
+1	10
+2	20
+3	30
+
+# rows from before and after the column was added, the transaction deletes the last NULL after the flush
+statement ok
+CREATE TABLE lake.d (i INTEGER)
+
+statement ok
+INSERT INTO lake.d VALUES (1), (2), (3)
+
+statement ok
+ALTER TABLE lake.d ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO lake.d VALUES (4, NULL), (5, 50)
+
+statement ok
+UPDATE lake.d SET j = 10 * i WHERE i IN (1, 4)
+
+statement ok
+DELETE FROM lake.d WHERE i = 2
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+DELETE FROM lake.d WHERE i = 3
+
+statement ok
+ALTER TABLE lake.d ALTER j SET NOT NULL
+
+statement ok
+COMMIT
+
+query IIII
+SELECT (SELECT count(*) FROM lake.d AT (VERSION => 9) WHERE j IS NULL),
+    (SELECT count(*) FILTER (WHERE j IS NULL) FROM lake.d AT (VERSION => 9)),
+    (SELECT count(*) FROM lake.d AT (VERSION => 10) WHERE j IS NULL),
+    (SELECT count(*) FROM lake.d AT (VERSION => 11) WHERE j IS NULL)
+----
+4	4	2	1
+
+query II
+SELECT i, j FROM lake.d AT (VERSION => 9) ORDER BY i
+----
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+5	50
+
+query II
+SELECT i, j FROM lake.d ORDER BY i
+----
+1	10
+4	40
+5	50
+
+# live rows that lack the column read its default
+statement ok
+CREATE TABLE lake.c (i INTEGER)
+
+statement ok
+INSERT INTO lake.c VALUES (1), (2)
+
+statement ok
+ALTER TABLE lake.c ADD COLUMN j INTEGER DEFAULT 5
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+ALTER TABLE lake.c ALTER j SET NOT NULL
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM lake.c AT (VERSION => 15) WHERE j IS NULL),
+    (SELECT count(*) FILTER (WHERE j IS NULL) FROM lake.c AT (VERSION => 15))
+----
+0	0
+
+query II
+SELECT i, j FROM lake.c AT (VERSION => 15) ORDER BY i
+----
+1	5
+2	5
+
+query II
+SELECT i, j FROM lake.c ORDER BY i
+----
+1	5
+2	5

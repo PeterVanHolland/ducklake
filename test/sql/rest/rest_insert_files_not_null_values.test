@@ -608,7 +608,7 @@ CALL ducklake_add_data_files('dl', 'struct_t', '{TEST_DIR}/{BASE_TEST_NAME}_adde
 ----
 NOT NULL constraint failed: struct_t.c
 
-# a file of a client transaction with a delete file is read
+# a client commits a file that lost a row in the same transaction
 statement ok
 BEGIN
 

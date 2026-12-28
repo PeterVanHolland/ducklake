@@ -21,7 +21,7 @@ foreach version 1.0 1.1 2.0-dev1
 
 # a migration to 2.0 takes no inlined rows
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/file_cleanup_${version}.db' AS lake (DATA_PATH '{TEST_DIR}/file_cleanup_${version}_files', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+ATTACH 'ducklake:{TEST_DIR}/file_cleanup_{version}.db' AS lake (DATA_PATH '{TEST_DIR}/file_cleanup_{version}_files', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
 
 statement ok
 CALL ducklake_flush_inlined_data('lake')
@@ -30,20 +30,20 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/file_cleanup_${version}.db' AS lake (DATA_PATH '{TEST_DIR}/file_cleanup_${version}_files', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '${version}', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+ATTACH 'ducklake:{TEST_DIR}/file_cleanup_{version}.db' AS lake (DATA_PATH '{TEST_DIR}/file_cleanup_{version}_files', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-COPY (SELECT content FROM read_blob('data/old_ducklake/stale_table_size/main/t/*.parquet')) TO '{TEST_DIR}/file_cleanup_${version}_files/main/t/ducklake-01a120f7-4490-7bad-b99c-933a8ef29c6d.parquet' (FORMAT BLOB)
+COPY (SELECT content FROM read_blob('data/old_ducklake/stale_table_size/main/t/*.parquet')) TO '{TEST_DIR}/file_cleanup_{version}_files/main/t/ducklake-01a120f7-4490-7bad-b99c-933a8ef29c6d.parquet' (FORMAT BLOB)
 
 # the transaction adds a file again that the older release scheduled
 statement ok
-COPY (SELECT 2000 AS id) TO '{TEST_DIR}/file_cleanup_${version}_files/main/t/ducklake-01a120f7-447c-7733-9bf5-1b25685b7fb6.parquet'
+COPY (SELECT 2000 AS id) TO '{TEST_DIR}/file_cleanup_{version}_files/main/t/ducklake-01a120f7-447c-7733-9bf5-1b25685b7fb6.parquet'
 
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/file_cleanup_${version}_files/main/t/ducklake-01a120f7-447c-7733-9bf5-1b25685b7fb6.parquet')
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/file_cleanup_{version}_files/main/t/ducklake-01a120f7-447c-7733-9bf5-1b25685b7fb6.parquet')
 
 query I con2
 SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
@@ -73,7 +73,7 @@ COMMIT
 is missing, or a cleanup has begun to remove it
 
 query III
-SELECT starts_with(any_value(value) FILTER (key = 'version'), '${version}'), any_value(value) FILTER (key = 'cleanup_version'), (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion) FROM __ducklake_metadata_lake.ducklake_metadata
+SELECT starts_with(any_value(value) FILTER (key = 'version'), '{version}'), any_value(value) FILTER (key = 'cleanup_version'), (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion) FROM __ducklake_metadata_lake.ducklake_metadata
 ----
 true	8	0
 

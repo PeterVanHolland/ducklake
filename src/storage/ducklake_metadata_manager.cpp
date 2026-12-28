@@ -3316,19 +3316,18 @@ identifier_set_t DuckLakeMetadataManager::GetLegacyNamedInlinedTables() {
 	return legacy_tables;
 }
 
-void DuckLakeMetadataManager::RepairLegacyInlinedTables(bool row_visibility) {
+void DuckLakeMetadataManager::RepairLegacyInlinedTables() {
 	auto legacy_tables = GetLegacyNamedInlinedTables();
 	if (legacy_tables.empty()) {
 		return;
 	}
 	// a v1.0 session can also leave out schema versions, added first since the rename ends the repair
 	MigrateInlinedSchemaVersions();
-	MigrateInlinedColumnNames(false, &legacy_tables, row_visibility);
+	MigrateInlinedColumnNames(false, &legacy_tables);
 }
 
 void DuckLakeMetadataManager::MigrateInlinedColumnNames(bool probe_renamed,
-                                                        optional_ptr<const identifier_set_t> legacy_tables,
-                                                        bool row_visibility) {
+                                                        optional_ptr<const identifier_set_t> legacy_tables) {
 	// a dev catalog may have lost its end column already, so its latest version row names the table
 	string tables_query;
 	if (probe_renamed) {
@@ -3337,14 +3336,6 @@ SELECT idt.table_name AS inlined_table_name,
 	(SELECT tbl.table_name FROM {METADATA_CATALOG}.ducklake_table tbl
 	 WHERE tbl.table_id = idt.table_id ORDER BY tbl.begin_snapshot DESC LIMIT 1) AS user_table_name
 FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt)";
-	} else if (row_visibility) {
-		// the live version row of a 2.0 catalog is the one without an end in its companion
-		tables_query = StringUtil::Format(R"(
-SELECT idt.table_name AS inlined_table_name,
-	(SELECT tbl.table_name FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = idt.table_id AND %s)
-		AS user_table_name
-FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt)",
-		                                  RowVisibility("tbl", RowKind("table"), ""));
 	} else {
 		tables_query = R"(
 SELECT idt.table_name AS inlined_table_name, tbl.table_name AS user_table_name

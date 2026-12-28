@@ -498,10 +498,10 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 					// LCOV_EXCL_STOP
 				}
 			}
-			if (catalog_version >= DuckLakeVersion::V1_1 && options.automatic_migration &&
+			if (catalog_version == DuckLakeVersion::V1_1 && options.automatic_migration &&
 			    !catalog.GetAttached().IsReadOnly()) {
 				// a v1.0 session that stayed attached across the migration creates inlined tables with old names
-				metadata_manager.RepairLegacyInlinedTables(catalog_version >= DuckLakeVersion::V2_0_DEV1);
+				metadata_manager.RepairLegacyInlinedTables();
 			}
 			migrating = false;
 			resolved_version = catalog_version;

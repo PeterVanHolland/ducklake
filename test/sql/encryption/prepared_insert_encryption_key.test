@@ -1,0 +1,165 @@
+# name: test/sql/encryption/prepared_insert_encryption_key.test
+# description: Executions of a prepared INSERT that write files do not share an encryption key
+# group: [encryption]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/prepared_insert_encryption_key', ENCRYPTED, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.test (i INTEGER)
+
+statement ok
+PREPARE insert_test AS INSERT INTO ducklake.test VALUES ($1)
+
+loop i 0 3
+
+statement ok
+EXECUTE insert_test({i})
+
+endloop
+
+# every execution wrote one file with a key of its own
+query II
+SELECT count(*), count(DISTINCT data_file_encryption_key) FROM ducklake_list_files('ducklake', 'test')
+----
+3	3
+
+# also inside one transaction
+statement ok
+BEGIN
+
+statement ok
+EXECUTE insert_test(3)
+
+statement ok
+EXECUTE insert_test(4)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), count(DISTINCT data_file_encryption_key) FROM ducklake_list_files('ducklake', 'test')
+----
+5	5
+
+# a statement without parameters
+statement ok
+PREPARE insert_five AS INSERT INTO ducklake.test VALUES (5)
+
+statement ok
+EXECUTE insert_five
+
+statement ok
+EXECUTE insert_five
+
+query II
+SELECT count(*), count(DISTINCT data_file_encryption_key) FROM ducklake_list_files('ducklake', 'test')
+----
+7	7
+
+query II
+SELECT count(*), sum(i) FROM ducklake.test
+----
+7	20
+
+# the files of one execution share a key
+statement ok
+CREATE TABLE ducklake.partitioned (i INTEGER, part INTEGER)
+
+statement ok
+ALTER TABLE ducklake.partitioned SET PARTITIONED BY (part)
+
+statement ok
+PREPARE insert_partitioned AS INSERT INTO ducklake.partitioned VALUES ($1, 1), ($2, 2)
+
+statement ok
+EXECUTE insert_partitioned(1, 2)
+
+statement ok
+EXECUTE insert_partitioned(3, 4)
+
+query II
+SELECT count(*), count(DISTINCT data_file_encryption_key) FROM ducklake_list_files('ducklake', 'partitioned')
+----
+4	2
+
+# an execution that is inlined writes no file and uses no key
+statement ok
+CREATE TABLE ducklake.inlined (i INTEGER)
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 2, table_name => 'inlined')
+
+statement ok
+INSERT INTO ducklake.inlined VALUES (0)
+
+statement ok
+PREPARE insert_inlined AS INSERT INTO ducklake.inlined SELECT unnest(CASE WHEN $1 THEN [1, 2, 3] ELSE [1] END)
+
+statement ok
+EXECUTE insert_inlined(false)
+
+statement ok
+EXECUTE insert_inlined(true)
+
+statement ok
+EXECUTE insert_inlined(false)
+
+statement ok
+EXECUTE insert_inlined(true)
+
+query II
+SELECT count(*), count(DISTINCT data_file_encryption_key) FROM ducklake_list_files('ducklake', 'inlined')
+----
+2	2
+
+query II
+SELECT count(*), sum(i) FROM ducklake.inlined
+----
+9	14
+
+# an execution that fails after it wrote a file has used its key
+statement ok
+CREATE TABLE ducklake.not_null (i INTEGER NOT NULL)
+
+statement ok
+PREPARE insert_not_null AS INSERT INTO ducklake.not_null VALUES (CASE WHEN $2 THEN NULL ELSE $1::INTEGER END)
+
+statement error
+EXECUTE insert_not_null(1, true)
+----
+NOT NULL constraint failed
+
+statement ok
+SET VARIABLE failed_files = (
+	SELECT list(file) FROM glob('{DATA_PATH}/prepared_insert_encryption_key/**/not_null/*.parquet')
+)
+
+query I
+SELECT len(getvariable('failed_files'))
+----
+1
+
+statement ok
+EXECUTE insert_not_null(1, false)
+
+statement ok
+SET VARIABLE next_key = (SELECT data_file_encryption_key FROM ducklake_list_files('ducklake', 'not_null'))
+
+# the file that the failed execution left cannot be read with the key of the next one
+statement error
+SELECT count(*)
+FROM read_parquet(getvariable('failed_files'), encryption_config = {footer_key_value: getvariable('next_key')})
+----
+Computed AES tag differs

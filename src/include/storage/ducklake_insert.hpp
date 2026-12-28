@@ -14,6 +14,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -81,7 +82,8 @@ struct DuckLakeInsertPipeline {
 	//! Whether the sort keys depend on the session, like getvariable()
 	bool sort_requires_rebind = false;
 
-	PhysicalOperator &AttachInsert(PhysicalPlanGenerator &planner, PhysicalOperator &insert, PhysicalOperator &copy);
+	PhysicalOperator &AttachInsert(ClientContext &context, PhysicalPlanGenerator &planner, PhysicalOperator &insert,
+	                               PhysicalOperator &copy);
 };
 
 class DuckLakeInsert : public PhysicalOperator {
@@ -115,6 +117,8 @@ public:
 	optional_idx partition_id;
 	//! The encryption key used for writing the Parquet files
 	string encryption_key;
+	//! The rows that reached the copy, which writes them with the encryption key
+	atomic<idx_t> encrypted_rows {0};
 	//! Whether the rows to insert depend on the rows of the table, like the NOT MATCHED rows of a MERGE
 	bool reads_table = false;
 	//! Whether the sort keys depend on the session, like getvariable()

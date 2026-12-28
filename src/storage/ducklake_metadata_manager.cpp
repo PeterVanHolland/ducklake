@@ -696,15 +696,25 @@ static string KeyValues(const DuckLakeMetadataManager::RowVisibilityKind &kind, 
 string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind,
                                         const string &filter) {
 	// a row born at the commit snapshot is not ended, the callers write it after the ends or leave it out
+	auto live = RowVisibility(chain, "t", kind, "{SNAPSHOT_ID}");
+	auto condition = filter + " AND " + live;
+	if (kind.key_columns.back() == "key") {
+		// releases before 1.5.2 stored a row per COMMENT of a transaction, the rows of a key and birth end once
+		auto keys = StringUtil::Join(kind.key_columns, kind.key_columns.size(), ", ", [](const string &key) {
+			auto collated = KeyColumn("t", key);
+			return collated == "t." + key ? collated : "t." + key + ", " + collated;
+		});
+		condition = StringUtil::Format("%s GROUP BY %s, t.%s, t.%s HAVING count(*) > 0 AND %s", filter, keys,
+		                               kind.branch_column, kind.begin_column, live);
+	}
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.ducklake_%s_visibility
     (branch_id, %s, row_branch_id, row_snapshot, end_snapshot)
-SELECT DISTINCT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
+SELECT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
 FROM {METADATA_CATALOG}.%s t
-WHERE %s AND %s;
+WHERE %s;
 )",
 	                          kind.kind, StringUtil::Join(kind.key_columns, ", "), KeyValues(kind, "t"),
-	                          kind.branch_column, kind.begin_column, RowTableName(kind), filter,
-	                          RowVisibility(chain, "t", kind, "{SNAPSHOT_ID}"));
+	                          kind.branch_column, kind.begin_column, RowTableName(kind), condition);
 }
 
 string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const string &kind_name,

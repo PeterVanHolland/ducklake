@@ -1,0 +1,75 @@
+# name: test/sql/settings/target_file_size_unlimited.test
+# description: An unlimited target_file_size is rejected when it is set, and a size from 2^63 bytes merges files
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/tfs_unlimited', DATA_INLINING_ROW_LIMIT 0)
+
+foreach unlimited -1 -1MB none
+
+statement error
+CALL dl.set_option('target_file_size', '{unlimited}')
+----
+Target file size must be a finite size
+
+endloop
+
+statement ok
+CREATE TABLE dl.t (i BIGINT)
+
+statement error
+CALL dl.set_option('target_file_size', -1, table_name => 't')
+----
+Target file size must be a finite size
+
+statement error
+CREATE TABLE dl.t2 (i INTEGER) WITH (target_file_size = -5)
+----
+Target file size must be a finite size
+
+statement error
+ALTER TABLE dl.t SET (target_file_size = -7)
+----
+Target file size must be a finite size
+
+statement error
+SET ducklake_target_file_size = '-1'
+----
+Target file size must be a finite size
+
+query I
+SELECT count(*) FROM dl.options() WHERE option_name = 'target_file_size'
+----
+0
+
+# a size from 2^63 bytes on
+statement ok
+CALL dl.set_option('target_file_size', '18000000TB')
+
+loop i 0 3
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(1000)
+
+endloop
+
+query I
+SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'
+----
+3
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+query II
+SELECT file_count, (SELECT count(*) FROM dl.t) FROM ducklake_table_info('dl') WHERE table_name = 't'
+----
+1	3000

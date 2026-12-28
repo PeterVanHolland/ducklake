@@ -737,19 +737,24 @@ static string ParseRowGroupSize(ClientContext &, const string &, const Value &va
 	return to_string(row_group_size);
 }
 
+static idx_t ParseFiniteSize(const char *size_name, const Value &val) {
+	auto size = DBConfig::ParseMemoryLimitOrMaximum(val.ToString());
+	if (size == NumericLimits<idx_t>::Maximum()) {
+		throw InvalidInputException("%s must be a finite size, not \"%s\"", size_name, val.ToString());
+	}
+	return size;
+}
+
 static string ParseRowGroupSizeBytes(ClientContext &, const string &, const Value &val) {
-	auto row_group_size_bytes = DBConfig::ParseMemoryLimitOrMaximum(val.ToString());
+	auto row_group_size_bytes = ParseFiniteSize("Row group size bytes", val);
 	if (row_group_size_bytes == 0) {
 		throw NotImplementedException("Row group size bytes cannot be 0");
-	}
-	if (row_group_size_bytes == NumericLimits<idx_t>::Maximum()) {
-		throw InvalidInputException("Row group size bytes must be a finite size, not \"%s\"", val.ToString());
 	}
 	return to_string(row_group_size_bytes);
 }
 
-static string ParseMemorySize(ClientContext &, const string &, const Value &val) {
-	return to_string(DBConfig::ParseMemoryLimitOrMaximum(val.ToString()));
+static string ParseTargetFileSize(ClientContext &, const string &, const Value &val) {
+	return to_string(ParseFiniteSize("Target file size", val));
 }
 
 static string ParseDeleteThreshold(ClientContext &, const string &, const Value &val) {
@@ -799,7 +804,7 @@ static constexpr DuckLakeOptionDefinition DUCKLAKE_OPTIONS[] = {
     {"parquet_row_group_size", "Number of rows per row group in Parquet files", ParseRowGroupSize},
     {"parquet_row_group_size_bytes", "Number of bytes per row group in Parquet files", ParseRowGroupSizeBytes},
     {"hive_file_pattern", "If partitioned data should be written in a hive-like folder structure", ParseBoolean},
-    {"target_file_size", "The target data file size for insertion and compaction operations", ParseMemorySize},
+    {"target_file_size", "The target data file size for insertion and compaction operations", ParseTargetFileSize},
     {"version", "DuckLake format version", nullptr},
     {"created_by", "Tool used to write the DuckLake", nullptr},
     {"data_path", "Path to data files", nullptr},

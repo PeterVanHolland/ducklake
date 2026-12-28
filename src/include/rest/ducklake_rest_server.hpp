@@ -115,6 +115,8 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! Checks the branch of the catalog once, unless the transaction read its head
+	void VerifyAttachedBranch();
 	//! The data path as clients get it: absolute, as they have another working directory and home directory
 	const string &ClientDataPath() const;
 
@@ -127,6 +129,7 @@ public:
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 
 private:
+	bool verified_branch = false;
 	//! Maps the paths of the request and of the response between a relative data path and its absolute form
 	unique_ptr<RESTPathMapper> path_mapper;
 	unique_ptr<RESTPathScope> path_scope;
@@ -139,6 +142,8 @@ struct DuckLakeRESTPlan {
 	idx_t table_id = 0;
 	//! The number of entries of a page
 	idx_t page_size = 1;
+	//! The number of page tokens returned for this plan
+	idx_t page_count = 0;
 	//! The column mappings that the client of the scan has
 	set<idx_t> known_mappings;
 	//! The entries that are not in the response of the scan, whichever the scan returns

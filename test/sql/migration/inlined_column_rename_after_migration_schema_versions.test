@@ -18,7 +18,7 @@ foreach tbl ducklake_inlined_data_2_7 ducklake_inlined_data_3_7
 foreach col row_id begin_snapshot end_snapshot
 
 statement ok
-ALTER TABLE meta.${tbl} RENAME COLUMN _ducklake_${col} TO ${col}
+ALTER TABLE meta.{tbl} RENAME COLUMN _ducklake_{col} TO {col}
 
 endloop
 
@@ -57,7 +57,7 @@ SELECT b FROM lake.r
 foreach col row_id begin_snapshot end_snapshot
 
 statement ok
-ALTER TABLE meta.ducklake_inlined_data_2_7 RENAME COLUMN _ducklake_${col} TO ${col}
+ALTER TABLE meta.ducklake_inlined_data_2_7 RENAME COLUMN _ducklake_{col} TO {col}
 
 endloop
 

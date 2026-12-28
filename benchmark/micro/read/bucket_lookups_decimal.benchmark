@@ -1,0 +1,44 @@
+# name: benchmark/micro/read/bucket_lookups_decimal.benchmark
+# description: 1600 lookups by a DECIMAL key in a table of 64 buckets, written in the 1.1 format and migrated
+# group: [read]
+
+name Bucket Lookups Decimal
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file bucket_migrated_ready.marker
+
+# Every build writes the files of a 1.1 lake with the same hash, so the builds compared read the same fixture
+load
+@create bucket_migrated
+@attach bucket_migrated AS lake (DATA_PATH '${BENCHMARK_DIR}/bucket_migrated_data', DUCKLAKE_VERSION '1.1')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.t (k DECIMAL(18,2), v BIGINT);
+ALTER TABLE lake.t SET PARTITIONED BY (bucket(64, k));
+INSERT INTO lake.t SELECT (r / 100)::DECIMAL(18,2), r FROM range(800000) t(r);
+SELECT CASE WHEN (SELECT count(*) <> 64 FROM ducklake_list_files('lake', 't'))
+THEN error('bucket_migrated: expected 64 files') END;
+DETACH lake;
+@attach bucket_migrated AS lake (DATA_PATH '${BENCHMARK_DIR}/bucket_migrated_data', AUTOMATIC_MIGRATION TRUE)
+DETACH lake;
+@seal bucket_migrated
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/bucket_migrated_ready.marker' (FORMAT CSV);
+@attach bucket_migrated AS lake (READ_ONLY)
+
+reload
+@attach bucket_migrated AS lake (READ_ONLY)
+
+run
+SELECT sum(v) FROM lake.t WHERE k IN (0.03, 12.34, 567.89, 1999.99, 7999.99);
+@for i in range(1600)
+SELECT v FROM lake.t WHERE k = ((@{i} * 499 + 7) / 100)::DECIMAL(18,2);
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+1058024

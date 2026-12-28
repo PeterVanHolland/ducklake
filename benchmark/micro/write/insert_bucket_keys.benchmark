@@ -1,0 +1,37 @@
+# name: benchmark/micro/write/insert_bucket_keys.benchmark
+# description: INSERT of lineitem SF0.5 six times (18M rows) into a table bucketed by DECIMAL, UUID and TIMESTAMP_NS
+# group: [write]
+
+name Insert Bucket Keys
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+require tpch
+
+argument lake ctas
+
+argument work bucket_keys_work
+
+include benchmark/micro/fixtures/tpch05.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+CREATE TABLE lake.items (price DECIMAL(15, 2), id UUID, shipped TIMESTAMP_NS, k BIGINT);
+ALTER TABLE lake.items SET PARTITIONED BY (bucket(2, price), bucket(2, id), bucket(2, shipped));
+INSERT INTO lake.items
+SELECT l_extendedprice + copy, md5(concat(l_orderkey, '-', l_linenumber, '-', copy))::UUID,
+       make_timestamp_ns(epoch_ns(l_shipdate::TIMESTAMP) + copy * 1000), l_orderkey
+FROM src.lineitem, range(6) copies(copy);
+
+# A missed reset makes the CREATE TABLE fail because lake.items already exists
+result_query II
+SELECT Count = 6 * (SELECT count(*) FROM src.lineitem),
+(SELECT count(DISTINCT regexp_extract(data_file, '(.*)/', 1)) FROM ducklake_list_files('lake', 'items'))
+FROM __answer
+----
+true	8

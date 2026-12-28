@@ -1,0 +1,73 @@
+# name: test/sql/rest/rest_serve_path_sandbox_later.test
+# description: A server of the path form of ducklake_rest_serve loses file access when its session restricts itself
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# inlined rows and a data file, outside the directory that the session may use later
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_out.ducklake' AS outside
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_out_files/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE outside.inl (k INTEGER)
+
+statement ok
+INSERT INTO outside.inl VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE outside.big AS SELECT range AS i FROM range(100)
+
+statement ok
+DETACH outside
+
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_in' (FORMAT parquet, PARTITION_BY (a))
+
+# the session serves the lake and attaches it, then it restricts itself
+statement ok
+SET VARIABLE uri = (SELECT listen_uri FROM ducklake_rest_serve(
+    'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_out.ducklake',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_out_files/'''))
+
+statement ok
+ATTACH 'rest:' || getvariable('uri') AS served (TYPE ducklake)
+
+statement ok
+SET temp_directory = '{TEST_DIR}/{BASE_TEST_NAME}_in/tmp'
+
+statement ok
+SET allowed_directories = ['{TEST_DIR}/{BASE_TEST_NAME}_in']
+
+statement ok
+SET enable_external_access = false
+
+# the catalog and the inlined rows stay readable, as for an attachment of the session from before
+query I
+SELECT k FROM served.inl ORDER BY k
+----
+1
+2
+3
+
+# the server writes no data file outside the directory
+statement error
+CALL ducklake_flush_inlined_data('served')
+----
+file system operations are disabled by configuration
+
+statement ok
+DETACH served
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('uri'), '^(.*://[^/]+)', 1))
+
+# a database without the sandbox reads the directory
+load {TEST_DIR}/{BASE_TEST_NAME}_check.db
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_out_files/**/*.parquet')
+----
+1

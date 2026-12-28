@@ -1,0 +1,51 @@
+# name: test/sql/rest/rest_serve_path_disabled_file_system_later.test
+# description: A server of the path form of ducklake_rest_serve stops using a file system the session disables later
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.inl (k INTEGER)
+
+statement ok
+INSERT INTO lake.inl VALUES (1), (2), (3)
+
+statement ok
+DETACH lake
+
+# the session serves the lake and attaches it, then it disables the local file system
+statement ok
+SET VARIABLE uri = (SELECT listen_uri FROM ducklake_rest_serve(
+    'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files/'''))
+
+statement ok
+ATTACH 'rest:' || getvariable('uri') AS served (TYPE ducklake)
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+# the server writes no data file with it
+statement error
+CALL ducklake_flush_inlined_data('served')
+----
+File system LocalFileSystem has been disabled by configuration
+
+statement ok
+DETACH served
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('uri'), '^(.*://[^/]+)', 1))
+
+restart
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/**/*.parquet')
+----
+0

@@ -339,23 +339,27 @@ string DuckLakeInitializer::MetadataDatabaseFile(DuckLakeTransaction &transactio
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName(transaction);
-	const string attach_query =
-	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
-	auto access_mode = AccessMode::AUTOMATIC;
-	auto metadata_file = MetadataDatabaseFile(transaction, attach_query, access_mode);
-	if (!metadata_file.empty()) {
-		// the database of a REST server does not open a file that the database that started the server writes
-		DuckLakeRESTServerRegistry::RegisterIsolatedFile(*context.db, metadata_file, catalog.MetadataDatabaseName(),
-		                                                 access_mode);
+	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
+	if (!catalog.VerifySwitchBranch(context)) {
+		const string attach_query =
+		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+		auto access_mode = AccessMode::AUTOMATIC;
+		auto metadata_file = MetadataDatabaseFile(transaction, attach_query, access_mode);
+		if (!metadata_file.empty()) {
+			// the database of a REST server does not open a file that the database that started the server writes
+			DuckLakeRESTServerRegistry::RegisterIsolatedFile(*context.db, metadata_file, catalog.MetadataDatabaseName(),
+			                                                 access_mode);
+		}
+		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
+		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
+		D_ASSERT(transaction.GetMetadataCatalog().GetAttached().StoredPath() == metadata_file);
+		D_ASSERT(access_mode != AccessMode::READ_ONLY || transaction.GetMetadataCatalog().GetAttached().IsReadOnly());
 	}
-	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
-	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() + "\" at path + \"" +
-	                     catalog.MetadataPath() + "\"");
-	D_ASSERT(transaction.GetMetadataCatalog().GetAttached().StoredPath() == metadata_file);
-	D_ASSERT(access_mode != AccessMode::READ_ONLY || transaction.GetMetadataCatalog().GetAttached().IsReadOnly());
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
+	catalog.SetMetadataTarget(transaction);
 	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,

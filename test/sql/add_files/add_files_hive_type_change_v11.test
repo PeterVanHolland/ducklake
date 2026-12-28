@@ -1,0 +1,91 @@
+# name: test/sql/add_files/add_files_hive_type_change_v11.test
+# description: a 1.1 catalog has the type NULL and keeps a type that a column only had inside of a transaction
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 1 AS id, '0.1' AS f, '0.1' AS g) TO '{DATA_PATH}/{BASE_TEST_NAME}' (FORMAT parquet, PARTITION_BY (f, g))
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, f FLOAT, g FLOAT)
+
+statement ok
+ALTER TABLE dl.t ALTER f TYPE DOUBLE
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}/**/*.parquet', hive_partitioning => true)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.t ALTER g TYPE DOUBLE
+
+# the superseded row comes last
+statement ok
+CREATE TEMP TABLE column_rows AS FROM meta.ducklake_column
+
+statement ok
+DELETE FROM meta.ducklake_column
+
+statement ok
+INSERT INTO meta.ducklake_column FROM column_rows ORDER BY begin_snapshot = end_snapshot NULLS FIRST
+
+query IIII rowsort
+SELECT column_name, column_type, begin_snapshot, end_snapshot FROM meta.ducklake_column WHERE column_name <> 'id'
+----
+f	float32	1	1
+f	float64	1	NULL
+g	float32	1	2
+g	float64	2	NULL
+
+query II
+SELECT f::VARCHAR, g::VARCHAR FROM dl.t
+----
+0.1	0.10000000149011612
+
+# a directory named NULL is a NULL or a string
+statement ok
+CREATE TABLE dl.n (id INTEGER, n "NULL")
+
+statement ok
+COPY (SELECT 1 AS id, 'NULL' AS n) TO '{DATA_PATH}/{BASE_TEST_NAME}_null' (FORMAT parquet, PARTITION_BY (n))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('dl', 'n', '{DATA_PATH}/{BASE_TEST_NAME}_null/*/*.parquet', hive_partitioning => true)
+
+statement error
+ALTER TABLE dl.n ALTER n TYPE VARCHAR
+----
+the value "NULL" in the path of file
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL ducklake_add_data_files('dl', 'n', '{DATA_PATH}/{BASE_TEST_NAME}_null/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE dl.n ALTER n TYPE VARCHAR
+
+query III
+SELECT id, n IS NULL, typeof(n) FROM dl.n
+----
+1	true	VARCHAR

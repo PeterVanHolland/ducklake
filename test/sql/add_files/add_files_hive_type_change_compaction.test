@@ -1,0 +1,77 @@
+# name: test/sql/add_files/add_files_hive_type_change_compaction.test
+# description: a rewrite and a merge keep the value of a hive directory whose column changed its type
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_compaction', DATA_INLINING_ROW_LIMIT 0)
+
+foreach id 1 2 3
+
+statement ok
+COPY (SELECT unnest([{id}, {id} + 3]) AS id, '0.1' AS f) TO '{DATA_PATH}/hive_compaction_{id}' (FORMAT parquet, PARTITION_BY (f))
+
+endloop
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, f FLOAT)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_compaction_1/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE ducklake.t ALTER f SET DATA TYPE DOUBLE
+
+statement ok
+DELETE FROM ducklake.t WHERE id = 4
+
+query I
+SELECT count(*) FROM ducklake_rewrite_data_files('ducklake', 't', delete_threshold => 0)
+----
+1
+
+query II
+SELECT id, f::VARCHAR FROM ducklake.t
+----
+1	0.10000000149011612
+
+statement ok
+CREATE TABLE ducklake.m (id INTEGER, f FLOAT)
+
+foreach id 2 3
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'm', '{DATA_PATH}/hive_compaction_{id}/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+statement ok
+ALTER TABLE ducklake.m ALTER f SET DATA TYPE DOUBLE
+
+query II
+SELECT id, f::VARCHAR FROM ducklake.m ORDER BY id
+----
+2	0.10000000149011612
+3	0.10000000149011612
+5	0.10000000149011612
+6	0.10000000149011612
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('ducklake', 'm')
+----
+1
+
+query II
+SELECT id, f::VARCHAR FROM ducklake.m ORDER BY id
+----
+2	0.10000000149011612
+3	0.10000000149011612
+5	0.10000000149011612
+6	0.10000000149011612

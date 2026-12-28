@@ -1777,6 +1777,31 @@ DuckLakeTableSchemaVersions DuckLakeCatalog::GetTableSchemaVersions(DuckLakeTran
 	return schema_versions;
 }
 
+DuckLakeColumnTypes DuckLakeCatalog::GetColumnTypes(DuckLakeTransaction &transaction, TableIndex table_id,
+                                                    DuckLakeSnapshot snapshot) {
+	{
+		lock_guard<mutex> guard(column_types_lock);
+		auto entry = table_column_types.find(table_id.index);
+		// the types up to a snapshot never change, so a lookup serves all older snapshots as well
+		if (entry != table_column_types.end() && entry->second.first >= snapshot.schema_version) {
+			return entry->second.second;
+		}
+	}
+	auto column_types = transaction.GetMetadataManager().GetColumnTypes(table_id, snapshot, AttachedChain());
+	AddColumnTypes(table_id, snapshot.schema_version, column_types);
+	return column_types;
+}
+
+void DuckLakeCatalog::AddColumnTypes(TableIndex table_id, idx_t schema_version,
+                                     const DuckLakeColumnTypes &column_types) {
+	lock_guard<mutex> guard(column_types_lock);
+	auto &cached = table_column_types[table_id.index];
+	cached.first = MaxValue(cached.first, schema_version);
+	for (auto &column : column_types.types) {
+		cached.second.types[column.first].insert(column.second.begin(), column.second.end());
+	}
+}
+
 bool DuckLakeCatalog::TryGetSchemaVersionRowSnapshot(TableIndex table_id, idx_t schema_version,
                                                      DuckLakeSnapshot &result) {
 	lock_guard<mutex> guard(schema_version_snapshot_lock);

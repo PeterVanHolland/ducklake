@@ -847,8 +847,12 @@ bool DuckLakeMultiFileList::IsDeleteScan() const {
 	return read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS;
 }
 
-const DuckLakeDeleteScanEntry &DuckLakeMultiFileList::GetDeleteScanEntry(idx_t file_idx) {
+const DuckLakeDeleteScanEntry &DuckLakeMultiFileList::GetDeleteScanEntry(idx_t file_idx) const {
 	return delete_scans[file_idx];
+}
+
+optional_idx DuckLakeMultiFileList::GetAddSnapshot(idx_t file_idx) const {
+	return IsDeleteScan() ? GetDeleteScanEntry(file_idx).insert_snapshot : GetFileEntry(file_idx).snapshot_id;
 }
 
 void DuckLakeMultiFileList::SetProjection(vector<DuckLakeProjectedColumn> columns) const {

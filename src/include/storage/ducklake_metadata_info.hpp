@@ -913,4 +913,12 @@ struct DuckLakeColumnMappingInfo {
 	vector<DuckLakeNameMapColumnInfo> map_columns;
 };
 
+//! The types that the columns of a table had, by column id and begin snapshot
+struct DuckLakeColumnTypes {
+	map<idx_t, map<idx_t, string>> types;
+
+	//! The type of a column at a snapshot, the present type if it is not known
+	LogicalType GetType(idx_t column_id, optional_idx snapshot_id, const LogicalType &present_type) const;
+};
+
 } // namespace duckdb

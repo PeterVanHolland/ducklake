@@ -510,6 +510,12 @@ public:
 	//! The client of the REST server that serves the metadata, for REST catalogs
 	DuckLakeRESTClient &GetRESTClient();
 
+	//! The types that the top-level columns of a table had up to the snapshot
+	DuckLakeColumnTypes GetColumnTypes(DuckLakeTransaction &transaction, TableIndex table_id,
+	                                   DuckLakeSnapshot snapshot);
+	//! Keeps the types up to a schema version, e.g. the ones that a REST server returns with a scan
+	void AddColumnTypes(TableIndex table_id, idx_t schema_version, const DuckLakeColumnTypes &column_types);
+
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
@@ -700,6 +706,9 @@ private:
 	set<pair<idx_t, idx_t>> columns_with_values;
 	//! The schema versions of each table at the schema version they were looked up at, guarded by the same lock
 	unordered_map<idx_t, pair<idx_t, DuckLakeTableSchemaVersions>> table_schema_versions;
+	mutex column_types_lock;
+	//! The types of the columns of each table, with the newest schema version they were looked up at
+	unordered_map<idx_t, pair<idx_t, DuckLakeColumnTypes>> table_column_types;
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;

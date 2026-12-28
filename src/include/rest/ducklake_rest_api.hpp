@@ -131,6 +131,7 @@ struct RESTAggregateResult;
 struct RESTChangeColumnType;
 struct RESTColumnDefinition;
 struct RESTColumnIdentifier;
+struct RESTColumnTypeChange;
 struct RESTCommitTransactionRequest;
 struct RESTCommitTransactionResponse;
 struct RESTCompactionResult;
@@ -259,6 +260,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnIdentifier &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnStats &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnTypeChange &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSnapshotCommit &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionResponse &value);
@@ -370,6 +372,8 @@ template <>
 DuckLakeColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeColumnStats DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTColumnTypeChange DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeSnapshotCommit DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -757,6 +761,16 @@ struct RESTColumnIdentifier {
 	idx_t field_id = 0;
 	//! The fields of a struct that the client reads, as column identifiers. The other fields are `NULL` in the
 	vector<RESTColumnIdentifier> children;
+};
+
+//! The type that a column of a table has from a snapshot on.
+struct RESTColumnTypeChange {
+	//! The id of the column.
+	idx_t column_id = 0;
+	//! The first snapshot at which the column has the type.
+	idx_t begin_snapshot = 0;
+	//! The type.
+	string type;
 };
 
 //! The snapshot that a request reads. A `snapshot` is used as-is, which also allows reading at snapshots that
@@ -1202,6 +1216,8 @@ struct RESTSelectResponse {
 	vector<RESTAggregateResult> aggregate_results;
 	//! The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
 	vector<DuckLakeColumnMappingInfo> column_mappings;
+	//! The types up to the snapshot of the columns that the files have in their paths (see `hive_partition` of the
+	vector<RESTColumnTypeChange> column_types;
 };
 
 struct RESTTableChangesRequest : public RESTSnapshotReference {
@@ -1232,6 +1248,8 @@ struct RESTTableChangesResponse {
 	vector<string> page_tokens;
 	//! The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
 	vector<DuckLakeColumnMappingInfo> column_mappings;
+	//! The types up to the snapshot of the columns that the files have in their paths (see `hive_partition` of the
+	vector<RESTColumnTypeChange> column_types;
 };
 
 struct RESTCompactRequest {

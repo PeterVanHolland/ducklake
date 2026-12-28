@@ -4194,6 +4194,14 @@ shared_ptr<const DuckLakeNameMap> DuckLakeTransaction::GetMappingById(MappingInd
 	throw InvalidInputException("Unknown name map id %d when trying to map file", mapping_id.index);
 }
 
+set<idx_t> DuckLakeTransaction::GetHiveColumns(const set<idx_t> &mapping_ids) {
+	set<idx_t> result;
+	for (auto mapping_id : mapping_ids) {
+		GetMappingById(MappingIndex(mapping_id))->AddHiveColumns(result);
+	}
+	return result;
+}
+
 string DuckLakeTransaction::GenerateUUIDv7() {
 	return UUID::ToString(UUIDv7::GenerateRandomUUID());
 }

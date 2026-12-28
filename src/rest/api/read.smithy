@@ -218,6 +218,11 @@ operation Select {
         /// The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
         /// not have. They map the columns of files that were added with `ducklake_add_data_files` by name.
         column_mappings: NameMapList = []
+
+        /// The types up to the snapshot of the columns that the files have in their paths (see `hive_partition` of the
+        /// column mappings). The client reads the value in a path with the type at the snapshot that added the file, and
+        /// casts it to the present type. A page has no types, they come with the first response.
+        column_types: ColumnTypeChangeList = []
     }
 }
 
@@ -339,6 +344,11 @@ operation TableChanges {
         /// The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does
         /// not have. They map the columns of files that were added with `ducklake_add_data_files` by name.
         column_mappings: NameMapList = []
+
+        /// The types up to the snapshot of the columns that the files have in their paths (see `hive_partition` of the
+        /// column mappings). The client reads the value in a path with the type at the snapshot that added the file, and
+        /// casts it to the present type. A page has no types, they come with the first response.
+        column_types: ColumnTypeChangeList = []
     }
 }
 

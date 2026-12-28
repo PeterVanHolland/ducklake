@@ -320,6 +320,13 @@ bool DuckLakeFunctionInfo::CanUseGlobalStats() {
 	       !active_transaction->GetCatalog().CatalogSnapshot() && !active_transaction->GetCatalog().OnBranch();
 }
 
+DuckLakeColumnTypes DuckLakeFunctionInfo::GetColumnTypes(DuckLakeTransaction &transaction) const {
+	if (chain) {
+		return transaction.GetMetadataManager().GetColumnTypes(table_id, snapshot, *chain);
+	}
+	return transaction.GetCatalog().GetColumnTypes(transaction, table_id, snapshot);
+}
+
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                            const BoundTableFunction &function) {
 	auto &func_info = function.function_info->Cast<DuckLakeFunctionInfo>();

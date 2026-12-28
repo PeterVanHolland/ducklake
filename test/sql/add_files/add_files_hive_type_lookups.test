@@ -1,0 +1,122 @@
+# name: test/sql/add_files/add_files_hive_type_lookups.test
+# description: The earlier types of columns are only looked up for values in paths, once per schema version
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, p FLOAT)
+
+statement ok
+CREATE TABLE lake.plain (id INTEGER, p FLOAT)
+
+statement ok
+CREATE TABLE lake.empty (id INTEGER, p FLOAT)
+
+statement ok
+COPY (SELECT 1 AS id, 0.1::FLOAT AS p) TO '{TEST_DIR}/{BASE_TEST_NAME}_add' (FORMAT parquet, PARTITION_BY (p))
+
+foreach id 1 2
+
+statement ok
+COPY (SELECT {id} AS id, 0.1::FLOAT AS p) TO '{TEST_DIR}/{BASE_TEST_NAME}_plain{id}.parquet' (FORMAT parquet)
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_add/*/*.parquet')
+
+statement ok
+CALL ducklake_add_data_files('lake', 'plain', '{TEST_DIR}/{BASE_TEST_NAME}_plain*.parquet')
+
+statement ok
+SET VARIABLE added = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+ALTER TABLE lake.t ALTER p TYPE DOUBLE
+
+statement ok
+ALTER TABLE lake.plain ALTER p TYPE DOUBLE
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT id, p FROM lake.plain ORDER BY id
+----
+1	0.10000000149011612
+2	0.10000000149011612
+
+# a file of the transaction has the present type
+statement ok
+BEGIN
+
+foreach table empty plain
+
+statement ok
+CALL ducklake_add_data_files('lake', '{table}', '{TEST_DIR}/{BASE_TEST_NAME}_add/*/*.parquet')
+
+endloop
+
+query II
+SELECT id, p FROM lake.empty
+----
+1	0.1
+
+query II
+SELECT id, p FROM lake.plain ORDER BY ALL
+----
+1	0.1
+1	0.10000000149011612
+2	0.10000000149011612
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('lake', 'plain')
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT column_id, begin_snapshot%'
+----
+0
+
+# a newer snapshot needs a lookup, scans of the same and of older snapshots share it
+loop i 0 2
+
+query II
+SELECT id, p FROM lake.t AT (VERSION => getvariable('added'))
+----
+1	0.1
+
+query II
+SELECT id, p FROM lake.t
+----
+1	0.10000000149011612
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT column_id, begin_snapshot%'
+----
+2
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN q INTEGER
+
+query III
+SELECT id, p, q FROM lake.t
+----
+1	0.10000000149011612	NULL
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SELECT column_id, begin_snapshot%'
+----
+3

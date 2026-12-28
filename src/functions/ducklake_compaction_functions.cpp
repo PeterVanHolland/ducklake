@@ -78,11 +78,15 @@ PhysicalOperator &DuckLakeLogicalCompaction::CreatePlan(ClientContext &context, 
 	auto &child = planner.CreatePlan(*children[0]);
 	auto &transaction = DuckLakeTransaction::Get(context, table.catalog);
 	if (context.transaction.IsAutoCommit() && !transaction.ChangesMade()) {
-		// load the name maps the scans read before releasing the metadata transaction
+		// load the name maps and column types the scans read before releasing the metadata transaction
+		set<idx_t> mapping_ids;
 		for (auto &source : source_files) {
 			if (source.file.mapping_id.IsValid()) {
-				transaction.GetMappingById(source.file.mapping_id);
+				mapping_ids.insert(source.file.mapping_id.index);
 			}
+		}
+		if (!transaction.GetHiveColumns(mapping_ids).empty()) {
+			transaction.GetCatalog().GetColumnTypes(transaction, table.GetTableId(), transaction.GetSnapshot());
 		}
 		transaction.ReleaseMetadataTransaction();
 	}

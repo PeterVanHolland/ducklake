@@ -483,6 +483,7 @@ Response:
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files of the response and the files of all its pages. |
 | `aggregate_results` | list of [`AggregateResult`](#aggregateresult) (default `[]`) | The results of the `aggregates` of the request, in their order. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
+| `column_types` | list of [`ColumnTypeChange`](#columntypechange) (default `[]`) | The types up to the snapshot of the columns that the files have in their paths (see `hive_partition` of the column mappings). The client reads the value in a path with the type at the snapshot that added the file, and casts it to the present type. A page has no types, they come with the first response. |
 
 ### `table_changes`
 
@@ -525,6 +526,7 @@ Response:
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows that changed, absent if the table has no inlined data. |
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files, see `scan`. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
+| `column_types` | list of [`ColumnTypeChange`](#columntypechange) (default `[]`) | The types up to the snapshot of the columns that the files have in their paths (see `hive_partition` of the column mappings). The client reads the value in a path with the type at the snapshot that added the file, and casts it to the present type. A page has no types, they come with the first response. |
 
 ## Server Commands
 
@@ -991,6 +993,16 @@ The statistics of a column of a file or of inserted rows.
 | `max_is_exact` | `bool` (default `false`) | Whether the maximum is exact. |
 | `extra_stats` | `string` (optional) | Type-specific statistics. |
 
+### `ColumnTypeChange`
+
+The type that a column of a table has from a snapshot on.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `column_id` | `uint64` | The id of the column. |
+| `begin_snapshot` | `uint64` | The first snapshot at which the column has the type. |
+| `type` | `string` | The type. |
+
 ### `CommitInfo`
 
 The commit information of a transaction.
@@ -1387,7 +1399,7 @@ A column of a name map: maps a column of a file to a field of the table.
 | `column_id` | `uint64` | The id of the entry in the name map. |
 | `source_name` | `string` | The name of the column in the file. |
 | `target_field_id` | `uint64` (optional) | The field of the table. |
-| `hive_partition` | `bool` (default `false`) | Whether the column is a hive partition of the file path. |
+| `hive_partition` | `bool` (default `false`) | Whether the column is a hive partition of the file path. The value in the path has the type that the column had at the snapshot that added the file, see `column_types` of a scan. |
 | `parent_column` | `uint64` (optional) | The entry of the parent column, for nested columns. |
 
 ### `NullOrder`

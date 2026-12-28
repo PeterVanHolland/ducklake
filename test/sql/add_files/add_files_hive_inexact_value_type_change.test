@@ -1,0 +1,146 @@
+# name: test/sql/add_files/add_files_hive_inexact_value_type_change.test
+# description: a hive directory that was imported as another value keeps that value behind a type change
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_inexact', DATA_INLINING_ROW_LIMIT 0)
+
+# files with the same text at three types of the column
+statement ok
+CREATE TABLE ducklake.m (id INTEGER, m DECIMAL(4,1))
+
+foreach id 1 2 3
+
+statement ok
+COPY (SELECT {id} AS id, '1.1499' AS m) TO '{DATA_PATH}/hive_inexact_m{id}' (FORMAT parquet, PARTITION_BY (m))
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'm', '{DATA_PATH}/hive_inexact_m1/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE ducklake.m ALTER m SET DATA TYPE DECIMAL(6,3)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'm', '{DATA_PATH}/hive_inexact_m2/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, m FROM ducklake.m ORDER BY id
+----
+1	1.100
+2	1.150
+
+statement ok
+ALTER TABLE ducklake.m ALTER m SET DATA TYPE DOUBLE
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'm', '{DATA_PATH}/hive_inexact_m3/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, m::VARCHAR FROM ducklake.m ORDER BY id
+----
+1	1.1
+2	1.15
+3	1.1499
+
+query I
+SELECT id FROM ducklake.m WHERE m = 1.1::DOUBLE
+----
+1
+
+# the bounds of the import hold for the values that are read
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, i INTEGER, d DATE, x INTEGER, z INTEGER)
+
+statement ok
+COPY (SELECT 1 AS id, '1.1' AS i, '2024-01-01 12:00:00' AS d, '1.1234567890123' AS x, '1e-39' AS z)
+TO '{DATA_PATH}/hive_inexact_t' (FORMAT parquet, PARTITION_BY (i, d, x, z))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_inexact_t/**/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE ducklake.t ALTER i SET DATA TYPE DECIMAL(18,1)
+
+statement ok
+ALTER TABLE ducklake.t ALTER d SET DATA TYPE TIMESTAMP
+
+statement ok
+ALTER TABLE ducklake.t ALTER x SET DATA TYPE DECIMAL(38,13)
+
+statement ok
+ALTER TABLE ducklake.t ALTER z SET DATA TYPE DOUBLE
+
+query I
+DELETE FROM ducklake.t WHERE i > 1.05 OR z > 0
+----
+0
+
+query IIIIII
+SELECT id, i, d, x, z, i = 1 FROM ducklake.t
+----
+1	1.0	2024-01-01 00:00:00	1.0000000000000	0.0	true
+
+query I
+SELECT DISTINCT x::DOUBLE::VARCHAR FROM ducklake.t
+----
+1.0
+
+query II
+SELECT hour(d), count(*) FROM ducklake.t GROUP BY hour(d)
+----
+0	1
+
+# a change in the transaction that adds the file is possible when the value stays
+statement ok
+CREATE TABLE ducklake.one (id INTEGER, i INTEGER)
+
+statement ok
+COPY (SELECT 1 AS id, '1.1' AS i) TO '{DATA_PATH}/hive_inexact_one' (FORMAT parquet, PARTITION_BY (i))
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'one', '{DATA_PATH}/hive_inexact_one/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE ducklake.one ALTER i SET DATA TYPE BIGINT
+
+statement ok
+COMMIT
+
+query II
+SELECT id, i FROM ducklake.one WHERE i = 1
+----
+1	1
+
+# an INTEGER has no negative zero
+statement ok
+COPY (SELECT 2 AS id, '-0' AS i) TO '{DATA_PATH}/hive_inexact_zero' (FORMAT parquet, PARTITION_BY (i))
+
+statement ok
+CREATE TABLE ducklake.zero (id INTEGER, i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'zero', '{DATA_PATH}/hive_inexact_zero/*/*.parquet', hive_partitioning => true)
+
+statement error
+ALTER TABLE ducklake.zero ALTER i SET DATA TYPE DOUBLE
+----
+the value "-0" in the path of file
+
+statement ok
+ROLLBACK

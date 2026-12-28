@@ -20,6 +20,7 @@ namespace duckdb {
 class DuckLakeMultiFileList;
 class DuckLakeTableEntry;
 class DuckLakeTransaction;
+struct DuckLakeColumnTypes;
 class Serializer;
 class Deserializer;
 
@@ -69,6 +70,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();
+	//! The types that the columns of the table had up to the scanned snapshot, in the view of the scan
+	DuckLakeColumnTypes GetColumnTypes(DuckLakeTransaction &transaction) const;
 };
 
 } // namespace duckdb

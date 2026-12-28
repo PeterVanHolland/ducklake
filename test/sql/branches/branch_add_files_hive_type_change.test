@@ -1,0 +1,88 @@
+# name: test/sql/branches/branch_add_files_hive_type_change.test
+# description: a branch reads the value of a hive directory with the types of its own history
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, b BOOLEAN)
+
+foreach id 1 2
+
+statement ok
+COPY (SELECT {id} AS id, 'true' AS b) TO '{DATA_PATH}/{BASE_TEST_NAME}_{id}' (FORMAT parquet, PARTITION_BY (b))
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/{BASE_TEST_NAME}_1/*/*.parquet', hive_partitioning => true)
+
+# main changes the type behind the fork, the branch adds its file at a later snapshot
+statement ok
+CALL ducklake_create_branch('dl', 'early')
+
+statement ok
+ALTER TABLE dl.t ALTER b SET DATA TYPE INTEGER
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS early (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'early', DATA_INLINING_ROW_LIMIT 0)
+
+foreach id 10 11 12
+
+statement ok
+INSERT INTO early.t VALUES ({id}, true)
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('early', 't', '{DATA_PATH}/{BASE_TEST_NAME}_2/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, b FROM early.t ORDER BY id
+----
+1	true
+2	true
+10	true
+11	true
+12	true
+
+# a branch from behind the change reads the file of main with the type at which main added it
+statement ok
+CALL ducklake_create_branch('dl', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'late', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT id, b FROM late.t
+----
+1	1
+
+# a pick compares the values of the rows that the commit removed
+statement ok
+DELETE FROM dl.t WHERE id = 1
+
+statement ok
+SET VARIABLE deleted = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+query TTIII
+CALL ducklake_cherry_pick('late', 'main', getvariable('deleted'))
+----
+main	t	0	0	1
+
+query I
+SELECT count(*) FROM late.t
+----
+0

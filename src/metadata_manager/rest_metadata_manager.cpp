@@ -329,6 +329,16 @@ static void AddPages(DuckLakeCatalog &catalog, const vector<string> &page_tokens
 	}
 }
 
+//! Keeps the types of the columns that the files of a response have in their paths
+static void AddColumnTypes(DuckLakeCatalog &catalog, DuckLakeTableEntry &table, const DuckLakeSnapshot &snapshot,
+                           const vector<RESTColumnTypeChange> &changes) {
+	DuckLakeColumnTypes column_types;
+	for (auto &change : changes) {
+		column_types.types[change.column_id][change.begin_snapshot] = change.type;
+	}
+	catalog.AddColumnTypes(table.GetTableId(), snapshot.schema_version, column_types);
+}
+
 //! Appends the entries of a page to the entries of a response
 template <class T>
 static void AppendEntries(vector<T> &entries, vector<T> &page) {
@@ -396,6 +406,7 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, D
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
 	auto response = GetClient().Select(request);
 	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
+	AddColumnTypes(transaction.GetCatalog(), table, snapshot, response.column_types);
 	AddPages<RESTSelectResponse>(
 	    transaction.GetCatalog(), response.page_tokens,
 	    [&](const string &page_token) {
@@ -789,6 +800,7 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
 	auto response = GetClient().TableChanges(request);
 	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
+	AddColumnTypes(transaction.GetCatalog(), table, snapshot, response.column_types);
 	AddPages<RESTTableChangesResponse>(
 	    transaction.GetCatalog(), response.page_tokens,
 	    [&](const string &page_token) {

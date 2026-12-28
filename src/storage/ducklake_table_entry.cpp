@@ -1,3 +1,4 @@
+#include "duckdb/common/hive_partitioning.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "common/ducklake_types.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -1185,6 +1186,44 @@ unique_ptr<DuckLakeFieldId> DuckLakeTableEntry::TypePromotion(const DuckLakeFiel
 	return make_uniq<DuckLakeFieldId>(std::move(column_data), source_id.Name(), target);
 }
 
+//! Whether the value of a directory reads the same with the type before and behind a change
+static bool HiveValueSurvives(ClientContext &context, const string &name, const string &value,
+                              const LogicalType &source, const LogicalType &target) {
+	// a later DOUBLE shows the digits that a FLOAT lost
+	auto result_type = target.id() == LogicalTypeId::FLOAT ? LogicalType(LogicalType::DOUBLE) : target;
+	auto added_value = DuckLakeMultiFileReader::ReadHiveValue(context, name, value, source, result_type);
+	try {
+		auto new_value = DuckLakeMultiFileReader::ReadHiveValue(context, name, value, target, result_type);
+		// the text tells zeros of different signs apart, but not a NULL from the string NULL
+		return new_value.IsNull() == added_value.IsNull() && new_value.ToString() == added_value.ToString();
+	} catch (InvalidInputException &) {
+		return false;
+	}
+}
+
+//! The catalog keeps one type per commit, so the values in the paths of added files have to survive the change
+static void VerifyAddedHiveValues(ClientContext &context, DuckLakeTransaction &transaction, TableIndex table_id,
+                                  const DuckLakeFieldId &field_id, const LogicalType &target) {
+	for (auto &file : transaction.GetTransactionLocalFiles(table_id)) {
+		if (!file.mapping_id.IsValid()) {
+			continue;
+		}
+		auto mapping = transaction.GetMappingById(file.mapping_id);
+		for (auto &column : mapping->column_maps) {
+			if (!column->hive_partition || column->target_field_id != field_id.GetFieldIndex()) {
+				continue;
+			}
+			auto value = HivePartitioning::Parse(file.file_name)[column->source_name];
+			if (!HiveValueSurvives(context, column->source_name, value, field_id.Type(), target)) {
+				throw CatalogException(
+				    "Cannot change type of column %s from %s to %s - the value \"%s\" in the path of "
+				    "file \"%s\" would change with it, commit the added file first",
+				    field_id.Name(), field_id.Type(), target, value, file.file_name);
+			}
+		}
+	}
+}
+
 unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
                                                         ChangeColumnTypeInfo &info) {
 	if (info.column_path.size() > 1) {
@@ -1214,6 +1253,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto new_field_id = TypePromotion(field_id, info.target_type, *change_info, optional_idx(), next_id);
 	ValidateAddedFieldsCanSkipStats(field_id, *new_field_id);
 	CheckSupportedType(new_field_id->Type());
+	VerifyAddedHiveValues(context, transaction, GetTableId(), field_id, new_field_id->Type());
 	auto new_default = new_field_id->GetDefault();
 	if (new_default) {
 		col.SetDefaultValue(std::move(new_default));

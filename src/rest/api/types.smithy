@@ -879,7 +879,8 @@ structure NameMapColumn {
     /// The field of the table.
     target_field_id: UInt64
 
-    /// Whether the column is a hive partition of the file path.
+    /// Whether the column is a hive partition of the file path. The value in the path has the type that the column had at
+    /// the snapshot that added the file, see `column_types` of a scan.
     hive_partition: Boolean = false
 
     /// The entry of the parent column, for nested columns.
@@ -903,6 +904,21 @@ structure NameMap {
     /// The columns of the name map.
     @cppMember("map_columns")
     columns: NameMapColumnList = []
+}
+
+/// The type that a column of a table has from a snapshot on.
+structure ColumnTypeChange {
+    /// The id of the column.
+    @required
+    column_id: UInt64
+
+    /// The first snapshot at which the column has the type.
+    @required
+    begin_snapshot: UInt64
+
+    /// The type.
+    @required
+    type: String
 }
 
 /// A snapshot, with its commit information.
@@ -1171,6 +1187,10 @@ list NameMapColumnList {
 
 list NameMapList {
     member: NameMap
+}
+
+list ColumnTypeChangeList {
+    member: ColumnTypeChange
 }
 
 list OptionSettingList {

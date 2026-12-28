@@ -11,12 +11,12 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_inlined_data.hpp"
+#include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
 class DuckLakeMultiFileList;
 struct DuckLakeDeleteMap;
 class DuckLakeFieldData;
-struct DuckLakeInlinedTableInfo;
 
 struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	DuckLakeMultiFileReaderGlobalState(const MultiFileList &file_list_p, optional_idx deletion_scan_snapshot_col_p,
@@ -35,6 +35,8 @@ struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	const optional_idx deletion_scan_file_row_number_col;
 	//! The columns of the committed inlined tables in the order of the file list, set before the files are opened
 	vector<vector<MultiFileColumnDefinition>> inlined_table_columns;
+	//! The types that the columns had when the files were added, for the values of directories
+	DuckLakeColumnTypes column_types;
 };
 
 struct DuckLakeMultiFileReader : public MultiFileReader {
@@ -106,6 +108,9 @@ public:
 	                   const MultiFileReaderData &reader_data, DataChunk &input_chunk, DataChunk &output_chunk,
 	                   ExpressionExecutor &executor, optional_ptr<MultiFileReaderGlobalState> global_state) override;
 
+	//! Reads the value of a column from a path, added_type is the type of the column when the file was added
+	static Value ReadHiveValue(ClientContext &context, const string &name, const string &text,
+	                           const LogicalType &added_type, const LogicalType &type);
 	static vector<MultiFileColumnDefinition> ColumnsFromFieldData(const DuckLakeFieldData &field_data,
 	                                                              bool emit_key_value = false);
 	//! The columns of a committed inlined table, throws if the table does not exist at its schema version

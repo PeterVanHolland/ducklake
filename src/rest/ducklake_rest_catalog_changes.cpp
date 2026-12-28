@@ -16,11 +16,6 @@ static vector<Identifier> ReadPath(const vector<string> &path, const char *alter
 	if (path.empty()) {
 		throw InvalidInputException("%s requires a column_path", alteration);
 	}
-	for (auto &name : path) {
-		if (name.empty()) {
-			throw InvalidInputException("%s requires a column_path without empty names", alteration);
-		}
-	}
 	return StringsToIdentifiers(path);
 }
 

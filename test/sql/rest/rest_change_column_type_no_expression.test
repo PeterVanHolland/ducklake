@@ -82,12 +82,13 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 400	change_column_type requires a column_path
 
-# an empty name in the path, which the parser refuses as an identifier
+# an empty name is a name like any other, t has no column of that name
 query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+SELECT status, split_part(response->>'$.error.message', chr(10), 1)
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"alter": {"entry_id": 1, "alter": {"change_column_type": {"column_path": [""], "column_type": {"id": "int64"}}}}}]}')
 ----
-400	change_column_type requires a column_path without empty names
+400	Table "t" does not have a column with name ""
 
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
@@ -159,5 +160,107 @@ query I
 SELECT s FROM dl.t ORDER BY i LIMIT 1
 ----
 {'y': 1}
+
+# a column and a struct field named "" are altered like any other
+statement ok
+CREATE TABLE dl.e("" INTEGER, s STRUCT(x INTEGER, "" INTEGER), k INTEGER)
+
+statement ok
+INSERT INTO dl.e VALUES (11, {'x': 1, '': 2}, 21), (12, {'x': 3, '': 4}, 22)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"set_not_null": {"column_path": [""]}}}}]}')
+----
+200
+
+query I
+SELECT is_nullable FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'e' AND column_name = ''
+----
+false
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"drop_not_null": {"column_path": [""]}}}}]}')
+----
+200
+
+query I
+SELECT is_nullable FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'e' AND column_name = ''
+----
+true
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"set_default": {"column_path": [""], "expression": "7"}}}}]}')
+----
+200
+
+query I
+SELECT column_default FROM duckdb_columns() WHERE database_name = 'dl' AND table_name = 'e' AND column_name = ''
+----
+7
+
+# without an expression the column is cast as ALTER TABLE e ALTER "" TYPE BIGINT casts it
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"change_column_type": {"column_path": [""], "column_type": {"id": "int64"}}}}}]}')
+----
+200
+
+query I
+SELECT typeof("") FROM dl.e LIMIT 1
+----
+BIGINT
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"change_column_type": {"column_path": [""], "column_type": {"id": "int128"}, "expression": "CAST(\"\" AS HUGEINT)"}}}}]}')
+----
+200
+
+query I
+SELECT typeof("") FROM dl.e LIMIT 1
+----
+HUGEINT
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"rename_field": {"column_path": ["s", ""], "new_name": "z"}}}}]}')
+----
+200
+
+query I
+SELECT typeof(s) FROM dl.e LIMIT 1
+----
+STRUCT(x INTEGER, z INTEGER)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"add_field": {"column_path": ["s"], "field": {"column_name": "", "column_type": {"id": "int32"}}}}}}]}')
+----
+200
+
+query I
+SELECT typeof(s) FROM dl.e LIMIT 1
+----
+STRUCT(x INTEGER, z INTEGER, "" INTEGER)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": 2, "alter": {"remove_field": {"column_path": ["s", ""]}}}}]}')
+----
+200
+
+query I
+SELECT typeof(s) FROM dl.e LIMIT 1
+----
+STRUCT(x INTEGER, z INTEGER)
+
+query III
+SELECT * FROM dl.e ORDER BY k
+----
+11	{'x': 1, 'z': 2}	21
+12	{'x': 3, 'z': 4}	22
 
 include test/template/rest_teardown.test_template

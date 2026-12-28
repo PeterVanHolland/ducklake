@@ -1,0 +1,46 @@
+# name: test/sql/remove_orphans/orphan_cleanup_unchecked_file.test
+# description: a commit whose look for its files behind a cleanup failed is not repeated without that look
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+# the catalog stays readable without the local file system
+statement ok
+ATTACH 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+# in the path of a file, this name reads like a conflict that a retry solves
+statement ok
+CREATE TABLE lake.unique_rows AS SELECT 0 AS i
+
+statement ok
+SET ducklake_retry_wait_ms = 1
+
+# the cleanup knows no open transaction, like one of another process
+statement ok
+SET ducklake_debug_hide_open_transactions = true
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.unique_rows VALUES (1)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+statement ok
+SET enable_external_access = false
+
+statement error con1
+COMMIT
+----
+file system operations are disabled by configuration
+
+query I
+SELECT record_count FROM __ducklake_metadata_lake.ducklake_table_stats
+----
+1

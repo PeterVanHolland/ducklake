@@ -959,26 +959,27 @@ void DuckLakeTransactionState::VerifyWrittenFiles(const DuckLakeCommitState &com
 		ran_beside =
 		    ran_beside || DuckLakeMetadataManager::ReadCleanupVersion(context.query_metadata) != cleanup_version;
 	}
-	// the next attempt only looks for what began behind these reads
+	if (ran_beside || !removals.empty()) {
+		if (!context.find_removed_file) {
+			files_owned_by_client = true;
+			throw TransactionException(UNCHECKED_FILES_REFUSAL);
+		}
+		// an error of the look is final too, a path in its text can hold a word of a conflict
+		commit_refused = true;
+		auto removed_file = context.find_removed_file(files, removals, ran_beside);
+		if (!removed_file.empty()) {
+			throw TransactionException(
+			    "Transaction conflict - the file \"%s\" of this transaction is missing, or a cleanup has begun to "
+			    "remove it. Run the transaction again, and call ducklake_delete_orphaned_files and "
+			    "ducklake_cleanup_old_files with an older_than that exceeds the time a transaction takes. A cleanup "
+			    "that was interrupted ends with a call of ducklake_cleanup_old_files with cleanup_all",
+			    removed_file);
+		}
+		commit_refused = false;
+	}
+	// the files are there, so the next attempt only looks for what began behind these reads
 	verified_snapshot.next_file_id = commit_state.first_file_id;
 	verified_snapshot.cleanup_version = cleanup_version;
-	if (!ran_beside && removals.empty()) {
-		return;
-	}
-	if (!context.find_removed_file) {
-		files_owned_by_client = true;
-		throw TransactionException(UNCHECKED_FILES_REFUSAL);
-	}
-	auto removed_file = context.find_removed_file(files, removals, ran_beside);
-	if (!removed_file.empty()) {
-		commit_refused = true;
-		throw TransactionException(
-		    "Transaction conflict - the file \"%s\" of this transaction is missing, or a cleanup has begun to remove "
-		    "it. Run the transaction again, and call ducklake_delete_orphaned_files and ducklake_cleanup_old_files "
-		    "with an older_than that exceeds the time a transaction takes. A cleanup that was interrupted ends with a "
-		    "call of ducklake_cleanup_old_files with cleanup_all",
-		    removed_file);
-	}
 }
 
 void DuckLakeTransactionState::AddMergedFile(const string &path) {

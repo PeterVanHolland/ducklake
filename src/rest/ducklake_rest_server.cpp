@@ -9,6 +9,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/attach_statement.hpp"
@@ -601,7 +602,7 @@ void DuckLakeRESTServer::Wait() {
 //===--------------------------------------------------------------------===//
 // Registry
 //===--------------------------------------------------------------------===//
-//! Copies the disabled file systems of a session to the database of its server
+//! Copies the file access restrictions of a session to the database of its server
 class InheritDisabledFileSystems : public ExtensionCallback {
 public:
 	explicit InheritDisabledFileSystems(weak_ptr<DatabaseInstance> session_p) : session(std::move(session_p)) {
@@ -612,12 +613,28 @@ public:
 		Apply(db);
 	}
 
+	//! Every request opens a connection, the session can have restricted itself since the server started
+	void OnConnectionOpened(ClientContext &context) override {
+		auto &db = *context.db;
+		auto session_db = session.lock();
+		// the settings of another database are costly to read, so only once the session has set this one
+		if (session_db && Settings::Get<EnableExternalAccessSetting>(db) &&
+		    DBConfig::GetConfig(*session_db).user_settings.IsSet(EnableExternalAccessSetting::SettingIndex) &&
+		    !Settings::Get<EnableExternalAccessSetting>(*session_db)) {
+			// what the database has attached stays allowed, the lists of the session are not taken
+			DBConfig::GetConfig(db).SetOption(&db, *DBConfig::GetOptionByName("enable_external_access"),
+			                                  Value::BOOLEAN(false));
+		}
+		Apply(db);
+	}
+
 	void Apply(DatabaseInstance &db) {
 		auto session_db = session.lock();
 		if (!session_db) {
 			// the database of the session is closed and cannot be asked any more
 			return;
 		}
+		lock_guard<mutex> guard(apply_lock);
 		auto &session_fs = session_db->GetFileSystem();
 		auto &server_fs = db.GetFileSystem();
 		auto file_systems = server_fs.ListSubSystems();
@@ -635,6 +652,8 @@ public:
 
 private:
 	weak_ptr<DatabaseInstance> session;
+	//! An extension can load while a connection opens
+	mutex apply_lock;
 };
 
 static void InheritFileAccess(ClientContext &context, DatabaseInstance &db) {

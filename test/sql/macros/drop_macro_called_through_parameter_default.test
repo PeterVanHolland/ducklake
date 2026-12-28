@@ -89,3 +89,28 @@ statement error con1
 COMMIT
 ----
 attempting to drop macro "inner2" - but another transaction has set a default or a sort key that calls it
+
+# a body of another dialect that another writer stores is not read at the commit
+statement ok
+CREATE MACRO inner3(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO inner3
+
+statement ok con2
+CREATE MACRO outer3(x) AS x + 1
+
+query I con2
+UPDATE lake_meta.ducklake_macro_impl SET dialect = 'spark', sql = 'x +'
+WHERE macro_id = (SELECT macro_id FROM lake_meta.ducklake_macro WHERE macro_name = 'outer3')
+----
+1
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO t1 (j) VALUES (2)

@@ -326,6 +326,9 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransa
 		throw NotImplementedException("DuckLake does not support secure views");
 	}
 	StripCatalogFromPivots(*info.query->node, ParentCatalog().GetName());
+	if (SupportsShowDefaultCatalog(ParentCatalog().Cast<DuckLakeCatalog>().GetDuckLakeVersion())) {
+		CatalogNameStripper::Strip(*info.query->node, ParentCatalog().GetName(), true);
+	}
 	auto query_sql = info.query->ToString();
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto existing_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());

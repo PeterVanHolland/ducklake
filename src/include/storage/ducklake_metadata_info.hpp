@@ -447,6 +447,8 @@ struct DuckLakeMergedDeleteFile {
 	string encryption_key;
 	string data_file_path;
 	bool data_file_path_is_relative = false;
+	//! The table the row of the data file names
+	TableIndex data_file_table_id;
 	//! The delete files of the target on the data file, an older release could leave several, and their earliest begin
 	vector<DuckLakeReplacedDeleteFile> replaced;
 	optional_idx replaced_begin_snapshot;

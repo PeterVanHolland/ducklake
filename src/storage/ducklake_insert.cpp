@@ -830,8 +830,11 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	// Get Parquet Copy function
 	auto &copy_fun = DuckLakeFunctions::GetCopyFunction(context, "parquet");
 
-	auto &fs = FileSystem::GetFileSystem(context);
-	DuckLakeUtil::EnsureDirectoryExists(fs, copy_input.data_path);
+	if (!catalog.GetAttached().IsReadOnly()) {
+		// a read-only attachment refuses the statement once it is planned
+		auto &fs = FileSystem::GetFileSystem(context);
+		DuckLakeUtil::EnsureDirectoryExists(fs, copy_input.data_path);
+	}
 
 	// Bind Copy Function
 	CopyFunctionBindInput bind_input(*info);

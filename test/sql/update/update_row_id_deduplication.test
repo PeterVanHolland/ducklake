@@ -108,35 +108,50 @@ SELECT count(*), sum(g) FROM ducklake.t
 ----
 10100	68686
 
-# a MERGE refuses a source that matches a row twice, its update relies on that
-statement error
+# a source that matches a row twice updates the row once
+statement ok
 MERGE INTO ducklake.t USING ducklake.s ON t.id = s.id WHEN MATCHED THEN UPDATE SET g = s.v
-----
-cannot affect the same target row more than once
 
 query II
-SELECT count(*), sum(g) FROM ducklake.t
+SELECT id, g FROM ducklake.t WHERE id BETWEEN 1 AND 3 ORDER BY id
 ----
-10100	68686
+1	100
+2	200
+3	300
 
-# an UPDATE without FROM gets every row once, also with subqueries
+query III
+SELECT count(*), sum(g), count(DISTINCT rowid) FROM ducklake.t
+----
+10100	68680	10100
+
+# projections and filters over the scan of the table hand every row once
 query II
 EXPLAIN UPDATE ducklake.t SET g = g + 1
 ----
 physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
 
 query II
-EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE id IN (SELECT id FROM ducklake.s)
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE id % 2 = 0 AND g < 5
 ----
 physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+# every other plan keeps track of the rows it has updated
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE id IN (SELECT id FROM ducklake.s)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
 
 query II
 EXPLAIN UPDATE ducklake.t SET g = (SELECT max(v) FROM ducklake.s WHERE s.id = t.id) WHERE id BETWEEN 1 AND 3
 ----
-physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
 
-# a row can match several rows of a FROM clause
 query II
 EXPLAIN UPDATE ducklake.t SET g = s.v FROM ducklake.s WHERE t.id = s.id
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+
+query II
+EXPLAIN MERGE INTO ducklake.t USING ducklake.s ON t.id = s.id WHEN MATCHED THEN UPDATE SET g = s.v
 ----
 physical_plan	<REGEX>:(?i).*deduplicate rows: true.*

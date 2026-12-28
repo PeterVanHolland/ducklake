@@ -183,6 +183,20 @@ InsertionOrderPreservingMap<string> DuckLakeUpdate::ParamsToString() const {
 	return result;
 }
 
+//! Only projections and filters over one scan hand every row of the table once
+static bool CanRepeatRows(const LogicalUpdate &op) {
+	if (op.children.empty()) {
+		// the update of a MERGE gets the rows of its source
+		return true;
+	}
+	reference<const LogicalOperator> node = *op.children[0];
+	while (node.get().type == LogicalOperatorType::LOGICAL_PROJECTION ||
+	       node.get().type == LogicalOperatorType::LOGICAL_FILTER) {
+		node = *node.get().children[0];
+	}
+	return node.get().type != LogicalOperatorType::LOGICAL_GET || !node.get().children.empty();
+}
+
 DuckLakeUpdate &DuckLakeUpdate::PlanUpdateOperator(ClientContext &context, PhysicalPlanGenerator &planner,
                                                    LogicalUpdate &op, PhysicalOperator &child_plan,
                                                    DuckLakeCopyInput &copy_input) {
@@ -208,7 +222,7 @@ DuckLakeUpdate &DuckLakeUpdate::PlanUpdateOperator(ClientContext &context, Physi
 
 	auto &update_op =
 	    planner.Make<DuckLakeUpdate>(table, op.columns, child_plan, delete_op, expressions).Cast<DuckLakeUpdate>();
-	update_op.deduplicate_rows = op.row_id_handling != RowIdHandling::ASSUME_UNIQUE;
+	update_op.deduplicate_rows = CanRepeatRows(op);
 
 	// set output types we use physical column types + BIGINT row_id
 	vector<LogicalType> update_output_types;

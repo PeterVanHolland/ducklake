@@ -428,6 +428,14 @@ SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null
 
 endloop
 
+# a relay does not vouch for a file with deletes, its server applies them by their dates
+query I
+SELECT commit('{relay_server}', [alter_column('drop_not_null', 'c', entry_id := 11),
+    insert_files([json_merge_patch(getvariable('struct_file'), getvariable('dated_delete_2'))], table_id := 11),
+    alter_column('set_not_null', 'c', entry_id := 11)])
+----
+409 TransactionContext Failed to commit: NOT NULL constraint failed: dated_t.c
+
 # a file without statistics, a delete file that starts later leaves it a row that needs a count
 query I
 SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null_integer_file'),
@@ -510,6 +518,52 @@ WHERE table_id = 12 ORDER BY ALL
 a	0	false
 d	NULL	false
 v	NULL	true
+
+# it also vouches for a file that lost rows in the same transaction
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO own_path.own_t VALUES ({'a': 1}, INTERVAL 1 DAY, 1::VARIANT), ({'a': 2}, INTERVAL 2 DAY, 2::VARIANT)
+
+statement ok
+DELETE FROM own_path.own_t WHERE c.a = 1
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO own_path.own_t VALUES ({'a': 3}, INTERVAL 3 DAY, 3::VARIANT), ({'a': 4}, INTERVAL 4 DAY, 4::VARIANT)
+
+statement ok
+UPDATE own_path.own_t SET d = INTERVAL 5 DAY WHERE c.a = 3
+
+statement ok
+COMMIT
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO own_path.own_t VALUES ({'a': 6}, INTERVAL 6 DAY, 6::VARIANT), ({'a': 7}, INTERVAL 7 DAY, 7::VARIANT)
+
+statement ok
+MERGE INTO own_path.own_t USING (VALUES (6)) deleted(a) ON own_t.c.a = deleted.a WHEN MATCHED THEN DELETE
+
+statement ok
+COMMIT
+
+query III
+SELECT c.a, d, v::INTEGER FROM own_path.own_t ORDER BY ALL
+----
+2	2 days	2
+3	5 days	3
+4	4 days	4
+7	7 days	7
+9	9 days	9
 
 statement ok
 DETACH own_path

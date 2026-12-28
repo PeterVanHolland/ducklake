@@ -1105,8 +1105,8 @@ void RESTMetadataManager::DeclareNoNullValues(TableIndex table_id, DuckLakeSnaps
 	auto &table = entry->Cast<DuckLakeTableEntry>();
 	auto not_null_fields = table.GetNotNullFieldsByIndex();
 	for (auto &file : files) {
-		// an added file was not written by this client, and a delete file can hold the row of a NULL
-		if (file.created_by_ducklake && file.delete_files.empty()) {
+		// not for an added file, nor for one that a relay passes on with deletes, which can start after the commit
+		if (file.created_by_ducklake && (file.delete_files.empty() || !transaction.FilesOwnedByClient())) {
 			table.DeclareNoNullValues(not_null_fields, file.column_stats);
 		}
 	}

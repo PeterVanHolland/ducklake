@@ -143,7 +143,7 @@ private:
 	void AddDeletes(const TransactionChangeInformation &changes, vector<unique_ptr<RESTCommitRequest>> &requests);
 	void AddInserts(const TransactionChangeInformation &changes, DuckLakeSnapshot transaction_snapshot,
 	                vector<unique_ptr<RESTCommitRequest>> &requests);
-	//! Declares that the files this client wrote hold no NULL in the NOT NULL columns without counted NULL values
+	//! Declares for the files of a client that no live row is NULL in a NOT NULL column without counted NULL values
 	void DeclareNoNullValues(TableIndex table_id, DuckLakeSnapshot transaction_snapshot,
 	                         vector<DuckLakeDataFile> &files);
 	RESTTableChangesResponse GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,

@@ -78,6 +78,17 @@ reattach with AUTOMATIC_MIGRATION TRUE
 statement ok
 DETACH dl
 
+# a 1.1 catalog refuses an attach with BRANCH, which does not rename either
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10,
+ AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1', BRANCH 'dev')
+----
+does not support branches
+
+statement ok
+DETACH DATABASE IF EXISTS dlmeta
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_rename_after_files', METADATA_CATALOG 'dlmeta', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE, DUCKLAKE_VERSION '1.1', SNAPSHOT_VERSION 1)
 

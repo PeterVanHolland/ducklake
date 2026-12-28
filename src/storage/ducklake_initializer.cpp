@@ -498,8 +498,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 					// LCOV_EXCL_STOP
 				}
 			}
+			// an attach with BRANCH is refused on a 1.1 catalog, it repairs nothing
 			if (catalog_version == DuckLakeVersion::V1_1 && options.automatic_migration &&
-			    !catalog.GetAttached().IsReadOnly()) {
+			    options.branch_name.empty() && !catalog.GetAttached().IsReadOnly()) {
 				// a v1.0 session that stayed attached across the migration creates inlined tables with old names
 				metadata_manager.RepairLegacyInlinedTables();
 			}

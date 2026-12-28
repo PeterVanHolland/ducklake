@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_expire_named_chains.test
-# description: the tag read of an expiry does not grow with the resets of a branch, an undone tag keeps nothing
+# description: the tag read of an expiry does not grow with the resets of a branch and keeps what its rows read
 # group: [branches]
 
 require ducklake
@@ -93,7 +93,7 @@ INSERT INTO at_dev.t VALUES (60)
 statement ok
 INSERT INTO at_dev.t VALUES (600)
 
-# no function tags on a branch yet, kept is a row of dev born at its snapshot 6 and names snapshot 1 of main
+# a branch tags its own snapshots alone, kept is a row by hand of dev born at its snapshot 6 for snapshot 1 of main
 statement ok
 INSERT INTO meta.ducklake_snapshot_tag (tag_name, snapshot_id, snapshot_branch_id, branch_id, begin_snapshot,
     expires_at) VALUES ('kept', 1, 0, 4, 6, NULL)
@@ -126,28 +126,28 @@ SELECT tag_name, snapshot_id FROM ducklake_tags('at_dev')
 ----
 kept	1
 
-# no branch reads the undone tag, the expiry of main takes snapshot 0 and keeps snapshot 1
+# the row without a name reads the undone tag on at its old head, the expiry of main keeps both snapshots
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true,
     versions => [0, 1])
 ----
-[0]
+NULL
 
 # eve continues from snapshot 7 of main
 statement ok
 CALL ducklake_create_branch('dl', 'eve')
 
-# the expiry of main keeps the forks, the tagged snapshot and its head
+# the expiry of main keeps the forks, the tagged snapshots and its head
 query I
 SELECT list(snapshot_id ORDER BY snapshot_id) FROM ducklake_expire_snapshots('dl', dry_run => true,
     older_than => now())
 ----
-[0, 3, 4, 5, 6]
+[3, 4, 5, 6]
 
+# the expiry of the two tagged versions removes neither
 query I
 SELECT snapshot_id FROM ducklake_expire_snapshots('dl', versions => [0, 1])
 ----
-0
 
 # dev reads its four kept commits and the snapshot of main that its tag names
 query III

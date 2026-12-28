@@ -829,7 +829,6 @@ public:
 		if (catalog.OnBranch()) {
 			throw NotImplementedException("Committing to a branch through a DuckLake REST server is not supported yet");
 		}
-		catalog.VerifyWritable();
 		// the client wrote the files of the transaction, and cleans them up itself
 		transaction.SetFilesOwnedByClient();
 	}
@@ -1446,6 +1445,17 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
 	auto &requests = parameters.requests;
+	if (catalog.GetAttached().IsReadOnly()) {
+		// no request is applied, a branch change names the version of a lake without branches first
+		for (auto &entry : requests) {
+			bool branch_change = entry->type == RESTCommitRequestType::CREATE_BRANCH ||
+			                     entry->type == RESTCommitRequestType::DROP_BRANCH;
+			if (branch_change && !transaction.SupportsBranches()) {
+				ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+			}
+		}
+		catalog.VerifyWritable();
+	}
 	for (idx_t i = 0; i < requests.size(); i++) {
 		next_request = nullptr;
 		if (i + 1 < requests.size()) {

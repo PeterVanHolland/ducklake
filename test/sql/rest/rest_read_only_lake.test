@@ -84,9 +84,39 @@ CALL lake.set_option('target_file_size', '10MB')
 Cannot write to "pinned", which is attached in read-only mode
 
 statement error
+ALTER TABLE lake.t SET (parquet_compression = 'gzip')
+----
+Cannot write to "pinned", which is attached in read-only mode
+
+statement error
 DROP TABLE lake.t
 ----
 Cannot write to "pinned", which is attached in read-only mode
+
+# a commit that names two delete files for one data file leaves both where they are
+statement ok
+COPY (SELECT 0 AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet'
+
+statement ok
+COPY (SELECT 1 AS pos) TO '{TEST_DIR}/{BASE_TEST_NAME}_delete_2.parquet'
+
+statement ok
+CREATE MACRO delete_file(file) AS json_object('data_file_id', 0, 'data_file_path', 'data.parquet', 'path', file,
+'delete_count', 1, 'file_size_bytes', 1)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/pinned/transactions/commit',
+'{"requests": [{"delete_data": {"table_id": 1, "delete_files": [' ||
+delete_file('{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet') || ', ' ||
+delete_file('{TEST_DIR}/{BASE_TEST_NAME}_delete_2.parquet') || ']}}]}')
+----
+400	Cannot write to "pinned", which is attached in read-only mode
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_delete_*.parquet')
+----
+2
 
 # group commits that wait together are refused one by one
 statement ok
@@ -131,6 +161,12 @@ SELECT count(*), sum(id), (SELECT max(snapshot_id) FROM ducklake_snapshots('froz
 ----
 101	5150	3
 
+# a new attach reads no option that a refused commit named
+query I rest_db:rest_server_con
+SELECT count(*) FROM frozen.options() WHERE option_name IN ('target_file_size', 'parquet_compression')
+----
+0
+
 statement ok rest_db:rest_server_con
 SET VARIABLE frozen_uri = (SELECT listen_uri FROM ducklake_rest_serve('frozen', port := getvariable('rest_port')))
 
@@ -141,6 +177,16 @@ ATTACH 'ducklake:rest:{frozen_server}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement error
 INSERT INTO lake.t VALUES (400, 'inlined')
+----
+Cannot write to "frozen", which is attached in read-only mode
+
+statement error
+CALL lake.set_option('target_file_size', '10MB')
+----
+Cannot write to "frozen", which is attached in read-only mode
+
+statement error
+ALTER TABLE lake.t SET (parquet_compression = 'gzip')
 ----
 Cannot write to "frozen", which is attached in read-only mode
 
@@ -155,6 +201,11 @@ statement ok rest_db:rest_server_con
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS timed
 (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files', SNAPSHOT_TIME '{second_time}')
 
+query I rest_db:rest_server_con
+SELECT count(*) FROM timed.options() WHERE option_name IN ('target_file_size', 'parquet_compression')
+----
+0
+
 statement ok rest_db:rest_server_con
 SET VARIABLE timed_uri = (SELECT listen_uri FROM ducklake_rest_serve('timed', port := getvariable('rest_port')))
 
@@ -165,6 +216,16 @@ ATTACH 'ducklake:rest:{timed_server}' AS lake (DATA_INLINING_ROW_LIMIT 10)
 
 statement error
 INSERT INTO lake.t VALUES (400, 'inlined')
+----
+Cannot write to "timed", which is attached in read-only mode
+
+statement error
+CALL lake.set_option('target_file_size', '10MB')
+----
+Cannot write to "timed", which is attached in read-only mode
+
+statement error
+ALTER TABLE lake.t SET (parquet_compression = 'gzip')
 ----
 Cannot write to "timed", which is attached in read-only mode
 
@@ -209,5 +270,10 @@ query III rest_db:rest_server_con
 SELECT count(*), sum(id), (SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake')) FROM rest_lake.t
 ----
 101	5150	3
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.options() WHERE option_name IN ('target_file_size', 'parquet_compression')
+----
+0
 
 include test/template/rest_teardown.test_template

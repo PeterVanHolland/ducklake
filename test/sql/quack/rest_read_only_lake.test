@@ -1,5 +1,5 @@
 # name: test/sql/quack/rest_read_only_lake.test
-# description: A REST server refuses the commits of clients to a Quack-backed lake that it attached read-only
+# description: A REST server refuses the commits of clients to a Quack-backed lake attached read-only or at a snapshot
 # group: [quack]
 
 require ducklake
@@ -16,6 +16,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct
 
 statement ok
 CREATE TABLE direct.t(i INTEGER)
+
+statement ok
+SET VARIABLE created = (SELECT snapshot_time::VARCHAR FROM ducklake_snapshots('direct') WHERE snapshot_id = 1)
+
+set variable created <variable:created>
 
 statement ok
 DETACH direct
@@ -41,6 +46,17 @@ CREATE TABLE dl.n(a INTEGER)
 ----
 Cannot write to "direct", which is attached in read-only mode
 
+# Quack commits each statement, an option that a refused commit wrote would stay
+statement error
+CALL dl.set_option('target_file_size', '10MB')
+----
+Cannot write to "direct", which is attached in read-only mode
+
+statement error
+ALTER TABLE dl.t SET (parquet_compression = 'gzip')
+----
+Cannot write to "direct", which is attached in read-only mode
+
 query I
 SELECT count(*) FROM direct.t
 ----
@@ -50,3 +66,91 @@ query I
 SELECT count(*) FROM duckdb_tables() WHERE database_name = 'direct'
 ----
 1
+
+statement ok
+DETACH dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+DETACH direct
+
+# a lake attached at a snapshot has writable metadata on every catalog
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct
+(DATA_PATH '{TEST_DIR}/rest_read_only_lake_files', METADATA_CATALOG 'meta', SNAPSHOT_VERSION 1)
+
+# a new attach reads no option that a refused commit named
+query I
+SELECT count(*) FROM direct.options() WHERE option_name IN ('target_file_size', 'parquet_compression')
+----
+0
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl
+
+statement error
+CALL dl.set_option('target_file_size', '10MB')
+----
+Cannot write to "direct", which is attached in read-only mode
+
+statement error
+ALTER TABLE dl.t SET (parquet_compression = 'gzip')
+----
+Cannot write to "direct", which is attached in read-only mode
+
+statement ok
+DETACH dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+DETACH direct
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct
+(DATA_PATH '{TEST_DIR}/rest_read_only_lake_files', METADATA_CATALOG 'meta', SNAPSHOT_TIME '{created}')
+
+query I
+SELECT count(*) FROM direct.options() WHERE option_name IN ('target_file_size', 'parquet_compression')
+----
+0
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('direct'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl
+
+statement error
+CALL dl.set_option('target_file_size', '10MB')
+----
+Cannot write to "direct", which is attached in read-only mode
+
+statement error
+ALTER TABLE dl.t SET (parquet_compression = 'gzip')
+----
+Cannot write to "direct", which is attached in read-only mode
+
+statement ok
+DETACH dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+DETACH direct
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS direct
+(DATA_PATH '{TEST_DIR}/rest_read_only_lake_files', METADATA_CATALOG 'meta')
+
+query I
+SELECT count(*) FROM direct.options() WHERE option_name IN ('target_file_size', 'parquet_compression')
+----
+0

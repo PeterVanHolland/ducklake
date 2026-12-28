@@ -666,7 +666,7 @@ static void InheritFileAccess(ClientContext &context, DatabaseInstance &db) {
 		}
 		set_option("enable_external_access", Value::BOOLEAN(false));
 		// persistent secrets are only read from a directory the session may use
-		if (!config.CanAccessFile(secret_directory.ToString(), FileType::FILE_TYPE_DIR)) {
+		if (!config.CanAccessFile(db.GetContext(), secret_directory.ToString(), FileType::FILE_TYPE_DIR)) {
 			set_option("allow_persistent_secrets", Value::BOOLEAN(false));
 		}
 	}

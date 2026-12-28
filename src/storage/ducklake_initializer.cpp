@@ -30,9 +30,15 @@ DuckLakeInitializer::DuckLakeInitializer(ClientContext &context, DuckLakeCatalog
 }
 
 void DuckLakeInitializer::ResolveDataPath() {
+	auto &duckdb_context = context.GetContext();
+	auto switch_branch =
+	    duckdb_context.GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
+	// a switch of the branch attaches on a connection of its own, without the home directory of the session
+	options.home_directory =
+	    switch_branch ? switch_branch->catalog.HomeDirectory() : FileSystem::GetHomeDirectory(duckdb_context);
 	auto &data_path = options.data_path;
 	if (!data_path.empty() && data_path[0] == '~') {
-		data_path = FileSystem::GetFileSystem(context).ExpandPath(data_path);
+		data_path = FileSystem::ExpandPathWithHome(data_path, options.home_directory);
 	}
 	// the transaction of the attach copied the values of the catalog before they were loaded and resolved
 	DuckLakeTransaction::Get(context, catalog).RefreshCatalogValues();

@@ -223,6 +223,9 @@ public:
 	const string &DataPath() const {
 		return options.data_path;
 	}
+	const string &HomeDirectory() const {
+		return options.home_directory;
+	}
 	const case_insensitive_map_t<Value> &MetadataParameters() const {
 		return options.metadata_parameters;
 	}

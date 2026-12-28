@@ -1,0 +1,116 @@
+# name: test/sql/settings/session_home_directory_switch_branch.test
+# description: A switch of the branch keeps a data path below the home directory of the session that attached the lake
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# the connection that a switch attaches with has the home directory of the database
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/home_switch_global'
+
+statement ok
+SET home_directory = '{TEST_DIR}/home_switch_session'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '~/home_switch/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS i FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+# the branch reads the file of the table and writes its own beside it
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+100	4950
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/home_switch_session/**')),
+    (SELECT count(*) FROM glob('{TEST_DIR}/home_switch_global/**'))
+----
+2	0
+
+# a secret is read again at a switch, a data path that it names by then has the same home directory
+statement ok
+CREATE SECRET home_switch (TYPE ducklake, METADATA_PATH '{TEST_DIR}/home_switch_secret.db', DATA_PATH '~/first/')
+
+statement ok
+ATTACH 'ducklake:home_switch' AS second (OVERRIDE_DATA_PATH true)
+
+statement ok
+CREATE OR REPLACE SECRET home_switch (TYPE ducklake, METADATA_PATH '{TEST_DIR}/home_switch_secret.db',
+    DATA_PATH '~/second/')
+
+statement ok
+CALL ducklake_switch_branch('second', 'main')
+
+statement ok
+CREATE TABLE second.t AS SELECT range AS i FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/home_switch_session/second/**')
+----
+1
+
+# a session with another home directory switches back, and the one of the database changed
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/home_switch_later'
+
+statement ok con2
+SET home_directory = '{TEST_DIR}/home_switch_caller'
+
+statement ok con2
+CALL ducklake_switch_branch('lake', 'main')
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+100	4950
+
+# a rollback, the orphan cleanup and a checkpoint work in the same directory
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100)
+
+statement ok
+ROLLBACK
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/home_switch_session/home_switch/main/t/orphan.parquet'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', dry_run => true, cleanup_all => true)
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (1000), (1001)
+
+statement ok
+CHECKPOINT lake
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+102	6951
+
+query III
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/home_switch_global/**')),
+    (SELECT count(*) FROM glob('{TEST_DIR}/home_switch_later/**')),
+    (SELECT count(*) FROM glob('{TEST_DIR}/home_switch_caller/**'))
+----
+0	0	0

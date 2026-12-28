@@ -29,6 +29,8 @@ struct DuckLakeOptions {
 	Identifier metadata_schema;
 	string data_path;
 	bool override_data_path = false;
+	//! The home directory that a data path below ~ is resolved with
+	string home_directory;
 	AccessMode access_mode = AccessMode::AUTOMATIC;
 	//! Whether the ATTACH names its access mode
 	bool names_access_mode = false;

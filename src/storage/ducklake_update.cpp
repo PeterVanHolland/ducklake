@@ -8,11 +8,16 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "storage/ducklake_delete.hpp"
+#include "storage/ducklake_scan.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
@@ -183,18 +188,19 @@ InsertionOrderPreservingMap<string> DuckLakeUpdate::ParamsToString() const {
 	return result;
 }
 
-//! Projections and filters over one scan cannot repeat a row, every other plan may
-static bool CanRepeatRows(const LogicalUpdate &op) {
-	if (op.children.empty()) {
-		// the update of a MERGE gets the rows of its source
-		return true;
+//! Whether a scan of the plan was bound for an UPDATE that gets a row of its table once at most
+static bool RowsComeOnce(const LogicalOperator &plan) {
+	if (plan.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &function = plan.Cast<LogicalGet>().function;
+		return function.GetName() == "ducklake_scan" && function.function_info &&
+		       function.function_info->Cast<DuckLakeFunctionInfo>().update_rows_come_once;
 	}
-	reference<const LogicalOperator> node = *op.children[0];
-	while (node.get().type == LogicalOperatorType::LOGICAL_PROJECTION ||
-	       node.get().type == LogicalOperatorType::LOGICAL_FILTER) {
-		node = *node.get().children[0];
+	for (auto &child : plan.children) {
+		if (RowsComeOnce(*child)) {
+			return true;
+		}
 	}
-	return node.get().type != LogicalOperatorType::LOGICAL_GET || !node.get().children.empty();
+	return false;
 }
 
 DuckLakeUpdate &DuckLakeUpdate::PlanUpdateOperator(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -222,7 +228,7 @@ DuckLakeUpdate &DuckLakeUpdate::PlanUpdateOperator(ClientContext &context, Physi
 
 	auto &update_op =
 	    planner.Make<DuckLakeUpdate>(table, op.columns, child_plan, delete_op, expressions).Cast<DuckLakeUpdate>();
-	update_op.deduplicate_rows = CanRepeatRows(op);
+	update_op.deduplicate_rows = !RowsComeOnce(op);
 
 	// set output types we use physical column types + BIGINT row_id
 	vector<LogicalType> update_output_types;
@@ -325,10 +331,50 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdateInsert(ClientContext &context, Phys
 	return pipeline.AttachInsert(planner, insert_op, physical_copy);
 }
 
+//! Whether the plan returns at most one row
+static bool GivesOneRow(LogicalOperator &plan) {
+	reference<LogicalOperator> node = plan;
+	while (node.get().type == LogicalOperatorType::LOGICAL_PROJECTION ||
+	       node.get().type == LogicalOperatorType::LOGICAL_LIMIT ||
+	       node.get().type == LogicalOperatorType::LOGICAL_FILTER) {
+		node = *node.get().children[0];
+	}
+	return node.get().type == LogicalOperatorType::LOGICAL_DUMMY_SCAN || LogicalAggregate::KeysAreUnique(node, {});
+}
+
+//! Whether the plan of an UPDATE as it is bound can give a row of the scan of its table twice
+static bool CanRepeatRows(LogicalOperator &plan, const LogicalGet &scan) {
+	switch (plan.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+		// the projection of a MERGE comes without the plan of its rows
+		return plan.children.empty() || CanRepeatRows(*plan.children[0], scan);
+	case LogicalOperatorType::LOGICAL_GET:
+		return &plan != &scan;
+	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		switch (plan.Cast<LogicalJoin>().join_type) {
+		case JoinType::SINGLE:
+		case JoinType::MARK:
+			// the join of a subquery gives a row of its left side once
+			return CanRepeatRows(*plan.children[0], scan);
+		default:
+			return true;
+		}
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		// an uncorrelated subquery is one row beside the rows of the statement
+		return !GivesOneRow(*plan.children[1]) || CanRepeatRows(*plan.children[0], scan);
+	default:
+		return true;
+	}
+}
+
 void DuckLakeTableEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj,
                                                LogicalUpdate &update, ClientContext &context) {
 	// all updates in DuckLake are deletes + inserts
 	update.update_is_del_and_insert = true;
+	// the bound plan tells how often a row comes, the optimizer keeps that
+	get.function.function_info->Cast<DuckLakeFunctionInfo>().update_rows_come_once = !CanRepeatRows(proj, get);
 	LogicalUpdate::BindAllColumns(*this, get, proj, update, true);
 }
 

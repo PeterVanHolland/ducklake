@@ -1,5 +1,5 @@
 # name: test/sql/update/update_row_id_deduplication.test
-# description: An UPDATE keeps track of the rows it has updated unless its plan is projections and filters over one scan
+# description: An UPDATE keeps track of the rows it has updated unless its statement cannot give a row twice
 # group: [update]
 
 require ducklake
@@ -124,7 +124,7 @@ SELECT count(*), sum(g), count(DISTINCT rowid) FROM ducklake.t
 ----
 10100	68680	10100
 
-# projections and filters over the scan of the table cannot repeat a row
+# without a FROM clause a row of the table comes once
 query II
 EXPLAIN UPDATE ducklake.t SET g = g + 1
 ----
@@ -135,17 +135,17 @@ EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE id % 2 = 0 AND g < 5
 ----
 physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
 
-# every other plan keeps track of the rows it has updated
 query II
 EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE id IN (SELECT id FROM ducklake.s)
 ----
-physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
 
 query II
 EXPLAIN UPDATE ducklake.t SET g = (SELECT max(v) FROM ducklake.s WHERE s.id = t.id) WHERE id BETWEEN 1 AND 3
 ----
-physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
 
+# a FROM clause and a MERGE can match a row twice
 query II
 EXPLAIN UPDATE ducklake.t SET g = s.v FROM ducklake.s WHERE t.id = s.id
 ----

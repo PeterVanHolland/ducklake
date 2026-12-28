@@ -1,0 +1,182 @@
+# name: test/sql/update/update_subquery_row_id_deduplication.test
+# description: An UPDATE without a FROM clause keeps no track of its rows, whatever plan its subqueries become
+# group: [update]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/update_subquery_row_id_deduplication', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS id, (range % 1000)::INTEGER AS g FROM range(10000)
+
+# two rows per key
+statement ok
+CREATE TABLE ducklake.o AS SELECT (range % 450)::INTEGER AS g, (range % 7)::INTEGER AS v FROM range(900)
+
+# the optimizer turns the long list into a semi join and the subqueries into semi, anti, mark, single and left joins
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE g % 13 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE g IN (SELECT g FROM ducklake.o)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE g NOT IN (SELECT g FROM ducklake.o)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE EXISTS (SELECT 1 FROM ducklake.o WHERE o.g = t.g)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE NOT EXISTS (SELECT 1 FROM ducklake.o WHERE o.g = t.g + 500)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE EXISTS (SELECT 1 FROM ducklake.o WHERE o.g < t.g AND o.v = 3)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE g IN (SELECT g FROM ducklake.o) OR g = 950
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE g >= (SELECT min(g) FROM ducklake.o)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = g + 1 WHERE EXISTS (SELECT 1 FROM ducklake.o WHERE v = 3)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT max(v) FROM ducklake.o)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT max(o.v) FROM ducklake.o WHERE o.g = t.g)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT max(o.v) FROM ducklake.o WHERE o.g < t.g)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT o.v FROM ducklake.o WHERE o.g = t.g AND o.v < 1)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT 1)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = (SELECT 1 LIMIT 1)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+# a source of one row cannot match a row twice either
+query II
+EXPLAIN UPDATE ducklake.t SET g = s.m FROM (SELECT max(v) AS m FROM ducklake.o) s
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: false.*
+
+# two empty grouping sets are two rows
+query II
+EXPLAIN UPDATE ducklake.t SET g = s.m FROM (SELECT max(v) AS m FROM ducklake.o GROUP BY GROUPING SETS ((), ())) s
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+
+# any other source can, also beside a subquery
+query II
+EXPLAIN UPDATE ducklake.t SET g = o.v FROM ducklake.o WHERE o.g = t.g
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = o.v FROM ducklake.o
+WHERE o.g = t.g AND t.id IN (SELECT id FROM ducklake.t WHERE id < 10)
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+
+query II
+EXPLAIN UPDATE ducklake.t SET g = t2.g FROM ducklake.t AS t2 WHERE t2.id = t.id + 1
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+
+# a subquery of one row beside a source that can
+query II
+EXPLAIN UPDATE ducklake.t SET g = o.v + (SELECT 1) FROM ducklake.o WHERE o.g = t.g
+----
+physical_plan	<REGEX>:(?i).*deduplicate rows: true.*
+
+# the updates change every row once
+query I
+UPDATE ducklake.t SET g = g + 1 WHERE g % 13 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+----
+9240
+
+query I
+UPDATE ducklake.t SET g = g + 1000 WHERE g IN (SELECT g FROM ducklake.o) OR g = 950
+----
+4500
+
+query I
+UPDATE ducklake.t SET g = g + 1 WHERE NOT EXISTS (SELECT 1 FROM ducklake.o WHERE o.g = t.g + 500)
+----
+10000
+
+query III
+SELECT count(*), count(DISTINCT id), sum(g) FROM ducklake.t
+----
+10000	10000	9514240
+
+# a subquery of two rows per key gives one of them when that is no error
+statement ok
+SET scalar_subquery_error_on_multiple_rows = false
+
+query I
+UPDATE ducklake.t SET g = (SELECT o.v FROM ducklake.o WHERE o.g = t.id % 450)
+----
+10000
+
+statement ok
+RESET scalar_subquery_error_on_multiple_rows
+
+query III
+SELECT count(*), count(DISTINCT id), count(g) FROM ducklake.t
+----
+10000	10000	10000
+
+# the rows that match twice are updated once
+query I
+UPDATE ducklake.t SET g = o.v + 100 FROM ducklake.o WHERE o.g = t.id
+----
+450
+
+query III
+SELECT count(*), count(DISTINCT id), count(*) FILTER (WHERE g >= 100) FROM ducklake.t
+----
+10000	10000	450

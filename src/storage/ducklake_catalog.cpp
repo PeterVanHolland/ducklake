@@ -410,14 +410,9 @@ static string SchemaScopeText(const unique_ptr<Value> &scope) {
 
 void DuckLakeCatalog::SetAttachedMetadataSchemaScope(AttachedDatabase &metadata_database) {
 	// DuckDB keeps a metadata database that is attached, with the schemas that its attach is limited to
-	unique_ptr<Value> attached_scope;
-	for (auto &option : metadata_database.GetAttachOptions()) {
-		if (StringUtil::CIEquals(option.first, "schema")) {
-			attached_scope = make_uniq<Value>(option.second);
-		}
-	}
+	auto attached_scope = DuckLakeUtil::FindAttachOption(metadata_database.GetAttachOptions(), "schema");
 	lock_guard<mutex> guard(attached_catalogs->lock);
-	metadata_schema_scope = std::move(attached_scope);
+	metadata_schema_scope = attached_scope ? make_uniq<Value>(*attached_scope) : nullptr;
 }
 
 void DuckLakeCatalog::ShareMetadataSchemaScope(const DuckLakeCatalog &other) {
@@ -2124,6 +2119,9 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			    name);
 		}
 	}
+	// a switch of the branch keeps the metadata database as it is attached
+	auto switch_branch =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
 	lock_guard<mutex> guard(attached_catalogs->lock);
@@ -2145,7 +2143,9 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
 		}
-		ShareMetadataSchemaScope(other);
+		if (!switch_branch) {
+			ShareMetadataSchemaScope(other);
+		}
 	}
 	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
 		// such a DuckLake would read its metadata from itself

@@ -449,6 +449,53 @@ DETACH b
 statement ok
 DETACH DATABASE IF EXISTS shared_meta
 
+# a switch of the branch keeps the metadata catalog that the user attached, also beside another DuckLake on it
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS shared_meta (SCHEMA 'shared_scope_a')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (METADATA_CATALOG 'shared_meta')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a')
+
+statement ok
+CALL ducklake_create_branch('a', 'dev')
+
+statement ok
+CALL ducklake_switch_branch('a', 'dev')
+
+statement ok
+INSERT INTO a.t VALUES (4)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t)
+----
+[1, 2, 3, 4]	[1, 2, 3]
+
+statement ok
+DETACH b
+
+# the DuckLake at the branch has the limit of the kept metadata catalog
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_b')
+----
+is already used by database "a" and limited to SCHEMA 'shared_scope_a'
+
+statement ok
+CALL ducklake_switch_branch('a', 'main')
+
+query II
+SELECT branch_name, (SELECT list(i ORDER BY i) FROM a.t) FROM ducklake_current_branch('a')
+----
+main	[1, 2, 3]
+
+statement ok
+DETACH a
+
+statement ok
+DETACH DATABASE IF EXISTS shared_meta
+
 # the metadata database is shared between tests, leave no schemas behind
 statement ok
 CALL postgres_execute('pg', 'DROP SCHEMA shared_scope_a CASCADE')

@@ -183,7 +183,7 @@ InsertionOrderPreservingMap<string> DuckLakeUpdate::ParamsToString() const {
 	return result;
 }
 
-//! Only projections and filters over one scan hand every row of the table once
+//! Projections and filters over one scan cannot repeat a row, every other plan may
 static bool CanRepeatRows(const LogicalUpdate &op) {
 	if (op.children.empty()) {
 		// the update of a MERGE gets the rows of its source

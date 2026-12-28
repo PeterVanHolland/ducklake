@@ -1,5 +1,5 @@
 # name: test/sql/update/update_row_id_deduplication.test
-# description: Only an UPDATE whose input can hold a row twice keeps track of the rows it has updated
+# description: An UPDATE keeps track of the rows it has updated unless its plan is projections and filters over one scan
 # group: [update]
 
 require ducklake
@@ -124,7 +124,7 @@ SELECT count(*), sum(g), count(DISTINCT rowid) FROM ducklake.t
 ----
 10100	68680	10100
 
-# projections and filters over the scan of the table hand every row once
+# projections and filters over the scan of the table cannot repeat a row
 query II
 EXPLAIN UPDATE ducklake.t SET g = g + 1
 ----

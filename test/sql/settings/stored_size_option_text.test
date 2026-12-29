@@ -1,0 +1,101 @@
+# name: test/sql/settings/stored_size_option_text.test
+# description: A target file size that another writer stored with its unit is read like the bytes DuckLake stores
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/stored_size_option_text.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/stored_size_option_text', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO ducklake.t SELECT range FROM range(100, 200)
+
+statement ok
+CALL ducklake.set_option('target_file_size', '512MB')
+
+query I
+SELECT value FROM __ducklake_metadata_ducklake.ducklake_metadata WHERE key = 'target_file_size'
+----
+512000000
+
+# another writer stores the size with a unit, no file is smaller than this target
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_metadata SET value = '10 bytes' WHERE key = 'target_file_size'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/stored_size_option_text', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1000)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+3
+
+# with a larger target the three files become one
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_metadata SET value = '512MB' WHERE key = 'target_file_size'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/stored_size_option_text', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+201
+
+# a value that is no size names its option
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_metadata SET value = 'large' WHERE key = 'target_file_size'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/stored_size_option_text', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO ducklake.t VALUES (1001)
+----
+The value "large" of the option target_file_size is no size
+
+# set_option stores the number of bytes again
+statement ok
+CALL ducklake.set_option('target_file_size', '512MB')
+
+statement ok
+INSERT INTO ducklake.t VALUES (1001)

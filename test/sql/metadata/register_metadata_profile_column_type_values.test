@@ -101,7 +101,7 @@ statement ok
 DETACH dl
 
 # Other column types that would change a value or cannot take or give back every value, one for each column of the
-# table. The smallest HUGEINT does not come back from a BIGNUM
+# table. A BIGNUM is used for integers of up to 64 bits only
 foreach override "TIMESTAMP":"DATE" "DECIMAL":"INTEGER" "DECIMAL":"DECIMAL(18,3)" "BIGINT":"DOUBLE" "BIGINT":"INTEGER" "UBIGINT":"BIGINT" "DATE":"TIMESTAMP" "BOOLEAN":"BLOB" "UUID":"no_such_type" "VARIANT":"VARCHAR" "STRUCT":"VARCHAR" "LIST":"VARIANT[]" "INTEGER":"FLOAT" "BIGINT":"DECIMAL(18,0)" "HUGEINT":"BIGNUM"
 
 statement ok
@@ -321,6 +321,42 @@ SELECT flag, big, ubig FROM dl.t ORDER BY big
 ----
 true	-9223372036854775808	18446744073709551615
 false	9223372036854775807	0
+
+statement ok
+DETACH dl
+
+# a DECIMAL of more than 38 digits
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"BIGINT": "DECIMAL(50,0)"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_column_type_wide_decimal.db' AS dl (DATA_PATH '{TEST_DIR}/profile_column_type_wide_decimal', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (big BIGINT)
+
+statement ok
+INSERT INTO dl.t VALUES (-9223372036854775808), (9223372036854775807)
+
+query T
+SELECT typeof(big) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+DECIMAL(50,0)
+
+query I
+SELECT big FROM dl.t ORDER BY big
+----
+-9223372036854775808
+9223372036854775807
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query I
+SELECT big FROM dl.t ORDER BY big
+----
+-9223372036854775808
+9223372036854775807
 
 statement ok
 DETACH dl

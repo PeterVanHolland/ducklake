@@ -88,7 +88,7 @@ bool DuckLakeMetadataProfile::ColumnTypeHoldsEveryValue(LogicalTypeId type, cons
 		// 24 bits hold an integer exactly
 		return type == LogicalTypeId::FLOAT || (digits && digits <= 5);
 	case LogicalTypeId::BIGNUM:
-		// the smallest value of a 128 bit integer type does not come back from a BIGNUM
+		// a BIGNUM is used for integers of up to 64 bits only
 		return type == LogicalTypeId::BIGNUM || digits >= 3;
 	default:
 		break;

@@ -66,6 +66,15 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
+class DuckLakeSwitchBranchState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_switch_branch";
+	explicit DuckLakeSwitchBranchState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;
@@ -142,7 +151,7 @@ public:
 	void Forget(TableIndex table_id);
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
-	void GetWrittenFiles(vector<string> &result) const;
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
@@ -365,6 +374,8 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks the inlined deletions of data files that left the catalog, they are deleted after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot

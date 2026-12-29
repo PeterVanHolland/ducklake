@@ -29,7 +29,7 @@ const DuckLakeMetadataProfile &DuckLakeMetadataProfile::Default() {
 
 shared_ptr<const DuckLakeMetadataProfile>
 DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profile, ClientContext &metadata_context) {
-	if (!profile || profile->natively_unsupported_types.count(LogicalTypeId::VARCHAR)) {
+	if (!profile) {
 		return profile;
 	}
 	auto entry = profile->column_type_overrides.find(LogicalTypeId::VARCHAR);
@@ -47,6 +47,16 @@ DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profi
 		                            entry->second, error.RawMessage());
 	}
 	bool is_binary = column_type.id() == LogicalTypeId::BLOB;
+	if (profile->natively_unsupported_types.count(LogicalTypeId::VARCHAR)) {
+		// strings are written as bytes, which a VARIANT keeps too
+		if (!is_binary && column_type.id() != LogicalTypeId::VARIANT) {
+			throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is %s in the "
+			                            "metadata database: \"types.column_type_overrides\" must name a binary column "
+			                            "type for VARCHAR",
+			                            entry->second, column_type.ToString());
+		}
+		return profile;
+	}
 	if (!is_binary && column_type.id() != LogicalTypeId::VARCHAR) {
 		throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is %s in the "
 		                            "metadata database: \"types.column_type_overrides\" must name a text or a "

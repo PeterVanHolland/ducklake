@@ -155,6 +155,9 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 struct DuckLakeMetadataDatabase {
 	mutex lock;
 	weak_ptr<AttachedDatabase> database;
+	//! The id and the resolved path of the database, the next ATTACH of the same path can lead to another one
+	idx_t oid = DConstants::INVALID_INDEX;
+	string path;
 };
 
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
@@ -724,6 +727,8 @@ private:
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
 	//! Set once this DuckLake is registered, unless a REST server holds its metadata
 	shared_ptr<DuckLakeMetadataDatabase> metadata_database;
+	//! The id of the metadata database that this DuckLake was attached with
+	idx_t metadata_database_oid = DConstants::INVALID_INDEX;
 };
 
 } // namespace duckdb

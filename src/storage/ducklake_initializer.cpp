@@ -292,12 +292,12 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
 		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
 	}
+	catalog.SetMetadataTarget(transaction);
 	transaction.BindMetadataDatabase(metadata_database_lock);
 	metadata_database_lock.unlock();
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
-	catalog.SetMetadataTarget(transaction);
 	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,

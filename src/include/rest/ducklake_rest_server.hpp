@@ -113,6 +113,8 @@ public:
 	DuckLakeSnapshot GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetSnapshot(const RESTSnapshotReference &reference);
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
+	//! Checks the branch of the catalog once, unless the transaction read its head
+	void VerifyAttachedBranch();
 	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
 	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
 	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
@@ -131,6 +133,7 @@ public:
 	DuckLakeCommitOutcome commit_outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 
 private:
+	bool verified_branch = false;
 	//! The snapshots that the request read at and has to find in the catalog
 	set<idx_t> read_snapshots;
 };

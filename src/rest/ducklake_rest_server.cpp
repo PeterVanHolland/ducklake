@@ -174,6 +174,14 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
+void DuckLakeRESTRequest::VerifyAttachedBranch() {
+	if (!verified_branch && connection.HasActiveTransaction() && catalog->OnBranch() &&
+	    !transaction->HasLatestSnapshot()) {
+		catalog->VerifyAttachedBranch(GetMetadataManager().LoadBranches());
+		verified_branch = true;
+	}
+}
+
 //! An expiry deletes the files and rows that only the snapshots it expires see
 [[noreturn]] static void ThrowExpiredSnapshot(idx_t snapshot_id) {
 	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
@@ -447,10 +455,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	try {
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
-		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
-		    !request.transaction->HasLatestSnapshot()) {
-			request.catalog->VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
-		}
+		request.VerifyAttachedBranch();
 		request.VerifyReadSnapshots();
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself

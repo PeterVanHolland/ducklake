@@ -8608,8 +8608,6 @@ void DuckLakeMetadataManager::CheckInlinedDataReadError(QueryResult &result, con
 				    "reattach to pick up the new version: ");
 			}
 		}
-		result.GetErrorObject().Throw(
-		    StringUtil::Format("Failed to read inlined data from DuckLake (table %s): ", inlined_table_name));
 	}
 	result.GetErrorObject().Throw("Failed to read inlined data from DuckLake: ");
 }

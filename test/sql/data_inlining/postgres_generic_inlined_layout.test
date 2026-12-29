@@ -331,8 +331,8 @@ SELECT (SELECT count(*) FROM dl.e), (SELECT count(*) FROM ducklake_list_files('d
 ----
 3	1
 
-# the text of a map cannot be told apart, the read of such a row fails and names the inlined table
+# the text of a map cannot be told apart, the read of such a row fails
 statement error
 SELECT * FROM dl.m
 ----
-<REGEX>:.*Failed to read inlined data from DuckLake \(table "?ducklake_inlined_data_8_8"?\).*
+Failed to read inlined data from DuckLake: Only version 1 of the Variant encoding scheme is supported

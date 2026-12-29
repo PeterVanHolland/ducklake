@@ -377,17 +377,47 @@ bool DuckLakeInitializer::ReplacesMetadataDatabase() {
 	return attached->GetCatalog().HasConflictingAttachOptions(path, attach_options);
 }
 
+//! The path of the metadata database and the tags that a DuckLake never changes
+static string MetadataIdentity(DuckLakeTransaction &transaction) {
+	auto identity = transaction.GetMetadataCatalog().GetDBPath();
+	for (auto &tag : transaction.GetMetadataManager().LoadDuckLake().tags) {
+		if (tag.key == "data_path" || tag.key == "encrypted") {
+			identity += "\n" + tag.key + "=" + tag.value;
+		}
+	}
+	return identity;
+}
+
 void DuckLakeInitializer::TakeOverMetadataName(DuckLakeTransaction &transaction, bool has_explicit_schema) {
+	auto &db_manager = DatabaseManager::Get(context);
+	weak_ptr<AttachedDatabase> replaced = db_manager.GetDatabase(options.metadata_database);
 	bool in_memory = transaction.GetMetadataCatalog().InMemory();
+	auto loaded = MetadataIdentity(transaction);
 	// a transaction keeps finding a database under the name it first used, so the one of the load ends here
 	transaction.ReleaseMetadataTransaction();
-	DatabaseManager::Get(context).DetachDatabase(context, catalog.MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
+	db_manager.DetachDatabase(context, catalog.MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
 	catalog.SetTemporaryMetadataName(Identifier());
 	RestartMetadataTransaction(transaction);
 	if (in_memory) {
 		// the detach dropped the DuckLake that was created under the temporary name
 		InitializeNewDuckLake(transaction, has_explicit_schema);
 		transaction.MarkCatalogCreated();
+	}
+	auto &attached = transaction.GetMetadataCatalog().GetAttached();
+	try {
+		if (MetadataIdentity(transaction) != loaded) {
+			throw TransactionException("Cannot attach DuckLake %s, the path or secret of metadata catalog %s led to "
+			                           "another DuckLake than the one that was loaded: run the ATTACH again",
+			                           catalog.GetName(), options.metadata_database);
+		}
+	} catch (std::exception &) {
+		// the replaced DuckLake must not go on over a metadata database that is not its own
+		if (replaced.lock().get() != &attached) {
+			if (auto detached = db_manager.DetachInternal(options.metadata_database, &attached)) {
+				detached->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
+			}
+		}
+		throw;
 	}
 }
 

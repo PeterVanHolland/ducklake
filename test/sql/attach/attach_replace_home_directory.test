@@ -46,3 +46,75 @@ query I con1
 SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 2]
+
+statement ok con1
+DETACH lake
+
+# two DuckLakes under one path, the home directory tells which of them it leads to
+foreach home one two
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_{home}_meta.db' AS lake (DATA_PATH '{TEST_DIR}/attach_replace_{home}/')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+DETACH lake
+
+endloop
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/attach_replace_two'
+
+# it changes while a replacement loads, which ends with one of the two or with an error
+loop round 0 20
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_home.db' AS lake (METADATA_CATALOG 'meta')
+
+concurrentloop k 0 2
+
+onlyif k=0
+statement maybe
+ATTACH OR REPLACE 'ducklake:~_meta.db' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+----
+metadata catalog "meta" led to another DuckLake than the one that was loaded
+
+loop j 0 100
+
+onlyif k=1
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/attach_replace_one'
+
+onlyif k=1
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/attach_replace_two'
+
+endloop
+
+endloop
+
+statement maybe
+INSERT INTO lake.t VALUES (1)
+----
+Catalog "meta" does not exist
+
+statement ok
+DETACH lake
+
+endloop
+
+# every file is below the data path of the DuckLake that has its row
+foreach home one two
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_replace_{home}_meta.db' AS lake
+
+statement ok
+SELECT sum(i) FROM lake.t
+
+statement ok
+DETACH lake
+
+endloop

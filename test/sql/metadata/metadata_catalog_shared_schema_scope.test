@@ -362,6 +362,16 @@ DETACH q3
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS shared_meta
 
+# a DuckLake whose attach failed stays registered in the transaction, with a schema that limits no other DuckLake
+statement ok con1
+BEGIN
+
+statement error con1
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS failed_lake (METADATA_CATALOG 'shared_meta',
+    METADATA_SCHEMA 'shared_scope_c', READ_ONLY)
+----
+already attached in READ_WRITE mode
+
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_scope_a')
 
@@ -372,6 +382,9 @@ query II
 SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t)
 ----
 [1, 2, 3]	[7, 8]
+
+statement ok con1
+ROLLBACK
 
 statement ok
 DETACH a
@@ -473,6 +486,18 @@ SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t
 ----
 [1, 2, 3, 4]	[1, 2, 3]
 
+# an attach that asks for the same as a has the default schema of a
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta')
+
+query I
+SELECT list(i ORDER BY i) FROM c.t
+----
+[1, 2, 3]
+
+statement ok
+DETACH c
+
 statement ok
 DETACH b
 
@@ -489,6 +514,21 @@ query II
 SELECT branch_name, (SELECT list(i ORDER BY i) FROM a.t) FROM ducklake_current_branch('a')
 ----
 main	[1, 2, 3]
+
+# it does not take the limit of a when the metadata catalog is attached anew
+statement ok
+DETACH shared_meta
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS c (METADATA_CATALOG 'shared_meta')
+
+query II
+SELECT (SELECT i FROM c.t), (SELECT count(*) FROM a.t)
+----
+4	3
+
+statement ok
+DETACH c
 
 statement ok
 DETACH a

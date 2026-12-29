@@ -630,7 +630,7 @@ private:
 	//! The SCHEMA option of a metadata attach that no other DuckLake shares
 	unique_ptr<Value> RequestedMetadataSchemaScope() const;
 	//! Takes the SCHEMA option of a DuckLake with the same metadata catalog, fails when it cannot serve this one
-	void ShareMetadataSchemaScope(const DuckLakeCatalog &other);
+	void ShareMetadataSchemaScope(const DuckLakeCatalog &other, const unique_ptr<Value> &shared_scope);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
@@ -663,6 +663,8 @@ private:
 	string metadata_type;
 	//! The SCHEMA option of the metadata attach, empty without one
 	unique_ptr<Value> metadata_schema_scope;
+	//! The SCHEMA option and METADATA_SCHEMA of the ATTACH, DuckLakes with the same ones share their metadata
+	string metadata_schema_request;
 	string metadata_catalog_type;
 	//! What the ATTACH led to, a path can lead elsewhere later
 	vector<string> metadata_target;

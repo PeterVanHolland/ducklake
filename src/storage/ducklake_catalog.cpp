@@ -415,12 +415,11 @@ void DuckLakeCatalog::SetAttachedMetadataSchemaScope(AttachedDatabase &metadata_
 	metadata_schema_scope = attached_scope ? make_uniq<Value>(*attached_scope) : nullptr;
 }
 
-void DuckLakeCatalog::ShareMetadataSchemaScope(const DuckLakeCatalog &other) {
+void DuckLakeCatalog::ShareMetadataSchemaScope(const DuckLakeCatalog &other, const unique_ptr<Value> &shared_scope) {
 	if (metadata_schema_scope && metadata_schema_scope->IsNull()) {
 		// DuckDB refuses the option
 		return;
 	}
-	auto &shared_scope = other.metadata_schema_scope;
 	auto &other_name = other.GetAttached().GetName();
 	auto shared_names = GetSchemaScopeNames(shared_scope);
 	if (options.metadata_schema.empty()) {
@@ -428,7 +427,7 @@ void DuckLakeCatalog::ShareMetadataSchemaScope(const DuckLakeCatalog &other) {
 		bool is_postgres =
 		    StringUtil::CIEquals(metadata_type, "postgres") || StringUtil::CIEquals(metadata_type, "postgres_scanner");
 		bool same_default = is_postgres && GetPostgresDefaultSchema(names) == GetPostgresDefaultSchema(shared_names);
-		if (names != shared_names && !same_default) {
+		if (names != shared_names && !same_default && other.metadata_schema_request != metadata_schema_request) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s "
 			                      "and attached with %s - an attach without METADATA_SCHEMA needs the same default "
 			                      "schema or another METADATA_CATALOG",
@@ -2124,6 +2123,9 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	    context.GetContext().GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	metadata_schema_request = SchemaScopeText(metadata_schema_scope) + " " + MetadataSchemaName().c_str();
+	optional_ptr<const DuckLakeCatalog> shared;
+	shared_ptr<AttachedDatabase> database; // released after the registry lock
 	lock_guard<mutex> guard(attached_catalogs->lock);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
@@ -2143,9 +2145,19 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
 			                      MetadataDatabaseName(), other_name);
 		}
-		if (!switch_branch) {
-			ShareMetadataSchemaScope(other);
+		if (!shared || other.metadata_schema_request == metadata_schema_request) {
+			shared = other;
 		}
+	}
+	if (shared && !switch_branch) {
+		// DuckDB keeps a metadata database that is attached with the same path, and with it the SCHEMA option
+		database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
+		auto path = database && !database->IsSystem() ? database->GetCatalog().GetDBPath() : string();
+		bool is_kept = database && (path == MetadataPath() || MetadataType() + ":" + path == MetadataPath());
+		auto &asking = shared->metadata_schema_request == metadata_schema_request ? *this : *shared;
+		auto scope = is_kept ? DuckLakeUtil::FindAttachOption(database->GetAttachOptions(), "schema")
+		                     : asking.MetadataSchemaScope();
+		ShareMetadataSchemaScope(*shared, scope ? make_uniq<Value>(*scope) : nullptr);
 	}
 	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
 		// such a DuckLake would read its metadata from itself

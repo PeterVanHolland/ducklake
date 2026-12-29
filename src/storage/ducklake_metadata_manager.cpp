@@ -7249,9 +7249,10 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 		expression = "decode(" + expression + ")";
 	} else if (DecodesInlinedColumn(type)) {
 		// an older version stored the text itself, the plan keeps the branch of the stored type
-		expression = StringUtil::Format("CASE WHEN typeof(%s) = 'BLOB' THEN decode(CAST(%s AS BLOB)) ELSE CAST(%s AS "
-		                                "VARCHAR) END",
-		                                column, column, column);
+		expression =
+		    StringUtil::Format("CASE WHEN typeof(%s) IN ('BLOB', 'VARIANT') THEN decode(CAST(%s AS BLOB)) ELSE "
+		                       "CAST(%s AS VARCHAR) END",
+		                       column, column, column);
 	}
 	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 	if (storage_type != type) {

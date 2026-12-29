@@ -278,6 +278,35 @@ SELECT n FROM dl.log
 ----
 40
 
+# a scan at a snapshot that expired does not publish the inlined rows that are left
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.inlined VALUES (3), (4), (5)
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake', prefix := 'published', inlined_data_path := '{TEST_DIR}',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement ok
+SET VARIABLE held_scan = (SELECT '{"publish_inlined_data": true, "snapshot": ' || (response->>'$.snapshot') || '}'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/published/snapshots/latest', ''))
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.inlined WHERE id = 3
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query II
+SELECT status, contains(response->>'$.error.message', 'has been expired by another connection')
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/published/tables/4/scan', getvariable('held_scan'))
+----
+400	true
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')
+----
+0
+
 # a change feed that starts after the newest snapshot is empty, its start is no snapshot of the catalog
 query I
 SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', now(), now())
@@ -325,8 +354,20 @@ SELECT count(*) FROM dl.approved
 ----
 3
 
+statement ok con9
+SET VARIABLE filled = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
 statement ok rest_db:rest_server_con
 DELETE FROM rest_lake.approved
+
+# con9 reads the older version, its own snapshot is the newest one and stays
+statement ok con9
+BEGIN
+
+query I con9
+SELECT count(*) FROM dl.approved AT (VERSION => getvariable('filled'))
+----
+3
 
 statement ok rest_db:rest_server_con
 CALL ducklake_expire_snapshots('rest_lake', older_than => now())
@@ -336,7 +377,15 @@ DELETE FROM dl.orders WHERE id NOT IN (SELECT id FROM dl.approved)
 ----
 of the DuckLake catalog has been expired by another connection
 
+statement error con9
+DELETE FROM dl.orders WHERE id NOT IN (SELECT id FROM dl.approved AT (VERSION => getvariable('filled')))
+----
+of the DuckLake catalog has been expired by another connection
+
 statement ok con8
+ROLLBACK
+
+statement ok con9
 ROLLBACK
 
 query I rest_db:rest_server_con

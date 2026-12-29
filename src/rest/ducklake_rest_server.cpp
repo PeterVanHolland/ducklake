@@ -227,9 +227,12 @@ void DuckLakeRESTRequest::VerifyReadSnapshots() {
 		try {
 			metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
 		} catch (InvalidInputException &) {
+			// a branch that was dropped or reset took its snapshots with it
+			VerifyAttachedBranch();
 			ThrowExpiredSnapshot(snapshot_id);
 		}
 	}
+	read_snapshots.clear();
 }
 
 //===--------------------------------------------------------------------===//

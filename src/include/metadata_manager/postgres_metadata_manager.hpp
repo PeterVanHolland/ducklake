@@ -51,11 +51,18 @@ public:
 	                                          const vector<LogicalType> &types) override;
 	bool InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) override;
 	bool IsRetryableCommitError(const string &message) const override;
+	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
+	bool IsLockTimeout(const ErrorData &error) const override;
+	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
+	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
+	using DuckLakeMetadataManager::Query;
+	unique_ptr<QueryResult> Query(string &query) override;
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
+	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
@@ -66,7 +73,7 @@ public:
 	}
 
 protected:
-	string GetLatestSnapshotQuery() const override;
+	string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";
@@ -75,6 +82,9 @@ protected:
 	                             const FilterPushdownInfo *filter_info, const vector<DuckLakeFileListOrder> &file_order,
 	                             vector<idx_t> &runtime_filter_stats_columns, FileListType file_list_type,
 	                             const string &metadata_table_prefix) override;
+	bool SelectPartitionFiles(TableIndex table_id, idx_t partition_id, const vector<PartitionKeyFilter> &keys,
+	                          DuckLakeSnapshot snapshot, const string &metadata_table_prefix,
+	                          PartitionFiles &files) override;
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;

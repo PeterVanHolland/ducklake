@@ -29,6 +29,7 @@
 #include "duckdb/planner/expression_binder/order_binder.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -55,15 +56,127 @@ vector<OrderByNode> DuckLakeCompactor::ParseSortOrders(const DuckLakeSort &sort_
 	return pre_bound_orders;
 }
 
+//! Resolves the column references of sort keys that have more than one name
+struct SortColumnResolver {
+	ExpressionBinder &expr_binder;
+	const ColumnList &columns;
+	const Identifier &catalog_name;
+	vector<Identifier> schema_path;
+	const Identifier &table_name;
+	vector<identifier_set_t> lambda_params;
+
+	//! The number of catalog and schema names in front of the table and a column of it
+	idx_t SchemaNameCount(const vector<Identifier> &names) const;
+	void Resolve(unique_ptr<ParsedExpression> &expr, bool is_argument = false);
+};
+
+idx_t SortColumnResolver::SchemaNameCount(const vector<Identifier> &names) const {
+	// a query reads the catalog and any number of the innermost schemas in front of the table
+	for (idx_t has_catalog = 2; has_catalog-- > 0;) {
+		for (idx_t schema_count = schema_path.size() + 1; schema_count-- > 0;) {
+			const idx_t count = has_catalog + schema_count;
+			if (count == 0 || names.size() < count + 2 || names[count] != table_name ||
+			    !columns.ColumnExists(names[count + 1])) {
+				continue;
+			}
+			if (has_catalog && names[0] != catalog_name) {
+				continue;
+			}
+			if (std::equal(schema_path.end() - schema_count, schema_path.end(), names.begin() + has_catalog)) {
+				return count;
+			}
+		}
+	}
+	return 0;
+}
+
+void SortColumnResolver::Resolve(unique_ptr<ParsedExpression> &expr, bool is_argument) {
+	if (is_argument && expr->GetExpressionClass() == ExpressionClass::LAMBDA) {
+		auto &lambda = expr->Cast<LambdaExpression>();
+		string error;
+		auto parameters = lambda.ExtractColumnRefExpressions(error);
+		bool is_lambda = error.empty();
+		for (auto &parameter : parameters) {
+			is_lambda = is_lambda && !parameter.get().Cast<ColumnRefExpression>().IsQualified();
+		}
+		if (is_lambda) {
+			lambda_params.emplace_back();
+			for (auto &parameter : parameters) {
+				lambda_params.back().insert(parameter.get().Cast<ColumnRefExpression>().GetColumnName());
+			}
+			Resolve(lambda.RightMutable());
+			lambda_params.pop_back();
+			return;
+		}
+	}
+	if (expr->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		// an arrow is a lambda only as the argument of a function, elsewhere it is the JSON operator
+		const bool is_function = expr->GetExpressionClass() == ExpressionClass::FUNCTION;
+		ParsedExpressionIterator::EnumerateChildren(
+		    *expr, [&](unique_ptr<ParsedExpression> &child) { Resolve(child, is_function); });
+		return;
+	}
+	auto &colref = expr->Cast<ColumnRefExpression>();
+	auto &names = colref.ColumnNames();
+	if (!colref.IsQualified() || LambdaExpression::IsLambdaParameter(lambda_params, names[0])) {
+		return;
+	}
+	const idx_t schema_names = SchemaNameCount(names);
+	ColumnRefExpression table_ref(vector<Identifier>(names.begin() + schema_names, names.end()));
+	ErrorData error;
+	auto resolved = expr_binder.QualifyColumnName(table_ref, error);
+	if (!resolved) {
+		// names no column of the table, the validation of the sort key refuses it
+		return;
+	}
+	resolved->ClearAlias();
+	bool is_lambda_parameter = false;
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(*resolved, [&](ColumnRefExpression &column) {
+		auto &names = column.ColumnNamesMutable();
+		names.erase(names.begin(), names.end() - 1);
+		is_lambda_parameter = is_lambda_parameter || LambdaExpression::IsLambdaParameter(lambda_params, names[0]);
+	});
+	if (is_lambda_parameter) {
+		// without its table the column would read as the lambda parameter
+		return;
+	}
+	expr = std::move(resolved);
+}
+
+void DuckLakeCompactor::ResolveQualifiedColumns(ClientContext &context, SchemaCatalogEntry &schema,
+                                                const ColumnList &columns, const Identifier &table_name,
+                                                vector<OrderByNode> &orders) {
+	bool has_qualified_column = false;
+	for (auto &order : orders) {
+		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+		    *order.expression, [&](const ColumnRefExpression &colref) {
+			    has_qualified_column = has_qualified_column || colref.IsQualified();
+		    });
+	}
+	if (!has_qualified_column) {
+		return;
+	}
+	auto binder = Binder::CreateBinder(context);
+	binder->bind_context.AddGenericBinding(TableIndex(0), table_name, StringsToIdentifiers(columns.GetColumnNames()),
+	                                       columns.GetColumnTypes());
+	ExpressionBinder expr_binder(*binder, context);
+	SortColumnResolver resolver {expr_binder, columns, schema.ParentCatalog().GetName(), schema.GetSchemaPath(),
+	                             table_name,  {}};
+	for (auto &order : orders) {
+		resolver.Resolve(order.expression);
+	}
+}
+
 vector<BoundOrderByNode> DuckLakeCompactor::BindSortOrders(Binder &binder, SchemaCatalogEntry &schema,
                                                            const ColumnList &columns, const Identifier &table_name,
                                                            TableIndex table_index,
                                                            const vector<OrderByNode> &pre_bound_orders) {
-	DuckLakeTableEntry::ValidateSortExpressionColumns(columns, pre_bound_orders);
 	vector<OrderByNode> orders;
 	for (auto &order : pre_bound_orders) {
 		orders.emplace_back(order.type, order.null_order, order.expression->Copy());
 	}
+	ResolveQualifiedColumns(binder.context, schema, columns, table_name, orders);
+	DuckLakeTableEntry::ValidateSortExpressionColumns(columns, orders);
 	auto sort_binder = Binder::CreateBinder(binder.context, &binder);
 	// a search path cannot name a nested schema
 	if (!schema.GetParentSchema()) {

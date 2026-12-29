@@ -1,0 +1,266 @@
+# name: test/sql/sorted_table/sorted_by_struct_field.test
+# description: A sort key can name a struct field as st.a and a column as t.id
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/sorted_by_struct_field', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE t (id INTEGER, st STRUCT(a INTEGER, d DATE))
+
+statement ok
+ALTER TABLE t SET SORTED BY (st.a)
+
+statement ok
+INSERT INTO t SELECT r, {'a': 100 - r, 'd': DATE '2024-12-30' + r::INTEGER} FROM range(5) g(r)
+
+query I
+SELECT id FROM t ORDER BY rowid
+----
+4
+3
+2
+1
+0
+
+# quoted names, a field inside a function and a second key
+statement ok
+ALTER TABLE t SET SORTED BY (year("st"."d"), t.id DESC)
+
+statement ok
+INSERT INTO t SELECT 10 + r, {'a': r, 'd': DATE '2024-12-30' + r::INTEGER} FROM range(5) g(r)
+
+query I
+SELECT id FROM t WHERE id >= 10 ORDER BY rowid
+----
+11
+10
+14
+13
+12
+
+# the stored key follows a rename of the column
+statement ok
+ALTER TABLE t SET SORTED BY (t.st.a DESC)
+
+statement ok
+ALTER TABLE t RENAME COLUMN st TO s2
+
+statement ok
+INSERT INTO t SELECT 20 + r, {'a': r, 'd': DATE '2024-12-30'} FROM range(3) g(r)
+
+query I
+SELECT id FROM t WHERE id >= 20 ORDER BY rowid
+----
+22
+21
+20
+
+# in CREATE TABLE, with and without rows
+statement ok
+CREATE TABLE created (id INTEGER, st STRUCT(a INTEGER)) SORTED BY (st.a)
+
+statement ok
+INSERT INTO created SELECT r, {'a': 100 - r} FROM range(3) g(r)
+
+query I
+SELECT id FROM created ORDER BY rowid
+----
+2
+1
+0
+
+statement ok
+CREATE TABLE selected SORTED BY (st.a) AS SELECT r AS id, {'a': 100 - r} AS st FROM range(3) g(r)
+
+query I
+SELECT id FROM selected ORDER BY rowid
+----
+2
+1
+0
+
+# a field in an argument of a lambda function
+statement ok
+ALTER TABLE created SET SORTED BY (list_transform([st.a], lambda id: id)[1] DESC)
+
+statement ok
+INSERT INTO created SELECT 10 + r, {'a': r} FROM range(3) g(r)
+
+query I
+SELECT id FROM created WHERE id >= 10 ORDER BY rowid
+----
+12
+11
+10
+
+# the left side of the JSON operator
+statement ok
+CREATE TABLE documents (id INTEGER, st STRUCT(j JSON))
+
+statement ok
+ALTER TABLE documents SET SORTED BY ((st.j -> 'k')::VARCHAR DESC)
+
+statement ok
+INSERT INTO documents SELECT r, {'j': json_object('k', r)} FROM range(3) g(r)
+
+query I
+SELECT id FROM documents ORDER BY rowid
+----
+2
+1
+0
+
+# and as an argument of a function
+statement ok
+ALTER TABLE documents SET SORTED BY (json_type(st.j -> 'k'), id DESC)
+
+statement ok
+INSERT INTO documents SELECT 10 + r, {'j': json_object('k', r)} FROM range(3) g(r)
+
+query I
+SELECT id FROM documents WHERE id >= 10 ORDER BY rowid
+----
+12
+11
+10
+
+# the JSON operator with a column of the table on its right
+statement ok
+CREATE TABLE j (id INTEGER, j JSON, k VARCHAR)
+
+statement ok
+ALTER TABLE j SET SORTED BY ((j -> j.k)::VARCHAR DESC)
+
+statement ok
+INSERT INTO j SELECT r, json_object('p', r), 'p' FROM range(3) g(r)
+
+query I
+SELECT id FROM j ORDER BY rowid
+----
+2
+1
+0
+
+# the schema and the catalog in front of the table
+statement ok
+ALTER TABLE j SET SORTED BY (ducklake.j.k, main.j.id DESC)
+
+statement ok
+INSERT INTO j SELECT 10 + r, json_object('p', r), 'p' FROM range(3) g(r)
+
+query I
+SELECT id FROM j WHERE id >= 10 ORDER BY rowid
+----
+12
+11
+10
+
+statement ok
+ALTER TABLE j SET SORTED BY (ducklake.main.j.id DESC)
+
+statement ok
+INSERT INTO j SELECT 20 + r, json_object('p', r), 'p' FROM range(3) g(r)
+
+query I
+SELECT id FROM j WHERE id >= 20 ORDER BY rowid
+----
+22
+21
+20
+
+statement ok
+CREATE TABLE named (id INTEGER, st STRUCT(a INTEGER)) SORTED BY (ducklake.named.st.a)
+
+statement ok
+INSERT INTO named SELECT r, {'a': 100 - r} FROM range(3) g(r)
+
+query I
+SELECT id FROM named ORDER BY rowid
+----
+2
+1
+0
+
+# a struct column named like the schema, with a field named like the table
+statement ok
+CREATE TABLE s (id INTEGER, main STRUCT(s STRUCT(x INTEGER)))
+
+statement ok
+ALTER TABLE s SET SORTED BY (main.s.x DESC)
+
+statement ok
+INSERT INTO s SELECT r, {'s': {'x': r}} FROM range(3) g(r)
+
+query I
+SELECT id FROM s ORDER BY rowid
+----
+2
+1
+0
+
+# the catalog, the schema, the table, the column and a field of it share a name
+statement ok
+CREATE SCHEMA ducklake
+
+statement ok
+CREATE TABLE ducklake.ducklake.ducklake (id INTEGER, ducklake STRUCT(x INTEGER, ducklake STRUCT(x INTEGER)))
+
+statement ok
+ALTER TABLE ducklake.ducklake.ducklake SET SORTED BY (ducklake.ducklake.ducklake.x DESC)
+
+statement ok
+INSERT INTO ducklake.ducklake.ducklake SELECT r, {'x': r, 'ducklake': {'x': 100 - r}} FROM range(3) g(r)
+
+query I
+SELECT id FROM ducklake.ducklake.ducklake ORDER BY rowid
+----
+2
+1
+0
+
+# a column that would read as a lambda parameter without its table is still refused
+statement error
+ALTER TABLE t SET SORTED BY (list_transform([0], lambda id: t.id)[1])
+----
+Unexpected qualified column reference
+
+# so is the field of a lambda parameter named like the table
+statement error
+ALTER TABLE t SET SORTED BY (list_transform([s2], lambda t: t.id)[1])
+----
+Unexpected qualified column reference
+
+# and a path of the table without a column behind it, or with another catalog
+statement ok
+CREATE TABLE m (m STRUCT(a INTEGER))
+
+statement error
+ALTER TABLE m SET SORTED BY (main.m.a)
+----
+Unexpected qualified column reference
+
+statement error
+ALTER TABLE j SET SORTED BY (other.j.id)
+----
+Unexpected qualified column reference
+
+# a first name that is neither the table nor a column is still refused
+statement error
+ALTER TABLE t SET SORTED BY (other.a)
+----
+Unexpected qualified column reference

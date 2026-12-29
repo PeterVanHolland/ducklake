@@ -98,6 +98,9 @@ public:
 	                                              DuckLakeTableEntry &table, const DuckLakeTableEntry &latest_table,
 	                                              optional_ptr<DuckLakeSort> sort_data);
 	static vector<OrderByNode> ParseSortOrders(const DuckLakeSort &sort_data);
+	//! Resolves the table qualifiers and the struct fields of the column references in sort keys
+	static void ResolveQualifiedColumns(ClientContext &context, SchemaCatalogEntry &schema, const ColumnList &columns,
+	                                    const Identifier &table_name, vector<OrderByNode> &orders);
 	//! Bind ORDER BY expressions against a column list + table name (works before a table entry exists).
 	static vector<BoundOrderByNode> BindSortOrders(Binder &binder, SchemaCatalogEntry &schema,
 	                                               const ColumnList &columns, const Identifier &table_name,

@@ -20,6 +20,7 @@
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_view_entry.hpp"
+#include "functions/ducklake_compaction_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -873,8 +874,11 @@ void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const Creat
 	for (auto &key : info.partition_keys) {
 		request.partitioned_by.push_back(key->ToString());
 	}
-	for (auto &key : info.sort_keys) {
-		request.sorted_by.push_back(key->ToString());
+	if (auto sort_data = table.GetSortData()) {
+		// the keys as the table holds them, the server does not know the attach name of the client
+		for (auto &field : sort_data->fields) {
+			request.sorted_by.push_back(field.expression);
+		}
 	}
 	for (auto &option : info.options) {
 		request.options[option.first] = option.second->ToString();
@@ -954,6 +958,19 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 	return false;
 }
 
+//! The alter with its sort keys as the client resolves them
+static unique_ptr<AlterInfo> ResolveSortKeys(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
+	if (info.type != AlterType::ALTER_TABLE ||
+	    info.Cast<AlterTableInfo>().alter_table_type != AlterTableType::SET_SORTED_BY) {
+		return nullptr;
+	}
+	auto &table = entry.Cast<DuckLakeTableEntry>();
+	auto result = info.Copy();
+	auto &orders = result->Cast<AlterTableInfo>().Cast<SetSortedByInfo>().orders;
+	DuckLakeCompactor::ResolveQualifiedColumns(context, table.schema, table.GetColumns(), table.name, orders);
+	return result;
+}
+
 void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
 	if (IsSkippedAdd(entry, info)) {
 		return;
@@ -969,7 +986,8 @@ void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &ent
 	} else {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
 	}
-	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
+	auto resolved_info = ResolveSortKeys(context, entry, info);
+	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, resolved_info ? *resolved_info : info);
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {

@@ -1,0 +1,40 @@
+# name: test/sql/branches/branch_switch_during_migration_sqlite.test
+# description: ducklake_switch_branch does not block an ATTACH that migrates the same metadata database
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS one (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', META_JOURNAL_MODE 'delete', META_BUSY_TIMEOUT 100)
+
+statement ok
+CREATE TABLE one.t (i INTEGER)
+
+concurrentloop k 0 2
+
+# the caller of the switch reads the metadata database of its default database
+onlyif k=0
+statement ok
+USE one
+
+onlyif k=0
+statement error
+CALL ducklake_switch_branch('one', 'main')
+----
+DuckLake 1.0 does not support branches
+
+onlyif k=1
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS two (METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION true)
+
+endloop
+
+query I
+SELECT count(*) FROM two.t
+----
+0

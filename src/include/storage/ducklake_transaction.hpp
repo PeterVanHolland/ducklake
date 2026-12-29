@@ -66,6 +66,15 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
+class DuckLakeSwitchBranchState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_switch_branch";
+	explicit DuckLakeSwitchBranchState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;
@@ -247,6 +256,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! Opens another metadata connection without starting a metadata transaction or reporting through DuckLakeMetadata
+	unique_ptr<Connection> NewMetadataConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
@@ -365,6 +376,8 @@ public:
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks the inlined deletions of data files that left the catalog, they are deleted after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -531,7 +544,6 @@ private:
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
-	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();

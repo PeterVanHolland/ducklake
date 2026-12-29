@@ -3178,6 +3178,10 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 			recomputed_stats = true;
 			continue;
 		}
+		if (delete_column_stats && !context.SupportsV1_1Metadata()) {
+			// clearing them changes the stats of the table too
+			recomputed_stats = true;
+		}
 		result += WriteGlobalTableStatsSql(table_id, new_globals, delete_column_stats, context);
 	}
 	return result;

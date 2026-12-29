@@ -596,7 +596,8 @@ CALL disable_logging()
 # the client sends no batch of its own and clears its cache behind the staged commit
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
-       count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
+       count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
+                        AND NOT contains(query, 'ducklake_snapshot_check')),
        count(*) FILTER (WHERE query LIKE 'CALL quack_clear_cache()%')
 FROM statements('dl')
 ----

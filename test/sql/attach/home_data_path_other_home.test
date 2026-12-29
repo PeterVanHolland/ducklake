@@ -1,5 +1,5 @@
 # name: test/sql/attach/home_data_path_other_home.test
-# description: A data path in the home directory refuses the commit of files that another home directory holds
+# description: A data path below ~ that leads to another home directory refuses writes and file cleanups
 # group: [attach]
 
 require ducklake
@@ -8,10 +8,16 @@ require parquet
 
 require notwindows
 
+# with a relative home directory the working directory would decide where the data path leads
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_one'
+SET VARIABLE homes = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END
 
-# the lookups of data files with a relative path
+# the files below the two home directories
+statement ok
+CREATE MACRO home_files() AS TABLE
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/home_data_path_one/**')), (SELECT count(*) FROM glob('{TEST_DIR}/home_data_path_two/**'))
+
+# the lookups of data files that depend on the data path
 statement ok
 CREATE MACRO lookups() AS (
 	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_data_file f%LIMIT 10%'
@@ -20,15 +26,33 @@ CREATE MACRO lookups() AS (
 statement ok
 CALL enable_logging('DuckLakeMetadata')
 
-# a DuckLake without files accepts the first write, and the files of its own commits need no lookup
+# a DuckLake with a data file, inlined rows and an old file, its first writes need no lookup
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/home_data_path.db' AS lake (DATA_PATH '~/lake_files/', DATA_INLINING_ROW_LIMIT 0)
+SET home_directory = getvariable('homes') || '/home_data_path_one'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path.db' AS lake (DATA_PATH '~/home_data_path_files/', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
 
 statement ok
-INSERT INTO lake.t VALUES (100)
+CREATE TABLE lake.inlined (id INTEGER)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10, table_name => 'inlined')
+
+statement ok
+INSERT INTO lake.inlined VALUES (1)
+
+statement ok
+CREATE TABLE lake.dropped AS SELECT 1 AS id
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
 
 query I
 SELECT lookups()
@@ -38,71 +62,169 @@ SELECT lookups()
 statement ok
 DETACH lake
 
-# the first commit of files after an attach looks for the files of the DuckLake
+# another DuckLake has a file in the directory of the same name below the other home directory
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_two'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_other.db' AS other (DATA_PATH '~/home_data_path_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE other.t AS SELECT range AS id FROM range(1000)
+
+query II
+FROM home_files()
+----
+2	1
+
+# an ATTACH with that home directory leads to the files of the other DuckLake, no write and no cleanup leaves a trace there
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/home_data_path.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO lake.t VALUES (100)
+----
+is below the home directory and does not lead to its data file
+
+statement error
+CHECKPOINT lake
+----
+does not lead to its data file
+
+foreach function flush_inlined_data('lake') delete_orphaned_files('lake',cleanup_all=>true) cleanup_old_files('lake',cleanup_all=>true)
+
+statement error
+CALL ducklake_{function}
+----
+does not lead to its data file
+
+endloop
+
+query II
+FROM home_files()
+----
+2	1
+
+query I
+SELECT sum(id) FROM other.t
+----
+499500
+
+statement ok
+DETACH lake
+
+# with the first home directory every row is there, and the old file still waits for its cleanup
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_one'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query III
+SELECT count(*), sum(id), (SELECT sum(id) FROM lake.inlined) FROM lake.t
+----
+100	4950	1
+
+statement ok
+CALL ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+query II
+FROM home_files()
+----
+1	1
+
+# the first commit of files after the attach looks for the files of the DuckLake
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO lake.t VALUES (100)
 
 statement ok
 INSERT INTO lake.t VALUES (101)
 
-statement ok
-INSERT INTO lake.t VALUES (102)
-
-statement ok
-PREPARE insert_row AS INSERT INTO lake.t VALUES (103)
-
-# the same attached DuckLake, the path now leads to another home directory
-statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_two'
-
-statement error
-INSERT INTO lake.t VALUES (104)
+query I
+SELECT lookups()
 ----
-is relative and does not lead to its data file
-
-statement error
-EXECUTE insert_row
-----
-is relative and does not lead to its data file
+1
 
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_one'
+PREPARE insert_row AS INSERT INTO lake.t VALUES (102)
 
-statement ok
-EXECUTE insert_row
-
-# a file that was written while the path led elsewhere is refused, also when the path leads back at the commit
 statement ok
 BEGIN
 
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_two'
+INSERT INTO lake.t VALUES (103)
+
+# the attached DuckLake stays in its directory when the session changes its home directory
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_two'
+
+statement ok
+COMMIT
+
+statement ok
+EXECUTE insert_row
 
 statement ok
 INSERT INTO lake.t VALUES (104)
 
-statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_one'
-
-statement error
-COMMIT
-----
-is relative and does not lead to the file
-
-# the transaction is over and left no row
 query II
 SELECT count(*), sum(id) FROM lake.t
 ----
-104	5356
+105	5460
 
-# one lookup for the attach and one for each commit in the other home directory
+query II
+FROM home_files()
+----
+6	1
+
+# the first commit of files after the change of the home directory looks once more
 query I
 SELECT lookups()
 ----
-3
+2
 
 statement ok
 CALL disable_logging()
+
+# another spelling of the data path does not hide that it leads elsewhere
+foreach name,data_path dot,~/./home_data_path_dot double,~//home_data_path_double parent,~/x/../home_data_path_parent
+
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_one'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_{name}.db' AS spelled (DATA_PATH '{data_path}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE spelled.t AS SELECT 1 AS id
+
+statement ok
+DETACH spelled
+
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_two'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_{name}.db' AS spelled (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO spelled.t VALUES (2)
+----
+does not lead to its data file
+
+statement ok
+DETACH spelled
+
+endloop
+
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_one'
 
 # a file that was added with a path of its own says nothing about the data path
 statement ok
@@ -125,17 +247,23 @@ SELECT count(*), sum(id) FROM added.t
 ----
 2	3
 
-# and it does not show where a relative path leads
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_two'
+DETACH added
+
+# and it does not show where the data path leads
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_two'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_added.db' AS added (DATA_INLINING_ROW_LIMIT 0)
 
 statement error
 INSERT INTO added.t VALUES (3)
 ----
-is relative and does not lead to its data file
+does not lead to its data file
 
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_one'
+SET home_directory = getvariable('homes') || '/home_data_path_one'
 
 # neither do the files of a table or of a schema with a path of its own
 statement ok
@@ -154,22 +282,19 @@ statement ok
 DETACH own_path
 
 statement ok
-SET VARIABLE own_path_files = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END || '/home_data_path_one/own_path_files/'
-
-statement ok
 ATTACH '{TEST_DIR}/home_data_path_table.db' AS metadata
 
 statement ok
-UPDATE metadata.ducklake_table SET path_is_relative = false, path = getvariable('own_path_files') || 'main/t/' WHERE schema_id = 0
+UPDATE metadata.ducklake_table SET path_is_relative = false, path = getvariable('homes') || '/home_data_path_one/own_path_files/main/t/' WHERE schema_id = 0
 
 statement ok
-UPDATE metadata.ducklake_schema SET path_is_relative = false, path = getvariable('own_path_files') || 's/' WHERE schema_name = 's'
+UPDATE metadata.ducklake_schema SET path_is_relative = false, path = getvariable('homes') || '/home_data_path_one/own_path_files/s/' WHERE schema_name = 's'
 
 statement ok
 DETACH metadata
 
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_two'
+SET home_directory = getvariable('homes') || '/home_data_path_two'
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/home_data_path_table.db' AS own_path (DATA_INLINING_ROW_LIMIT 0)
@@ -177,9 +302,20 @@ ATTACH 'ducklake:{TEST_DIR}/home_data_path_table.db' AS own_path (DATA_INLINING_
 statement ok
 CREATE TABLE own_path.below_data_path AS SELECT 1 AS id
 
-# a file that is written with an absolute path is not checked
 statement ok
-SET home_directory = '{TEST_DIR}/home_data_path_one'
+DETACH own_path
+
+# a file that is written below another path than the data path is not checked
+statement ok
+SET home_directory = getvariable('homes') || '/home_data_path_three'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/home_data_path_table.db' AS own_path (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO own_path.below_data_path VALUES (2)
+----
+does not lead to its data file
 
 statement ok
 INSERT INTO own_path.t VALUES (10)

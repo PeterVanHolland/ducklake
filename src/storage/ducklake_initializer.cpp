@@ -45,6 +45,7 @@ void DuckLakeInitializer::ResolveDataPath() {
 		auto same_directory = LocalFileSystem().CanonicalizePath(duckdb_context, normalized) ==
 		                      LocalFileSystem().CanonicalizePath(duckdb_context, resolved);
 		data_path = same_directory ? normalized : data_path;
+		options.data_path_below_home = same_directory;
 	}
 	// the transaction of the attach copied the values of the catalog before they were loaded and resolved
 	DuckLakeTransaction::Get(context, catalog).RefreshCatalogValues();

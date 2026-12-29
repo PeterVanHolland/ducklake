@@ -33,6 +33,8 @@ struct DuckLakeOptions {
 	bool override_data_path = false;
 	//! The home directory that a data path below ~ is resolved with
 	string home_directory;
+	//! Whether the data path was resolved from one below ~: it leads elsewhere for a client with another home directory
+	bool data_path_below_home = false;
 	AccessMode access_mode = AccessMode::AUTOMATIC;
 	//! Whether the ATTACH names its access mode
 	bool names_access_mode = false;

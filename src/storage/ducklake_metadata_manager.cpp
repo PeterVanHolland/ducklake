@@ -10490,9 +10490,10 @@ vector<string> DuckLakeMetadataManager::GetRelativeDataFiles() {
 	result->ThrowIfError("Failed to get data files of the DuckLake: ");
 	vector<string> data_files;
 	for (auto &row : *result) {
-		auto data_file = FromRelativePath(ReadPath(row, 0));
+		auto path = ReadPath(row, 0);
+		auto data_file = FromRelativePath(path);
 		// a whole path can be absolute in a form that the query does not know
-		if (!Path::FromString(data_file).IsAbsolute()) {
+		if (!Path::FromString(path.path).IsAbsolute()) {
 			data_files.push_back(std::move(data_file));
 		}
 	}

@@ -1667,8 +1667,9 @@ bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
 
 bool DuckLakeCatalog::ChecksDataPath() const {
 	auto &data_path = DataPath();
-	// only a relative path names another directory in a process with another working or home directory
-	return !data_path.empty() && !IsREST() && !options.override_data_path && !Path::FromString(data_path).IsAbsolute();
+	// only a relative path or one below ~ names another directory in a process with another working or home directory
+	return !data_path.empty() && !IsREST() && !options.override_data_path &&
+	       (options.data_path_below_home || !Path::FromString(data_path).IsAbsolute());
 }
 
 void DuckLakeCatalog::VerifyDataPath(DuckLakeTransaction &transaction, FileSystem &fs) {
@@ -1681,15 +1682,16 @@ void DuckLakeCatalog::VerifyDataPath(DuckLakeTransaction &transaction, FileSyste
 		return;
 	}
 	for (auto &data_file : data_files) {
-		if (fs.FileExists(data_file)) {
+		if (fs.FileExists(options.data_path_below_home ? FileSystem::ExpandPathWithHome(data_file, HomeDirectory())
+		                                               : data_file)) {
 			return;
 		}
 	}
 	throw InvalidConfigurationException(
-	    "DuckLake %s cannot write or delete files: its data path \"%s\" is relative and does not lead to its data "
-	    "file \"%s\".\nUse the working directory, or for \"~\" the home directory, in which its data files were "
+	    "DuckLake %s cannot write or delete files: its data path \"%s\" is %s and does not lead to its data "
+	    "file \"%s\".\nUse the working directory, or for \"~\" attach with the home directory, in which its files were "
 	    "written. Files whose paths inherit the data path are also found with OVERRIDE_DATA_PATH and their directory.",
-	    GetName(), DataPath(), data_files[0]);
+	    GetName(), DataPath(), options.data_path_below_home ? "below the home directory" : "relative", data_files[0]);
 }
 
 string DuckLakeCatalog::WrittenRelativeFile(DuckLakeTransaction &transaction) const {
@@ -1702,7 +1704,7 @@ string DuckLakeCatalog::WrittenRelativeFile(DuckLakeTransaction &transaction) co
 		entry.second.AddWrittenFiles(written_files, written_files, true);
 	}
 	for (auto &file : written_files) {
-		if (!Path::FromString(file).IsAbsolute()) {
+		if (!Path::FromString(file).IsAbsolute() || StringUtil::StartsWith(file, DataPath())) {
 			return file;
 		}
 	}
@@ -1715,7 +1717,7 @@ pair<string, string> DuckLakeCatalog::VerifyWrittenDataPath(ClientContext &conte
 		return pair<string, string>();
 	}
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!fs.FileExists(written_file)) {
+	if (!Path::FromString(written_file).IsAbsolute() && !fs.FileExists(written_file)) {
 		throw InvalidConfigurationException(
 		    "DuckLake %s cannot commit: its data path \"%s\" is relative and does not lead to the file \"%s\" of "
 		    "the transaction any more, the working directory or the home directory may have changed.",

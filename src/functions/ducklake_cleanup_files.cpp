@@ -87,6 +87,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 			has_relative_file = has_relative_file || !Path::FromString(file.path).IsAbsolute();
+			has_relative_file = has_relative_file || StringUtil::StartsWith(file.path, ducklake_catalog.DataPath());
 		}
 		// looked up behind the head query of the listing to avoid a SQLite lock cycle
 		if (type == CleanupType::ORPHANED_FILES && !result->dry_run) {
@@ -94,7 +95,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			ducklake_catalog.VerifyDataPath(transaction, FileSystem::GetFileSystem(ducklake_catalog.GetDatabase()));
 		}
 		if (type == CleanupType::OLD_FILES && !result->dry_run && has_relative_file) {
-			// only an old file with a relative path is deleted where the data path leads, through this connection
+			// only an old file with a relative path or below the data path is deleted where that leads
 			ducklake_catalog.VerifyDataPath(transaction, FileSystem::GetFileSystem(context));
 		}
 	}

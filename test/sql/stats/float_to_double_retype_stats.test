@@ -426,8 +426,15 @@ DELETE FROM dl.dropped_file WHERE k = 1
 statement ok
 COMMIT
 
+statement ok
+SET VARIABLE recomputes = (SELECT (value <> '1.0')::INT FROM __ducklake_metadata_dl.ducklake_metadata
+    WHERE key = 'version')
+
+# a catalog at 1.0 keeps no bounds behind a dropped file
 query II
-SELECT s.min_value::DOUBLE = 0.05::FLOAT, s.max_value::DOUBLE = 0.1::FLOAT
+SELECT count(*) = getvariable('recomputes'),
+    count(*) FILTER (WHERE s.min_value::DOUBLE = 0.05::FLOAT AND s.max_value::DOUBLE = 0.1::FLOAT)
+        = getvariable('recomputes')
 FROM __ducklake_metadata_dl.ducklake_table_column_stats s
 JOIN __ducklake_metadata_dl.ducklake_table t USING (table_id)
 WHERE t.table_name = 'dropped_file' AND s.column_id = 2

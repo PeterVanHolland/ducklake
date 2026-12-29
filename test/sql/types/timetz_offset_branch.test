@@ -1,0 +1,149 @@
+# name: test/sql/types/timetz_offset_branch.test
+# description: A merge and a rebase of a branch write its compacted file again and keep the offsets of a TIMETZ column
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the DuckDB tables hold the rows that main reads behind the merge and the branch behind the rebase
+statement ok
+CREATE TABLE d_merged (id INTEGER, x TIMETZ)
+
+statement ok
+INSERT INTO d_merged VALUES (1, TIMETZ '10:00:00+02'), (2, TIMETZ '08:00:00+00'), (3, TIMETZ '08:00:00-07')
+
+statement ok
+CREATE TABLE d_rebased AS SELECT * FROM d_merged UNION ALL SELECT 4, TIMETZ '12:00:00+01'
+
+statement ok
+CREATE TABLE lake.merged (id INTEGER, x TIMETZ)
+
+statement ok
+INSERT INTO lake.merged VALUES (1, TIMETZ '10:00:00+02')
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.merged VALUES (2, TIMETZ '08:00:00+00')
+
+statement ok
+INSERT INTO dev.merged VALUES (3, TIMETZ '08:00:00-07')
+
+# the file that the branch merges its two files into holds the snapshot of each row
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev')
+----
+2	1
+
+statement ok
+DETACH dev
+
+# the merge writes that file again
+query II
+SELECT sum(rewritten_files), count(conflict) FROM ducklake_merge_branch('lake', 'dev')
+----
+1	0
+
+query ITT
+SELECT id, l.x, d.x FROM lake.merged l FULL JOIN d_merged d USING (id) ORDER BY id
+----
+1	10:00:00+02	10:00:00+02
+2	08:00:00+00	08:00:00+00
+3	08:00:00-07	08:00:00-07
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake.merged WHERE x = TIMETZ '08:00:00+00'),
+    (SELECT list(id ORDER BY id) FROM d_merged WHERE x = TIMETZ '08:00:00+00')
+----
+[2]	[2]
+
+# main merges the file of the branch with its own
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'merged')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 'merged')
+----
+1
+
+query ITT
+SELECT id, l.x, d.x FROM lake.merged l FULL JOIN d_merged d USING (id) ORDER BY id
+----
+1	10:00:00+02	10:00:00+02
+2	08:00:00+00	08:00:00+00
+3	08:00:00-07	08:00:00-07
+
+statement ok
+CREATE TABLE lake.rebased (id INTEGER, x TIMETZ)
+
+statement ok
+INSERT INTO lake.rebased VALUES (1, TIMETZ '10:00:00+02')
+
+statement ok
+CALL ducklake_create_branch('lake', 'feature')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO feature.rebased VALUES (2, TIMETZ '08:00:00+00')
+
+statement ok
+INSERT INTO feature.rebased VALUES (3, TIMETZ '08:00:00-07')
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('feature')
+----
+2	1
+
+statement ok
+DETACH feature
+
+# main inserts behind the fork
+statement ok
+INSERT INTO lake.rebased VALUES (4, TIMETZ '12:00:00+01')
+
+# the rebase writes the merged file of the branch again
+query II
+SELECT sum(rewritten_files), count(conflict) FROM ducklake_rebase_branch('lake', 'feature')
+----
+1	0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS feature (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'feature', DATA_INLINING_ROW_LIMIT 0)
+
+query ITT
+SELECT id, l.x, d.x FROM feature.rebased l FULL JOIN d_rebased d USING (id) ORDER BY id
+----
+1	10:00:00+02	10:00:00+02
+2	08:00:00+00	08:00:00+00
+3	08:00:00-07	08:00:00-07
+4	12:00:00+01	12:00:00+01
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM feature.rebased WHERE x = TIMETZ '08:00:00+00'),
+    (SELECT list(id ORDER BY id) FROM d_rebased WHERE x = TIMETZ '08:00:00+00')
+----
+[2]	[2]
+
+statement ok
+DETACH feature
+
+statement ok
+DETACH lake

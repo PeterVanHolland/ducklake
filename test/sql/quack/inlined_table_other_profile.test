@@ -73,6 +73,24 @@ SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FRO
 statement ok
 INSERT INTO dl.own VALUES (4, 'a\x41b')
 
+# a transaction that creates a table is committed by the client, the server checks none of its rows
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (6, 'c\x43d')
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'r')
+----
+2
+
 # the rows of a REST client do not pass the planning of this attachment, they are refused
 statement ok
 SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
@@ -146,3 +164,4 @@ SELECT id, s, len(s) FROM dl.r ORDER BY id
 1	plain	5
 2	it's	4
 4	a\x41b	6
+6	c\x43d	6

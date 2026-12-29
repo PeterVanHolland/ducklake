@@ -298,23 +298,27 @@ void DuckLakeInitializer::CheckMetadataCatalogName(DuckLakeTransaction &transact
 
 void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName(transaction);
-	const string attach_query =
-	    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
-	auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
-	idx_t waited_ms = 0;
-	// the transactions of other connections can keep a metadata file open that a replacement just detached
-	for (idx_t attempt = 0; replacement && result->HasError(); attempt++) {
-		if (result->GetErrorObject().Type() != ExceptionType::RESOURCE_IN_USE ||
-		    !WaitForRetry(DuckLakeRetryConfig::FromContext(context), attempt, waited_ms)) {
-			break;
+	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
+	if (!catalog.VerifySwitchBranch(context)) {
+		const string attach_query =
+		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+		idx_t waited_ms = 0;
+		// the transactions of other connections can keep a metadata file open that a replacement just detached
+		for (idx_t attempt = 0; replacement && result->HasError(); attempt++) {
+			if (result->GetErrorObject().Type() != ExceptionType::RESOURCE_IN_USE ||
+			    !WaitForRetry(DuckLakeRetryConfig::FromContext(context), attempt, waited_ms)) {
+				break;
+			}
+			result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 		}
-		result = transaction.GetMetadataManager().AttachMetadata(attach_query);
+		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + options.metadata_database + "\" at path + \"" +
+		                     catalog.MetadataPath() + "\"");
 	}
-	result->ThrowIfError("Failed to attach DuckLake MetaData \"" + options.metadata_database + "\" at path + \"" +
-	                     catalog.MetadataPath() + "\"");
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
 	catalog.SetMetadataCatalogType(catalog_type);
+	catalog.SetMetadataTarget(transaction);
 	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));
 	// the connection was opened before the profile was known
 	DuckLakeUtil::ResetExtensionSettings(*transaction.GetConnection().context,

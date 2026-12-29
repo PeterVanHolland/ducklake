@@ -125,7 +125,24 @@ struct DuckLakeColumnScan {
 void VerifyNoNullValues(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
                         const ColumnDefinition &col) {
 	DuckLakeColumnScan scan(context, transaction, table, {col});
-	if (scan.FindNullColumn(context).IsValid()) {
+	bool has_null = scan.FindNullColumn(context).IsValid();
+	if (!has_null && transaction.FilesOwnedByClient()) {
+		// a request can date the deletes of its files after the commit, the scan above applies them all
+		auto local_files = transaction.GetTransactionLocalFiles(table.GetTableId());
+		vector<reference<const DuckLakeDataFile>> files;
+		for (auto &file : local_files) {
+			// deletes dated with max_snapshot get the snapshot of the commit
+			if (!file.delete_files.empty() && !file.delete_files.back().DatesNewDeletes()) {
+				files.push_back(file);
+			}
+		}
+		if (!files.empty()) {
+			auto commit_snapshot = transaction.GetSnapshot().snapshot_id + 1;
+			DuckLakeColumnScan commit_scan(context, transaction, table, {col}, &files, commit_snapshot);
+			has_null = commit_scan.FindNullColumn(context).IsValid();
+		}
+	}
+	if (has_null) {
 		throw CatalogException("Cannot SET NOT NULL on column %s - the column has NULL values", col.GetName());
 	}
 }

@@ -428,13 +428,13 @@ SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('null
 
 endloop
 
-# a relay does not vouch for a file with deletes, its server applies them by their dates
+# set_not_null at a relay reads the file as of the first snapshot that the commit can get
 query I
 SELECT commit('{relay_server}', [alter_column('drop_not_null', 'c', entry_id := 11),
     insert_files([json_merge_patch(getvariable('struct_file'), getvariable('dated_delete_2'))], table_id := 11),
     alter_column('set_not_null', 'c', entry_id := 11)])
 ----
-409 TransactionContext Failed to commit: NOT NULL constraint failed: dated_t.c
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
 
 # a file without statistics, a delete file that starts later leaves it a row that needs a count
 query I
@@ -646,6 +646,89 @@ query II
 SELECT count(*), count(c) FROM dl.integer_t
 ----
 3	2
+
+# set_not_null reads the new files as of the first snapshot that the commit can get
+statement ok
+CREATE TABLE dl.late_struct_t (c STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.late_integer_t (c INTEGER)
+
+statement ok
+CREATE MACRO set_not_null(kind, files) AS commit('{rest_server}', [
+    insert_files(files, table_id := 14 + list_position(['struct', 'integer'], kind)),
+    alter_column('set_not_null', 'c', entry_id := 14 + list_position(['struct', 'integer'], kind))])
+
+foreach kind struct integer
+
+foreach ahead 2 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_null_{kind}.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_late_{kind}_delete_{ahead}.parquet'
+
+statement ok
+SET VARIABLE late_dated_{ahead} = (SELECT json_merge_patch(getvariable('null_{kind}_file'), json_object(
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size)]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_late_{kind}_delete_{ahead}.parquet'))
+
+statement ok
+SET VARIABLE late_begin_{ahead} = (SELECT json_merge_patch(getvariable('{kind}_file'), json_object('column_stats', NULL,
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size, 'begin_snapshot',
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl')))]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_{kind}_delete_0.parquet'))
+
+endloop
+
+foreach late_file late_dated_2 late_begin_2
+
+query I
+SELECT set_not_null('{kind}', [getvariable('{late_file}')])
+----
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
+
+endloop
+
+query I
+SELECT count(*) FROM dl.late_{kind}_t
+----
+0
+
+query I
+SELECT set_not_null('{kind}', [getvariable('late_dated_1'), getvariable('late_begin_1')])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.late_{kind}_t
+----
+1	1
+
+endloop
+
+# deletes dated with max_snapshot get the snapshot of the commit
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_integer.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + 2 FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_late_max_delete.parquet'
+
+statement ok
+SET VARIABLE late_max = (SELECT json_merge_patch(getvariable('integer_file'), json_object('column_stats', NULL,
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size, 'max_snapshot',
+    (SELECT max(snapshot_id) + 2 FROM ducklake_snapshots('dl')))]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_late_max_delete.parquet'))
+
+query I
+SELECT commit('{rest_server}', [alter_column('drop_not_null', 'c', entry_id := 16),
+    insert_files([getvariable('late_max')], table_id := 16), alter_column('set_not_null', 'c', entry_id := 16)])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.late_integer_t
+----
+2	2
 
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))

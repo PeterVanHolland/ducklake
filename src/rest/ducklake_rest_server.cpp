@@ -129,8 +129,8 @@ void DuckLakeRESTCommitQueue::Submit(DuckLakeRESTPendingCommit &commit, idx_t ho
 //===--------------------------------------------------------------------===//
 // Request
 //===--------------------------------------------------------------------===//
-//! The data path of a catalog as its clients get it, resolved with the home directory of the context
-static RESTServedDataPath GetServedDataPath(ClientContext &context, DuckLakeCatalog &catalog) {
+//! The data path of a catalog as its clients get it
+static RESTServedDataPath GetServedDataPath(DuckLakeCatalog &catalog) {
 	RESTServedDataPath result;
 	result.catalog_oid = catalog.GetOid();
 	// in the spelling in which the catalog loads its paths
@@ -138,22 +138,17 @@ static RESTServedDataPath GetServedDataPath(ClientContext &context, DuckLakeCata
 	result.data_path = DuckLakeMetadataManager::LoadPath(catalog.DataPath(), separator);
 	Path parsed;
 	if (!RESTPathMapper::TryParsePath(result.data_path, parsed) || parsed.IsAbsolute() || parsed.HasDrive()) {
-		// no path below the working directory or the home directory, clients get it as it is
+		// no path below the working directory, clients get it as it is
 		return result;
 	}
 	result.normalized_path = RESTPathMapper::NormalizeDirectory(result.data_path);
+	if (result.normalized_path[0] == '~') {
+		// a path in the home directory, which clients get as it is and resolve themselves
+		return result;
+	}
 	result.same_directory = RESTPathMapper::IsSameDirectory(result.data_path, result.normalized_path);
 	result.working_directory = FileSystem::GetWorkingDirectory();
 	auto absolute_path = result.normalized_path;
-	if (absolute_path[0] == '~') {
-		absolute_path = FileSystem::GetFileSystem(context).ExpandPath(absolute_path);
-		// the file system has ways of its own with a home directory on Windows, and with one that is a URI or starts
-		// with "~" itself: clients get such a data path as it is
-		if (separator == "\\" || !RESTPathMapper::TryParsePath(absolute_path, parsed) || absolute_path[0] == '~' ||
-		    StringUtil::Contains(parsed.GetScheme(), ":")) {
-			return result;
-		}
-	}
 	if (!Path::FromString(absolute_path).IsAbsolute()) {
 		absolute_path = result.working_directory + separator + absolute_path;
 	}
@@ -182,7 +177,7 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 	GetMetadataManager();
 	if (served_path.catalog_oid != catalog->GetOid()) {
 		// another DuckLake was attached under the name since the catalog was served
-		served_path = GetServedDataPath(context, *catalog);
+		served_path = GetServedDataPath(*catalog);
 	}
 	if (!served_path.absolute_path.empty()) {
 		path_mapper = make_uniq<RESTPathMapper>(served_path);
@@ -877,7 +872,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		}
 		RefuseServedBranch(catalog);
 		branch_id = catalog.Cast<DuckLakeCatalog>().AttachedBranchId();
-		served_path = GetServedDataPath(context, catalog.Cast<DuckLakeCatalog>());
+		served_path = GetServedDataPath(catalog.Cast<DuckLakeCatalog>());
 	}
 	if (server) {
 		// a catalog that is served under the prefix has to release its DuckLake first
@@ -889,7 +884,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		Connection connection(*db);
 		connection.BeginTransaction();
 		auto &isolated_catalog = Catalog::GetCatalog(*connection.context, Identifier(catalog_name));
-		served_path = GetServedDataPath(*connection.context, isolated_catalog.Cast<DuckLakeCatalog>());
+		served_path = GetServedDataPath(isolated_catalog.Cast<DuckLakeCatalog>());
 		connection.Rollback();
 	} else {
 		db = context.db;

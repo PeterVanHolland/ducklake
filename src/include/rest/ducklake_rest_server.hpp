@@ -117,7 +117,7 @@ public:
 	DuckLakeSnapshot GetSnapshotById(idx_t snapshot_id);
 	//! Checks the branch of the catalog once, unless the transaction read its head
 	void VerifyAttachedBranch();
-	//! The data path as clients get it: absolute, as they have another working directory and home directory
+	//! The data path as clients get it: a relative one as an absolute path, as they have another working directory
 	const string &ClientDataPath() const;
 
 	Connection connection;

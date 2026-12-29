@@ -130,8 +130,8 @@ bool RESTPathMapper::IsSameDirectory(const string &directory, const string &norm
 	if ((kept.empty() ? "./" : kept) != (backslash ? StringUtil::Replace(normalized, "\\", "/") : normalized)) {
 		return false;
 	}
-	// and no "~", scheme or drive may have come to the front
-	return (normalized[0] != '~' || directory[0] == '~') && IsRelativePath(normalized, false);
+	// and no scheme or drive may have come to the front
+	return IsRelativePath(normalized, false);
 }
 
 RESTPathMapper::RESTPathMapper(const RESTServedDataPath &served_path)

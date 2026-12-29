@@ -231,7 +231,7 @@ struct RESTServedDataPath {
 	string data_path;
 	//! The data path in the spelling of the file names that DuckDB generates below it
 	string normalized_path;
-	//! Whether both spellings are one directory for the file system: no folded ".." and no "~" that moved to the front
+	//! Whether both spellings are one directory for the file system: no folded ".."
 	bool same_directory = false;
 	//! The absolute form of the data path, empty if clients get the data path as it is
 	string absolute_path;

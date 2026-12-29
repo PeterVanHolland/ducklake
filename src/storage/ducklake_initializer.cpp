@@ -148,7 +148,7 @@ void DuckLakeInitializer::Initialize() {
 	// probe the metadata server for optional capabilities (e.g. server-side commit retries) once per attach
 	current_metadata_manager.ProbeServerCapabilities();
 	// an attach at a branch reads through the fork, which a cache kept from another attach does not
-	if (metadata_cache_stale || !options.branch_name.empty()) {
+	if (metadata_cache_stale || (!options.branch_name.empty() && !replacement)) {
 		current_metadata_manager.ClearCache();
 	}
 	if (!options.branch_name.empty() && !catalog.SupportsBranching()) {
@@ -345,18 +345,11 @@ DuckLakeInitializer::~DuckLakeInitializer() {
 
 bool DuckLakeInitializer::ReplacesMetadataDatabase() {
 	// a switch of the branch keeps the metadata database that is attached
-	if (options.on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT || catalog.VerifySwitchBranch(context)) {
+	if (options.on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT || catalog.VerifySwitchBranch(context) ||
+	    !catalog.SharesMetadataCatalog()) {
 		return false;
 	}
-	auto &db_manager = DatabaseManager::Get(context);
-	auto replaced = db_manager.GetDatabase(catalog.GetAttached().GetName());
-	if (!replaced || replaced->GetCatalog().GetCatalogType() != catalog.GetCatalogType()) {
-		return false;
-	}
-	if (!catalog.MetadataNameTakenBy(replaced->GetCatalog().Cast<DuckLakeCatalog>())) {
-		return false;
-	}
-	auto attached = db_manager.GetDatabase(options.metadata_database);
+	auto attached = DatabaseManager::Get(context).GetDatabase(options.metadata_database);
 	if (!attached) {
 		return true;
 	}

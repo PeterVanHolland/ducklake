@@ -58,7 +58,7 @@ private:
 	bool migrating = false;
 	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
 	bool metadata_cache_stale = false;
-	//! Whether the replaced DuckLake has another metadata database under the same name
+	//! Whether the attach replaces the metadata database of an attached DuckLake
 	bool replacement = false;
 };
 

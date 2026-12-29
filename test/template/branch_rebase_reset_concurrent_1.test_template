@@ -12,7 +12,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -63,7 +63,7 @@ CALL ducklake_create_branch('dl', 'far')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'far')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO far.t VALUES (20)
@@ -85,7 +85,7 @@ CALL ducklake_reset_branch('dl', 'far', version => 4)
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name far - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name far - but another transaction has dropped, merged, rebased or reset it already\n
 
 # nothing of either rebase landed, the commit of far is gone with its row and the new branch of the name rebases
 query II
@@ -108,7 +108,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM ducklake_b
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS far (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'far')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'far', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM far.current_snapshot()), (SELECT list(i ORDER BY i) FROM far.t)

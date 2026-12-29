@@ -638,15 +638,20 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			continue;
 		}
 		files_with_rows.push_back(file);
+		// the scan skips the rows of an inherited file that are dated past its fork, so they hide no row either
+		auto max_snapshot = read_info.snapshot.snapshot_id;
+		if (file.snapshot_filter_max.IsValid()) {
+			max_snapshot = file.snapshot_filter_max.GetIndex();
+		}
 		// embedded row ids take precedence over the first row id of the catalog, but not those of an added file
-		if (!file.mapping_id.IsValid() && ReadEmbeddedRowIds(context, file, read_info.snapshot.snapshot_id, rows)) {
+		if (!file.mapping_id.IsValid() && ReadEmbeddedRowIds(context, file, max_snapshot, rows)) {
 			continue;
 		}
 		if (file.row_id_start.IsValid() && file.file.row_count.IsValid()) {
 			auto row_id_start = file.row_id_start.GetIndex();
 			rows.push_back(DuckLakeEndedFileRows {file.file_id, row_id_start,
 			                                      row_id_start + file.file.row_count.GetIndex(),
-			                                      file.ended_max_snapshot.GetIndex(), 0});
+			                                      MinValue(file.ended_max_snapshot.GetIndex(), max_snapshot), 0});
 		}
 	}
 	auto result = make_shared_ptr<DuckLakeEndedFiles>(std::move(rows), read_info.snapshot.snapshot_id);

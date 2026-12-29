@@ -95,6 +95,8 @@ struct DuckLakeColumnInfo {
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
 	idx_t schema_version;
+	//! The branch that registered the table, 0 for main
+	idx_t branch_id = 0;
 };
 
 //! The schema versions of the creation and the last schema change of a table
@@ -404,10 +406,12 @@ struct DuckLakeBranchInfo {
 	bool parent_named = false;
 };
 
-//! The inlined tables a branch drop clears
+//! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
+	//! The inlined data tables each branch a commit ends registered, by the id of the branch
+	map<idx_t, vector<Identifier>> branch_payloads;
 };
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
@@ -441,6 +445,8 @@ struct DuckLakeMergedDeleteFile {
 	string encryption_key;
 	string data_file_path;
 	bool data_file_path_is_relative = false;
+	//! The table the row of the data file names
+	TableIndex data_file_table_id;
 	//! The delete file of the target that the file of the branch stands in for
 	DuckLakeOverwrittenDeleteFile replaced;
 	bool replaced_path_is_relative = false;
@@ -650,6 +656,8 @@ struct DuckLakeFileListEntry {
 	set<idx_t> inlined_file_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The snapshots of the inlined file deletions that the attached branch wrote, by row position
+	unordered_map<idx_t, idx_t> own_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
@@ -718,6 +726,8 @@ struct DuckLakeFileListExtendedEntry {
 	idx_t delete_count = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
+	//! The branch that registered the inlined data table of the entry, 0 for main and for every other entry
+	idx_t registrar_branch_id = 0;
 };
 
 struct DuckLakeCompactionBaseFileData {
@@ -750,6 +760,12 @@ struct DuckLakeRehomedRowEnd {
 };
 //! The ends other branches wrote on the versions of a flushed table, keyed by (row_id, begin_snapshot)
 using DuckLakeRehomedRowEnds = map<pair<int64_t, int64_t>, vector<DuckLakeRehomedRowEnd>>;
+
+//! The ends on the inlined rows of a flush
+struct DuckLakeInlinedRowEnds {
+	DuckLakeDeletedRowVersions deleted_rows;
+	DuckLakeRehomedRowEnds rehomed_rows;
+};
 
 struct DuckLakeFileForCleanup {
 	DataFileIndex id;
@@ -785,7 +801,7 @@ struct DuckLakeCompactionFileEntry {
 	bool has_inlined_deletions = false;
 	double delete_ratio = 0;
 
-	//! The number of rows that the live delete files of the file delete
+	//! The row counts of the live delete files, a row that two of them delete counts twice
 	idx_t LiveDeleteCount() const {
 		idx_t result = 0;
 		for (auto &delete_file : delete_files) {
@@ -794,6 +810,17 @@ struct DuckLakeCompactionFileEntry {
 			}
 		}
 		return result;
+	}
+
+	//! The row count minus the counts of the deletions, too low or negative where two deletions name one row
+	int64_t NetRowCount() const {
+		return static_cast<int64_t>(file.row_count) -
+		       static_cast<int64_t>(LiveDeleteCount() + inlined_file_deletions.size());
+	}
+
+	//! The least number of rows that the deletions leave
+	idx_t MinimumLiveRows() const {
+		return static_cast<idx_t>(MaxValue<int64_t>(NetRowCount(), 0));
 	}
 };
 
@@ -816,6 +843,8 @@ struct DuckLakeCompactedFileInfo {
 	TableIndex table_index;
 	optional_idx delete_file_start_snapshot;
 	optional_idx delete_file_end_snapshot;
+	//! The row count of the file minus the counts of its deletions
+	int64_t net_row_count = 0;
 };
 
 struct DuckLakeMergeAdjacentOptions {

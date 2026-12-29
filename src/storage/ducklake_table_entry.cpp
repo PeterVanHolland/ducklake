@@ -448,7 +448,7 @@ optional_idx DuckLakeTableEntry::GetRecordCount(DuckLakeTransaction &transaction
 	return stats->record_count;
 }
 
-idx_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transaction) {
+int64_t DuckLakeTableEntry::GetNetDataFileRowCount(DuckLakeTransaction &transaction) {
 	auto &metadata_manager = transaction.GetMetadataManager();
 	return metadata_manager.GetNetDataFileRowCount(GetTableId(), transaction.GetSnapshot());
 }
@@ -457,6 +457,9 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
                                                                           DuckLakeSnapshot snapshot,
                                                                           bool include_local_changes) const {
 	vector<DuckLakeInlinedTableInfo> result;
+	if (include_local_changes) {
+		transaction.MarkBranchListing();
+	}
 	for (auto &inlined_table : transaction.GetMetadataManager().GetInlinedDataTables(*this, snapshot)) {
 		if (include_local_changes && transaction.InlinedTableFlushed(inlined_table.table_name)) {
 			continue;

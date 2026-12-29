@@ -10510,6 +10510,11 @@ unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, c
 	unordered_set<string> known_files;
 	for (auto &path : GetKnownFilePaths(type, older_than)) {
 		known_files.insert(CanonicalFilePath(path, directories));
+		if (StringUtil::StartsWith(path, "~")) {
+			// the data path has the home directory of the attach, which can differ from the one of the database
+			auto expanded = FileSystem::ExpandPathWithHome(path, transaction.GetCatalog().HomeDirectory());
+			known_files.insert(CanonicalFilePath(expanded, directories));
+		}
 	}
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path, directories));

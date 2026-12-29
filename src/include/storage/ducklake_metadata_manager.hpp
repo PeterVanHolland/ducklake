@@ -1640,6 +1640,8 @@ protected:
 	mutex rewrite_snapshots_memo_lock;
 	//! The snapshots in the range of each change feed at its first read in this transaction
 	map<pair<idx_t, idx_t>, idx_t> change_feed_snapshot_counts;
+	//! Guards the counts, held across a lookup
+	mutex change_feed_snapshot_counts_lock;
 };
 
 } // namespace duckdb

@@ -6923,6 +6923,7 @@ idx_t DuckLakeMetadataManager::CountChangeFeedSnapshots(idx_t start_snapshot, id
 }
 
 idx_t DuckLakeMetadataManager::GetFirstChangeFeedSnapshotCount(idx_t start_snapshot, idx_t end_snapshot) {
+	lock_guard<mutex> guard(change_feed_snapshot_counts_lock);
 	auto key = make_pair(start_snapshot, end_snapshot);
 	auto entry = change_feed_snapshot_counts.find(key);
 	if (entry == change_feed_snapshot_counts.end()) {

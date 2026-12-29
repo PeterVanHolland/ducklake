@@ -665,10 +665,11 @@ void DuckLakeInsert::GetRowGroupLimits(const DuckLakeCatalog &catalog, const Duc
 	}
 }
 
-//! Whether a column of a file is the struct of a stored TIMETZ, whose two fields hold no field ids
-static bool IsStoredTimeTZ(const LogicalType &type, const MultiFileColumnDefinition &column) {
-	return type == DuckLakeTimeTZ::StorageType() && column.children.size() == 2 &&
-	       column.children[0].identifier.IsNull() && column.children[1].identifier.IsNull();
+//! Whether a column of a file is the struct of a stored TIMETZ or INTERVAL, whose fields hold no field ids
+static bool IsStoredStruct(const LogicalType &type, const MultiFileColumnDefinition &column) {
+	return (type == DuckLakeTimeTZ::StorageType() || type == DuckLakeInterval::StorageType()) &&
+	       std::all_of(column.children.begin(), column.children.end(),
+	                   [](const MultiFileColumnDefinition &field) { return field.identifier.IsNull(); });
 }
 
 //! The field ids of a column as its file holds them, in the form the parquet writer takes, and the type to write
@@ -680,7 +681,7 @@ static Value FileFieldIds(const LogicalType &type, const MultiFileColumnDefiniti
 		                            column.name.GetIdentifierName());
 	}
 	auto field_id = column.identifier.DefaultCastAs(LogicalType::BIGINT);
-	if (!DuckLakeTypes::IsNested(type) || IsStoredTimeTZ(type, column)) {
+	if (!DuckLakeTypes::IsNested(type) || IsStoredStruct(type, column)) {
 		// the plain reader of a file widens timestamps of seconds and milliseconds, the catalog names what was written
 		auto column_type = data_file.column_types.find(field_id.GetValue<idx_t>());
 		bool widened = column_type != data_file.column_types.end() && type.id() == LogicalTypeId::TIMESTAMP &&
@@ -732,7 +733,7 @@ static idx_t FindStatsField(const vector<string> &path, const vector<Identifier>
 		field_type = level_types[child_idx.GetIndex()].second;
 		if (field_type.id() == LogicalTypeId::VARIANT) {
 			variant_offset = depth + 1;
-		} else if (IsStoredTimeTZ(field_type, column)) {
+		} else if (IsStoredStruct(field_type, column)) {
 			break;
 		} else if (depth + 1 < path.size()) {
 			level_types = LogicalType::GetNamedChildTypes(field_type);
@@ -888,7 +889,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 			continue;
 		}
 		if (!variant_offset.IsValid()) {
-			// the two fields of a stored TIMETZ add up to the size of their column
+			// the fields of a stored TIMETZ or INTERVAL add up to the size of their column
 			auto &field_stats =
 			    written_file.column_stats.emplace(FieldIndex(field_id), DuckLakeColumnStats(field_type)).first->second;
 			field_stats.column_size_bytes += StringUtil::ToUnsigned(column_size->second.ToString());

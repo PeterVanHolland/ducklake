@@ -78,6 +78,7 @@
       "reason": "Expires snapshots or deletes files, which is maintenance of the REST server and not part of the REST API",
       "paths": [
         "test/sql/add_files/add_files_compaction.test",
+        "test/sql/add_files/add_files_moved_home_directory.test",
         "test/sql/add_files/add_files_cleanup_shared_path.test",
         "test/sql/cleanup/cleanup_old_files.test",
         "test/sql/cleanup/cleanup_old_files_migration.test",
@@ -868,6 +869,7 @@
         "test/sql/quack/quack_at_timestamp_expired_concurrent.test",
         "test/sql/quack/server_default_order.test",
         "test/sql/quack/server_side_commit_cache_clear.test",
+        "test/sql/quack/staged_commit_added_file_home_directory.test",
         "test/sql/quack/staged_commit_added_files.test",
         "test/sql/quack/staged_commit_value_lists.test",
         "test/sql/rest/rest_commit_outcome_postgres.test",

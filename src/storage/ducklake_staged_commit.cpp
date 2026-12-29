@@ -143,9 +143,10 @@ static string ColumnStatsValues(const DuckLakeColumnStats &s) {
 //! Stages a data file with its column stats and partition values
 static void StageDataFile(StagedRows &staged, const DuckLakeDataFile &file, idx_t local_file_id, TableIndex table_id,
                           idx_t file_order, const string &compaction_id_literal) {
+	auto &file_name = file.stored_name.empty() ? file.file_name : file.stored_name;
 	staged[DuckLakeStagedTableType::DATA_FILE].push_back(StringUtil::Format(
 	    "(%llu, %llu, %llu, %s, false, 'parquet', %llu, %llu, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)", local_file_id,
-	    table_id.index, file_order, SQLString(file.file_name), file.row_count, file.file_size_bytes,
+	    table_id.index, file_order, SQLString(file_name), file.row_count, file.file_size_bytes,
 	    DuckLakeUtil::OptionalIdxOrNull(file.footer_size), DuckLakeUtil::OptionalIdxOrNull(file.flush_row_id_start),
 	    DuckLakeUtil::OptionalIdxOrNull(file.partition_id), DuckLakeUtil::EncryptionKeyLiteral(file.encryption_key),
 	    DuckLakeUtil::MappingIdOrNull(file.mapping_id), DuckLakeUtil::OptionalIdxOrNull(file.max_partial_file_snapshot),

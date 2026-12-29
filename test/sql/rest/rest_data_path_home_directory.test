@@ -58,6 +58,22 @@ SELECT sum(j) FROM dl.s
 ----
 1225
 
+# a file that the client adds is stored below ~ as the data path is
+statement ok
+COPY (SELECT range AS k FROM range(10)) TO '{TEST_DIR}/rest_home_server/rest_home_files/added.parquet'
+
+statement ok
+CREATE TABLE dl.a (k BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('dl', 'a', '{TEST_DIR}/rest_home_server/rest_home_files/added.parquet')
+
+query II rest_db:rest_server_con
+SELECT path, (SELECT sum(k) FROM rest_lake.a)
+FROM __ducklake_metadata_rest_lake.ducklake_data_file WHERE NOT path_is_relative
+----
+~/rest_home_files/added.parquet	45
+
 statement ok
 DETACH dl
 

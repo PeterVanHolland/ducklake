@@ -1579,7 +1579,7 @@ DuckLakeFileInfo DuckLakeTransaction::BuildDataFileInfo(const DuckLakeDataFile &
 	DuckLakeFileInfo data_file;
 	data_file.id = DataFileIndex(commit_state.TakeFileId());
 	data_file.table_id = table_id;
-	data_file.file_name = file.file_name;
+	data_file.file_name = file.stored_name.empty() ? file.file_name : file.stored_name;
 	data_file.row_count = file.row_count;
 	data_file.file_size_bytes = file.file_size_bytes;
 	data_file.footer_size = file.footer_size;

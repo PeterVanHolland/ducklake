@@ -3,6 +3,7 @@
 #include "duckdb/common/thread.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -38,7 +39,12 @@ void DuckLakeInitializer::ResolveDataPath() {
 	    switch_branch ? switch_branch->catalog.HomeDirectory() : FileSystem::GetHomeDirectory(duckdb_context);
 	auto &data_path = options.data_path;
 	if (!data_path.empty() && data_path[0] == '~') {
-		data_path = FileSystem::ExpandPathWithHome(data_path, options.home_directory);
+		auto resolved = FileSystem::ExpandPathWithHome(data_path, options.home_directory);
+		auto normalized = DuckLakeMetadataManager::LoadPath(Path::Normalize(resolved), catalog.Separator());
+		// DuckDB normalizes the paths of files it writes, a link in front of .. can make that another directory
+		auto same_directory = LocalFileSystem().CanonicalizePath(duckdb_context, normalized) ==
+		                      LocalFileSystem().CanonicalizePath(duckdb_context, resolved);
+		data_path = same_directory ? normalized : data_path;
 	}
 	// the transaction of the attach copied the values of the catalog before they were loaded and resolved
 	DuckLakeTransaction::Get(context, catalog).RefreshCatalogValues();
@@ -346,6 +352,7 @@ void DuckLakeInitializer::InitializeDataPath() {
 	StringUtil::RTrim(data_path, "/\\");
 	// ensure the paths we store always end in a path separator
 	data_path += separator;
+	options.given_data_path = DuckLakeMetadataManager::StorePath(data_path, separator);
 	catalog.Separator() = separator;
 }
 

@@ -42,6 +42,13 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
+#if defined(__SANITIZE_ADDRESS__)
+#define DUCKLAKE_ADDRESS_SANITIZER
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define DUCKLAKE_ADDRESS_SANITIZER
+#endif
+#endif
 
 namespace duckdb {
 
@@ -103,9 +110,19 @@ idx_t DuckLakeUtil::PlanDepthBudget(DatabaseInstance &db) {
 	// the metadata connection binds with the global setting
 	auto bind_budget = BindDepthBudget(db, Settings::Get<MaxExpressionDepthSetting>(db));
 #if defined(__linux__) || defined(__APPLE__)
+#if defined(DUCKLAKE_ADDRESS_SANITIZER) && defined(__clang__)
+	// measured with the address sanitizer of clang, 126 KiB for one join and up to 13 KiB for each further join
+	static constexpr idx_t BASE_STACK = 128 * 1024;
+	static constexpr idx_t STACK_PER_LEVEL = 14 * 1024;
+#elif defined(DUCKLAKE_ADDRESS_SANITIZER)
+	// measured with the address sanitizer of gcc, 538 KiB for one join, 183 joins did not fit into 8 MiB
+	static constexpr idx_t BASE_STACK = 384 * 1024;
+	static constexpr idx_t STACK_PER_LEVEL = 64 * 1024;
+#else
 	// measured on a release build: a stack of 48 KiB plans a file list query with one join, each further join 3 KiB
 	static constexpr idx_t BASE_STACK = 48 * 1024;
 	static constexpr idx_t STACK_PER_LEVEL = 4 * 1024;
+#endif
 	static thread_local ThreadStack stack = GetThreadStack();
 	auto frame = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
 	if (frame > stack.lowest && frame <= stack.highest) {

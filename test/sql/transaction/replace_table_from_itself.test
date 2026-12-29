@@ -18,7 +18,7 @@ foreach limit 0 10
 statement ok
 CALL dl.set_option('data_inlining_row_limit', {limit})
 
-foreach tbl altered defaulted twice viewed sorted renamed undone
+foreach tbl altered defaulted twice viewed sorted column_renamed nullable partitioned commented renamed undone
 
 statement ok
 CREATE TABLE dl.{tbl} (id BIGINT, c DOUBLE, k INTEGER NOT NULL)
@@ -160,7 +160,26 @@ statement ok
 ALTER TABLE dl.sorted SET SORTED BY (c DESC)
 
 statement ok
+ALTER TABLE dl.column_renamed RENAME COLUMN c TO d
+
+statement ok
+ALTER TABLE dl.nullable ALTER COLUMN k DROP NOT NULL
+
+statement ok
+ALTER TABLE dl.partitioned SET PARTITIONED BY (k)
+
+statement ok
+COMMENT ON TABLE dl.commented IS 'altered'
+
+statement ok
 CREATE OR REPLACE TABLE dl.sorted AS SELECT * FROM dl.sorted
+
+foreach tbl column_renamed nullable partitioned commented
+
+statement ok
+CREATE OR REPLACE TABLE dl.{tbl} AS SELECT * FROM dl.{tbl} WHERE id % 2 = 0
+
+endloop
 
 statement ok
 COMMIT
@@ -171,6 +190,14 @@ SELECT * FROM dl.sorted ORDER BY id
 1001	1.0	1
 1002	2.0	2
 1003	3.0	3
+
+query III
+FROM dl.column_renamed UNION ALL FROM dl.nullable UNION ALL FROM dl.partitioned UNION ALL FROM dl.commented
+----
+1002	2.0	2
+1002	2.0	2
+1002	2.0	2
+1002	2.0	2
 
 statement ok
 BEGIN
@@ -216,7 +243,7 @@ SELECT * FROM dl.undone ORDER BY id
 statement ok
 DROP VIEW dl.viewed_rows
 
-foreach tbl altered created selected defaulted twice viewed sorted renamed_again undone
+foreach tbl altered created selected defaulted twice viewed sorted column_renamed nullable partitioned commented renamed_again undone
 
 statement ok
 DROP TABLE dl.{tbl}

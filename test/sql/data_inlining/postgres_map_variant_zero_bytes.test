@@ -44,13 +44,25 @@ k MAP(VARIANT, INTEGER))
 statement ok
 INSERT INTO dl.nested FROM nested
 
+statement ok
+SET VARIABLE maps_table = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables
+WHERE table_id = 1)
+
+set variable maps_table <variable:maps_table>
+
+statement ok
+SET VARIABLE nested_table = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables
+WHERE table_id = 2)
+
+set variable nested_table <variable:nested_table>
+
 # the generic metadata manager stored a map as the text of its values
 statement ok
-UPDATE __ducklake_metadata_dl.ducklake_inlined_data_1_1 stored
+UPDATE __ducklake_metadata_dl.{maps_table} stored
 SET v = (SELECT v::VARCHAR FROM maps WHERE maps.id = stored.id)
 
 statement ok
-UPDATE __ducklake_metadata_dl.ducklake_inlined_data_2_2
+UPDATE __ducklake_metadata_dl.{nested_table}
 SET l = (SELECT l::VARCHAR FROM nested), s = (SELECT s::VARCHAR FROM nested), k = (SELECT k::VARCHAR FROM nested)
 
 query II
@@ -124,7 +136,7 @@ SELECT id, v::VARCHAR, variant_typeof(v['k']) FROM dl.nulls ORDER BY id
 # older versions of DuckDB wrote a text with a backslash without quotes
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_1_1 SET v = ''{k=\x01\x01\x00\x00\x04\x02}'' WHERE id = 1')
+'UPDATE {maps_table} SET v = ''{k=\x01\x01\x00\x00\x04\x02}'' WHERE id = 1')
 
 query I
 SELECT v['k']::VARCHAR FROM dl.t WHERE id = 1

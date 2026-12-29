@@ -1,0 +1,54 @@
+# name: test/sql/view/view_copied_into_lake.test
+# description: A view copied into a lake that names the lake follows the lake under another attach name
+# group: [view]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/view_copied_into_lake.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS tgt (DATA_PATH '{DATA_PATH}/view_copied_into_lake')
+
+statement ok
+CREATE TABLE tgt.tt AS SELECT 3 AS v
+
+statement ok
+ATTACH ':memory:' AS src
+
+# views of another database over the table of the lake, by the lake alone, with its schema and through a pivot
+statement ok
+CREATE VIEW src.plain AS SELECT v FROM tgt.tt
+
+statement ok
+CREATE VIEW src.with_schema AS SELECT v FROM tgt.main.tt
+
+statement ok
+CREATE VIEW src.pivoted AS SELECT * FROM (PIVOT (SELECT 1 AS k, v FROM tgt.tt) ON k IN (1) USING sum(v))
+
+statement ok
+COPY FROM DATABASE src TO tgt
+
+statement ok
+DETACH src
+
+statement ok
+DETACH tgt
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/view_copied_into_lake')
+
+# another database under the name that the lake had
+statement ok
+ATTACH ':memory:' AS tgt
+
+statement ok
+CREATE TABLE tgt.tt AS SELECT 7 AS v
+
+query III
+SELECT (SELECT v FROM other.plain), (SELECT v FROM other.with_schema), (SELECT "1" FROM other.pivoted)
+----
+3	3	3

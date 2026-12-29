@@ -1,0 +1,76 @@
+# name: test/sql/cleanup/cleanup_empty_delete_older_than.test
+# description: An empty delete_older_than takes the option back, CHECKPOINT and the cleanup functions use the default
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/cleanup_empty_delete_older_than.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/cleanup_empty_delete_older_than', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+CALL ducklake.set_option('delete_older_than', '')
+
+query II
+SELECT option_name, value FROM ducklake.options() WHERE option_name = 'delete_older_than'
+----
+delete_older_than	(empty)
+
+# the merge replaces two files, they wait for the cleanup once their snapshots are expired
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true)
+----
+2
+
+# without an age the functions take the default of two days
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true)
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('ducklake', dry_run => true)
+----
+0
+
+statement ok
+CHECKPOINT ducklake
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', cleanup_all => true, dry_run => true)
+----
+2
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+2
+
+statement ok
+CALL ducklake.set_option('delete_older_than', '1 millisecond')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('ducklake', dry_run => true)
+----
+2

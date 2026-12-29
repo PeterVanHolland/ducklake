@@ -241,9 +241,23 @@ void DuckLakeUtil::EnsureDirectoryExists(FileSystem &fs, const string &data_path
 	}
 }
 
+void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
+	try {
+		fs.RemoveFiles(paths);
+	} catch (...) {
+		// one by one they would take a timeout each when the storage is unreachable
+	}
+}
+
 bool DuckLakeUtil::IsRemotePath(const string &path) {
-	// the file systems take their scheme in any case, e.g. S3A://, which FileSystem::IsRemoteFile does not
-	return FileSystem::IsRemoteFile(StringUtil::Lower(path));
+	// one letter in front of the colon is a drive
+	auto slash = path.find_first_of("/\\");
+	return slash != string::npos && slash > 2 && path.compare(slash - 1, 3, "://") == 0 &&
+	       !StringUtil::CIStartsWith(path, "file:");
+}
+
+bool DuckLakeUtil::IsURL(const string &path) {
+	return IsRemotePath(path) || StringUtil::CIStartsWith(path, "file:/");
 }
 
 string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
@@ -541,15 +555,15 @@ LogicalType DuckLakeUtil::GetInlinedStorageType(DuckLakeMetadataManager &metadat
 	});
 }
 
-string DuckLakeUtil::InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,
+string DuckLakeUtil::InlinedVariantExpression(const string &expression, const LogicalType &type, const string &decoder,
                                               idx_t depth) {
 	if (!TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
 		return expression;
 	}
 	switch (type.id()) {
 	case LogicalTypeId::VARIANT: {
-		if (!encode) {
-			return "variant_bytes_to_variant(" + expression + ")";
+		if (!decoder.empty()) {
+			return decoder + "(" + expression + ")";
 		}
 		auto parquet = "(CAST(variant_to_parquet_variant(" + expression + ") AS STRUCT(metadata BLOB, value BLOB)))";
 		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE " + parquet + ".metadata || " + parquet +
@@ -558,7 +572,7 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 	case LogicalTypeId::LIST: {
 		auto element = "__ducklake_element_" + to_string(depth);
 		return "list_transform(" + expression + ", lambda " + element + ": " +
-		       InlinedVariantExpression(element, ListType::GetChildType(type), encode, depth + 1) + ")";
+		       InlinedVariantExpression(element, ListType::GetChildType(type), decoder, depth + 1) + ")";
 	}
 	case LogicalTypeId::STRUCT: {
 		vector<string> fields;
@@ -568,7 +582,7 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 			auto name =
 			    StructType::IsUnnamed(type) ? to_string(i + 1) : SQLString::ToString(child.first.GetIdentifierName());
 			auto field = InlinedVariantExpression("struct_extract(" + expression + ", " + name + ")", child.second,
-			                                      encode, depth);
+			                                      decoder, depth);
 			fields.push_back(StructType::IsUnnamed(type) ? field : name + ": " + field);
 		}
 		auto contents = StringUtil::Join(fields, ", ");
@@ -576,11 +590,11 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE " + result + " END";
 	}
 	case LogicalTypeId::MAP: {
-		auto keys = InlinedVariantExpression("map_keys(" + expression + ")", LogicalType::LIST(MapType::KeyType(type)),
-		                                     encode, depth);
-		auto values = InlinedVariantExpression("map_values(" + expression + ")",
-		                                       LogicalType::LIST(MapType::ValueType(type)), encode, depth);
-		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE map(" + keys + ", " + values + ") END";
+		auto entry = "__ducklake_element_" + to_string(depth);
+		auto key = InlinedVariantExpression(entry + ".key", MapType::KeyType(type), decoder, depth + 1);
+		auto value = InlinedVariantExpression(entry + ".value", MapType::ValueType(type), decoder, depth + 1);
+		return "map_from_entries(list_transform(map_entries(" + expression + "), lambda " + entry + ": {'key': " + key +
+		       ", 'value': " + value + "}))";
 	}
 	default:
 		throw NotImplementedException("Cannot inline VARIANT inside %s", type);
@@ -590,7 +604,7 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 string DuckLakeUtil::InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,
                                               const LogicalType &type) {
 	if (GetInlinedStorageType(metadata_manager, type) != type) {
-		expression = InlinedVariantExpression(expression, type, true);
+		expression = InlinedVariantExpression(expression, type, string());
 	}
 	if (!metadata_manager.TypeIsNativelySupported(type)) {
 		if (type.IsNested()) {

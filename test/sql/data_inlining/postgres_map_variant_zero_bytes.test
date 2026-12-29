@@ -1,0 +1,132 @@
+# name: test/sql/data_inlining/postgres_map_variant_zero_bytes.test
+# description: An inlined map text on PostgreSQL is decoded only when each VARIANT in it is one complete encoding
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require json
+
+require postgres_scanner
+
+require-env DUCKLAKE_CONNECTION postgres:dbname=ducklakedb
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:postgres:dbname=ducklakedb' AS dl
+(DATA_PATH '{DATA_PATH}/postgres_map_variant_zero_bytes', DATA_INLINING_ROW_LIMIT 100)
+
+# row 2 is an encoded NULL, the others up to row 7 are close to an encoding, rows 8 and 9 have an escaped zero byte
+statement ok
+CREATE TABLE maps AS FROM (VALUES (1, MAP {'k': '\x01\x01\x00\x00\x04\x02'::BLOB::VARIANT}),
+(2, MAP {'k': '\x01\x00\x00\x00'::BLOB::VARIANT}), (3, MAP {'k': '\x01\x00\x00\x05\xFF'::BLOB::VARIANT}),
+(4, MAP {'k': '\x00\x00\x00\x04'::BLOB::VARIANT}), (5, MAP {'k': '\x01\x00\x02AB\x04'::BLOB::VARIANT}),
+(6, MAP {'k': '\x01\x00\x00\x03\x01\x00\x02\x04\x08'::BLOB::VARIANT}),
+(7, MAP {'k': '\x01\x00\x00\x05s'::VARIANT, 'n': 'hello'::VARIANT}), (8, MAP {'k': 'C:\x00dir'::VARIANT}),
+(9, MAP {'k': 'é \x00'::VARIANT})) maps(id, v)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.t FROM maps
+
+statement ok
+CREATE TABLE nested AS SELECT 1 AS id, MAP {'k': ['\x01\x00\x00\x05s'::VARIANT, 'hello'::VARIANT]} AS l,
+MAP {'k': {'a': 'hello'::VARIANT, 'b': '\x00'::BLOB}} AS s, MAP {'C:\x00dir'::VARIANT: 1} AS k
+
+statement ok
+CREATE TABLE dl.nested (id INTEGER, l MAP(VARCHAR, VARIANT[]), s MAP(VARCHAR, STRUCT(a VARIANT, b BLOB)),
+k MAP(VARIANT, INTEGER))
+
+statement ok
+INSERT INTO dl.nested FROM nested
+
+# the generic metadata manager stored a map as the text of its values
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_inlined_data_1_1 stored
+SET v = (SELECT v::VARCHAR FROM maps WHERE maps.id = stored.id)
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_inlined_data_2_2
+SET l = (SELECT l::VARCHAR FROM nested), s = (SELECT s::VARCHAR FROM nested), k = (SELECT k::VARCHAR FROM nested)
+
+query II
+SELECT id, v['k']::VARCHAR FROM dl.t ORDER BY id
+----
+1	\x01\x01\x00\x00\x04\x02
+2	NULL
+3	\x01\x00\x00\x05\xFF
+4	\x00\x00\x00\x04
+5	\x01\x00\x02AB\x04
+6	\x01\x00\x00\x03\x01\x00\x02\x04\x08
+7	\x01\x00\x00\x05s
+8	C:\x00dir
+9	é \x00
+
+# this manager stores encoded values
+statement ok
+INSERT INTO dl.nested VALUES (2, MAP {'k': ['s'::VARIANT, 'hello'::VARIANT]},
+MAP {'k': {'a': 'hello'::VARIANT, 'b': '\x00'::BLOB}}, MAP {'C:\x00dir'::VARIANT: 1})
+
+query IIIIII
+SELECT id, l['k'][1]::VARCHAR, l['k'][2]::VARCHAR, s['k'].a::VARCHAR, s['k'].b, map_keys(k)[1]::VARCHAR
+FROM dl.nested ORDER BY id
+----
+1	\x01\x00\x00\x05s	hello	hello	\x00	C:\x00dir
+2	s	hello	hello	\x00	C:\x00dir
+
+# one encoded value of every kind reads back as that value
+statement ok
+CREATE TABLE kinds AS SELECT row_number() OVER () AS id, v FROM (VALUES (true::VARIANT), (false::VARIANT),
+(1::TINYINT::VARIANT), (300::SMALLINT::VARIANT), (70000::INTEGER::VARIANT), (5000000000::BIGINT::VARIANT),
+(1.5::DOUBLE::VARIANT), (1.5::FLOAT::VARIANT), (1.5::DECIMAL(9, 1)::VARIANT), (1.5::DECIMAL(18, 1)::VARIANT),
+(1.5::DECIMAL(38, 1)::VARIANT), (DATE '2020-01-01'::VARIANT), (TIME '01:02:03'::VARIANT),
+(TIMESTAMP '2020-01-01 01:02:03'::VARIANT), (TIMESTAMPTZ '2020-01-01 01:02:03+00'::VARIANT),
+('2020-01-01 01:02:03'::TIMESTAMP_NS::VARIANT), ('2020-01-01 01:02:03+00'::TIMESTAMPTZ_NS::VARIANT),
+(UUID '00112233-4455-6677-8899-aabbccddeeff'::VARIANT), ('\x00\xFF'::BLOB::VARIANT), (''::VARIANT),
+(repeat('x', 100)::VARIANT), (range(300)::VARIANT), ([]::INTEGER[]::VARIANT), ({'a': [1, NULL], 'b': 'x'}::VARIANT),
+({'a': repeat('x', 300), 'b': {'c': 1}}::VARIANT),
+((SELECT json_group_object('k' || i, i)::VARIANT FROM range(300) fields(i)))) t(v)
+
+statement ok
+CREATE TABLE dl.kinds (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.kinds SELECT id, MAP {'k': v} FROM kinds
+
+query II
+SELECT count(*), count(*) FILTER (stored.v['k']::VARCHAR = kinds.v::VARCHAR) FROM dl.kinds stored JOIN kinds USING (id)
+----
+26	26
+
+# a VARIANT that holds a NULL and is not NULL itself is encoded as well
+statement ok
+CREATE TABLE encoded_null AS SELECT '\x01\x00\x00\x00'::BLOB AS b
+
+statement ok
+CREATE TABLE dl.nulls (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.nulls SELECT 1, MAP {'k': 5::VARIANT, 'n': variant_bytes_to_variant(b)} FROM encoded_null
+
+statement ok
+INSERT INTO dl.nulls SELECT 2, v FROM dl.nulls
+
+query III
+SELECT id, v::VARCHAR, variant_typeof(v['k']) FROM dl.nulls ORDER BY id
+----
+1	{k=5, n=NULL}	INT32
+2	{k=5, n=NULL}	INT32
+
+# older versions of DuckDB wrote a text with a backslash without quotes
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE ducklake_inlined_data_1_1 SET v = ''{k=\x01\x01\x00\x00\x04\x02}'' WHERE id = 1')
+
+query I
+SELECT v['k']::VARCHAR FROM dl.t WHERE id = 1
+----
+\x01\x01\x00\x00\x04\x02

@@ -16,15 +16,19 @@ add_library(
   ducklake_set_option.cpp
   ducklake_snapshots.cpp
   ducklake_branches.cpp
+  ducklake_cherry_pick.cpp
   ducklake_snapshot_tags.cpp
   ducklake_options.cpp
   ducklake_register_metadata_profile.cpp
   ducklake_settings.cpp
+  ducklake_switch_branch.cpp
   ducklake_table_changes.cpp
+  ducklake_tables_changed.cpp
   ducklake_table_info.cpp
   ducklake_table_insertions.cpp
   ducklake_murmur3.cpp
-  ducklake_unreadable_macro_default.cpp)
+  ducklake_unreadable_macro_default.cpp
+  ducklake_variant_from_bytes.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:ducklake_functions>
     PARENT_SCOPE)

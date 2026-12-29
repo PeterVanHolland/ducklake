@@ -66,8 +66,10 @@ public:
 
 	static ParsedCatalogEntry ParseCatalogEntry(const string &input);
 	static string JoinPath(FileSystem &fs, const string &a, const string &b);
-	//! Whether the path has a remote scheme, in any case of letters
+	//! Whether the path has any scheme but file, in any case of letters
 	static bool IsRemotePath(const string &path);
+	//! Whether the path has a scheme, in any case of letters
+	static bool IsURL(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
 
@@ -81,6 +83,8 @@ public:
 
 	//! Create the data path directory if it does not yet exist
 	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
+	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
+	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
 
 	//! Replace occurrences of `from` with `to`, skipping content inside
 	//! single-quoted string literals and double-quoted identifiers.
@@ -136,8 +140,8 @@ public:
 
 	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
-	//! SQL expression encoding or decoding VARIANT leaves in an inlined column
-	static string InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,
+	//! SQL expression decoding VARIANT leaves in an inlined column with a function, or encoding them without one
+	static string InlinedVariantExpression(const string &expression, const LogicalType &type, const string &decoder,
 	                                       idx_t depth = 0);
 	//! SQL expression converting a value of the given type to the representation stored in an inlined column
 	static string InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,

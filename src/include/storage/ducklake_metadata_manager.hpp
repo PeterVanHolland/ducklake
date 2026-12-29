@@ -277,6 +277,13 @@ public:
 	void SetReadFileCounts(bool read_file_counts_p) {
 		read_file_counts = read_file_counts_p;
 	}
+	//! Whether the transaction reads at the snapshot of a REST client, which an expiry can have taken before it began
+	void SetReadsClientSnapshot(bool reads_client_snapshot_p) {
+		reads_client_snapshot = reads_client_snapshot_p;
+	}
+	bool ReadsClientSnapshot() const {
+		return reads_client_snapshot && !ShowsConcurrentCommits();
+	}
 	//! Whether the backend has changes of the transaction that are only written when the transaction commits
 	virtual bool HasPendingChanges() const {
 		return false;
@@ -511,6 +518,8 @@ public:
 
 	virtual unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Execute(string &query);
+	//! Runs statements, failing where Postgres would wait for a row that another transaction holds
+	virtual unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query);
 	//! Runs the statements in a transaction of their own, rolled back when one of them fails
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
@@ -953,8 +962,9 @@ public:
 	                                                                DuckLakeSnapshot snapshot,
 	                                                                DuckLakeRehomedRowEnds &rehomed_rows);
 	//! The inlined deletions of rows of data files, which a flush writes to delete files
-	virtual vector<DuckLakeInlinedFileDeletionEntry> GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table,
-	                                                                                 DuckLakeSnapshot snapshot);
+	//! Sets has_unlisted_files when the table holds inlined deletions of data files that left the catalog
+	virtual vector<DuckLakeInlinedFileDeletionEntry>
+	GetInlinedFileDeletionsForFlush(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, bool &has_unlisted_files);
 	//! SQL builders for the stats-refresh queries used by DuckLakeTransactionState::RecomputeGlobalStatsAfterRewrite.
 	//! Caller substitutes `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` and executes via the commit context's executor.
 	static string ReadInlinedDataAggregatesSql(const Identifier &inlined_table_name, const string &select_list,
@@ -1020,6 +1030,8 @@ public:
 	bool HasExpiredFileTables() const {
 		return !expired_file_tables.empty();
 	}
+	//! Deletes the inlined deletions of unlisted files in the tables
+	void DeleteUnlistedFileDeletions(const set<TableIndex> &table_ids);
 	//! Deletes the ends of a kind whose version row is gone
 	void DeleteOrphanRowEnds(const RowVisibilityKind &kind);
 	//! The statement that deletes those ends, a branch drop runs it in its commit batch
@@ -1621,6 +1633,7 @@ protected:
 	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
 	bool rebuilds_snapshots = false;
 	bool read_file_counts = false;
+	bool reads_client_snapshot = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
 	//! Guards the memo, held across a lookup

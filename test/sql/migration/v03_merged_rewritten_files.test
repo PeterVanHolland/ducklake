@@ -84,3 +84,22 @@ query II
 SELECT count(*), count(DISTINCT rowid) FROM x.p AT (VERSION => 33)
 ----
 7	7
+
+# a branch made later reads the old versions of main the same
+statement ok
+CALL ducklake_create_branch('x', 'late')
+
+statement ok
+DETACH x
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_merged_rewritten_files.db' AS late
+(DATA_PATH 'data/old_ducklake/merged_rewritten_files/', OVERRIDE_DATA_PATH TRUE, BRANCH 'late')
+
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM late.t AT (VERSION => 2)),
+       (SELECT list(id ORDER BY id) FROM late.t AT (VERSION => 3)),
+       (SELECT list(id ORDER BY id) FROM late.t AT (VERSION => 4)),
+       (SELECT count(*) - count(DISTINCT rowid) FROM late.w AT (VERSION => 23))
+----
+[1, 2]	[1, 2, 3]	[1, 3]	0

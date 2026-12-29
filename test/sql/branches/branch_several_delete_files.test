@@ -449,3 +449,57 @@ query I
 SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion WHERE path LIKE 'main/c/ducklake-%'
 ----
 6
+
+# a flush of the inlined deletions of a branch writes one delete file with the rows of both and their snapshots
+statement ok
+CREATE TABLE dl.f (id INTEGER)
+
+foreach first 0 100
+
+statement ok
+INSERT INTO dl.f SELECT i FROM range({first}, {first} + 5) t(i)
+
+endloop
+
+foreach id 1 102
+
+statement ok
+DELETE FROM dl.f WHERE id = {id}
+
+endloop
+
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 59 WHERE data_file_id = 60
+
+# the next data file has a delete file of its own
+statement ok
+DELETE FROM dl.f WHERE id = 104
+
+statement ok
+CALL ducklake_create_branch('dl', 'flushed')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS flushed (METADATA_CATALOG 'meta', BRANCH 'flushed',
+    DATA_INLINING_ROW_LIMIT 10)
+
+query I
+DELETE FROM flushed.f WHERE id = 3
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('flushed')
+
+query I
+SELECT id FROM flushed.f WHERE id < 100 ORDER BY id
+----
+0
+4
+
+query III
+SELECT snapshot_id, change_type, id FROM flushed.table_changes('f', 68, 71) ORDER BY ALL
+----
+68	delete	1
+69	delete	2
+70	delete	104
+71	delete	3

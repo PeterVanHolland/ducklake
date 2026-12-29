@@ -22,7 +22,7 @@ ATTACH 'ducklake:dbname=ducklakedb' AS dl
 statement ok
 CREATE TABLE dl.t (id INTEGER, v MAP(VARCHAR, VARIANT))
 
-# rows 1 to 7 are close to an encoded VARIANT, rows 8 and 9 are other texts with an escaped zero byte
+# row 2 is an encoded NULL, the others up to row 7 are close to an encoding, rows 8 and 9 have an escaped zero byte
 statement ok
 INSERT INTO dl.t VALUES (1, MAP {'k': '\x01\x01\x00\x00\x04\x02'::BLOB::VARIANT}),
 (2, MAP {'k': '\x01\x00\x00\x00'::BLOB::VARIANT}), (3, MAP {'k': '\x01\x00\x00\x05\xFF'::BLOB::VARIANT}),
@@ -50,7 +50,7 @@ query II
 SELECT id, v['k']::VARCHAR FROM dl.t ORDER BY id
 ----
 1	\x01\x01\x00\x00\x04\x02
-2	\x01\x00\x00\x00
+2	NULL
 3	\x01\x00\x00\x05\xFF
 4	\x00\x00\x00\x04
 5	\x01\x00\x02AB\x04
@@ -94,6 +94,25 @@ query II
 SELECT count(*), count(*) FILTER (stored.v['k']::VARCHAR = kinds.v::VARCHAR) FROM dl.kinds stored JOIN kinds USING (id)
 ----
 26	26
+
+# a VARIANT that holds a NULL and is not NULL itself is encoded as well
+statement ok
+CREATE TABLE encoded_null AS SELECT '\x01\x00\x00\x00'::BLOB AS b
+
+statement ok
+CREATE TABLE dl.nulls (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.nulls SELECT 1, MAP {'k': 5::VARIANT, 'n': variant_bytes_to_variant(b)} FROM encoded_null
+
+statement ok
+INSERT INTO dl.nulls SELECT 2, v FROM dl.nulls
+
+query III
+SELECT id, v::VARCHAR, variant_typeof(v['k']) FROM dl.nulls ORDER BY id
+----
+1	{k=5, n=NULL}	INT32
+2	{k=5, n=NULL}	INT32
 
 # older versions of DuckDB wrote a text with a backslash without quotes
 statement ok

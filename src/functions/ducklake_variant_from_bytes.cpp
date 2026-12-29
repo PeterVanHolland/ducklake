@@ -101,9 +101,8 @@ static idx_t EncodedValueEnd(const string_t &bytes, idx_t offset) {
 static bool IsEncodedVariant(const string_t &bytes) {
 	VariantMetadata metadata(bytes);
 	auto offset_size = metadata.header.offset_size;
-	// the first key follows the offsets of the keys, and a NULL is stored as NULL
+	// the first key follows the offsets of the keys
 	return ReadLittleEndian(bytes, 1 + offset_size, offset_size) == 0 &&
-	       ReadLittleEndian(bytes, metadata.total_size, 1) != 0 &&
 	       EncodedValueEnd(bytes, metadata.total_size) == bytes.GetSize();
 }
 

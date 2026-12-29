@@ -1,5 +1,5 @@
 # name: test/sql/migration/inlined_rows_after_column_change.test
-# description: Rows that DuckDB 1.5.1 inlined after a column change with inlining off are read in their columns
+# description: Rows that an older release inlined after a column change with inlining off are read in their columns
 # group: [migration]
 
 require ducklake
@@ -226,3 +226,63 @@ SELECT * FROM dl.twice AT (VERSION => 43) ORDER BY a
 ----
 1	NULL
 2	20
+
+statement ok
+DETACH dl
+
+# written by DuckDB 1.5.6: the struct fields changed with inlining off, then a row was inlined by field name
+unzip data/old_ducklake/inlined_after_field_changes.db.gz {TEST_DIR}/inlined_after_field_changes.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_after_field_changes.db' AS dl (
+    DATA_PATH '{TEST_DIR}/inlined_after_field_changes_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+# the row of the table with a renamed field stays where it is
+query II
+SELECT table_name, schema_version FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY table_id, schema_version
+----
+ducklake_inlined_data_1_1	1
+ducklake_inlined_data_1_6	6
+ducklake_inlined_data_2_2	2
+ducklake_inlined_data_2_11	11
+ducklake_inlined_data_3_3	3
+ducklake_inlined_data_3_13	13
+ducklake_inlined_data_4_4	4
+
+loop i 0 2
+
+query II
+SELECT * FROM dl.again ORDER BY a
+----
+1	{'y': 11, 'x': NULL}
+2	{'y': 21, 'x': 20}
+
+query III
+SELECT * FROM dl.swapped ORDER BY a
+----
+1	{'y': 10, 'x': 11}	NULL
+2	{'y': 21, 'x': 20}	200
+
+query I
+SELECT a FROM dl.swapped WHERE s.x = 20
+----
+2
+
+query II
+SELECT * FROM dl.nested ORDER BY a
+----
+1	[{'p': {'y': 11, 'x': NULL}}]
+2	[{'p': {'y': 21, 'x': 20}}]
+
+query II
+SELECT * FROM dl.renamed ORDER BY a
+----
+1	{'z': 10, 'y': 11}
+2	{'z': NULL, 'y': 21}
+
+# the second round reads the flushed files
+statement ok
+CHECKPOINT dl
+
+endloop

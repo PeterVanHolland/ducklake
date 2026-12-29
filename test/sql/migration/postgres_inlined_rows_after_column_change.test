@@ -37,6 +37,12 @@ statement ok
 INSERT INTO dl.u VALUES (1, 'x'), (5, 'y')
 
 statement ok
+CREATE TABLE dl.s (a INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+INSERT INTO dl.s VALUES (1, {'x': 10, 'y': 11}), (5, {'x': 50, 'y': 51})
+
+statement ok
 CALL dl.set_option('data_inlining_row_limit', 0)
 
 statement ok
@@ -52,6 +58,12 @@ statement ok
 ALTER TABLE dl.u ADD COLUMN b BLOB
 
 statement ok
+ALTER TABLE dl.s DROP COLUMN s.x
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN s.x INTEGER
+
+statement ok
 CALL dl.set_option('data_inlining_row_limit', 10)
 
 statement ok
@@ -65,14 +77,18 @@ statement ok
 CALL postgres_execute('pg', 'ALTER TABLE inlined_rows_text_column.ducklake_inlined_data_1_1 ALTER COLUMN b TYPE VARCHAR USING convert_from(b, ''UTF8'')')
 
 statement ok
-CALL postgres_execute('pg', 'INSERT INTO inlined_rows_text_column.ducklake_inlined_data_1_1 VALUES (2, 9, NULL, 3, ''300'', 7)')
+CALL postgres_execute('pg', 'INSERT INTO inlined_rows_text_column.ducklake_inlined_data_1_1 VALUES (2, 13, NULL, 3, ''300'', 7)')
 
 # the bytes of a BLOB that are no text in the column of the dropped VARCHAR
 statement ok
-CALL postgres_execute('pg', 'INSERT INTO inlined_rows_text_column.ducklake_inlined_data_2_2 VALUES (2, 9, NULL, 3, ''\xff''::bytea)')
+CALL postgres_execute('pg', 'INSERT INTO inlined_rows_text_column.ducklake_inlined_data_2_2 VALUES (2, 13, NULL, 3, ''\xff''::bytea)')
+
+# the text of a struct has the field names of the schema version the row was written for
+statement ok
+CALL postgres_execute('pg', 'INSERT INTO inlined_rows_text_column.ducklake_inlined_data_3_3 VALUES (2, 13, NULL, 3, ''{''''y'''': 21, ''''x'''': 20}'')')
 
 statement ok
-CALL postgres_execute('pg', 'UPDATE inlined_rows_text_column.ducklake_table_stats SET record_count = 3, next_row_id = 3 WHERE table_id IN (1, 2)')
+CALL postgres_execute('pg', 'UPDATE inlined_rows_text_column.ducklake_table_stats SET record_count = 3, next_row_id = 3 WHERE table_id IN (1, 2, 3)')
 
 # the migration to 2.0 converts no inlined rows, a 1.1 catalog keeps them
 statement ok
@@ -92,6 +108,14 @@ SELECT * FROM dl.t AT (VERSION => 2) ORDER BY a
 ----
 1	x	100
 5	y	500
+
+# a field that was dropped and added again behind another one
+query II
+SELECT * FROM dl.s ORDER BY a
+----
+1	{'y': 11, 'x': NULL}
+3	{'y': 21, 'x': 20}
+5	{'y': 51, 'x': NULL}
 
 # the row whose value cannot be read as the text it is stored as stays where it is
 query II

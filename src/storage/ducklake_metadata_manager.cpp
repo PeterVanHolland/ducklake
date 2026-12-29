@@ -1226,15 +1226,25 @@ AND NOT EXISTS (
 	result->ThrowIfError("Failed to add the schema versions of inlined-data tables while migrating to v1.1: ");
 }
 
+//! The nested field with the given name, inlined tables store and read the fields of a struct by name
+static optional_ptr<const DuckLakeColumnInfo> FindChildByName(const DuckLakeColumnInfo &column,
+                                                              const Identifier &name) {
+	for (auto &child : column.children) {
+		if (child.name == name) {
+			return &child;
+		}
+	}
+	return nullptr;
+}
+
 //! Whether two columns have the same type in an inlined table
 static bool HasSameInlinedType(const DuckLakeColumnInfo &column, const DuckLakeColumnInfo &other) {
 	if (column.type != other.type || column.children.size() != other.children.size()) {
 		return false;
 	}
-	for (idx_t child_idx = 0; child_idx < column.children.size(); child_idx++) {
-		auto &child = column.children[child_idx];
-		auto &other_child = other.children[child_idx];
-		if (child.name != other_child.name || !HasSameInlinedType(child, other_child)) {
+	for (auto &child : column.children) {
+		auto other_child = FindChildByName(other, child.name);
+		if (!other_child || !HasSameInlinedType(child, *other_child)) {
 			return false;
 		}
 	}
@@ -1246,8 +1256,9 @@ static bool HasSameFieldIds(const DuckLakeColumnInfo &column, const DuckLakeColu
 	if (column.id != other.id || column.children.size() != other.children.size()) {
 		return false;
 	}
-	for (idx_t child_idx = 0; child_idx < column.children.size(); child_idx++) {
-		if (!HasSameFieldIds(column.children[child_idx], other.children[child_idx])) {
+	for (auto &child : column.children) {
+		auto other_child = FindChildByName(other, child.name);
+		if (!other_child || !HasSameFieldIds(child, *other_child)) {
 			return false;
 		}
 	}

@@ -296,9 +296,11 @@ PhysicalOperator &DuckLakeCatalog::PlanUpdate(ClientContext &context, PhysicalPl
 PhysicalOperator &DuckLakeCatalog::PlanUpdateInsert(ClientContext &context, PhysicalPlanGenerator &planner,
                                                     DuckLakeTableEntry &table, PhysicalOperator &plan,
                                                     DuckLakeCopyInput &copy_input) {
-	// follow the insert path for inlining
-	auto pipeline = DuckLakeInsert::PlanInsertPipeline(context, planner, plan, table.schema, table.GetColumns(),
-	                                                   table.name, nullptr, false, GetInliningLimit(context, table));
+	// follow the insert path for sorting and inlining
+	auto pipeline =
+	    DuckLakeInsert::PlanInsertPipeline(context, planner, plan, table.schema, table.GetColumns(), table.name,
+	                                       table.GetSortData(), SortOnInsert(table), GetInliningLimit(context, table));
+	copy_input.ordered_input = pipeline.sorted;
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert_op = DuckLakeInsert::PlanInsert(context, planner, table, std::move(copy_input.encryption_key));
 	return pipeline.AttachInsert(planner, insert_op, physical_copy);

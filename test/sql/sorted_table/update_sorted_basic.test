@@ -1,0 +1,182 @@
+# name: test/sql/sorted_table/update_sorted_basic.test
+# description: UPDATE and the update branch of MERGE write their rows in the sort order of the table
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/update_sorted_basic')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, x INTEGER)
+
+statement ok
+ALTER TABLE ducklake.t SET SORTED BY (x)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)
+
+# an update of the sort key
+statement ok
+UPDATE ducklake.t SET x = 60 - x
+
+query II
+SELECT id, x FROM ducklake.t
+----
+5	10
+4	20
+3	30
+2	40
+1	50
+
+# an update of another column that rewrites the rows of two files
+statement ok
+INSERT INTO ducklake.t VALUES (6, 15), (7, 35)
+
+statement ok
+UPDATE ducklake.t SET id = id + 100
+
+query II
+SELECT id, x FROM ducklake.t
+----
+105	10
+106	15
+104	20
+103	30
+107	35
+102	40
+101	50
+
+# the update branch of MERGE
+statement ok
+MERGE INTO ducklake.t USING (SELECT id, 60 - x AS x FROM ducklake.t) u ON ducklake.t.id = u.id
+WHEN MATCHED THEN UPDATE SET x = u.x
+
+query II
+SELECT id, x FROM ducklake.t
+----
+101	10
+102	20
+107	25
+103	30
+104	40
+106	45
+105	50
+
+# committed rows and rows of its own transaction, one sorted file for each
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES (8, 5), (9, 55)
+
+statement ok
+UPDATE ducklake.t SET x = 100 - x
+
+statement ok
+COMMIT
+
+query II
+SELECT count(DISTINCT filename), count(*) FILTER (WHERE x < prev)
+FROM (SELECT filename, x, lag(x) OVER (PARTITION BY filename ORDER BY file_row_number) AS prev FROM ducklake.t)
+----
+2	0
+
+query II
+SELECT id, x FROM ducklake.t WHERE id < 100
+----
+9	45
+8	95
+
+# rows that are inlined, then rows over the inlining limit, which go to a sorted file
+statement ok
+CREATE TABLE ducklake.inl (id INTEGER, x INTEGER)
+
+statement ok
+ALTER TABLE ducklake.inl SET SORTED BY (x)
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 3, table_name => 'inl')
+
+statement ok
+INSERT INTO ducklake.inl VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50)
+
+statement ok
+UPDATE ducklake.inl SET x = 35 WHERE id = 1
+
+query II
+SELECT id, x FROM ducklake.inl ORDER BY x
+----
+2	20
+3	30
+1	35
+4	40
+5	50
+
+statement ok
+UPDATE ducklake.inl SET x = 60 - x
+
+query II
+SELECT id, x FROM ducklake.inl
+----
+5	10
+4	20
+1	25
+3	30
+2	40
+
+# an update that writes several files gives them key ranges that do not overlap
+statement ok
+SET threads = 8
+
+statement ok
+SET preserve_insertion_order = false
+
+statement ok
+CREATE TABLE ducklake.big (k BIGINT)
+
+statement ok
+ALTER TABLE ducklake.big SET SORTED BY (k)
+
+statement ok
+CALL ducklake.set_option('target_file_size', '1MB', table_name => 'big')
+
+statement ok
+INSERT INTO ducklake.big SELECT (i * 7919) % 1500000 FROM range(1500000) t(i)
+
+statement ok
+UPDATE ducklake.big SET k = (k * 7907) % 1500000
+
+query II
+WITH ranges AS (SELECT min(k) AS lo, max(k) AS hi FROM ducklake.big GROUP BY filename),
+     ordered AS (SELECT lo, lag(hi) OVER (ORDER BY lo) AS prev FROM ranges)
+SELECT count(*) > 1, count(*) FILTER (WHERE lo <= prev) FROM ordered
+----
+true	0
+
+query II
+SELECT count(*), count(DISTINCT k) FROM ducklake.big
+----
+1500000	1500000
+
+# without sort_on_insert an update keeps the order of its scan
+statement ok
+CALL ducklake_set_option('ducklake', 'sort_on_insert', 'false')
+
+statement ok
+UPDATE ducklake.t SET x = 200 - x WHERE id < 100
+
+query II
+SELECT id, x FROM ducklake.t WHERE id < 100
+----
+9	155
+8	105

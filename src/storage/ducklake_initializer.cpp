@@ -344,7 +344,8 @@ DuckLakeInitializer::~DuckLakeInitializer() {
 }
 
 bool DuckLakeInitializer::ReplacesMetadataDatabase() {
-	if (options.on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT) {
+	// a switch of the branch keeps the metadata database that is attached
+	if (options.on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT || catalog.VerifySwitchBranch(context)) {
 		return false;
 	}
 	auto &db_manager = DatabaseManager::Get(context);

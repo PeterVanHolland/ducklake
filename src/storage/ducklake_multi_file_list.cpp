@@ -638,8 +638,8 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			continue;
 		}
 		files_with_rows.push_back(file);
-		// embedded row ids take precedence over the first row id of the catalog
-		if (ReadEmbeddedRowIds(context, file, read_info.snapshot.snapshot_id, rows)) {
+		// embedded row ids take precedence over the first row id of the catalog, but not those of an added file
+		if (!file.mapping_id.IsValid() && ReadEmbeddedRowIds(context, file, read_info.snapshot.snapshot_id, rows)) {
 			continue;
 		}
 		if (file.row_id_start.IsValid() && file.file.row_count.IsValid()) {

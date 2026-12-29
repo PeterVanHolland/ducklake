@@ -82,6 +82,13 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
+		// checked again, an expiry beside this bind may have scheduled files of the list
+		if (type == CleanupType::OLD_FILES && !result->dry_run && transaction.ExpiredSnapshotsInMetadataTransaction()) {
+			throw InvalidInputException("%s cannot delete files in a transaction that expired snapshots, since a "
+			                            "rollback of the expiry would keep the snapshots without their files. Commit "
+			                            "the expiry first",
+			                            result->GetFunctionName());
+		}
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}

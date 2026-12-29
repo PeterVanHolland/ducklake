@@ -138,6 +138,15 @@ DELETE FROM ducklake.flushed_deletes WHERE i = 1
 statement ok
 SET VARIABLE deleted = (SELECT max(snapshot_id) FROM ducklake.snapshots())
 
+query I
+SELECT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 'flushed_deletes'
+----
+4
+
+# an inlined deletion of a data file that is not in the catalog
+statement ok
+INSERT INTO __ducklake_metadata_ducklake.ducklake_inlined_delete_4 (file_id, row_id, begin_snapshot) VALUES (1000, 0, 1)
+
 statement ok
 BEGIN
 
@@ -162,6 +171,12 @@ query I
 SELECT count(*) FROM glob('{DATA_PATH}/drop_altered_table_local_changes/main/flushed_deletes/*')
 ----
 1
+
+# only the deletion that no snapshot reads is gone
+query I
+SELECT list(file_id = 1000) FROM __ducklake_metadata_ducklake.ducklake_inlined_delete_4
+----
+[false]
 
 # so do the rows of a table that the transaction also wrote to
 statement ok

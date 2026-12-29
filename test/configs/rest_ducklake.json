@@ -107,6 +107,7 @@
         "test/sql/remove_orphans/orphan_cleanup_during_delete.test",
         "test/sql/remove_orphans/orphan_cleanup_during_flush.test",
         "test/sql/remove_orphans/orphan_cleanup_later_commit.test",
+        "test/sql/remove_orphans/orphan_cleanup_moved_home_directory.test",
         "test/sql/remove_orphans/orphan_cleanup_open_transaction.test",
         "test/sql/remove_orphans/orphan_cleanup_other_attach.test",
         "test/sql/remove_orphans/orphan_cleanup_whole_path_below_stored_data_path.test",

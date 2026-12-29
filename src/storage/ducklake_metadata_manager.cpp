@@ -10636,10 +10636,19 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	}
 	known_files.insert(moved_files.begin(), moved_files.end());
 
+	// the names that DuckLake gives its files are unique: such a file of the catalog is no orphan at another place
+	unordered_set<string> known_names;
+	for (auto &known_file : known_files) {
+		auto name = StringUtil::GetFileName(known_file);
+		if (StringUtil::StartsWith(name, "ducklake-")) {
+			known_names.insert(std::move(name));
+		}
+	}
+
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
-		if (known_files.count(CanonicalFilePath(path))) {
+		if (known_names.count(StringUtil::GetFileName(path)) || known_files.count(CanonicalFilePath(path))) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;

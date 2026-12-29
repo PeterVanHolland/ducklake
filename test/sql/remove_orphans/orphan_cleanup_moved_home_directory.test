@@ -1,0 +1,53 @@
+# name: test/sql/remove_orphans/orphan_cleanup_moved_home_directory.test
+# description: The orphan cleanup keeps the files of a DuckLake that moved with its home directory, its rows name the old one
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/orphan_cleanup_moved_home_directory.db
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/orphan_moved_home_new'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '~/orphan_moved_home_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+statement ok
+DELETE FROM lake.t WHERE id < 50
+
+# the whole paths that a flush, a merge or a rewrite stored below the old home directory
+foreach metadata_table ducklake_data_file ducklake_delete_file
+
+statement ok
+UPDATE __ducklake_metadata_lake.{metadata_table}
+SET path = '{TEST_DIR}/orphan_moved_home_old/orphan_moved_home_files/main/t/' || path, path_is_relative = false
+
+endloop
+
+# two files that no row names, one of them has a name like those of a DuckLake
+foreach name ducklake-stranger stranger
+
+statement ok
+COPY (SELECT 1 AS id) TO '{TEST_DIR}/orphan_moved_home_new/orphan_moved_home_files/main/t/{name}.parquet'
+
+endloop
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', dry_run => true, cleanup_all => true) ORDER BY ALL
+----
+ducklake-stranger.parquet
+stranger.parquet
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE file LIKE '%stranger.parquet')
+FROM glob('{TEST_DIR}/orphan_moved_home_new/orphan_moved_home_files/main/t/*')
+----
+2	0

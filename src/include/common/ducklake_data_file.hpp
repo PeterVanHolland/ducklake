@@ -82,6 +82,8 @@ struct DuckLakeRehomedEnd {
 
 struct DuckLakeDataFile {
 	string file_name;
+	//! The path to store for an added file, if set
+	string stored_name;
 	idx_t row_count;
 	idx_t file_size_bytes;
 	optional_idx footer_size;

@@ -1,0 +1,48 @@
+# name: test/sql/quack/staged_commit_added_file_home_directory.test
+# description: a server-side commit stores the path of an added file in a data path below ~ as it was given
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/quack_added_file_home'
+
+# a COPY creates one level of directories
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/quack_added_file_home' (FORMAT csv, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT range AS i FROM range(10)) TO '{TEST_DIR}/quack_added_file_home/quack_added_file' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '~/quack_added_file/')
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/quack_added_file_home/quack_added_file/data_0.parquet')
+
+query II
+SELECT path, path_is_relative FROM __ducklake_metadata_lake.main.ducklake_data_file
+----
+~/quack_added_file/data_0.parquet	false
+
+statement ok
+DELETE FROM lake.t WHERE i < 3
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+7	42
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0

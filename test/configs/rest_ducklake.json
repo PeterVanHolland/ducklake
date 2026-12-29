@@ -78,6 +78,7 @@
       "reason": "Expires snapshots or deletes files, which is maintenance of the REST server and not part of the REST API",
       "paths": [
         "test/sql/add_files/add_files_compaction.test",
+        "test/sql/add_files/add_files_moved_home_directory.test",
         "test/sql/add_files/add_files_cleanup_shared_path.test",
         "test/sql/cleanup/cleanup_old_files.test",
         "test/sql/cleanup/cleanup_old_files_migration.test",
@@ -112,6 +113,8 @@
         "test/sql/rewrite_data_files/last_snapshot_multiple_inserts.test",
         "test/sql/rewrite_data_files/test_last_snapshot_merge_rewrite.test",
         "test/sql/settings/options_dropped_scopes.test",
+        "test/sql/settings/session_home_directory.test",
+        "test/sql/settings/session_home_directory_stored_path.test",
         "test/sql/cleanup/cleanup_conflicting_age_options.test",
         "test/sql/cleanup/expire_cleanup_concurrent_commit.test",
         "test/sql/cleanup/expire_cleanup_in_transaction.test",
@@ -787,6 +790,7 @@
       "reason": "Retries a commit that rewrites delete files, which the REST server does itself: the files have to be in a data path that the server and the client both see, but the test attaches the client with a data path of its own",
       "paths": [
         "test/sql/delete/delete_retry_many_delete_files.test",
+        "test/sql/settings/session_home_directory_commit_retry.test",
         "test/sql/retry/deletion_vector_commit_retry_memory_limit.test_slow"
       ]
     },
@@ -868,6 +872,7 @@
         "test/sql/quack/relative_data_path_branch_commit.test",
         "test/sql/quack/server_default_order.test",
         "test/sql/quack/server_side_commit_cache_clear.test",
+        "test/sql/quack/staged_commit_added_file_home_directory.test",
         "test/sql/quack/staged_commit_added_files.test",
         "test/sql/quack/staged_commit_value_lists.test",
         "test/sql/rest/rest_commit_outcome_postgres.test",
@@ -1224,6 +1229,7 @@
         "test/sql/branches/branch_switch.test",
         "test/sql/branches/branch_switch_elsewhere.test",
         "test/sql/branches/branch_switch_transactions.test",
+        "test/sql/settings/session_home_directory_switch_branch.test",
         "test/sql/branches/branch_table_changes_across_fork.test",
         "test/sql/branches/branch_table_info_ended_file.test",
         "test/sql/branches/branch_tag_above_fork.test",

@@ -8288,7 +8288,7 @@ WHERE %s OR data.data_file_id IS NULL
 		DuckLakeInlinedFileDeletionEntry entry;
 		entry.file_id = DataFileIndex(row.GetValue<idx_t>(0));
 		DuckLakePath data_file_path {row.GetValue<string>(1), row.GetValue<bool>(2)};
-		entry.data_file_path = FromRelativePath(data_file_path, table.DataPath(), separator);
+		entry.data_file_path = FromRelativePath(data_file_path, table.DataPath());
 		entry.row_id = NumericCast<idx_t>(row.GetValue<int64_t>(3));
 		entry.begin_snapshot = row.GetValue<idx_t>(4);
 		if (!row.IsNull(5)) {
@@ -8471,7 +8471,7 @@ string DuckLakeMetadataManager::LoadPath(string path) {
 }
 
 string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const string &base_path) {
-	return LoadPath(path.path_is_relative ? base_path + path.path : path.path);
+	return LoadPath(path.path_is_relative ? base_path + path.path : transaction.GetCatalog().RespellPath(path.path));
 }
 
 string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path) {
@@ -10554,6 +10554,11 @@ unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, c
 	unordered_set<string> known_files;
 	for (auto &path : GetKnownFilePaths(type, older_than)) {
 		known_files.insert(CanonicalFilePath(path, directories));
+		if (StringUtil::StartsWith(path, "~")) {
+			// the data path has the home directory of the attach, which can differ from the one of the database
+			auto expanded = FileSystem::ExpandPathWithHome(path, transaction.GetCatalog().HomeDirectory());
+			known_files.insert(CanonicalFilePath(expanded, directories));
+		}
 	}
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path, directories));

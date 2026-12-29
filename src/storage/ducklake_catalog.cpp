@@ -422,6 +422,7 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 		initializer.Initialize();
 		// another connection can detach or replace the metadata database during the load
 		VerifySwitchBranch(*context);
+		initializer.ResolveDataPath();
 	} catch (...) {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);

@@ -4488,8 +4488,7 @@ set<pair<idx_t, idx_t>> DuckLakeMetadataManager::GetNarrowTableBounds(DuckLakeSn
 			                               exceeds("max_value", ">", bound.type));
 		}
 	}
-	// the bounds are the loaded ones, so a concurrent commit does not change what is compared. A file without a
-	// bound exceeds it unless it only holds NULL
+	// a file without a bound exceeds the loaded one unless it only holds NULL
 	auto read_narrow_bounds = [&](const set<pair<idx_t, idx_t>> &compared_columns, bool visible_files) {
 		auto result = Query(snapshot, StringUtil::Format(R"(
 SELECT DISTINCT file_stats.table_id, file_stats.column_id

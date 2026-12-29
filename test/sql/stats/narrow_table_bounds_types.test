@@ -8,6 +8,8 @@ require parquet
 
 require icu
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -233,3 +235,33 @@ query I
 SELECT stats(tz) FROM dl.o LIMIT 1
 ----
 <!REGEX>:.*'min'.*
+
+# no reader uses the bounds of a JSON column, they are not compared
+statement ok
+CREATE TABLE dl.json_column AS SELECT '"b"'::JSON AS c
+
+statement ok
+CREATE TABLE dl.text_column AS SELECT 'b' AS c
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT count(*) FROM dl.json_column WHERE c > '"a"'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+0
+
+query I
+SELECT count(*) FROM dl.text_column WHERE c > 'a'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+1

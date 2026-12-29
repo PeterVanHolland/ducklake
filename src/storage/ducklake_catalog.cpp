@@ -1223,7 +1223,8 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 static void AddTableBounds(TableIndex table_id, FieldIndex column_id, const LogicalType &type, bool has_min,
                            const string &min, bool has_max, const string &max, idx_t table_size_bytes,
                            vector<DuckLakeTableBounds> &bounds) {
-	if ((!has_min && !has_max) || !DuckLakeColumnStats::StatsFromBounds(type)) {
+	if ((!has_min && !has_max) || !DuckLakeColumnStats::StatsFromBounds(type) ||
+	    !DuckLakeColumnStats::BoundsAreTrusted(type)) {
 		return;
 	}
 	DuckLakeTableBounds bound;

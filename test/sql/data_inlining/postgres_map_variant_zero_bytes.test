@@ -14,37 +14,44 @@ require-env DUCKLAKE_CONNECTION postgres:dbname=ducklakedb
 
 test-env DATA_PATH {TEST_DIR}
 
-# a META_TYPE that is not in lower case runs the generic metadata manager, which stores a map as the text of its values
 statement ok
-ATTACH 'ducklake:dbname=ducklakedb' AS dl
-(DATA_PATH '{DATA_PATH}/postgres_map_variant_zero_bytes', META_TYPE 'POSTGRES', DATA_INLINING_ROW_LIMIT 100)
-
-statement ok
-CREATE TABLE dl.t (id INTEGER, v MAP(VARCHAR, VARIANT))
+ATTACH 'ducklake:postgres:dbname=ducklakedb' AS dl
+(DATA_PATH '{DATA_PATH}/postgres_map_variant_zero_bytes', DATA_INLINING_ROW_LIMIT 100)
 
 # row 2 is an encoded NULL, the others up to row 7 are close to an encoding, rows 8 and 9 have an escaped zero byte
 statement ok
-INSERT INTO dl.t VALUES (1, MAP {'k': '\x01\x01\x00\x00\x04\x02'::BLOB::VARIANT}),
+CREATE TABLE maps AS FROM (VALUES (1, MAP {'k': '\x01\x01\x00\x00\x04\x02'::BLOB::VARIANT}),
 (2, MAP {'k': '\x01\x00\x00\x00'::BLOB::VARIANT}), (3, MAP {'k': '\x01\x00\x00\x05\xFF'::BLOB::VARIANT}),
 (4, MAP {'k': '\x00\x00\x00\x04'::BLOB::VARIANT}), (5, MAP {'k': '\x01\x00\x02AB\x04'::BLOB::VARIANT}),
 (6, MAP {'k': '\x01\x00\x00\x03\x01\x00\x02\x04\x08'::BLOB::VARIANT}),
 (7, MAP {'k': '\x01\x00\x00\x05s'::VARIANT, 'n': 'hello'::VARIANT}), (8, MAP {'k': 'C:\x00dir'::VARIANT}),
-(9, MAP {'k': 'é \x00'::VARIANT})
+(9, MAP {'k': 'é \x00'::VARIANT})) maps(id, v)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.t FROM maps
+
+statement ok
+CREATE TABLE nested AS SELECT 1 AS id, MAP {'k': ['\x01\x00\x00\x05s'::VARIANT, 'hello'::VARIANT]} AS l,
+MAP {'k': {'a': 'hello'::VARIANT, 'b': '\x00'::BLOB}} AS s, MAP {'C:\x00dir'::VARIANT: 1} AS k
 
 statement ok
 CREATE TABLE dl.nested (id INTEGER, l MAP(VARCHAR, VARIANT[]), s MAP(VARCHAR, STRUCT(a VARIANT, b BLOB)),
 k MAP(VARIANT, INTEGER))
 
 statement ok
-INSERT INTO dl.nested VALUES (1, MAP {'k': ['\x01\x00\x00\x05s'::VARIANT, 'hello'::VARIANT]},
-MAP {'k': {'a': 'hello'::VARIANT, 'b': '\x00'::BLOB}}, MAP {'C:\x00dir'::VARIANT: 1})
+INSERT INTO dl.nested FROM nested
+
+# the generic metadata manager stored a map as the text of its values
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_inlined_data_1_1 stored
+SET v = (SELECT v::VARCHAR FROM maps WHERE maps.id = stored.id)
 
 statement ok
-DETACH dl
-
-statement ok
-ATTACH 'ducklake:postgres:dbname=ducklakedb' AS dl
-(DATA_PATH '{DATA_PATH}/postgres_map_variant_zero_bytes', DATA_INLINING_ROW_LIMIT 100)
+UPDATE __ducklake_metadata_dl.ducklake_inlined_data_2_2
+SET l = (SELECT l::VARCHAR FROM nested), s = (SELECT s::VARCHAR FROM nested), k = (SELECT k::VARCHAR FROM nested)
 
 query II
 SELECT id, v['k']::VARCHAR FROM dl.t ORDER BY id

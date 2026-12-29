@@ -400,7 +400,7 @@ SELECT (SELECT count(*) FROM dl.snapshots() WHERE snapshot_id = 2), (SELECT coun
 ----
 1	0	[V1]
 
-# the same for a transaction that removed old files
+# a cleanup of old files runs behind the commit, so that one can repeat its option
 statement ok
 CREATE TABLE dl.old_files AS SELECT range AS i FROM range(100)
 
@@ -424,15 +424,13 @@ CALL dl.set_option('target_file_size', '1MB', table_name => 'r2')
 statement ok con1
 CALL dl.set_option('target_file_size', '2MB', table_name => 'r2')
 
-statement error con12
+statement ok con12
 COMMIT
-----
-Run the transaction again
 
 query II
 SELECT count(*), max(value) FROM dl.options() WHERE option_name = 'target_file_size' AND scope_entry = 'main.r2'
 ----
-1	2000000
+1	1000000
 
 # and for the transaction that attached the catalog
 statement ok con13
@@ -490,11 +488,12 @@ CALL dl.set_option('parquet_row_group_size', 1000, table_name => 'r2')
 statement ok con1
 CALL dl.set_option('parquet_row_group_size', 2000, table_name => 'r3')
 
+# the cleanup added an empty snapshot to this catalog before 2.0
 query II
 SELECT (SELECT count(*) FROM dl.snapshots()),
        (SELECT count(*) FROM __ducklake_metadata_dl.ducklake_files_scheduled_for_deletion)
 ----
-1	0
+2	0
 
 # an option that already has two rows is written to both
 statement ok

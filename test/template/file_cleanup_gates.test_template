@@ -1,0 +1,20 @@
+# Defines wait_for() and the tables with which a planned cleanup of files waits for a log message of another connection
+
+statement ok
+CREATE TABLE deleted (path VARCHAR)
+
+statement ok
+CREATE TABLE gates (seen BIGINT)
+
+# waits for a log message of the other connection
+statement ok
+CREATE MACRO wait_for(msg) AS TABLE
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message LIKE msg), i + 1, sleep_ms(10) FROM gate WHERE NOT done AND i < 6000
+)
+SELECT CASE WHEN bool_or(done) THEN 1 ELSE error('the other connection did not log ' || msg) END AS seen FROM gate
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})

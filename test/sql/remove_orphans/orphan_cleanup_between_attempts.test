@@ -1,0 +1,119 @@
+# name: test/sql/remove_orphans/orphan_cleanup_between_attempts.test
+# description: a repeated commit looks for its files again behind another orphan cleanup, which can take one file only
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+include test/template/file_cleanup_gates.test_template
+
+statement ok
+CALL enable_logging(['', 'DuckLakeMetadata'], storage = 'memory', storage_config = {'buffer_size': 1})
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+statement ok
+SET ducklake_retry_wait_ms = 10
+
+statement ok
+SET ducklake_retry_backoff = 1
+
+statement ok
+SET ducklake_max_retry_count = 1000
+
+concurrentloop threadid 0 3
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+onlyif threadid=0
+statement ok
+SELECT write_log('written')
+
+onlyif threadid=0
+statement ok
+SELECT seen FROM wait_for('held')
+
+onlyif threadid=0
+statement error
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('written')
+
+# the first cleanup knows the open transaction and leaves its file alone
+onlyif threadid=1
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+stray.parquet
+
+# every attempt of the commit fails while this row is taken
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table_stats SET record_count = record_count
+
+onlyif threadid=1
+statement ok
+SELECT write_log('held')
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleaned')
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+# the second one runs between two attempts, behind one that found the file
+onlyif threadid=2
+statement ok
+SELECT seen FROM wait_for('%SELECT value FROM %cleanup_version%')
+
+onlyif threadid=2
+statement ok
+SET ducklake_debug_hide_open_transactions = true
+
+onlyif threadid=2
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+onlyif threadid=2
+statement ok
+SELECT write_log('cleaned')
+
+endloop
+
+query I
+SELECT list(i) FROM lake.t
+----
+[0]
+
+# the commit asks for the last cleanup once behind each of the two, whatever the number of its attempts
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE 'SELECT value FROM %cleanup_version%'
+----
+2

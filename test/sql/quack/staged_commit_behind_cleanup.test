@@ -1,0 +1,78 @@
+# name: test/sql/quack/staged_commit_behind_cleanup.test
+# description: a server commits the files of its clients behind a cleanup that removed other files
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE VIEW commits AS SELECT
+    count(*) FILTER (WHERE query LIKE '%ducklake_commit(%') AS by_server,
+    count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot %') AS by_client
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+query II
+FROM commits
+----
+1	0
+
+# a cleanup that was interrupted left a file, only the client can compare it with one that the transaction adds
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+INSERT INTO main.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+VALUES (4611686018427387904, ''main/t/interrupted.parquet'', true, now());
+UPDATE main.ducklake_metadata SET value = value::BIGINT + 1 WHERE key = ''cleanup_version''')
+
+statement ok
+COPY (SELECT 2 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_added.parquet')
+
+query II
+FROM commits
+----
+2	1
+
+# an older client does not stage the cleanup version of its snapshot, this one commits the staged file again
+query III
+CALL quack_query_by_name('__ducklake_metadata_lake', '
+DROP TABLE ducklake_staged_commit;
+CREATE TEMPORARY TABLE ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT);
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
+SELECT * FROM ducklake_commit(''main'', 1)')
+----
+4	1	false
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[0, 1, 2, 2]

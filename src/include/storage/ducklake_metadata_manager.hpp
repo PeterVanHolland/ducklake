@@ -39,6 +39,7 @@ class DuckLakeSchemaEntry;
 class DuckLakeTableEntry;
 class DuckLakeTransaction;
 struct DuckLakeRetryConfig;
+struct DuckLakeFileCleanup;
 struct DuckLakeMetadataProfile;
 struct TransactionChangeInformation;
 class BoundAtClause;
@@ -551,7 +552,7 @@ public:
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
-	//! The head of the snapshots the predicate selects with the catalog version and its branch
+	//! The head of the snapshots the predicate selects with the catalog version, its branch and the cleanup version
 	static string HeadSnapshotQuery(const string &head_predicate);
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,
@@ -660,13 +661,21 @@ public:
 	virtual vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                              DuckLakeSnapshot snapshot);
 	//! The files scheduled before an ISO 8601 timestamp (all of them if it is empty) that nothing else refers to
-	virtual vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than);
+	virtual void GetOldFilesForCleanup(ClientContext &context, DuckLakeFileCleanup &cleanup);
 	//! The files in the data path that are not referenced by the metadata
-	virtual vector<DuckLakeFileForCleanup> GetOrphanFilesForCleanup(const string &older_than);
-	virtual vector<DuckLakeFileForCleanup> GetFilesForCleanup(ClientContext &context, const string &older_than,
-	                                                          CleanupType type);
-	//! The paths of the files the metadata refers to, without the scheduled files that a cleanup of old files removes
-	virtual vector<string> GetKnownFilePaths(CleanupType type, const string &older_than);
+	virtual void GetOrphanFilesForCleanup(DuckLakeFileCleanup &cleanup);
+	virtual void GetFilesForCleanup(ClientContext &context, DuckLakeFileCleanup &cleanup);
+	//! Begins the metadata transaction with a write, which waits until no other process writes to a SQLite file
+	void WriteAheadOfReads();
+	//! Marks on the schedule that the removal of the files has begun, without those that a commit refers to by now
+	void BeginCleanup(DuckLakeFileCleanup &cleanup);
+	//! Takes the files off the schedule again, old files whose removal failed stay there for the next cleanup
+	void EndCleanup(const DuckLakeFileCleanup &cleanup, bool removed);
+	//! Finds one of the files that is among the removals or gone, empty when all are left
+	string FindRemovedFile(ClientContext &context, const vector<string> &files, const vector<DuckLakePath> &removals,
+	                       bool check_existence);
+	//! The paths of the files the metadata refers to, without the scheduled files that the cleanup removes
+	virtual vector<string> GetKnownFilePaths(DuckLakeFileCleanup &cleanup);
 	//! Throws when another transaction committed beside the migration of this one, whose view misses that commit
 	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
@@ -674,7 +683,6 @@ public:
 	//! The contents of a table of the metadata catalog
 	virtual unique_ptr<QueryResult> ReadMetadataTable(const string &table_name);
 
-	virtual void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files);
 	static string DropSchemas(const set<SchemaIndex> &ids, bool row_visibility, const DuckLakeBranchChain &chain);
 	static string DropTables(const set<TableIndex> &ids, bool renamed, bool file_events, bool row_visibility,
 	                         const DuckLakeBranchChain &chain);
@@ -1070,6 +1078,10 @@ public:
 	static string ReadIdCounterSql();
 	//! A table that does not hold one row with both counters is corrupt
 	static DuckLakeIdCounter ParseIdCounter(QueryResult &result);
+	//! The files on the schedule whose removal has begun, a cleanup that was interrupted leaves them there
+	static vector<DuckLakePath> ReadBegunRemovals(const std::function<unique_ptr<QueryResult>(string)> &executor);
+	//! The cleanup version, 0 before the first cleanup of files
+	static idx_t ReadCleanupVersion(const std::function<unique_ptr<QueryResult>(string)> &executor);
 	//! The prefix of every conflict error, which the guards of the counters embed in the cast that fails
 	static const char *TransactionConflictPrefix();
 	//! The conflict text of a guarded counter where an error quotes it whole or holds it as a line, empty otherwise
@@ -1468,8 +1480,16 @@ protected:
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr);
 	//! The canonical paths of the files the metadata or an open transaction refers to
-	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
+	unordered_set<string> GetKnownFiles(DuckLakeFileCleanup &cleanup,
 	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	//! Takes the files out that the canonical paths name
+	void DropKnownFiles(vector<DuckLakeFileForCleanup> &files, const unordered_set<string> &known_files,
+	                    unordered_map<string, string> &directories);
+	vector<DuckLakeFileForCleanup> ReadScheduledFiles(ClientContext &context, const string &filter);
+	//! The next file id of the catalog, which every commit that adds files raises
+	string NextFileIdSql() const;
+	//! Raises the cleanup version around the changes, to an odd one when the removal of a scheduled file has begun
+	string CleanupStepSql(const string &changes) const;
 
 	//! Optimized data file writing using DuckDB Appender API (DuckDB and SQLite metadata managers)
 	void WriteNewDataFilesWithAppender(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,

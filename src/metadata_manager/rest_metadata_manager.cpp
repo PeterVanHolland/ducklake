@@ -686,7 +686,7 @@ vector<DuckLakeBranchInfo> RESTMetadataManager::LoadBranches() {
 	return GetClient().ListBranches(RESTListBranchesRequest()).branches;
 }
 
-vector<DuckLakeFileForCleanup> RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, const string &) {
+void RESTMetadataManager::GetOldFilesForCleanup(ClientContext &, DuckLakeFileCleanup &) {
 	ThrowMaintenanceOnServer("cleaning up files");
 }
 
@@ -694,7 +694,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadMetadataTable(const string &tab
 	throw NotImplementedException("DuckLake REST catalogs do not have metadata tables to read");
 }
 
-vector<string> RESTMetadataManager::GetKnownFilePaths(CleanupType, const string &) {
+vector<string> RESTMetadataManager::GetKnownFilePaths(DuckLakeFileCleanup &) {
 	ThrowMaintenanceOnServer("deleting orphaned files");
 }
 
@@ -826,13 +826,6 @@ RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapsh
 	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection).deletions);
 }
-
-// LCOV_EXCL_START
-// finding the files to clean up throws first
-void RESTMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) {
-	ThrowMaintenanceOnServer("cleaning up files");
-}
-// LCOV_EXCL_STOP
 
 //===--------------------------------------------------------------------===//
 // Catalog Changes

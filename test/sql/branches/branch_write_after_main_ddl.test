@@ -186,26 +186,29 @@ statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
 statement ok
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
-
-statement ok
 CALL disable_logging()
 
-# neither names the id counter and neither moves it or a row counter, the stats row of the dropped table stays
+# the expiry does not name the id counter
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_id_counter%'
 ----
 0
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+1
 
 statement ok
 CREATE TEMP TABLE counters_after AS
 SELECT (SELECT next_file_id FROM meta.ducklake_id_counter) AS next_file_id,
        (SELECT list(next_row_id ORDER BY table_id) FROM meta.ducklake_table_stats) AS row_counters
 
-query II
-SELECT (SELECT count(*) FROM (FROM counters_before UNION FROM counters_after)), row_counters FROM counters_after
+# the cleanup takes a file id for its file, neither moves a row counter and the stats row of the dropped table stays
+query III
+SELECT a.next_file_id - b.next_file_id, b.row_counters, a.row_counters FROM counters_before b, counters_after a
 ----
-1	[6, 4]
+1	[6, 4]	[6, 4]
 
 statement ok
 CALL truncate_duckdb_logs()

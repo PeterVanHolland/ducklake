@@ -1557,6 +1557,7 @@ string DuckLakeRESTCommitGroup::Commit(DuckLakeRESTRequest &request,
 	// conflicts are detected against the oldest snapshot that a transaction of the group started from
 	bool has_snapshot = false;
 	DuckLakeSnapshot oldest;
+	optional_idx cleanup_version;
 	for (auto &parameters : group) {
 		if (RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid()) {
 			continue;
@@ -1566,8 +1567,14 @@ string DuckLakeRESTCommitGroup::Commit(DuckLakeRESTRequest &request,
 			oldest = snapshot;
 			has_snapshot = true;
 		}
+		if (!cleanup_version.IsValid() ||
+		    (snapshot.cleanup_version.IsValid() && snapshot.cleanup_version.GetIndex() < cleanup_version.GetIndex())) {
+			cleanup_version = snapshot.cleanup_version;
+		}
 	}
 	if (has_snapshot) {
+		// a cleanup can end between the reads of one snapshot
+		oldest.cleanup_version = cleanup_version;
 		request.transaction->SetSnapshot(oldest);
 	}
 	RESTCommitTransactionResponse result;

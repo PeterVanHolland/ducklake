@@ -235,15 +235,17 @@ SELECT count(*), sum(i) FROM dl.t
 ----
 76	18983
 
-# a delete of dev and a cleanup of main, which takes no id and writes no snapshot
+# a delete of dev and a cleanup of main, which takes a file id for every file it removes and writes no snapshot
 statement ok
 BEGIN
 
 statement ok
 DELETE FROM dev.t WHERE i = 6
 
-statement ok
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
+----
+6
 
 statement ok
 COMMIT
@@ -259,7 +261,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	18	[(0, 3, 16), (1, 5, 12)]
+2	24	[(0, 3, 16), (1, 5, 12)]
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i <= 6) FROM dev.t
@@ -301,7 +303,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	20	[(0, 3, 16), (1, 6, 13)]
+2	26	[(0, 3, 16), (1, 6, 13)]
 
 # dev reads the twenty rows of its insert
 query III
@@ -326,7 +328,7 @@ flush	2	1	1
 merge	2	1	1
 rewrite	2	1	1
 expiry	1	0	0
-cleanup	1	0	0
+cleanup	2	1	1
 orphans	1	0	0
 
 # on a SQLite catalog it is sent again behind every call that wrote, on the lock
@@ -389,7 +391,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	24	[(0, 6, 19), (1, 7, 14)]
+2	30	[(0, 6, 19), (1, 7, 14)]
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i <= 8) FROM dev.t
@@ -431,7 +433,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	27	[(0, 8, 21), (1, 8, 15)]
+2	33	[(0, 8, 21), (1, 8, 15)]
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i <= 9) FROM dev.t
@@ -473,7 +475,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	30	[(0, 10, 23), (1, 9, 16)]
+2	36	[(0, 10, 23), (1, 9, 16)]
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i <= 10) FROM dev.t
@@ -529,7 +531,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	30	[(0, 10, 23), (1, 9, 16)]
+2	36	[(0, 10, 23), (1, 9, 16)]
 
 onlyif catalog=sqlite
 query I
@@ -570,7 +572,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	31	[(0, 3, 24), (1, 10, 17)]
+2	37	[(0, 3, 24), (1, 10, 17)]
 
 query II
 SELECT count(*), count(*) FILTER (WHERE i <= 11) FROM dev.t
@@ -589,70 +591,16 @@ CALL truncate_duckdb_logs()
 statement ok con1
 BEGIN
 
-statement ok con1
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
-
-foreach catalog <variable:catalog_type>
-
-# a cleanup writes inside its statement as well
-onlyif catalog=sqlite
-statement ok
-SET ducklake_max_retry_count = 1
-
-onlyif catalog=sqlite
-statement ok
-SET VARIABLE files_before = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
-
-onlyif catalog=sqlite
-statement error
-DELETE FROM dev.t WHERE i = 12
+query I con1
+SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----
-database is locked
+13
 
-onlyif catalog=sqlite
-statement ok
-RESET ducklake_max_retry_count
-
-onlyif catalog=sqlite
-query I
-SELECT count(*) FROM dev.t WHERE i = 12
-----
-1
-
-onlyif catalog=sqlite
-query IIT
-SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) ORDER BY branch_id)
-    FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
-FROM meta.ducklake_id_counter
-----
-2	31	[(0, 3, 24), (1, 10, 17)]
-
-onlyif catalog=sqlite
-query I
-SELECT getvariable('files_before') - (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
-----
-0
-
-onlyif catalog=sqlite
-statement ok
-CALL truncate_duckdb_logs()
-
-skipif catalog=sqlite
 statement ok
 DELETE FROM dev.t WHERE i = 12
-
-endloop
 
 statement ok con1
 COMMIT
-
-foreach catalog <variable:catalog_type>
-
-onlyif catalog=sqlite
-statement ok
-DELETE FROM dev.t WHERE i = 12
-
-endloop
 
 statement ok
 INSERT INTO frame_log SELECT 'cleanup first', 'dev', * FROM commit_log('dev', 1)
@@ -668,7 +616,7 @@ SELECT next_catalog_id, next_file_id, (SELECT list((branch_id, snapshots, head) 
     FROM (SELECT branch_id, count(*) AS snapshots, max(snapshot_id) AS head FROM meta.ducklake_snapshot GROUP BY ALL))
 FROM meta.ducklake_id_counter
 ----
-2	32	[(0, 3, 24), (1, 11, 18)]
+2	51	[(0, 3, 24), (1, 11, 18)]
 
 # dev kept every delete and reads every file, each row with its own row id
 query III
@@ -720,7 +668,7 @@ flush first	dl	2	1	1
 expiry first	dev	1	0	0
 expiry first	dl	0	0	0
 cleanup first	dev	1	0	0
-cleanup first	dl	0	0	0
+cleanup first	dl	1	0	0
 
 # a Quack client sends no commit again, it logs no statement of a staged commit of main
 onlyif catalog=quack

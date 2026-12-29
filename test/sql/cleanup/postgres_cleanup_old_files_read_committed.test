@@ -1,0 +1,251 @@
+# name: test/sql/cleanup/postgres_cleanup_old_files_read_committed.test
+# description: a cleanup of files leaves a file alone that another session took, and takes turns with commits that retry
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+foreach i 1 2 3
+
+statement ok
+CREATE TABLE lake.dropped_{i} AS SELECT {i} AS i
+
+statement ok
+DROP TABLE lake.dropped_{i}
+
+endloop
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+include test/template/postgres_wait_for.test_template
+
+# a commit that locked the snapshots for its retry moves the file ids while the cleanup waits for it
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped_1/stray.parquet'
+
+foreach retries 0 10
+
+statement ok
+SET ducklake_max_retry_count = {retries}
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'DO $$
+BEGIN
+    LOCK TABLE ducklake_snapshot IN SHARE ROW EXCLUSIVE MODE;
+    PERFORM wait_for(''pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))'');
+    UPDATE ducklake_id_counter SET next_file_id = next_file_id + 1;
+END $$')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for($$pg_locks
+    WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''ShareRowExclusiveLock''$$)', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+onlyif retries=0
+statement error
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+<REGEX>:TransactionContext Error: Transaction conflict - another commit moved the id counter.*
+
+onlyif threadid=1
+onlyif retries=10
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+stray.parquet
+
+endloop
+
+endloop
+
+# a cleanup that waits for a step of another one holds nothing that a commit needs
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped_1/stray.parquet'
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'DO $$
+BEGIN
+    UPDATE ducklake_metadata SET value = value WHERE key = ''cleanup_version'';
+    PERFORM wait_for(''pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))'');
+    PERFORM FROM ducklake_id_counter FOR UPDATE NOWAIT;
+END $$')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for($$pg_locks
+    WHERE relation = ''ducklake_metadata''::regclass AND mode = ''RowExclusiveLock''$$)', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+stray.parquet
+
+endloop
+
+concurrentloop threadid 0 2
+
+# the other session commits once the cleanup waits for it
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'DO $$
+BEGIN
+    UPDATE ducklake_files_scheduled_for_deletion SET data_file_id = 4611686018427388904
+    WHERE data_file_id = (SELECT min(data_file_id) FROM ducklake_files_scheduled_for_deletion);
+    PERFORM wait_for(''pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid))'');
+END $$')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for($$pg_locks
+    WHERE relation = ''ducklake_files_scheduled_for_deletion''::regclass AND mode = ''RowExclusiveLock''$$)',
+    use_transaction = false)
+----
+true
+
+onlyif threadid=1
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
+
+endloop
+
+query II
+SELECT count(*), min(data_file_id) FROM meta.ducklake_files_scheduled_for_deletion
+----
+1	4611686018427388904
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+# the marks of a cleanup whose last step fails keep the time at which the removal began
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+    AS $$ BEGIN RAISE EXCEPTION ''refused''; END $$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TRIGGER refuse BEFORE DELETE ON ducklake_files_scheduled_for_deletion
+    FOR EACH ROW EXECUTE FUNCTION refuse()')
+
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion SET schedule_start = TIMESTAMPTZ '2000-01-01 00:00:00+00'
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', older_than => '2001-01-01')
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake post-commit cleanup failed%refused%'
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', older_than => '2001-01-01')
+----
+0
+
+statement ok
+CALL postgres_execute('meta', 'DROP TRIGGER refuse ON ducklake_files_scheduled_for_deletion')
+
+# every other commit that moves the file ids fails, a sequence counts them across the rollbacks
+statement ok
+CALL postgres_execute('meta', 'CREATE SEQUENCE commits')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE TABLE attempts (attempt BIGINT, locked BOOLEAN)')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE VIEW snapshot_locks AS SELECT pid, granted FROM pg_locks
+    WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''ShareRowExclusiveLock''')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE FUNCTION fail_first_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF nextval(''commits'') % 2 = 1 THEN
+            RAISE EXCEPTION ''stopped by a concurrent transaction'';
+        END IF;
+        INSERT INTO attempts
+        SELECT currval(''commits''), EXISTS (SELECT FROM snapshot_locks WHERE granted AND pid = pg_backend_pid());
+        RETURN NULL;
+    END $$')
+
+statement ok
+CALL postgres_execute('meta', 'CREATE CONSTRAINT TRIGGER fail_first_commit AFTER UPDATE ON ducklake_id_counter
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_first_commit()')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+# the lock is not free in time for the retry of another cleanup, which goes on without it
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped_1/stray.parquet'
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CALL postgres_execute('meta', 'DO $$
+BEGIN
+    LOCK TABLE ducklake_snapshot IN ROW EXCLUSIVE MODE;
+    PERFORM wait_for(''snapshot_locks WHERE NOT granted'');
+    PERFORM wait_for(''(SELECT count(*) AS waits FROM snapshot_locks WHERE NOT granted) AS w WHERE waits = 0'');
+END $$')
+
+onlyif threadid=1
+query I
+FROM postgres_query('meta', 'SELECT wait_for($$pg_locks
+    WHERE relation = ''ducklake_snapshot''::regclass AND mode = ''RowExclusiveLock''$$)', use_transaction = false)
+----
+true
+
+onlyif threadid=1
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+stray.parquet
+
+endloop
+
+query II
+SELECT attempt, locked FROM postgres_query('meta', 'SELECT * FROM attempts') ORDER BY attempt
+----
+2	true
+4	false
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+0

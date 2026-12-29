@@ -22,6 +22,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/connection.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_scan.hpp"
@@ -30,6 +31,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/unordered_map.hpp"
 
@@ -246,6 +248,17 @@ void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
 		fs.RemoveFiles(paths);
 	} catch (...) {
 		// one by one they would take a timeout each when the storage is unreachable
+	}
+}
+
+void DuckLakeUtil::RemoveFileIfExists(FileSystem &fs, const string &path) {
+	try {
+		fs.TryRemoveFile(path);
+	} catch (...) {
+		// the file can go behind the check that it exists
+		if (fs.FileExists(path)) {
+			throw;
+		}
 	}
 }
 
@@ -674,6 +687,16 @@ void DuckLakeUtil::CopyExtensionSettings(ClientContext &from, ClientContext &to)
 	ApplyExtensionSettings(GetExtensionSettings(from.GetContext()), to);
 }
 
+void DuckLakeUtil::RunInOwnTransaction(ClientContext &context,
+                                       const std::function<void(ClientContext &own_context)> &function) {
+	Connection connection(DatabaseInstance::GetDatabase(context));
+	auto &own_context = *connection.context;
+	CopyExtensionSettings(context, own_context);
+	// the paths of files can start with the home directory of the session
+	Settings::Set<HomeDirectorySetting>(own_context, SetScope::SESSION, Settings::Get<HomeDirectorySetting>(context));
+	own_context.RunFunctionInTransaction([&]() { function(own_context); });
+}
+
 void DuckLakeUtil::ResetExtensionSettings(ClientContext &context, const vector<string> &names) {
 	auto &db_config = DBConfig::GetConfig(context);
 	for (auto &name : names) {
@@ -825,6 +848,10 @@ static constexpr DuckLakeOptionDefinition DUCKLAKE_OPTIONS[] = {
      "'ducklake_flush_inlined_data','ducklake_merge_adjacent_files', 'ducklake_rewrite_data_files', "
      "'ducklake_delete_orphaned_files'",
      ParseBoolean},
+    {"cleanup_version",
+     "Raised when 'ducklake_cleanup_old_files' or 'ducklake_delete_orphaned_files' begins to remove files and when it "
+     "ends, odd while a removal is open. A transaction that finds it raised looks for its files before it commits",
+     nullptr},
     {"encrypted", "Whether or not to encrypt Parquet files written to the data path", nullptr},
     {"per_thread_output", "Whether to create separate output files per thread during parallel insertion", ParseBoolean},
     {"write_deletion_vectors",

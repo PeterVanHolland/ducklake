@@ -1,0 +1,99 @@
+# name: test/sql/remove_orphans/orphan_cleanup_commit_after_listing.test
+# description: an orphan cleanup keeps the files of a commit between the listing of the data path and the removal
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/file_cleanup_gates.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+foreach name,other added,stray last,last
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/{name}.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/{other}.parquet'
+
+# the cleanup is planned with these files and runs once the other connection has committed one of them
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+WITH planned AS MATERIALIZED (INSERT INTO gates SELECT length(write_log('cleanup of {name} planned')::VARCHAR) RETURNING seen),
+	committed AS MATERIALIZED (INSERT INTO gates SELECT seen FROM wait_for('{name} committed') RETURNING seen)
+INSERT INTO deleted SELECT parse_filename(path)
+FROM planned, committed, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleanup of {name} planned')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/{name}.parquet')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('{name} committed')
+
+endloop
+
+# the second cleanup has no file left, so it does not write to the catalog
+query II
+SELECT list(path), (SELECT value FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'cleanup_version')
+FROM deleted
+----
+[stray.parquet]	4
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+3	2
+
+# another process migrates the catalog behind the listing
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+WITH planned AS MATERIALIZED (INSERT INTO gates SELECT length(write_log('second cleanup planned')::VARCHAR) RETURNING seen),
+	migrated AS MATERIALIZED (INSERT INTO gates SELECT seen FROM wait_for('catalog migrated') RETURNING seen)
+INSERT INTO deleted SELECT parse_filename(path)
+FROM planned, migrated, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+The catalog was migrated by another connection
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('second cleanup planned')
+
+onlyif threadid=1
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = '1000.0' WHERE key = 'version'
+
+onlyif threadid=1
+statement ok
+SELECT write_log('catalog migrated')
+
+endloop
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*')
+----
+1

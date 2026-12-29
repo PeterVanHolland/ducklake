@@ -586,6 +586,10 @@ commit when that is safe; otherwise it fails with a `409`. The snapshot is the s
 on: the server detects conflicts with every snapshot committed after it. Without a snapshot, the changes are
 based on the latest snapshot.
 
+The commit also fails with a `409` if a cleanup of files has begun to remove a file of the request, or removed one
+after the snapshot was read. The server only detects the latter for a `snapshot` with its `cleanup_version`. A
+server that has no access to the files of the request fails every commit with files that a cleanup ran beside.
+
 `POST /v1/transactions/commit`
 
 Request: [`CommitTransactionRequest`](#committransactionrequest).
@@ -1605,6 +1609,7 @@ A snapshot of the DuckLake, which identifies the state of the catalog to read.
 | `schema_version` | `uint64` | The schema version of the snapshot, which changes with every change of the catalog. |
 | `next_catalog_id` | `uint64` | The id counter the snapshot recorded for catalog entries. |
 | `next_file_id` | `uint64` | The id counter the snapshot recorded for files. |
+| `cleanup_version` | `uint64` (optional) | The version of the last cleanup of files when the snapshot was read, `0` before the first cleanup. A commit that is based on the snapshot fails if a later cleanup removed one of its files. |
 
 ### `SnapshotBound`
 

@@ -19,8 +19,10 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "storage/ducklake_catalog_set.hpp"
+#include "storage/ducklake_file_cleanup.hpp"
 #include "storage/ducklake_inlined_data.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 
@@ -111,6 +113,8 @@ struct LocalTableDataChanges {
 	//! Whether the changes add data files or inlined rows to the table
 	bool HasNewData() const;
 	void AddWrittenFiles(vector<string> &data_files, vector<string> &other_files, bool include_added_files) const;
+	//! Whether the changes add data files that the transaction did not write
+	bool HasAddedFiles() const;
 };
 
 class LocalTableChangeIterationHelper {
@@ -152,6 +156,8 @@ public:
 	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
 	void AddPendingFile(const string &path);
 	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
+	bool HasAddedFiles() const;
+	void GetPendingFiles(vector<string> &result) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
@@ -221,6 +227,12 @@ struct DuckLakeRetryConfig {
 	static DuckLakeRetryConfig FromContext(ClientContext &context);
 	//! The wait of an attempt, never longer than the milliseconds left
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
+};
+
+//! What a commit attempt holds of the commit attempt lock of its catalog
+struct CommitAttemptGuard {
+	annotated_shared_lock<StorageLock> shared;
+	annotated_unique_lock<StorageLock> alone;
 };
 
 class DuckLakeTransaction : public Transaction, public enable_shared_from_this<DuckLakeTransaction> {
@@ -357,7 +369,10 @@ public:
 	vector<DuckLakeSnapshotInfo> ExpireSnapshots(const DuckLakeSnapshotFilter &filter);
 	//! Whether the commit writes a snapshot for the expiry of the transaction
 	bool ExpiresSnapshotsOnCommit() const;
-	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
+	//! Removes the files of the cleanup, behind the commit when the transaction goes on or writes to the DuckLake
+	void CleanUpFiles(ClientContext &context, DuckLakeFileCleanup &cleanup);
+	//! Runs the cleanups that wait for the COMMIT, which does not find the metadata database behind a DETACH
+	void CleanUpFilesBeforeDetach(ClientContext &context);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
 	//! Whether statements of this transaction wrote to its metadata transaction
@@ -627,6 +642,8 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether the transaction or the running statement writes to the DuckLake
+	bool WritesDuckLake(ClientContext &context);
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
 	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
@@ -677,13 +694,8 @@ private:
 	optional_idx expiry_snapshot_id;
 	//! Whether statements wrote to the metadata transaction, which a retried commit rolls back
 	bool metadata_written = false;
-	//! Whether statements removed files scheduled for deletion, also on a catalog that commits each statement
-	bool removed_scheduled_files = false;
 	bool catalog_created = false;
 	bool catalog_migrated = false;
-	bool snapshots_expired = false;
-	//! Whether statements removed files after expiring snapshots, which a rollback restores without their files
-	bool removed_files_after_expiry = false;
 	//! The start of the transaction, which judges the expiry times of tags as now() does
 	timestamp_tz_t start_time;
 	DuckLakeSnapshot GetLatestSnapshot();
@@ -725,8 +737,8 @@ private:
 	mutex maintenance_lock;
 	//! Whether the metadata transaction expired snapshots
 	bool expired_in_metadata_transaction = false;
-	//! The files the metadata transaction removed from the deletion schedule
-	vector<DuckLakeFileForCleanup> cleaned_up_files;
+	//! The cleanups that remove their files once the transaction has committed
+	vector<DuckLakeFileCleanup> file_cleanups;
 	Value initial_default;
 
 	atomic<idx_t> catalog_version;

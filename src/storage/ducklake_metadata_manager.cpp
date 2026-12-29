@@ -10,6 +10,8 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/settings/http.hpp"
+#include "duckdb/parallel/callback_async_task.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/common/types/blob.hpp"
@@ -9426,10 +9428,23 @@ SnapshotChangeInfo DuckLakeMetadataManager::GetSnapshotAndStatsAndChanges(
 	return change_info;
 }
 
+//! The key of the version that a cleanup of files raises when it begins to remove them and when it ends
+static constexpr const char *CLEANUP_VERSION_KEY = "cleanup_version";
+
 unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult &result,
                                                                     optional_ptr<string> catalog_version) {
 	unique_ptr<DuckLakeSnapshot> snapshot;
+	idx_t cleanup_version = 0;
 	for (auto &row : result) {
+		if (row.IsNull(0)) {
+			// an option that the head query reads
+			if (row.GetValue<string>(6) == CLEANUP_VERSION_KEY) {
+				cleanup_version = row.GetValue<idx_t>(4);
+			} else if (catalog_version) {
+				*catalog_version = row.GetValue<string>(4);
+			}
+			continue;
+		}
 		if (snapshot) {
 			throw InvalidInputException("Corrupt DuckLake - multiple snapshots returned from database");
 		}
@@ -9438,19 +9453,27 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::ParseSnapshot(QueryResult 
 		auto next_catalog_id = row.GetValue<idx_t>(2);
 		auto next_file_id = row.GetValue<idx_t>(3);
 		snapshot = make_uniq<DuckLakeSnapshot>(snapshot_id, schema_version, next_catalog_id, next_file_id);
-		if (catalog_version && result.ColumnCount() > 4 && !row.IsNull(4)) {
-			*catalog_version = row.GetValue<string>(4);
-		}
 		if (result.ColumnCount() > 5 && !row.IsNull(5)) {
 			snapshot->branch_id = row.GetValue<idx_t>(5);
 		}
 	}
+	if (snapshot && result.ColumnCount() > 6) {
+		snapshot->cleanup_version = cleanup_version;
+	}
 	return snapshot;
 }
 
+//! The catalog version and the cleanup version, each as a row without a snapshot, in front of the head
+static string HeadOptionsSql() {
+	return StringUtil::Format(R"(SELECT NULL, NULL, NULL, NULL, value, NULL, key
+FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version' OR key = '%s'
+UNION ALL
+)",
+	                          CLEANUP_VERSION_KEY);
+}
+
 string DuckLakeMetadataManager::LatestSnapshotQuery() {
-	return R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
-(SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version')
+	return HeadOptionsSql() + R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, NULL, NULL, NULL
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot);)";
 }
@@ -9462,11 +9485,12 @@ string DuckLakeMetadataManager::HeadSnapshotFilter(const string &head_predicate)
 }
 
 string DuckLakeMetadataManager::HeadSnapshotQuery(const string &head_predicate) {
-	return StringUtil::Format(R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id,
-(SELECT MAX(value) FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = 'version'), branch_id
+	auto snapshot_query = StringUtil::Format(
+	    R"(SELECT snapshot_id, schema_version, next_catalog_id, next_file_id, NULL, branch_id, NULL
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE (%s) AND %s;)",
-	                          head_predicate, HeadSnapshotFilter(head_predicate));
+	    head_predicate, HeadSnapshotFilter(head_predicate));
+	return HeadOptionsSql() + snapshot_query;
 }
 
 string DuckLakeMetadataManager::BranchLineageFilter(const string &prefix) const {
@@ -10299,16 +10323,11 @@ vector<DuckLakeSnapshotInfo> DuckLakeMetadataManager::GetAllSnapshots(const Duck
 	return snapshots;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context,
-                                                                              const string &older_than) {
-	string query = R"(
-SELECT data_file_id, path, path_is_relative, schedule_start
-FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
-)";
-	if (!older_than.empty()) {
-		query += StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
-	}
-	auto res = Query(query);
+vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::ReadScheduledFiles(ClientContext &context,
+                                                                           const string &filter) {
+	auto res = Query("SELECT data_file_id, path, path_is_relative, schedule_start\n"
+	                 "FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion " +
+	                 filter);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
@@ -10318,20 +10337,38 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
-	if (result.empty()) {
-		return result;
+	return result;
+}
+
+void DuckLakeMetadataManager::GetOldFilesForCleanup(ClientContext &context, DuckLakeFileCleanup &cleanup) {
+	string filter;
+	if (!cleanup.older_than.empty()) {
+		filter = StringUtil::Format("WHERE schedule_start::TIMESTAMPTZ < %s", SQLString::ToString(cleanup.older_than));
+	}
+	cleanup.files = ReadScheduledFiles(context, filter);
+	if (cleanup.files.empty()) {
+		return;
 	}
 	// a file that was added more than once stays while another row names it
 	unordered_map<string, string> directories;
-	auto known_files = GetKnownFiles(CleanupType::OLD_FILES, older_than, directories);
+	auto known_files = GetKnownFiles(cleanup, directories);
+	DropKnownFiles(cleanup.files, known_files, directories);
+}
+
+void DuckLakeMetadataManager::DropKnownFiles(vector<DuckLakeFileForCleanup> &files,
+                                             const unordered_set<string> &known_files,
+                                             unordered_map<string, string> &directories) {
 	vector<DuckLakeFileForCleanup> unused_files;
-	for (auto &file : result) {
+	for (auto &file : files) {
 		if (!known_files.count(CanonicalFilePath(file.path, directories))) {
 			unused_files.push_back(std::move(file));
 		}
 	}
-	return unused_files;
+	files = std::move(unused_files);
 }
+
+//! The ids of the files on the schedule whose removal has begun start here, which the id counter does not reach
+static constexpr idx_t FIRST_REMOVAL_ID = idx_t(1) << 62;
 
 string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const {
 	string query = R"(SELECT REPLACE(
@@ -10378,6 +10415,9 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion f
 )";
 	if (type == CleanupType::OLD_FILES) {
 		query += StringUtil::Format("WHERE f.schedule_start::TIMESTAMPTZ >= %s", SQLString::ToString(older_than));
+	} else {
+		// a removal that was interrupted leaves its files to the next cleanup
+		query += StringUtil::Format("WHERE f.data_file_id < %llu", FIRST_REMOVAL_ID);
 	}
 	return query;
 }
@@ -10418,8 +10458,9 @@ void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
 	}
 }
 
-vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, const string &older_than) {
-	auto query = GetKnownFilesForCleanupQuery(type, older_than);
+vector<string> DuckLakeMetadataManager::GetKnownFilePaths(DuckLakeFileCleanup &cleanup) {
+	auto type = cleanup.type;
+	auto query = GetKnownFilesForCleanupQuery(type, cleanup.older_than);
 	vector<string> result;
 	auto read_paths = [&](unique_ptr<QueryResult> known_files_res) {
 		known_files_res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
@@ -10441,12 +10482,16 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, cons
 		VerifyNoCommitBesideMigration();
 		read_view = true;
 	} else if (!transaction.CreatedCatalog()) {
-		// the head names what other transactions committed
+		// the head names what other transactions committed, a commit that it misses takes the next file id
+		auto next_file_id = QueryAtHead(NextFileIdSql());
 		auto head_files_res = QueryAtHead(query);
 		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
 		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
 		if (!locked_out) {
 			read_paths(std::move(head_files_res));
+			if (!next_file_id->HasError()) {
+				cleanup.known_file_id = next_file_id->Fetch()->GetValue(0, 0).GetValue<idx_t>();
+			}
 		}
 	}
 	if (read_view) {
@@ -10502,13 +10547,13 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 	return normalized.substr(path_start, path_end - path_start);
 }
 
-unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
+unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(DuckLakeFileCleanup &cleanup,
                                                              optional_ptr<unordered_map<string, string>> directories) {
 	vector<string> written_files;
 	transaction.manager.Cast<DuckLakeTransactionManager>().GetWrittenFiles(written_files);
 	// collected first, a writer that commits meanwhile is found at the head of the catalog
 	unordered_set<string> known_files;
-	for (auto &path : GetKnownFilePaths(type, older_than)) {
+	for (auto &path : GetKnownFilePaths(cleanup)) {
 		known_files.insert(CanonicalFilePath(path, directories));
 	}
 	for (auto &path : written_files) {
@@ -10517,10 +10562,10 @@ unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, c
 	return known_files;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup(const string &older_than) {
+void DuckLakeMetadataManager::GetOrphanFilesForCleanup(DuckLakeFileCleanup &cleanup) {
 	string filter;
-	if (!older_than.empty()) {
-		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(older_than));
+	if (!cleanup.older_than.empty()) {
+		filter = StringUtil::Format(" AND last_modified::TIMESTAMPTZ < %s", SQLString::ToString(cleanup.older_than));
 	}
 
 	// files of the open transactions of every DuckLake, collected before the listing and again behind it
@@ -10536,12 +10581,11 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
-	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);
+	auto known_files = GetKnownFiles(cleanup);
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path));
 	}
 
-	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
 		if (known_files.count(CanonicalFilePath(path))) {
@@ -10549,31 +10593,209 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 		}
 		DuckLakeFileForCleanup info;
 		info.path = std::move(path);
-		result.push_back(std::move(info));
+		cleanup.files.push_back(std::move(info));
 	}
-	return result;
 }
 
-vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context,
-                                                                           const string &older_than, CleanupType type) {
-	switch (type) {
+void DuckLakeMetadataManager::GetFilesForCleanup(ClientContext &context, DuckLakeFileCleanup &cleanup) {
+	switch (cleanup.type) {
 	case CleanupType::OLD_FILES:
-		return GetOldFilesForCleanup(context, older_than);
+		GetOldFilesForCleanup(context, cleanup);
+		break;
 	case CleanupType::ORPHANED_FILES:
-		return GetOrphanFilesForCleanup(older_than);
+		GetOrphanFilesForCleanup(cleanup);
+		break;
 	default:
 		throw InternalException("CleanupType in DuckLakeMetadataManager::GetFilesForCleanup is not valid");
 	}
+	cleanup.metadata_database = transaction.GetMetadataCatalog().GetAttached().shared_from_this();
 }
 
-void DuckLakeMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files) {
-	auto deleted_file_ids = GenerateIDList(cleaned_up_files);
-	auto result = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
-WHERE data_file_id IN (%s);
+string DuckLakeMetadataManager::NextFileIdSql() const {
+	return StringUtil::Format("SELECT COALESCE(MAX(next_file_id), 0) FROM {METADATA_CATALOG}.%s",
+	                          transaction.GetCatalog().SupportsBranching() ? "ducklake_id_counter"
+	                                                                       : "ducklake_snapshot");
+}
+
+vector<DuckLakePath>
+DuckLakeMetadataManager::ReadBegunRemovals(const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto result = executor(StringUtil::Format("SELECT path, path_is_relative FROM {METADATA_CATALOG}.ducklake_files_"
+	                                          "scheduled_for_deletion WHERE data_file_id >= %llu;",
+	                                          FIRST_REMOVAL_ID));
+	result->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	vector<DuckLakePath> files;
+	for (auto &row : *result) {
+		files.push_back(ReadPath(row, 0));
+	}
+	return files;
+}
+
+idx_t DuckLakeMetadataManager::ReadCleanupVersion(const std::function<unique_ptr<QueryResult>(string)> &executor) {
+	auto result = executor(StringUtil::Format(
+	    "SELECT value FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = '%s';", CLEANUP_VERSION_KEY));
+	result->ThrowIfError("Failed to read the cleanup version from DuckLake: ");
+	idx_t cleanup_version = 0;
+	for (auto &row : *result) {
+		cleanup_version = row.GetValue<idx_t>(0);
+	}
+	return cleanup_version;
+}
+
+string DuckLakeMetadataManager::CleanupStepSql(const string &changes) const {
+	// the row comes first, so a step that fails beside another cleanup holds nothing that a commit waits for
+	auto raise_version = StringUtil::Format(R"(
+INSERT INTO {METADATA_CATALOG}.ducklake_metadata (key, value)
+SELECT '%s', '0' WHERE NOT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_metadata WHERE key = '%s');
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = CAST((CAST(value AS BIGINT) + 2) & -2 AS VARCHAR)
+WHERE key = '%s';
 )",
-	                                         deleted_file_ids));
+	                                        CLEANUP_VERSION_KEY, CLEANUP_VERSION_KEY, CLEANUP_VERSION_KEY);
+	// sees what a cleanup that held the row until now committed, also under READ COMMITTED
+	auto mark_open_removals = StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = CAST(CAST(value AS BIGINT) + 1 AS VARCHAR)
+WHERE key = '%s' AND EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
+                             WHERE data_file_id >= %llu);
+)",
+	                                             CLEANUP_VERSION_KEY, FIRST_REMOVAL_ID);
+	return raise_version + changes + mark_open_removals;
+}
+
+void DuckLakeMetadataManager::WriteAheadOfReads() {
+	auto result = Execute("UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version';");
+	result->ThrowIfError("Failed to lock the DuckLake metadata: ");
+}
+
+void DuckLakeMetadataManager::BeginCleanup(DuckLakeFileCleanup &cleanup) {
+	auto &files = cleanup.files;
+	bool has_id_counter = transaction.GetCatalog().SupportsBranching();
+	// this also checks that the catalog still has the attached version
+	auto snapshot = GetSnapshot();
+	DuckLakeIdCounter read;
+	if (has_id_counter) {
+		read = ParseIdCounter(*Query(ReadIdCounterSql()));
+	} else {
+		read.next_file_id = snapshot->next_file_id;
+	}
+	if (read.next_file_id != cleanup.known_file_id) {
+		// a commit since the files were listed can refer to one of them
+		auto registered = Query(GetKnownFilesForCleanupQuery(cleanup.type, cleanup.older_than));
+		registered->ThrowIfError("Failed to get the files of other commits from DuckLake: ");
+		unordered_map<string, string> directories;
+		unordered_set<string> known_files;
+		for (auto &row : *registered) {
+			known_files.insert(CanonicalFilePath(row.GetValue<string>(0), directories));
+		}
+		DropKnownFiles(files, known_files, directories);
+	}
+	if (files.empty()) {
+		return;
+	}
+	auto ended = read;
+	ended.next_file_id += files.size();
+	auto first_id = FIRST_REMOVAL_ID + read.next_file_id;
+	// a commit that read the catalog before this one fails on the row they share and reads it again
+	string changes;
+	DuckLakeSnapshot cleanup_snapshot;
+	if (has_id_counter) {
+		changes = MoveIdCounterSql(read, ended);
+	} else {
+		// before 2.0 two commits share the key of the next snapshot alone
+		cleanup_snapshot = *snapshot;
+		cleanup_snapshot.snapshot_id++;
+		cleanup_snapshot.next_file_id = ended.next_file_id;
+		DuckLakeSnapshotCommit commit_info;
+		commit_info.commit_message = Value(cleanup.FunctionName());
+		changes = InsertSnapshotSql(false) + WriteSnapshotChangesSql(SnapshotChangeInfo(), commit_info, false);
+	}
+	if (cleanup.type == CleanupType::OLD_FILES) {
+		// a cleanup that listed the files earlier does not find them under their new ids
+		changes += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
+SET data_file_id = %llu + numbered.n, schedule_start = NOW()
+FROM (SELECT data_file_id AS file_id, row_number() OVER (ORDER BY data_file_id) - 1 AS n
+      FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion WHERE data_file_id IN (%s)) AS numbered
+WHERE data_file_id = numbered.file_id;
+)",
+		                              first_id, GenerateIDList(files));
+	} else {
+		bool schedule_file_size = transaction.GetCatalog().SchedulesFileSizes();
+		vector<string> removals;
+		for (idx_t i = 0; i < files.size(); i++) {
+			files[i].id = DataFileIndex(first_id + i);
+			auto path = GetRelativePath(files[i].path);
+			removals.push_back(schedule_file_size
+			                       ? ScheduledDeletionTupleWithSize(files[i].id.index, path, files[i].file_size_bytes)
+			                       : ScheduledDeletionTuple(files[i].id.index, path));
+		}
+		changes += InsertValuesSql("ducklake_files_scheduled_for_deletion", removals);
+	}
+	// waits for a commit that locked the snapshots for its retry, as the snapshot row of another commit does
+	auto batch = "DELETE FROM {METADATA_CATALOG}.ducklake_snapshot WHERE false;" + CleanupStepSql(changes);
+	auto result = Execute(cleanup_snapshot, batch);
+	result->ThrowIfError("Failed to schedule files for deletion in DuckLake: ");
+	if (cleanup.type == CleanupType::OLD_FILES) {
+		// another cleanup can have taken some of the files since they were listed
+		files = ReadScheduledFiles(*transaction.GetConnection().context,
+		                           StringUtil::Format("WHERE data_file_id BETWEEN %llu AND %llu ORDER BY data_file_id",
+		                                              first_id, first_id + files.size() - 1));
+	}
+}
+
+void DuckLakeMetadataManager::EndCleanup(const DuckLakeFileCleanup &cleanup, bool removed) {
+	string changes;
+	if (removed || cleanup.type == CleanupType::ORPHANED_FILES) {
+		changes = "DELETE FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion";
+	} else {
+		// the next cleanup finds them due, under the file ids that this one took
+		changes = StringUtil::Format("UPDATE {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion "
+		                             "SET data_file_id = data_file_id - %llu, schedule_start = TIMESTAMPTZ 'epoch'",
+		                             FIRST_REMOVAL_ID);
+	}
+	// no other file has an id between those of the cleanup
+	changes += StringUtil::Format(" WHERE data_file_id BETWEEN %llu AND %llu;", cleanup.files.front().id.index,
+	                              cleanup.files.back().id.index);
+	// a transaction that holds one of the files looks for it behind the higher version
+	auto batch = CleanupStepSql(changes);
+	auto result = Execute(DuckLakeSnapshot(), batch);
 	result->ThrowIfError("Failed to delete scheduled cleanup files in DuckLake: ");
+}
+
+string DuckLakeMetadataManager::FindRemovedFile(ClientContext &context, const vector<string> &files,
+                                                const vector<DuckLakePath> &removals, bool check_existence) {
+	unordered_map<string, string> directories;
+	unordered_set<string> removed_files;
+	for (auto &file : removals) {
+		removed_files.insert(CanonicalFilePath(FromRelativePath(file), directories));
+	}
+	for (auto &file : files) {
+		if (removed_files.count(CanonicalFilePath(file, directories))) {
+			return file;
+		}
+	}
+	mutex lock;
+	string missing_file;
+	if (check_existence) {
+		// the client has no transaction during its commit, and the file systems read their secrets in one
+		DuckLakeUtil::RunInOwnTransaction(context, [&](ClientContext &own_context) {
+			// a cached answer can be older than the removal
+			Settings::Set<EnableHTTPMetadataCacheSetting>(own_context, SetScope::SESSION, Value::BOOLEAN(false));
+			auto &fs = FileSystem::GetFileSystem(own_context);
+			// a network file system can still know the attributes of a removed file, which it cannot open
+			auto flags = FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS;
+			vector<unique_ptr<AsyncTask>> tasks;
+			for (auto &file : files) {
+				tasks.push_back(make_uniq<CallbackAsyncTask>([&]() {
+					if (!fs.OpenFile(file, flags)) {
+						lock_guard<mutex> guard(lock);
+						missing_file = file;
+					}
+				}));
+			}
+			// on the async scheduler since the tasks mostly wait on storage
+			AsyncResult(std::move(tasks), TaskSchedulerType::ASYNC).ExecuteTasksSynchronously(own_context);
+		});
+	}
+	return missing_file;
 }
 
 idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {

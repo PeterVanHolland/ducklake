@@ -383,7 +383,7 @@ FROM meta.ducklake_delete_file f JOIN meta.ducklake_delete_file_visibility v USI
 WHERE f.table_id = 3 AND f.data_file_id = 4 ORDER BY ALL
 ----
 0	15	7	4	11	NULL
-3	22	27	4	15	29
+3	22	34	4	15	29
 
 statement ok
 DETACH dev_t
@@ -506,7 +506,7 @@ SELECT (SELECT count(*) FROM feed_t), (SELECT count(DISTINCT snapshot_id) FROM f
 query I
 SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_files_scheduled_for_deletion
 ----
-[3, 7, 9, 13, 14, 24, 25, 26, 27, 28]
+[3, 7, 9, 13, 14, 24, 25, 26, 34, 35]
 
 include test/template/branch_stored_files.test_template
 

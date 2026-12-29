@@ -162,25 +162,7 @@ SELECT list(i ORDER BY i) FROM dl.t
 statement ok
 DELETE FROM kid.t WHERE i = 1
 
-# on SQLite the cleanup fails as the expiry did and begins again
-foreach catalog <variable:catalog_type>
-
-onlyif catalog=sqlite
-statement error con_main
-CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
-----
-Failed to delete scheduled cleanup files in DuckLake: database is locked
-
-onlyif catalog=sqlite
-statement ok con_main
-ROLLBACK
-
-onlyif catalog=sqlite
-statement ok con_main
-BEGIN
-
-endloop
-
+# the cleanup writes in transactions of its own behind the COMMIT, so that commit does not lock it out on SQLite
 query I con_main
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true)
 ----

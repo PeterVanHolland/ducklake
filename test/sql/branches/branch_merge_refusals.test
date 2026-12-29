@@ -371,6 +371,10 @@ SELECT count(*) FROM ducklake_branches('dl') WHERE branch_name = 'late'
 ----
 1
 
+# a cleanup of orphaned files is no change of the transaction
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
 statement ok
 BEGIN
 
@@ -380,8 +384,18 @@ CALL ducklake_merge_branch('dl', 'late')
 statement ok
 CALL ducklake_set_commit_message('dl', 'the merger', 'late is merged')
 
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
+----
+stray.parquet
+
 statement ok
 COMMIT
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*')
+----
+0
 
 query ITTT
 SELECT snapshot_id, author, commit_message, changes FROM ducklake_snapshots('dl') WHERE snapshot_id > 5

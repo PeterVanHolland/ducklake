@@ -92,6 +92,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  "sent, for tests of a commit whose publication is unknown",
 	                  LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
+	AddNotNullSetting(config, "ducklake_debug_hide_open_transactions",
+	                  "DEBUG SETTING: hide the files of open transactions from the cleanup functions, for tests of a "
+	                  "cleanup that runs in another process than the transactions",
+	                  LogicalType::BOOLEAN, Value::BOOLEAN(false));
+
 	AddNotNullSetting(config, "ducklake_debug_commit_reply_error",
 	                  "DEBUG SETTING: the error that the commit of the metadata reports after it was carried out, for "
 	                  "tests of a commit whose reply is lost",

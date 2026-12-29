@@ -1553,6 +1553,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLak
 	result.Add("schema_version", RESTWriteValue<RESTUInt64Codec>(writer, value.schema_version));
 	result.Add("next_catalog_id", RESTWriteValue<RESTUInt64Codec>(writer, value.next_catalog_id));
 	result.Add("next_file_id", RESTWriteValue<RESTUInt64Codec>(writer, value.next_file_id));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "cleanup_version", value.cleanup_version,
+	                                   !RESTIsNull(value.cleanup_version));
 	return result;
 }
 
@@ -1564,6 +1566,7 @@ DuckLakeSnapshot DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadValue<RESTUInt64Codec>(in.Get("schema_version"), result.schema_version);
 	RESTReadValue<RESTUInt64Codec>(in.Get("next_catalog_id"), result.next_catalog_id);
 	RESTReadValue<RESTUInt64Codec>(in.Get("next_file_id"), result.next_file_id);
+	RESTReadOptional<RESTUInt64Codec>(in, "cleanup_version", result.cleanup_version);
 	return result;
 }
 

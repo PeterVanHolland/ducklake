@@ -132,11 +132,11 @@ CALL postgres_execute('pg', 'DO $r$ BEGIN PERFORM nextval(''rebase_batch_release
 
 endloop
 
-# the trigger fired once, the held attempt is the one that landed
+# the deletion took a file id, so the held attempt failed and the next one landed
 query I
 SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM rebase_batch_began')
 ----
-1
+2
 
 query ITII
 SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.ducklake_branch ORDER BY branch_id
@@ -144,7 +144,7 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 3	dev	0	8
 
-# the file the deletion kept is the one new file under the data path and the catalog names it
+# one new file is left under the data path and the catalog names it
 query II
 SELECT count(*), count(*) FILTER (WHERE regexp_extract(file, '[^/\\]+$') IN (
     SELECT path FROM meta.ducklake_delete_file))

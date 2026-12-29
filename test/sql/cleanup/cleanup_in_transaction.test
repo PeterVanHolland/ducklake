@@ -1,0 +1,271 @@
+# name: test/sql/cleanup/cleanup_in_transaction.test
+# description: a cleanup inside a transaction removes its files once the transaction has committed
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+statement ok
+CREATE TABLE lake.dropped AS SELECT 0 AS i
+
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped/stray.parquet'
+
+statement ok
+CREATE VIEW unused_files AS SELECT count(*) AS files FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped/*')
+
+# the commit does not conflict with the steps of its cleanups
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+foreach end ROLLBACK COMMIT
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+query I
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+stray.parquet
+
+# this one lists the same file as the first and finds it gone
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+statement ok
+SET VARIABLE head = (SELECT id FROM lake.current_snapshot())
+
+query II
+SELECT i, (FROM unused_files) FROM lake.t AT (VERSION => getvariable('head'))
+----
+0	2
+
+statement ok
+{end}
+
+query I
+SELECT files = CASE '{end}' WHEN 'COMMIT' THEN 0 ELSE 2 END FROM unused_files
+----
+true
+
+endloop
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[0, 1]
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake post-commit cleanup failed%'
+----
+0
+
+# a statement that writes the paths to the DuckLake
+statement ok
+CREATE TABLE lake.log (path VARCHAR)
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped/stray.parquet'
+
+statement ok
+INSERT INTO lake.log SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+query II
+SELECT path, (FROM unused_files) FROM lake.log
+----
+stray.parquet	0
+
+# a statement that fails behind the cleanup changes nothing
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped/stray.parquet'
+
+statement error
+INSERT INTO lake.log SELECT error('failed behind the cleanup') FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+failed behind the cleanup
+
+query I
+FROM unused_files
+----
+1
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM lake.snapshots())
+
+statement error
+WITH expired AS MATERIALIZED (SELECT count(*) AS snapshots FROM ducklake_expire_snapshots('lake', older_than => now()))
+SELECT error('failed behind the cleanup') FROM expired, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+WHERE snapshots > 0
+----
+failed behind the cleanup
+
+query I
+SELECT count(*) = getvariable('snapshots') FROM lake.snapshots()
+----
+true
+
+# a statement that reads the DuckLake as well
+query II
+SELECT max(i), count(*) FROM lake.t, ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1	2
+
+query I
+FROM unused_files
+----
+0
+
+# a transaction that detaches the DuckLake removes the files before the metadata database goes
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped/stray.parquet'
+
+statement ok
+BEGIN
+
+query I
+SELECT max(i) FROM lake.t
+----
+1
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+query I
+FROM unused_files
+----
+1
+
+statement ok
+DETACH lake
+
+query I
+FROM unused_files
+----
+0
+
+statement ok
+COMMIT
+
+# another connection attaches another DuckLake under the name, the cleanup does not reach it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/dropped/stray.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+
+statement error
+COMMIT
+----
+was detached or replaced after the files were listed
+
+query II
+SELECT files, (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'cleanup_version') FROM unused_files
+----
+1	0
+
+# behind a write of the transaction the files stay when it detaches the DuckLake
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_other.db.files/main/t/stray.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+statement ok
+DETACH lake
+
+statement error
+COMMIT
+----
+<REGEX>:.*The transaction was committed\.\nThen ducklake_delete_orphaned_files failed: .*was detached or replaced.*
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake
+
+query II
+SELECT list(i ORDER BY i), (SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)) FROM lake.t
+----
+[0, 1]	1
+
+# the data path starts with the home directory of the session
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_home.db' AS home_lake (DATA_PATH '~/{BASE_TEST_NAME}_home_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE home_lake.dropped AS SELECT 0 AS i
+
+statement ok
+DROP TABLE home_lake.dropped
+
+statement ok
+CALL ducklake_expire_snapshots('home_lake', older_than => now())
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_cleanup_old_files('home_lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_home_files/**')
+----
+1
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_home_files/**')
+----
+0

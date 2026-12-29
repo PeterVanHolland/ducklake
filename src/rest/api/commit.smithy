@@ -14,6 +14,10 @@ use ducklake.rest.codegen#cppType
 /// commit when that is safe; otherwise it fails with a `409`. The snapshot is the snapshot the changes are based
 /// on: the server detects conflicts with every snapshot committed after it. Without a snapshot, the changes are
 /// based on the latest snapshot.
+///
+/// The commit also fails with a `409` if a cleanup of files has begun to remove a file of the request, or removed one
+/// after the snapshot was read. The server only detects the latter for a `snapshot` with its `cleanup_version`. A
+/// server that has no access to the files of the request fails every commit with files that a cleanup ran beside.
 @http(method: "POST", uri: "/v1/transactions/commit")
 operation CommitTransaction {
     input: CommitTransactionRequest

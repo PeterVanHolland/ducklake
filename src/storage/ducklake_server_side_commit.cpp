@@ -159,6 +159,10 @@ void DuckLakeServerSideCommit::ReadCommitHeader() {
 		transaction_snapshot.snapshot_id = AsIdx(row, 3);
 		transaction_snapshot.next_catalog_id = row.GetValue<uint64_t>(6);
 		transaction_snapshot.next_file_id = row.GetValue<uint64_t>(7);
+		if (result->ColumnCount() > 8) {
+			// older clients do not send it
+			transaction_snapshot.cleanup_version = OptIdx(row, 8);
+		}
 	}
 	if (schema_version < 0) {
 		transaction_snapshot.schema_version =
@@ -654,6 +658,7 @@ DuckLakeCommitContext DuckLakeServerSideCommit::BuildContext(idx_t &committed_sn
 	DuckLakeCommitContext ctx;
 	ctx.skip_drop_empty_inlined = true;
 	ctx.catalog_version = catalog_version;
+	ctx.transaction_snapshot = transaction_snapshot;
 	ctx.snapshot_and_stats_query = DuckLakeMetadataManager::SnapshotAndStatsAndChangesQuery(
 	    ctx.SupportsV1_1Metadata(), ctx.SupportsBranching(), "branch_id = 0", 0);
 	ctx.conflict_query_executor = [this](string q) {

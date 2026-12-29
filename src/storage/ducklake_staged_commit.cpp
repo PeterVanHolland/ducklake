@@ -30,7 +30,8 @@ static const StagedTableDef STAGED_TABLES[] = {
     {DuckLakeStagedTableType::COMMIT_HEADER, "ducklake_staged_commit",
      "commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, "
      "transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, "
-     "transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT"},
+     "transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT, "
+     "transaction_cleanup_version UBIGINT"},
     {DuckLakeStagedTableType::DATA_FILE, "ducklake_staged_data_file",
      "data_file_id BIGINT, table_id BIGINT, file_order BIGINT, "
      "path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, "
@@ -205,9 +206,10 @@ static void StageCommitHeader(StagedRows &staged, const DuckLakeSnapshotCommit &
 	string next_cat = has_snapshot ? std::to_string(snap.next_catalog_id) : "NULL";
 	string next_file = has_snapshot ? std::to_string(snap.next_file_id) : "NULL";
 	staged[DuckLakeStagedTableType::COMMIT_HEADER].push_back(StringUtil::Format(
-	    "(%s, %s, %s, %s, %s, %s, %s, %s)", DuckLakeUtil::TextLiteralOrNull(h.author),
+	    "(%s, %s, %s, %s, %s, %s, %s, %s, %s)", DuckLakeUtil::TextLiteralOrNull(h.author),
 	    DuckLakeUtil::TextLiteralOrNull(h.commit_message), DuckLakeUtil::TextLiteralOrNull(h.commit_extra_info),
-	    snap_id, SQLString::ToString(data_path), SQLString::ToString(separator), next_cat, next_file));
+	    snap_id, SQLString::ToString(data_path), SQLString::ToString(separator), next_cat, next_file,
+	    DuckLakeUtil::OptionalIdxOrNull(snap.cleanup_version)));
 }
 
 //! Stages the new data files and the delete files attached to them

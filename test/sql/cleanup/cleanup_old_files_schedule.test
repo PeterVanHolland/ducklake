@@ -1,0 +1,200 @@
+# name: test/sql/cleanup/cleanup_old_files_schedule.test
+# description: a cleanup of old files marks its files on the schedule until they are gone, unless another one took them
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/file_cleanup_gates.test_template
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+foreach i 1 2 3 4 5 6
+
+statement ok
+COPY (SELECT {i} AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_{i}.parquet'
+
+statement ok
+CREATE TABLE lake.dropped_{i} (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'dropped_{i}', '{DATA_PATH}/{BASE_TEST_NAME}_{i}.parquet')
+
+endloop
+
+# the file that was added last is the first one on the schedule
+foreach i 6 1
+
+statement ok
+DROP TABLE lake.dropped_{i}
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+endloop
+
+statement ok
+SET VARIABLE head = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2
+
+# the first step gives them the ids of files whose removal has begun
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%UPDATE %ducklake_files_scheduled_for_deletion%SET data_file_id = 46116860184273879%'
+----
+1
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# the removed files are off the schedule, their file ids stay taken and both steps of the cleanup raised the version
+query III
+SELECT value, next_file_id, (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
+FROM meta.ducklake_metadata, meta.ducklake_id_counter WHERE key = 'cleanup_version'
+----
+4	15	0
+
+query I
+SELECT max(snapshot_id) = getvariable('head') FROM lake.snapshots()
+----
+true
+
+# a removal that began before the limit was interrupted, a later one can still run
+statement ok
+DROP TABLE lake.dropped_2
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion
+SET data_file_id = 4611686018427387904 + (SELECT next_file_id FROM meta.ducklake_id_counter), schedule_start = '2000-01-02'
+
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = next_file_id + 1
+
+query I
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', older_than => '2000-01-01')
+----
+0
+
+query I
+SELECT parse_filename(path) FROM ducklake_cleanup_old_files('lake', older_than => '2000-01-03')
+----
+{BASE_TEST_NAME}_2.parquet
+
+# between the listing of the cleanup and its first step two files are added again, one of them is dropped once more
+statement ok
+DROP TABLE lake.dropped_3
+
+statement ok
+DROP TABLE lake.dropped_4
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+UPDATE meta.ducklake_files_scheduled_for_deletion SET schedule_start = TIMESTAMPTZ '2000-01-01 00:00:00+00'
+
+statement ok
+CREATE TABLE lake.dropped_again (i INTEGER)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+WITH planned AS MATERIALIZED (INSERT INTO gates SELECT length(write_log('cleanup planned')::VARCHAR) RETURNING seen),
+	committed AS MATERIALIZED (INSERT INTO gates SELECT seen FROM wait_for('files added') RETURNING seen)
+INSERT INTO deleted SELECT parse_filename(path)
+FROM planned, committed, ducklake_cleanup_old_files('lake', older_than => '2001-01-01')
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleanup planned')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_3.parquet')
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 'dropped_again', '{DATA_PATH}/{BASE_TEST_NAME}_4.parquet')
+
+onlyif threadid=1
+statement ok
+DROP TABLE lake.dropped_again
+
+onlyif threadid=1
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+onlyif threadid=1
+statement ok
+SELECT write_log('files added')
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM deleted), (SELECT list(i ORDER BY i) FROM lake.t)
+----
+0	[0, 3]
+
+# both rows of the other file are due without a limit
+query II
+SELECT count(*), any_value(parse_filename(path)) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+2	{BASE_TEST_NAME}_4.parquet
+
+# another cleanup takes the file in the meantime
+statement ok
+DROP TABLE lake.dropped_5
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+WITH planned AS MATERIALIZED (INSERT INTO gates SELECT length(write_log('second cleanup planned')::VARCHAR) RETURNING seen),
+	cleaned AS MATERIALIZED (INSERT INTO gates SELECT seen FROM wait_for('cleaned up') RETURNING seen)
+INSERT INTO deleted SELECT parse_filename(path)
+FROM planned, cleaned, ducklake_cleanup_old_files('lake', cleanup_all => true)
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('second cleanup planned')
+
+onlyif threadid=1
+query I
+SELECT parse_filename(path) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+{BASE_TEST_NAME}_5.parquet
+
+onlyif threadid=1
+statement ok
+SELECT write_log('cleaned up')
+
+endloop
+
+query I
+SELECT count(*) FROM deleted
+----
+0

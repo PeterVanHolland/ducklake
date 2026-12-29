@@ -204,7 +204,7 @@ SELECT * FROM data_events() ORDER BY ALL
 1	4	6	false
 1	6	8	false
 2	2	10	true
-2	8	7	false
+2	9	7	false
 
 query IIIT
 SELECT * FROM delete_events() ORDER BY ALL
@@ -212,8 +212,8 @@ SELECT * FROM delete_events() ORDER BY ALL
 0	1	3	false
 1	5	7	false
 1	7	5	false
-2	9	8	false
-2	10	9	false
+2	10	8	false
+2	11	9	false
 
 statement ok
 INSERT INTO added_files SELECT v.branch_id, f.path FROM meta.ducklake_data_file f
@@ -529,7 +529,7 @@ query IIIT
 SELECT * FROM data_events() ORDER BY ALL
 ----
 0	0	2	false
-5	13	9	false
+5	24	9	false
 
 query IIIT
 SELECT * FROM delete_events() ORDER BY ALL
@@ -744,9 +744,9 @@ query IIIT
 SELECT * FROM data_events() ORDER BY ALL
 ----
 0	0	2	false
-14	16	16	false
-14	17	17	false
-15	18	17	false
+14	30	16	false
+14	31	17	false
+15	32	17	false
 
 # one transaction resets keep to its snapshot 16 and drops gone, the kept row and the dropped one both committed
 statement ok
@@ -794,14 +794,14 @@ query IIIT
 SELECT * FROM data_events() ORDER BY ALL
 ----
 0	0	2	false
-14	16	16	false
-14	17	17	false
+14	30	16	false
+14	31	17	false
 
 query II
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-[0, 16, 17]	1
+[0, 30, 31]	1
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -887,14 +887,14 @@ query IIIT
 SELECT * FROM data_events() ORDER BY ALL
 ----
 0	0	2	false
-17	19	19	false
-17	20	20	false
+17	34	19	false
+17	35	20	false
 
 query II
 SELECT (SELECT list(data_file_id ORDER BY data_file_id) FROM meta.ducklake_data_file),
        (SELECT count(*) FROM meta.ducklake_files_scheduled_for_deletion)
 ----
-[0, 19, 20]	2
+[0, 34, 35]	2
 
 statement ok
 CALL ducklake_cleanup_old_files('dl', cleanup_all => true)
@@ -944,16 +944,16 @@ query IIIT
 SELECT * FROM data_events() ORDER BY ALL
 ----
 0	0	2	false
-17	19	19	false
-17	20	20	false
-18	19	22	true
-18	21	20	false
+17	34	19	false
+17	35	20	false
+18	34	22	true
+18	38	20	false
 
 query IIIT
 SELECT * FROM delete_events() ORDER BY ALL
 ----
 0	1	3	false
-18	22	21	false
+18	39	21	false
 
 statement ok
 DELETE FROM added_files

@@ -1,0 +1,183 @@
+# name: test/sql/rest/rest_orphan_cleanup_open_transaction.test
+# description: the server refuses the commit of a client whose file an orphan cleanup on the served DuckLake removed
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 0 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (1)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+# three appends share a group commit, only the snapshot of the second one is read before a cleanup
+statement ok
+CREATE TABLE appends (i INTEGER, file_size BIGINT, snapshot JSON)
+
+foreach i 1 0 2
+
+statement ok
+COPY (SELECT {i}::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/t/append_{i}.parquet' (FIELD_IDS {i: 1})
+
+statement ok
+INSERT INTO appends SELECT {i}, size, response->'$.snapshot'
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/t/append_{i}.parquet'),
+    ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+
+onlyif i=1
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+endloop
+
+statement ok
+CREATE TABLE outcomes (i INTEGER, status INTEGER)
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold = 3
+
+concurrentloop i 0 3
+
+statement ok
+SET VARIABLE body = (
+    SELECT json_object('snapshot', snapshot, 'requests', [json_object('insert_files', json_object('table_id', 1, 'files',
+        [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/t/append_{i}.parquet', 'record_count', 1, 'file_size_bytes', file_size)]))])
+    FROM appends WHERE i = {i})
+
+statement ok
+SELECT sleep_ms({i} * 1000)
+
+statement ok
+INSERT INTO outcomes SELECT {i}, status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/group-commit', getvariable('body'))
+
+endloop
+
+statement ok rest_db:rest_server_con
+SET ducklake_debug_rest_commit_hold = 0
+
+query II
+SELECT i, status FROM outcomes ORDER BY i
+----
+0	200
+1	409
+2	200
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[0, 0, 2]
+
+# the removal of a file that the client adds began before its transaction
+statement ok
+COPY (SELECT 5 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet'
+
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+VALUES (4611686018427388904, '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', false, now())
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_metadata SET value = value::BIGINT + 1 WHERE key = 'cleanup_version'
+
+statement error
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet')
+----
+is missing, or a cleanup has begun to remove it
+
+# a request does not say that it adds a file which existed before, that of an older client has no cleanup version either
+statement ok
+SET VARIABLE body = (
+    SELECT json_object('snapshot', response->'$.snapshot', 'requests', [json_object('insert_files', json_object('table_id', 1,
+        'files', [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_added.parquet', 'record_count', 1, 'file_size_bytes', 1)]))])
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+foreach left_out {"snapshot":null} {"snapshot":{"cleanup_version":null}}
+
+query II
+SELECT status, response::VARCHAR LIKE '%is missing, or a cleanup has begun to remove it%'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    json_merge_patch(getvariable('body'), '{left_out}')::VARCHAR)
+----
+409	true
+
+endloop
+
+# the server does not see the files of a client with a data path of its own
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_client_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE other.s AS SELECT 0 AS i
+
+statement ok rest_db:rest_server_con
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/t/stray.parquet'
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+statement ok
+INSERT INTO other.s VALUES (1)
+
+query I
+SELECT list(i ORDER BY i) FROM other.s
+----
+[0, 1]
+
+statement ok
+DETACH other
+
+# the server only looks for the files of a client that sends the cleanup version of its snapshot, an older one does not
+statement ok
+SET VARIABLE snapshot = (
+    SELECT response->'$.snapshot' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', ''))
+
+statement ok rest_db:rest_server_con
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_rest_files/main/t/stray.parquet'
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_delete_orphaned_files('rest_lake', cleanup_all => true)
+----
+1
+
+foreach removed_key,refused cleanup_version,false none,true
+
+statement ok
+SET VARIABLE body = (
+    SELECT json_object('snapshot', json_merge_patch(getvariable('snapshot'), '{"{removed_key}": null}'), 'requests',
+        [json_object('insert_files', json_object('table_id', 1, 'files',
+        [json_object('path', '{TEST_DIR}/{BASE_TEST_NAME}_client_files/unseen.parquet', 'record_count', 1, 'file_size_bytes', 1)]))]))
+
+query II
+SELECT status = IF({refused}, 409, 200), response::VARCHAR LIKE '%is missing, or a cleanup has begun to remove it%' = {refused}
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('body'))
+----
+true	true
+
+endloop
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

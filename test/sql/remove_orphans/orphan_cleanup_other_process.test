@@ -1,0 +1,179 @@
+# name: test/sql/remove_orphans/orphan_cleanup_other_process.test
+# description: a commit fails when the orphan cleanup of another process removed a file of its open transaction
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (0), (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+# the cleanup knows no open transaction, like one of another process
+statement ok
+SET ducklake_debug_hide_open_transactions = true
+
+# a data file, whose metadata stays in the cache of its session on remote storage
+statement ok con1
+SET enable_http_metadata_cache = true
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[0, 1, 2, 3]
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+# no other attempt can bring the file back
+statement error con1
+COMMIT
+----
+<REGEX>:.*Failed to commit DuckLake transaction\.\nTransaction conflict - the file .*\.parquet" of this transaction is missing, or a cleanup has begun to remove it.*
+
+# a delete file
+statement ok con1
+BEGIN
+
+statement ok con1
+DELETE FROM lake.t WHERE i = 1
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+# the file of a compaction, whose commit would schedule the files it replaces
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_adjacent_files('lake')
+
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+# a file that the transaction only adds
+statement ok
+COPY (SELECT 4 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet'
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added.parquet')
+
+query I con2
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+added.parquet
+
+statement error con1
+COMMIT
+----
+added.parquet
+
+# a checkpoint runs the cleanup as well
+statement ok
+CALL lake.set_option('delete_older_than', '0 seconds')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (3)
+
+statement ok con2
+CHECKPOINT lake
+
+statement error con1
+COMMIT
+----
+is missing, or a cleanup has begun to remove it
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[0, 1, 2]
+
+# the first commit after a cleanup finds all of its files
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+# the transaction adds a file again that a compaction scheduled, the cleanup beside it only removes a file of nobody
+statement ok
+SET ducklake_debug_hide_open_transactions = false
+
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_again.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_again.parquet')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (6)
+
+statement ok con1
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/added_again.parquet')
+
+# the second statement writes the delete file of the first one again and removes that one
+statement ok con1
+DELETE FROM lake.t WHERE i = 0
+
+statement ok con1
+DELETE FROM lake.t WHERE i = 1
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet'
+
+query I con2
+SELECT parse_filename(path) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+stray.parquet
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[2, 5, 6, 7, 7]

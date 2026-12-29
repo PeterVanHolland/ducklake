@@ -443,9 +443,9 @@ statement ok
 
 # the file ended on dev5 without a delete file, the one inlined deletion on it is the row of main
 query III
-SELECT (SELECT count(*) FROM meta.ducklake_file_visibility WHERE table_id = 5 AND branch_id = 6 AND is_delete),
-    (SELECT count(*) FROM meta.ducklake_delete_file WHERE table_id = 5),
-    (SELECT list((row_id, begin_snapshot, branch_id)) FROM meta.ducklake_inlined_delete_5)
+SELECT (SELECT count(*) FROM other_meta.ducklake_file_visibility WHERE table_id = 5 AND branch_id = 6 AND is_delete),
+    (SELECT count(*) FROM other_meta.ducklake_delete_file WHERE table_id = 5),
+    (SELECT list((row_id, begin_snapshot, branch_id)) FROM other_meta.ducklake_inlined_delete_5)
 ----
 1	0	[(0, 12, 0)]
 

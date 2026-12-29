@@ -84,7 +84,7 @@ CALL disable_logging()
 
 include test/template/branch_lake_state.test_template
 
-# the client sent the reads of the attempt, the batch and the cache clear, and never called the commit function
+# the client ran the reads of the attempt, the batch, a local check and the reload, and no commit function
 query IIIIIIII
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
        count(*) FILTER (WHERE position = 1 AND query LIKE '%quack_query_by_name(%SELECT branch_id, branch_name, %'),
@@ -94,10 +94,10 @@ SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
                         AND query LIKE '%WHERE table_id = 1 AND branch_id = 1 AND schema_version = ( SELECT MAX(%'
                         AND query LIKE '%ducklake_inlined_data_tables WHERE table_id = 1 AND branch_id = 1);%'),
        count(*) FILTER (WHERE position = 5 AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
-       count(*) FILTER (WHERE position = 6 AND query LIKE 'CALL quack_clear_cache()%')
+       count(*) FILTER (WHERE position = 7 AND query LIKE '%refresh_catalog := true%')
 FROM statements('dev')
 ----
-6	0	1	1	1	1	1	1
+7	0	1	1	1	1	1	1
 
 # the one call holds the snapshot row of branch 1 with the raised schema version, the move and the guarded row counter
 query I
@@ -335,7 +335,7 @@ CALL disable_logging()
 
 # the client sent the four reads and the batch, it cleared no cache and never called the commit function
 query IIIIIII
-SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%' OR query LIKE '%quack_clear_cache%'),
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%' OR query LIKE '%refresh_catalog := true%'),
        count(*) FILTER (WHERE position = 1 AND query LIKE '%quack_query_by_name(%SELECT branch_id, branch_name, %'),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
        count(*) FILTER (WHERE position = 3 AND query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats %'),
@@ -389,7 +389,7 @@ CALL disable_logging()
 
 # the client sent the four reads and the batch, the read of the id counter row stands in front of the row counters
 query IIIII
-SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%' OR query LIKE '%quack_clear_cache%'),
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%' OR query LIKE '%refresh_catalog := true%'),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%SELECT next_catalog_id, next_file_id FROM %_id_counter;%'),
        count(*) FILTER (WHERE position = 3 AND query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats %'),
        count(*) FILTER (WHERE position = 4 AND query LIKE '%FROM %ducklake_inlined_data_tables WHERE table_id = 1 %')
@@ -520,15 +520,15 @@ COMMIT
 statement ok
 CALL disable_logging()
 
-# the client sent the read of the branch rows, one batch and the cache clear, and never called the commit function
+# the client ran the read of the branch rows, one batch, a local check and the reload, and no commit function
 query IIIII
 SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
        count(*) FILTER (WHERE position = 1 AND query LIKE '%quack_query_by_name(%SELECT branch_id, branch_name, %'),
        count(*) FILTER (WHERE position = 2 AND query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
-       count(*) FILTER (WHERE position = 3 AND query LIKE 'CALL quack_clear_cache()%')
+       count(*) FILTER (WHERE position = 4 AND query LIKE '%refresh_catalog := true%')
 FROM statements('dev')
 ----
-3	0	1	1	1
+4	0	1	1	1
 
 query IIII
 SELECT file_id, row_id, begin_snapshot, branch_id FROM meta."ducklake_inlined_delete_1" ORDER BY ALL
@@ -597,7 +597,7 @@ CALL disable_logging()
 query III
 SELECT count(*) FILTER (WHERE query LIKE '%ducklake_commit(%'),
        count(*) FILTER (WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'),
-       count(*) FILTER (WHERE query LIKE 'CALL quack_clear_cache()%')
+       count(*) FILTER (WHERE query LIKE '%refresh_catalog := true%')
 FROM statements('dl')
 ----
 1	0	1

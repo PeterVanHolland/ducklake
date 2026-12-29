@@ -1,0 +1,117 @@
+# name: test/sql/quack/table_change_other_attach.test
+# description: a DuckLake that creates tables asks no other attached Quack database for its catalog
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS other
+
+# this process also serves a database, without a part in the DuckLake
+statement ok
+SET VARIABLE local_server = (SELECT listen_uri FROM quack_serve('quack:localhost:0', token := 'a token of this test'))
+
+statement ok
+ATTACH getvariable('local_server') AS local_database (TOKEN 'a token of this test')
+
+statement ok
+CALL enable_logging('Quack', storage = 'memory')
+
+# the metadata catalog is loaded when it is attached and once the DuckLake has its tables
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('Quack') WHERE query LIKE '%duckdb_views()%'
+----
+2
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('Quack') WHERE query LIKE '%duckdb_views()%'
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+query I
+SELECT i FROM meta.ducklake_inlined_data_1_1
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('Quack') WHERE query LIKE '%duckdb_views()%'
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_metadata_table('lake', 'ducklake_table')
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('Quack') WHERE query LIKE '%information_schema.tables%'
+----
+0
+
+# a commit that fails rolls back its first attempt and its retry, and loads it after both
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.u (i INTEGER)
+
+statement ok con1
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+DROP TABLE lake.t
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement error con1
+COMMIT
+----
+Transaction conflict
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('Quack') WHERE query LIKE '%duckdb_views()%'
+----
+2
+
+# the metadata catalog does not list what another client created since then
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE VIEW ducklake_of_another_client AS SELECT 2 AS i')
+
+query I
+SELECT i FROM ducklake_metadata_table('lake', 'ducklake_of_another_client')
+----
+2
+
+statement ok
+DETACH lake
+
+statement ok
+DETACH other
+
+statement ok
+DETACH local_database
+
+statement ok
+CALL quack_stop(getvariable('local_server'))

@@ -267,6 +267,7 @@ public:
 	bool Stop(const string &listen_uri);
 	//! The server that listens on the address of a URI, which can have a prefix
 	optional_ptr<DuckLakeRESTServer> GetServer(const string &listen_uri);
+	bool HasServers();
 	//! All prefixes and listeners serving the same attached catalog share its publication queue
 	shared_ptr<DuckLakeRESTCommitQueue> GetCommitQueue(DatabaseInstance &db, const string &catalog_name);
 

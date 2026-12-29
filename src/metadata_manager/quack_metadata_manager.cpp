@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "rest/ducklake_rest_server.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -26,13 +27,21 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
 	                                  SQLString(query));
-	auto result = transaction.ExecuteRaw(std::move(wrapper));
+	return QueryClient(std::move(wrapper));
+}
+
+unique_ptr<QueryResult> QuackMetadataManager::QueryClient(string query) {
+	lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
+	auto result = transaction.ExecuteRaw(std::move(query));
 	if (result->HasError()) {
-		// cleanup
-		string reset = "ROLLBACK; BEGIN TRANSACTION;";
-		transaction.ExecuteRaw(reset);
+		RestartClientTransaction();
 	}
 	return result;
+}
+
+void QuackMetadataManager::RestartClientTransaction() {
+	string reset = "ROLLBACK; BEGIN TRANSACTION;";
+	transaction.ExecuteRaw(reset);
 }
 
 unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attach_query) {
@@ -69,8 +78,9 @@ unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query
 }
 
 string QuackMetadataManager::MetadataExistsQuery() const {
-	return "SELECT COUNT(*) FROM information_schema.tables "
-	       "WHERE table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";
+	// another database can hold another DuckLake, and the listing of an attached DuckLake waits for the metadata
+	return "SELECT COUNT(*) FROM information_schema.tables WHERE table_catalog = current_database() "
+	       "AND table_name = 'ducklake_metadata' AND table_schema = {METADATA_SCHEMA_NAME_LITERAL}";
 }
 
 string QuackMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) {
@@ -89,10 +99,63 @@ unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
 	return ReadTableNames(*Query(query));
 }
 
+bool QuackMetadataManager::HasMetadataTable(const string &table_name) {
+	// the metadata catalog lists no schema or table that was created since it was loaded
+	if (FindMetadataSchema() && DuckLakeMetadataManager::HasMetadataTable(table_name)) {
+		return true;
+	}
+	if (ServerRunsInProcess()) {
+		// without the optimizer the listing would ask this DuckLake as well, which waits for it
+		return false;
+	}
+	string query = "SELECT table_name FROM information_schema.tables WHERE table_catalog = current_database() "
+	               "AND lower(table_schema) = lower({METADATA_SCHEMA_NAME_LITERAL})";
+	return ReadTableNames(*Query(query)).count(table_name) > 0;
+}
+
+optional_ptr<SchemaCatalogEntry> QuackMetadataManager::FindMetadataSchema() {
+	auto &catalog = transaction.GetCatalog();
+	return Catalog::GetSchema(*transaction.GetConnection().context, catalog.MetadataDatabaseName(),
+	                          catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+}
+
+bool QuackMetadataManager::ServerRunsInProcess() {
+	// quack_connection_id sets its value in one row only
+	string session = "SELECT NULL FROM system.main.quack_active_connections() WHERE connection_id = "
+	                 "(SELECT system.main.quack_connection_id({METADATA_CATALOG_NAME_LITERAL}))";
+	SubstituteCatalogPlaceholders(session);
+	return QueryClient(std::move(session))->RowCount() > 0;
+}
+
+bool QuackMetadataManager::ServerCanWaitForProcess() {
+	string clients = "SELECT NULL FROM system.main.quack_active_connections() LIMIT 1";
+	if (!DuckLakeRESTServerRegistry::Get().HasServers() && QueryClient(std::move(clients))->RowCount() == 0) {
+		return false;
+	}
+	// a database that is attached in the server's process can be a client of a server in this one
+	string databases = "SELECT 1 FROM duckdb_databases() WHERE type IN ('ducklake', 'quack')";
+	auto result = Query(databases);
+	return result->HasError() || result->RowCount() > 0;
+}
+
 void QuackMetadataManager::ClearCache() {
-	lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
-	string clear = "CALL quack_clear_cache();";
-	transaction.ExecuteRaw(clear);
+	auto &catalog = transaction.GetCatalog();
+	if ((catalog.IsInitialized() || catalog.SharesMetadataCatalog()) && ServerCanWaitForProcess()) {
+		// the server would list the DuckLakes attached here, which send queries over the connection that waits
+		return;
+	}
+	lock_guard<std::recursive_mutex> guard(catalog.GetMetadataQueryLock());
+	// quack_clear_cache would also wait for the servers of all other attached Quack catalogs
+	string refresh = "CALL system.main.quack_query_by_name({METADATA_CATALOG_NAME_LITERAL}, 'SELECT 1', "
+	                 "refresh_catalog := true)";
+	SubstituteCatalogPlaceholders(refresh);
+	QueryClient(std::move(refresh));
+	try {
+		transaction.GetConnection().context->RunFunctionInTransaction([&]() { FindMetadataSchema(); });
+	} catch (...) { // NOLINT
+		// the next lookup loads the catalog
+		RestartClientTransaction();
+	}
 }
 
 bool QuackMetadataManager::ProbeMetadataColumns() {
@@ -129,6 +192,13 @@ void QuackMetadataManager::CheckInlinedDataReadError(QueryResult &result, const 
 }
 
 void QuackMetadataManager::ProbeServerCapabilities() {
+	auto &catalog = transaction.GetCatalog();
+	auto other = catalog.GetMetadataCatalogUser();
+	if (other && ServerCanWaitForProcess()) {
+		// a listing of the functions asks every DuckLake there, and the other one here has asked the same server
+		catalog.SetRetrialsServerSide(other->GetCatalog().Cast<DuckLakeCatalog>().RetrialsServerSide());
+		return;
+	}
 	// Check whether the quack server has the ducklake_commit function loaded (i.e. the ducklake
 	// extension is available server-side).
 	string probe = "SELECT 1 FROM duckdb_functions() WHERE function_name = 'ducklake_commit' LIMIT 1";
@@ -139,7 +209,7 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 		// LCOV_EXCL_STOP
 	}
 	if (result->RowCount() > 0) {
-		transaction.GetCatalog().SetRetrialsServerSide(true);
+		catalog.SetRetrialsServerSide(true);
 	}
 }
 

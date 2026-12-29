@@ -1,0 +1,76 @@
+# name: test/sql/quack/attach_beside_other_metadata.test
+# description: a new DuckLake on a server where another database and another schema have metadata tables
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'ATTACH '':memory:'' AS store')
+
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SCHEMA other')
+
+foreach place store.main other
+
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE {place}.ducklake_metadata (key VARCHAR, value VARCHAR)')
+
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE {place}.ducklake_other AS SELECT 1 AS i')
+
+endloop
+
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE no_metadata (i INTEGER)')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+statement error
+FROM ducklake_metadata_table('lake', 'ducklake_other')
+----
+"ducklake_other" is not a table of the DuckLake metadata catalog
+
+statement ok
+DETACH lake
+
+# the server knows its schema in every spelling
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE SCHEMA lakes')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'Lakes')
+
+query I
+SELECT count(*) FROM ducklake_metadata_table('lake', 'ducklake_snapshot')
+----
+1
+
+# this table is not in the metadata catalog that the client loaded
+statement ok
+FROM quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE lakes.ducklake_other AS SELECT 1 AS i')
+
+query I
+SELECT i FROM ducklake_metadata_table('lake', 'ducklake_other')
+----
+1
+
+statement ok
+DETACH lake

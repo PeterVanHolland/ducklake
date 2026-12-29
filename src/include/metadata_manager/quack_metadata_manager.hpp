@@ -11,6 +11,7 @@
 #include "storage/ducklake_metadata_manager.hpp"
 
 namespace duckdb {
+class SchemaCatalogEntry;
 
 class QuackMetadataManager : public DuckLakeMetadataManager {
 public:
@@ -50,6 +51,7 @@ public:
 		return true;
 	}
 	unordered_set<string> ListInlinedDeletionTables() override;
+	bool HasMetadataTable(const string &table_name) override;
 
 protected:
 	string MetadataExistsQuery() const override;
@@ -58,6 +60,17 @@ protected:
 		// the server's clock, the commit batch runs in a new server transaction
 		return "NOW()";
 	}
+
+private:
+	//! Runs a statement of this process, an error restarts the transaction that the connection is in
+	unique_ptr<QueryResult> QueryClient(string query);
+	void RestartClientTransaction();
+	//! The metadata schema in the metadata catalog, null when it was created since the catalog was loaded
+	optional_ptr<SchemaCatalogEntry> FindMetadataSchema();
+	//! Whether the metadata server runs in this process and lists the DuckLakes attached here
+	bool ServerRunsInProcess();
+	//! Whether the metadata server can wait for the DuckLakes attached here while it lists its databases
+	bool ServerCanWaitForProcess();
 };
 
 } // namespace duckdb

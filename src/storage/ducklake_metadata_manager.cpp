@@ -8011,7 +8011,7 @@ unordered_set<idx_t> DuckLakeMetadataManager::GetFileIdsWithInlinedDeletions(Tab
 }
 
 unordered_set<string> DuckLakeMetadataManager::ReadTableNames(QueryResult &result) {
-	result.ThrowIfError("Failed to list the DuckLake inlined deletion tables: ");
+	result.ThrowIfError("Failed to list the DuckLake metadata tables: ");
 	unordered_set<string> tables;
 	for (auto &row : result) {
 		tables.insert(row.GetValue<string>(0));
@@ -10675,9 +10675,13 @@ vector<string> DuckLakeMetadataManager::GetMetadataTableNames() {
 	return names;
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string &table_name) {
+bool DuckLakeMetadataManager::HasMetadataTable(const string &table_name) {
 	auto names = GetMetadataTableNames();
-	if (std::find(names.begin(), names.end(), table_name) == names.end()) {
+	return std::find(names.begin(), names.end(), table_name) != names.end();
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadMetadataTable(const string &table_name) {
+	if (!HasMetadataTable(table_name)) {
 		throw CatalogException("\"%s\" is not a table of the DuckLake metadata catalog", table_name);
 	}
 	auto result = Query("SELECT * FROM {METADATA_CATALOG}." + SQLIdentifier::ToString(table_name));

@@ -248,6 +248,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! That DuckLake, null if there is none
+	shared_ptr<AttachedDatabase> GetMetadataCatalogUser();
 	bool IsInitialized() const {
 		return initialized;
 	}

@@ -17,7 +17,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/attach_keeps_quack_cache')
 
 query I
-SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%quack_clear_cache%'
+SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE 'CALL %refresh_catalog := true%'
 ----
 1
 
@@ -39,7 +39,7 @@ SELECT i FROM lake.t
 42
 
 query I
-SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%quack_clear_cache%'
+SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE 'CALL %refresh_catalog := true%'
 ----
 0
 

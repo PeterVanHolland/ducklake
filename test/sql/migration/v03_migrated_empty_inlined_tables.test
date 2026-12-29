@@ -147,3 +147,75 @@ query I
 FROM expired.dropped
 ----
 1
+
+# a column that was dropped and added again keeps the value that was inlined for the new one
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_migrated_empty_inlined_tables_readded.db' AS readded
+(DATA_PATH '{TEST_DIR}/v03_migrated_empty_inlined_tables_readded', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE readded.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO readded.t VALUES (1, 10)
+
+statement ok
+ALTER TABLE readded.t DROP COLUMN b
+
+statement ok
+INSERT INTO readded.t VALUES (2)
+
+statement ok
+ALTER TABLE readded.t ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO readded.t VALUES (3, 30)
+
+statement ok
+ALTER TABLE readded.t ADD COLUMN c INTEGER
+
+# as the migration left it, the inlined table of the schema version without b holds no rows
+statement ok
+DELETE FROM meta.ducklake_inlined_data_1_2
+
+statement ok
+UPDATE meta.ducklake_schema_versions SET begin_snapshot = 1
+
+# without its snapshots nothing tells the columns of that schema version
+statement ok
+CALL ducklake_expire_snapshots('readded', versions => [3, 4])
+
+statement ok
+DETACH readded
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_migrated_empty_inlined_tables_readded.db' AS readded
+(DATA_PATH '{TEST_DIR}/v03_migrated_empty_inlined_tables_readded')
+
+query III
+FROM readded.t ORDER BY a
+----
+1	NULL	NULL
+3	30	NULL
+
+statement ok
+CHECKPOINT readded
+
+query III
+FROM readded.t ORDER BY a
+----
+1	NULL	NULL
+3	30	NULL
+
+statement ok
+DETACH readded
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_migrated_empty_inlined_tables_readded.db' AS readded
+(DATA_PATH '{TEST_DIR}/v03_migrated_empty_inlined_tables_readded')
+
+query III
+FROM readded.t ORDER BY a
+----
+1	NULL	NULL
+3	30	NULL

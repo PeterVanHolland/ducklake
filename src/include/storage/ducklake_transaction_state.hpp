@@ -31,6 +31,8 @@ struct DuckLakeCommitContext {
 	std::function<unique_ptr<QueryResult>(string)> conflict_query_executor;
 	//! The query of the latest snapshot, its table stats and the changes since the transaction snapshot
 	string snapshot_and_stats_query;
+	//! The same query without the bound of its head, read when the bounded one finds no head, empty without a bound
+	string unbounded_snapshot_and_stats_query;
 	//! Whether the inlined file deletion table of a table exists, it is created lazily
 	std::function<bool(TableIndex)> inlined_file_deletion_table_exists;
 	//! The inlined data tables and inlined deletion tables of the catalog, a branch drop clears their rows

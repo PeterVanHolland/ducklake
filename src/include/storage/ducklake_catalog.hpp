@@ -490,6 +490,14 @@ public:
 		return Value();
 	}
 
+	//! The head that an attach of main read last, a hint for its next lookup of the head
+	idx_t KnownHeadSnapshot() const {
+		return known_head_snapshot;
+	}
+	void SetKnownHeadSnapshot(idx_t snapshot_id) {
+		known_head_snapshot = snapshot_id;
+	}
+
 	std::recursive_mutex &GetMetadataQueryLock() {
 		return *metadata_query_lock;
 	}
@@ -703,6 +711,7 @@ private:
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
+	atomic<idx_t> known_head_snapshot {0};
 	//! Serializes metadata statements on the shared metadata connection
 	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone

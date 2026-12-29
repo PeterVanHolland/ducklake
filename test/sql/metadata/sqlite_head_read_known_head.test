@@ -1,0 +1,216 @@
+# name: test/sql/metadata/sqlite_head_read_known_head.test
+# description: A SQLite catalog scans for its head from the head that it read last, not over every snapshot
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+loop i 0 2
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t
+----
+[1, 2]
+
+endloop
+
+# only the first transaction of the attach reads the head over all snapshots
+query II
+SELECT count(*) FILTER (query NOT LIKE '%snapshot_id >= %'),
+       count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %snapshot_id >= 3);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a catalog that is put back to an older state under the attach has no snapshot from the known head on
+statement ok
+DELETE FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 3
+
+statement ok
+DELETE FROM meta.ducklake_snapshot WHERE snapshot_id = 3
+
+query I
+SELECT id FROM dl.current_snapshot()
+----
+2
+
+query I
+SELECT list(id ORDER BY id) FROM dl.t
+----
+[1]
+
+# the head was looked up from snapshot 3 on, then over all snapshots, and from snapshot 2 on after that
+query III
+SELECT count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %snapshot_id >= 3);%'),
+       count(*) FILTER (query NOT LIKE '%snapshot_id >= %'),
+       count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE %snapshot_id >= 2);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
+----
+1	1	1
+
+statement ok
+DETACH dl
+
+# a branch attach reads the head of its chain over all snapshots of the chain
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_dev.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_dev_files',
+    METADATA_CATALOG 'lake_meta', DUCKLAKE_VERSION '2.0-dev1', META_JOURNAL_MODE 'wal')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_dev.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_dev_files',
+    METADATA_CATALOG 'lake_meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (1)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+loop i 0 2
+
+query I
+SELECT list(id ORDER BY id) FROM dev.t
+----
+[1, 2]
+
+endloop
+
+query II
+SELECT count(*) FILTER (query NOT LIKE '%snapshot_id >= %'), count(*) FILTER (query LIKE '%snapshot_id >= %')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'dev' AND query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
+----
+2	0
+
+# the attach of main looks from its known head on its own chain, the branch holds newer snapshots
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+query II
+SELECT count(*) FILTER (query NOT LIKE '%snapshot_id >= %'),
+       count(*) FILTER (query LIKE '%ducklake_snapshot WHERE (branch_id = 0) AND snapshot_id >= 1);%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'lake' AND query LIKE 'SELECT snapshot_id, schema_version, next_catalog_id,%'
+----
+0	1
+
+# the catalog loses the snapshot of an open transaction, its conflict check finds no head from there on
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_create_branch('lake', 'b')
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot_changes WHERE snapshot_id = 2 AND branch_id = 0
+
+statement ok
+DELETE FROM lake_meta.ducklake_snapshot WHERE snapshot_id = 2 AND branch_id = 0
+
+statement error con1
+COMMIT
+----
+but another transaction has expired the snapshot
+
+# the conflict check looked from snapshot 2 on, then over all snapshots of main
+query II
+SELECT count(*) FILTER (statement LIKE '%WHERE (branch_id = 0) AND snapshot_id >= 2) UNION ALL%') > 0,
+       count(*) FILTER (statement LIKE '%ducklake_snapshot WHERE branch_id = 0) UNION ALL%') > 0
+FROM (SELECT regexp_replace(query, '\s+', ' ', 'g') AS statement FROM duckdb_logs_parsed('DuckLakeMetadata')
+      WHERE catalog = 'lake')
+----
+true	true
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake
+
+# a catalog from before 2.0 has the bound in its head read and in the conflict check of a retry too
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_v11.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_v11_files',
+    METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '1.1', META_JOURNAL_MODE 'wal')
+
+statement ok
+CREATE TABLE old.t (id INTEGER)
+
+statement ok
+INSERT INTO old.t VALUES (1)
+
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the second commit checks for conflicts with the first one
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+INSERT INTO old.t VALUES (2)
+
+statement ok con2
+INSERT INTO old.t VALUES (3)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*) FILTER (query LIKE '%(SELECT MAX(snapshot_id) FROM %ducklake_snapshot WHERE snapshot_id >= 2);%') > 0,
+       count(*) FILTER (regexp_replace(query, '\s+', ' ', 'g') LIKE '%snapshot WHERE snapshot_id >= 2) UNION ALL%') > 0
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'old'
+----
+true	true
+
+query I
+SELECT list(id ORDER BY id) FROM old.t
+----
+[1, 2, 3]

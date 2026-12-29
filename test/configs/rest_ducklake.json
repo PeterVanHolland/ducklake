@@ -227,6 +227,8 @@
         "test/sql/time_travel/time_travel_local_changes.test",
         "test/sql/transaction/transaction_inlining.test",
         "test/sql/types/blob_binary_as_string.test",
+        "test/sql/types/interval_micros.test",
+        "test/sql/types/interval_micros_branch.test",
         "test/sql/types/map.test",
         "test/sql/types/timetz_offset.test",
         "test/sql/types/timetz_offset_branch.test",

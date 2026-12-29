@@ -191,6 +191,7 @@
         "test/sql/types/timetz_offset_version.test",
         "test/sql/types/timetz_offset_writes.test",
         "test/sql/types/interval_micros.test",
+        "test/sql/types/interval_micros_branch.test",
         "test/sql/types/interval_micros_version.test"
       ]
     },

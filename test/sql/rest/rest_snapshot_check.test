@@ -238,3 +238,5 @@ query I
 SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'dl' AND schema_name = 's'
 ----
 1
+
+include test/template/rest_teardown.test_template

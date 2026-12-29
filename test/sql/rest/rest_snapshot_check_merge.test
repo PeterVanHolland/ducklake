@@ -64,3 +64,5 @@ FROM dl.t ORDER BY i
 1	NULL
 2	20
 3	30
+
+include test/template/rest_teardown.test_template

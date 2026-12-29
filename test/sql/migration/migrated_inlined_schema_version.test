@@ -95,20 +95,21 @@ SELECT a, b FROM between.s ORDER BY ALL
 10	1
 20	2
 
-# the fields of d.s, the type of e.b and the names of the columns of k changed before the first rows of their inlined
-# tables, which the tables as created still read as far as they have the columns
-query I
-SELECT s.y FROM between.d ORDER BY ALL
+# the fields of d.s and the type of e.b changed before the first rows of their inlined tables, the snapshots of the
+# schema versions of those tables still have the columns they were created with
+query II
+SELECT s.y, b FROM between.d ORDER BY ALL
 ----
-20
-NULL
+20	200
+NULL	100
 
-query I
-SELECT a FROM between.e WHERE b IS NULL OR b > -1 ORDER BY ALL
+query II
+SELECT a, b FROM between.e ORDER BY ALL
 ----
-1
-2
+1	NULL
+2	20
 
+# the columns of k were renamed before that schema version, the table as created still reads its rows as before
 query I
 SELECT x FROM between.k ORDER BY ALL
 ----
@@ -128,8 +129,18 @@ SELECT a, b FROM between.w ORDER BY ALL
 1	10
 2	20
 
-statement ok
+# the inlined table of k has other columns than any table that its rows could confirm, so its rows are not flushed
+statement error
 CALL ducklake_flush_inlined_data('between')
+----
+the columns of its rows cannot be told
+
+foreach flushed r w d e
+
+statement ok
+CALL ducklake_flush_inlined_data('between', table_name => '{flushed}')
+
+endloop
 
 query III
 SELECT s.x, s.y, b FROM between.r ORDER BY b
@@ -143,17 +154,17 @@ SELECT a, b FROM between.w ORDER BY ALL
 1	10
 2	20
 
-query I
-SELECT s.y FROM between.d ORDER BY ALL
+query II
+SELECT s.y, b FROM between.d ORDER BY ALL
 ----
-20
-NULL
+20	200
+NULL	100
 
-query I
-SELECT a FROM between.e WHERE b IS NULL OR b > -1 ORDER BY ALL
+query II
+SELECT a, b FROM between.e ORDER BY ALL
 ----
-1
-2
+1	NULL
+2	20
 
 query I
 SELECT x FROM between.k ORDER BY ALL
@@ -161,7 +172,14 @@ SELECT x FROM between.k ORDER BY ALL
 20
 NULL
 
-# the flush wrote the inlined rows to files with their columns, the migration to 2.0 converts none
+# the migration to 2.0 converts no inlined rows, it takes the catalog without the rows of k and their snapshots
+statement ok
+DELETE FROM between.k
+
+statement ok
+CALL ducklake_expire_snapshots('between', older_than => now())
+
+# the flush wrote the other inlined rows to files with their columns
 statement ok
 DETACH between
 
@@ -187,7 +205,19 @@ SELECT a, b FROM between.w ORDER BY ALL
 1	10
 2	20
 
-# the same once the snapshots of those schema versions are expired
+query II
+SELECT s.y, b FROM between.d ORDER BY ALL
+----
+20	200
+NULL	100
+
+query II
+SELECT a, b FROM between.e ORDER BY ALL
+----
+1	NULL
+2	20
+
+# once the snapshots of those schema versions are expired, the first row of an inlined table tells its table
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/migrated_inlined_schema_version_expired.db' AS between_expired
 	(DATA_PATH '{TEST_DIR}/migrated_inlined_schema_version_expired', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.1',
@@ -214,8 +244,23 @@ SELECT a, b FROM between_expired.w ORDER BY ALL
 1	10
 2	20
 
+# the first rows of d and e do not confirm their tables, a flush with the tables as created would lose their b
+statement error
+CALL ducklake_flush_inlined_data('between_expired', table_name => 'd')
+----
+the columns of its rows cannot be told
+
+statement error
+CALL ducklake_flush_inlined_data('between_expired', table_name => 'e')
+----
+the columns of its rows cannot be told
+
+foreach flushed t n s r w
+
 statement ok
-CALL ducklake_flush_inlined_data('between_expired')
+CALL ducklake_flush_inlined_data('between_expired', table_name => '{flushed}')
+
+endloop
 
 query II
 SELECT a, b FROM between_expired.t ORDER BY ALL

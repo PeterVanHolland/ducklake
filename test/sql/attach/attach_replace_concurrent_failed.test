@@ -1,0 +1,40 @@
+# name: test/sql/attach/attach_replace_concurrent_failed.test
+# description: two connections replace a DuckLake on SQLite at the same time and one of the replacements fails
+# group: [attach]
+
+require ducklake
+
+require sqlite_scanner
+
+loop j 0 21
+
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/replace_failed_{j}.db' AS lake (DATA_PATH '{TEST_DIR}/replace_failed_{j}/', METADATA_CATALOG 'meta')
+
+endloop
+
+concurrentloop k 0 2
+
+loop j 1 21
+
+onlyif k=0
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/replace_failed_{j}.db' AS lake (METADATA_CATALOG 'meta')
+
+onlyif k=1
+statement error
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/replace_failed_0.db' AS lake (METADATA_CATALOG 'meta', SNAPSHOT_VERSION 999)
+----
+No snapshot found at version 999
+
+endloop
+
+endloop
+
+statement ok con1
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/replace_failed_1.db' AS lake (METADATA_CATALOG 'meta')
+
+query II con1
+SELECT 42, snapshot_id FROM ducklake_snapshots('lake')
+----
+42	0

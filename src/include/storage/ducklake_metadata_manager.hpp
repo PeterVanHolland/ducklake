@@ -1444,6 +1444,8 @@ protected:
 	string OrderTermExpression(const DuckLakeFileListOrder &order);
 	//! Whether a file order of the listing renders as an ORDER BY on the statistics
 	bool OrdersByStats(const vector<DuckLakeFileListOrder> &file_order);
+	//! Sets ended_max_snapshot of the files that end after the snapshot, if a file written after it can hold their rows
+	void MarkEndedFiles(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);
 	//! The snapshot placeholders of the query are replaced later, unless an override does it
 	virtual string GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                     const FilterPushdownInfo *filter_info,

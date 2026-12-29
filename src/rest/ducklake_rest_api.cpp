@@ -2003,7 +2003,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSel
 	                                                             value.published_inlined_data,
 	                                                             !RESTIsNull(value.published_inlined_data));
 	result.Add("page_tokens", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.page_tokens));
-	result.Add("ended_files", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTEndedFile>>>(writer, value.ended_files));
+	RESTWriteOptional<RESTListCodec<RESTObjectCodec<RESTEndedFile>>>(writer, result, "ended_files", value.ended_files,
+	                                                                 !RESTIsNull(value.ended_files));
 	result.Add("aggregate_results",
 	           RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTAggregateResult>>>(writer, value.aggregate_results));
 	result.Add("column_mappings", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeColumnMappingInfo>>>(

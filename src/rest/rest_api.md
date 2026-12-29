@@ -481,7 +481,7 @@ Response:
 | `inlined_data` | Arrow table (optional) | Sent as the Arrow IPC stream of the part `inlined_data`, see [Arrow](#arrow). The inlined rows of the table, absent if it has no inlined data. |
 | `published_inlined_data` | [`PublishedInlinedData`](#publishedinlineddata) (optional) | Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages. |
 | `page_tokens` | list of `string` (default `[]`) | The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files of the response and the files of all its pages. |
-| `ended_files` | list of [`EndedFile`](#endedfile) (default `[]`) | The files of the response that end after the snapshot of the scan without a rewrite of the table. A file that was written after that snapshot and embeds row ids skips the rows that such a file holds. |
+| `ended_files` | list of [`EndedFile`](#endedfile) (optional) | The files of the response that end after the snapshot of the scan without a rewrite of the table. A file that was written after that snapshot and embeds row ids skips the rows that such a file holds, the field is absent if the scan has no file that was written after it. |
 | `aggregate_results` | list of [`AggregateResult`](#aggregateresult) (default `[]`) | The results of the `aggregates` of the request, in their order. |
 | `column_mappings` | list of [`NameMap`](#namemap) (default `[]`) | The column mappings that the files of the response refer to (by their `mapping_id`), and that the client does not have. They map the columns of files that were added with `ducklake_add_data_files` by name. |
 

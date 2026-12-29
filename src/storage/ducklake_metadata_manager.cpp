@@ -5779,8 +5779,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		              ", del.begin_snapshot";
 	} else {
 		select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
-		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.end_snapshot, "
-		              "data.record_count, data.mapping_id, " +
+		              ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
 		              GetDeleteFileSelectList("del") + stats_select_list;
 		if (catalog.OnBranch()) {
 			// the segments of the add events give the caps of an inherited data file and of its delete file
@@ -5888,15 +5887,6 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 	}
 
 	vector<DuckLakeFileListEntry> files;
-	//! A file of the list that ends after the snapshot
-	struct EndedFile {
-		idx_t position;
-		idx_t end_snapshot;
-		idx_t max_snapshot;
-		idx_t record_count;
-	};
-	vector<EndedFile> ended_files;
-	auto last_end = snapshot;
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
 		idx_t col_idx = 0;
@@ -5905,14 +5895,6 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 		file_entry.row_id_start = OptIdx(row, col_idx++);
 		file_entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		auto partial_max = OptIdx(row, col_idx++);
-		auto end_snapshot = OptIdx(row, col_idx++);
-		if (end_snapshot.IsValid()) {
-			auto max_snapshot = partial_max.IsValid() ? partial_max : file_entry.snapshot_id;
-			ended_files.push_back(
-			    {files.size(), end_snapshot.GetIndex(), max_snapshot.GetIndex(), row.GetValue<idx_t>(col_idx)});
-			last_end.snapshot_id = MaxValue(last_end.snapshot_id, end_snapshot.GetIndex());
-		}
-		col_idx++;
 		file_entry.mapping_id = ReadMappingId(row, col_idx);
 		file_entry.delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		for (auto &column_field_index : runtime_filter_stats_columns) {
@@ -5958,22 +5940,53 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 		files.push_back(std::move(file_entry));
 	}
-	if (!ended_files.empty()) {
-		// a rewrite replaces a file from its own snapshot on, no file holds the rows of that file before it
-		auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, snapshot, last_end);
-		for (auto &ended_file : ended_files) {
-			if (rewrite_snapshots.count(ended_file.end_snapshot)) {
-				continue;
-			}
-			auto &file_entry = files[ended_file.position];
-			file_entry.ended_max_snapshot = ended_file.max_snapshot;
-			file_entry.file.row_count = ended_file.record_count;
-		}
-	}
+	MarkEndedFiles(table_id, snapshot, files);
 	if (!OrdersByStats(file_order)) {
 		RestoreFileIdOrder(files);
 	}
 	return files;
+}
+
+void DuckLakeMetadataManager::MarkEndedFiles(TableIndex table_id, DuckLakeSnapshot snapshot,
+                                             vector<DuckLakeFileListEntry> &files) {
+	// only a file written after the snapshot can hold the rows of a file that ends later
+	auto written_later = [&](const DuckLakeFileListEntry &file) {
+		return file.file_id.index >= snapshot.next_file_id;
+	};
+	if (std::none_of(files.begin(), files.end(), written_later)) {
+		return;
+	}
+	auto result = Query(snapshot, StringUtil::Format(R"(
+SELECT data_file_id, end_snapshot, COALESCE(partial_max, begin_snapshot), record_count
+FROM %s data
+WHERE table_id = %d AND {SNAPSHOT_ID} >= begin_snapshot AND {SNAPSHOT_ID} < end_snapshot)",
+	                                                 DataFiles(table_id), table_id.index));
+	result->ThrowIfError("Failed to get the ends of the data files from DuckLake: ");
+	struct EndedFile {
+		idx_t end_snapshot;
+		idx_t max_snapshot;
+		idx_t record_count;
+	};
+	unordered_map<idx_t, EndedFile> ended_files;
+	auto last_end = snapshot;
+	for (auto &row : *result) {
+		EndedFile ended_file {row.GetValue<idx_t>(1), row.GetValue<idx_t>(2), row.GetValue<idx_t>(3)};
+		last_end.snapshot_id = MaxValue(last_end.snapshot_id, ended_file.end_snapshot);
+		ended_files.emplace(row.GetValue<idx_t>(0), ended_file);
+	}
+	if (ended_files.empty()) {
+		return;
+	}
+	// a rewrite replaces a file from its own snapshot on, no file holds the rows of that file before it
+	auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, snapshot, last_end);
+	for (auto &file : files) {
+		auto entry = ended_files.find(file.file_id.index);
+		if (entry == ended_files.end() || rewrite_snapshots.count(entry->second.end_snapshot)) {
+			continue;
+		}
+		file.ended_max_snapshot = entry->second.max_snapshot;
+		file.file.row_count = entry->second.record_count;
+	}
 }
 
 vector<DuckLakeFileListEntry>

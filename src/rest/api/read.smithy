@@ -213,8 +213,9 @@ operation Select {
         page_tokens: StringList = []
 
         /// The files of the response that end after the snapshot of the scan without a rewrite of the table.
-        /// A file that was written after that snapshot and embeds row ids skips the rows that such a file holds.
-        ended_files: EndedFileList = []
+        /// A file that was written after that snapshot and embeds row ids skips the rows that such a file holds, the
+        /// field is absent if the scan has no file that was written after it.
+        ended_files: EndedFileList
 
         /// The results of the `aggregates` of the request, in their order.
         aggregate_results: AggregateResultList = []

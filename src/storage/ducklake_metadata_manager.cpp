@@ -3778,12 +3778,19 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedTableSnapshot(TableIndex tab
 				stored_columns.push_back(column_idx);
 			}
 		}
+		// the table of the last row when the rows were written for more than one table
+		optional_ptr<DuckLakeTableEntry> last_table;
 		auto has_columns = [&](const DuckLakeTableEntry &entry) {
 			auto &columns = entry.GetColumns();
 			if (columns.PhysicalColumnCount() != stored_columns.size()) {
 				return false;
 			}
 			for (auto &column : columns.Physical()) {
+				// the last row was written by position, under another field its value would be lost
+				if (last_table && entry.GetFieldId(column.Physical()).GetFieldIndex() !=
+				                      last_table->GetFieldId(column.Physical()).GetFieldIndex()) {
+					return false;
+				}
 				auto column_idx = stored_columns[column.Physical().index];
 				if (column.Name().GetIdentifierName() != names[column_idx].GetIdentifierName()) {
 					return false;
@@ -3841,6 +3848,13 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedTableSnapshot(TableIndex tab
 				auto written_entry = catalog.GetEntryById(transaction, written, table_id);
 				if (written_entry) {
 					written_table = written_entry->Cast<DuckLakeTableEntry>();
+				}
+			} else {
+				DuckLakeSnapshot last(last_written.GetIndex(), DConstants::INVALID_INDEX, 0, 0);
+				auto last_entry = catalog.GetEntryById(transaction, last, table_id);
+				if (last_entry && last_entry->Cast<DuckLakeTableEntry>().GetColumns().PhysicalColumnCount() ==
+				                      stored_columns.size()) {
+					last_table = last_entry->Cast<DuckLakeTableEntry>();
 				}
 			}
 		}

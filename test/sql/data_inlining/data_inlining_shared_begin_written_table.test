@@ -201,3 +201,90 @@ query I
 SELECT other FROM __ducklake_metadata_dl.ducklake_inlined_data_4_12
 ----
 10
+
+# rows of two tables in one inlined table, the later row of r was written for another b, that of s for another default
+statement ok
+CREATE TABLE dl.r (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (3, 30)
+
+statement ok
+ALTER TABLE dl.r DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.r VALUES (4, 40)
+
+statement ok
+CREATE TABLE dl.s (a INTEGER, b INTEGER)
+
+statement ok
+ALTER TABLE dl.s DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.s ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.s VALUES (3, 30)
+
+statement ok
+ALTER TABLE dl.s ALTER COLUMN a SET DEFAULT 5
+
+statement ok
+INSERT INTO dl.s (b) VALUES (40)
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_5_14 FROM __ducklake_metadata_dl.ducklake_inlined_data_5_16
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_6_19 FROM __ducklake_metadata_dl.ducklake_inlined_data_6_20
+
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE schema_version IN (16, 20)
+
+foreach table_id 5 6
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = (
+	SELECT begin_snapshot FROM __ducklake_metadata_dl.ducklake_table WHERE table_id = {table_id})
+WHERE table_id = {table_id}
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# no table has the columns of both rows of r, a flush with the table as created would lose the 40
+statement error
+CALL ducklake_flush_inlined_data('dl', table_name => 'r')
+----
+the columns of its rows cannot be told
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 's')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+query II
+SELECT a, b FROM __ducklake_metadata_dl.ducklake_inlined_data_5_14 ORDER BY a
+----
+3	30
+4	40
+
+query II
+SELECT * FROM dl.s ORDER BY b
+----
+3	30
+5	40

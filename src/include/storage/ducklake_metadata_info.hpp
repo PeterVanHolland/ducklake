@@ -95,6 +95,8 @@ struct DuckLakeColumnInfo {
 struct DuckLakeInlinedTableInfo {
 	Identifier table_name;
 	idx_t schema_version;
+	//! The branch that registered the table, 0 for main
+	idx_t branch_id = 0;
 };
 
 //! The schema versions of the creation and the last schema change of a table
@@ -359,6 +361,8 @@ struct DuckLakeBranchStep {
 	idx_t snapshot_id;
 	//! Whether the snapshot row exists, an expiry deletes it and keeps the changes row
 	bool has_snapshot;
+	//! The change list of the snapshot, empty without a changes row
+	string changes_made;
 };
 
 //! The snapshot ids of a side that have no snapshot row
@@ -367,6 +371,17 @@ struct DuckLakeExpiredBranchSteps {
 	//! The oldest and the newest of them, read when there is one
 	idx_t first_snapshot = 0;
 	idx_t last_snapshot = 0;
+};
+
+//! A version row of a table in the view of a side, with whether it lives at the two ends of the side
+struct DuckLakeTableVersion {
+	TableIndex table_id;
+	idx_t begin_snapshot;
+	SchemaIndex schema_id;
+	string table_name;
+	//! Whether the row lives at the head of the side, and at the snapshot the side begins above
+	bool at_head;
+	bool at_shared;
 };
 
 //! The row of the id counter table, the next catalog id and file id of every branch
@@ -387,12 +402,16 @@ struct DuckLakeBranchInfo {
 	//! The parent branch and the snapshot of it the branch continues from, unset on main
 	optional_idx parent_id;
 	optional_idx parent_branch_snapshot;
+	//! Whether the parent held a name when the branch was queued, false on a committed row
+	bool parent_named = false;
 };
 
-//! The inlined tables a branch drop clears
+//! The inlined tables a commit clears for the branches it deletes, and the inlined data tables it drops
 struct DuckLakeInlinedTables {
 	vector<Identifier> payloads;
 	vector<Identifier> deletion_tables;
+	//! The inlined data tables each branch a commit ends registered, by the id of the branch
+	map<idx_t, vector<Identifier>> branch_payloads;
 };
 
 //! A snapshot of a merged branch and the snapshot of the target it becomes
@@ -417,6 +436,8 @@ struct DuckLakeMergedDeleteFile {
 	idx_t begin_snapshot = 0;
 	//! The newest snapshot the file holds, set when it holds deletions of more than one snapshot
 	optional_idx partial_max;
+	//! The snapshot at which the branch ended the file, as a rewrite of its data file does
+	optional_idx end_snapshot;
 	//! What a reader of the file and the writer of its successor need
 	DeleteFileFormat format = DeleteFileFormat::PARQUET;
 	idx_t file_size_bytes = 0;
@@ -424,6 +445,8 @@ struct DuckLakeMergedDeleteFile {
 	string encryption_key;
 	string data_file_path;
 	bool data_file_path_is_relative = false;
+	//! The table the row of the data file names
+	TableIndex data_file_table_id;
 	//! The delete file of the target that the file of the branch stands in for
 	DuckLakeOverwrittenDeleteFile replaced;
 	bool replaced_path_is_relative = false;
@@ -463,14 +486,17 @@ struct DuckLakeMergedDataFile {
 
 //! A branch that a commit merges into the branch it continues from, or rebases onto the head of that branch
 struct DuckLakeBranchMerge {
+	//! The branch, its parent fields name the target and the snapshot of it that the source continues from
 	DuckLakeBranchInfo branch;
+	//! The rows the merge replays, those of the branch and the commits a reset kept on a row without a name
+	DuckLakeBranchChain source = DuckLakeBranchChain::Main();
 	//! Whether the commit rebases the branch
 	bool rebase = false;
 	//! The branch that takes the rows of the branch
 	idx_t moved_to = 0;
-	//! The newest snapshot the branch holds itself, the snapshot it continues from when it holds none
+	//! The newest snapshot of the source, the snapshot the branch continues from when the source holds none
 	idx_t head = 0;
-	//! The highest schema version the snapshots of the branch recorded, zero when it holds none
+	//! The highest schema version the snapshots of the source recorded, zero when it holds none
 	idx_t schema_version = 0;
 	//! How far the target has moved since the fork, its snapshots and schema versions the branch lands above
 	idx_t snapshot_offset = 0;
@@ -628,6 +654,8 @@ struct DuckLakeFileListEntry {
 	set<idx_t> inlined_file_deletions;
 	//! The snapshots of the inlined file deletions that other branches of the chain wrote, by row position
 	unordered_map<idx_t, idx_t> inherited_inlined_deletions;
+	//! The snapshots of the inlined file deletions that the attached branch wrote, by row position
+	unordered_map<idx_t, idx_t> own_inlined_deletions;
 	//! Column min/max values for runtime filter pushdown
 	unordered_map<idx_t, DuckLakeFileColumnStats> column_min_max;
 	//! The rows of committed inlined data, when they are read before the file list
@@ -683,6 +711,8 @@ struct DuckLakeFileListExtendedEntry {
 	idx_t delete_count = 0;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
+	//! The branch that registered the inlined data table of the entry, 0 for main and for every other entry
+	idx_t registrar_branch_id = 0;
 };
 
 struct DuckLakeCompactionBaseFileData {
@@ -715,6 +745,12 @@ struct DuckLakeRehomedRowEnd {
 };
 //! The ends other branches wrote on the versions of a flushed table, keyed by (row_id, begin_snapshot)
 using DuckLakeRehomedRowEnds = map<pair<int64_t, int64_t>, vector<DuckLakeRehomedRowEnd>>;
+
+//! The ends on the inlined rows of a flush
+struct DuckLakeInlinedRowEnds {
+	DuckLakeDeletedRowVersions deleted_rows;
+	DuckLakeRehomedRowEnds rehomed_rows;
+};
 
 struct DuckLakeFileForCleanup {
 	DataFileIndex id;

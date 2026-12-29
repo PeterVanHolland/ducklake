@@ -471,7 +471,8 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
                                                                    const string &inlined_table_name,
                                                                    const vector<string> &columns_to_read) {
 	idx_t schema_version;
-	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version);
+	optional_idx branch_id;
+	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version, branch_id);
 	if (!table_id.IsValid()) {
 		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", inlined_table_name);
 	}
@@ -694,7 +695,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadMetadataTable(const string &tab
 	throw NotImplementedException("DuckLake REST catalogs do not have metadata tables to read");
 }
 
-vector<string> RESTMetadataManager::GetKnownFilePaths() {
+vector<string> RESTMetadataManager::GetKnownFilePaths(CleanupType, const string &) {
 	ThrowMaintenanceOnServer("deleting orphaned files");
 }
 

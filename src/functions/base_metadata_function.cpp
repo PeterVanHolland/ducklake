@@ -26,7 +26,7 @@ static bool IsFilterTimestamp(const timestamp_t timestamp) {
 string DuckLakeTableFunctionUtil::FormatTimestampOlderThan(const string &option, const string &interval_str) {
 	interval_t interval;
 	if (!Interval::FromString(interval_str, interval)) {
-		throw InvalidInputException("Failed to parse interval: '%s'", interval_str);
+		throw InvalidInputException("The %s option '%s' is not an interval", option, interval_str);
 	}
 	auto current_time = Timestamp::GetCurrentTimestamp();
 	auto target_timestamp = SubtractOperator::Operation<timestamp_t, interval_t, timestamp_t>(current_time, interval);

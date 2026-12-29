@@ -25,7 +25,7 @@ foreach metadata_table ducklake_data_file ducklake_delete_file
 
 statement ok
 UPDATE __ducklake_metadata_lake.{metadata_table}
-SET path = '{TEST_DIR}/orphan_moved_home_old/orphan_moved_home_files/main/t/' || path, path_is_relative = false
+SET path = '/orphan_moved_home_old/orphan_moved_home_files/main/t/' || path, path_is_relative = false
 
 endloop
 

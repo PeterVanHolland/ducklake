@@ -647,6 +647,10 @@ DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction, DuckLakeS
 	auto &cache = GetObjectCacheInstance();
 	auto key = SchemaCacheKey(snapshot.schema_version);
 	auto older_key = SchemaCacheKey(snapshot.schema_version, false);
+	// a client reads what an expiry left of its snapshot, also beside the whole set of an older transaction
+	bool client_read =
+	    expirable_read && !transaction.AppliesCommit() && transaction.GetMetadataManager().ReadsClientSnapshot();
+	expirable_read = expirable_read && !client_read;
 	// a set that is not whole is no entry of a query, it serves lookups of older versions or its own transaction
 	auto get_partial = [&]() {
 		auto partial = expirable_read ? nullptr : cache.Get<DuckLakeSchemaCacheEntry>(older_key);
@@ -657,7 +661,7 @@ DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction, DuckLakeS
 		return transaction.GetLocalSchemaCacheEntry(snapshot.schema_version, expirable_read);
 	};
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
-	if (!cached) {
+	if (!cached || (client_read && cache.Get<DuckLakeSchemaCacheEntry>(older_key))) {
 		auto partial = get_partial();
 		if (partial) {
 			return partial;

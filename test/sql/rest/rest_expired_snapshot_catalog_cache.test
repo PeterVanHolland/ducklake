@@ -1,0 +1,86 @@
+# name: test/sql/rest/rest_expired_snapshot_catalog_cache.test
+# description: A request at an expired snapshot leaves a direct transaction at that snapshot its whole catalog
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS served (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
+
+set variable rest_server <variable:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client
+
+statement ok
+CREATE TABLE served.keep AS SELECT range AS i FROM range(100)
+
+statement ok
+CREATE TABLE served.t AS SELECT range AS i FROM range(100)
+
+statement ok client_con
+BEGIN
+
+query I client_con
+SELECT sum(i) FROM client.keep
+----
+4950
+
+# this transaction holds the snapshot of the client and has not read its catalog yet
+statement ok direct_con
+BEGIN
+
+query I direct_con
+SELECT id FROM ducklake_current_snapshot('served')
+----
+2
+
+statement ok
+DROP TABLE served.t
+
+statement ok
+CALL ducklake_expire_snapshots('served', older_than => now())
+
+query I client_con
+SELECT sum(i) FROM client.keep
+----
+4950
+
+query II direct_con
+SELECT count(*), sum(i) FROM served.t
+----
+100	4950
+
+query I direct_con
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'served' ORDER BY ALL
+----
+keep
+t
+
+query I client_con
+SELECT sum(i) FROM client.keep
+----
+4950
+
+# the expiry removed the dropped table for the client
+statement error client_con
+SELECT sum(i) FROM client.t
+----
+does not exist at snapshot 2
+
+statement ok client_con
+ROLLBACK
+
+statement ok direct_con
+ROLLBACK
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(getvariable('rest_listen_uri'))

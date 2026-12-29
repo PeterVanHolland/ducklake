@@ -277,6 +277,13 @@ public:
 	void SetReadFileCounts(bool read_file_counts_p) {
 		read_file_counts = read_file_counts_p;
 	}
+	//! Whether the transaction reads at the snapshot of a REST client, which an expiry can have taken before it began
+	void SetReadsClientSnapshot(bool reads_client_snapshot_p) {
+		reads_client_snapshot = reads_client_snapshot_p;
+	}
+	bool ReadsClientSnapshot() const {
+		return reads_client_snapshot && !ShowsConcurrentCommits();
+	}
 	//! Whether the backend has changes of the transaction that are only written when the transaction commits
 	virtual bool HasPendingChanges() const {
 		return false;
@@ -1615,6 +1622,7 @@ protected:
 	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
 	bool rebuilds_snapshots = false;
 	bool read_file_counts = false;
+	bool reads_client_snapshot = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
 	//! Guards the memo, held across a lookup

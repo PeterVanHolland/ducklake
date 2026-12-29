@@ -162,6 +162,7 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshotById(idx_t snapshot_id) {
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
 	if (!RESTIsNull(snapshot)) {
+		GetMetadataManager().SetReadsClientSnapshot(true);
 		return snapshot;
 	}
 	if (!snapshot_id.IsValid()) {

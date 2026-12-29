@@ -198,3 +198,115 @@ query III
 SELECT a, b, d FROM dl.constrained
 ----
 1	5000000000	NULL
+
+# rows of three tables in one inlined table, the fields of s had each other's names for the second row of swapped and
+# quiet had one more column between its first two rows
+foreach table swapped quiet
+
+statement ok
+CREATE TABLE dl.{table} (id INTEGER, r STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => '{table}')
+
+statement ok
+ALTER TABLE dl.{table} RENAME COLUMN r TO s
+
+statement ok
+INSERT INTO dl.{table} VALUES (1, {'x': 10, 'y': 1})
+
+endloop
+
+foreach id 2 3
+
+statement ok
+ALTER TABLE dl.swapped RENAME COLUMN s.x TO q
+
+statement ok
+ALTER TABLE dl.swapped RENAME COLUMN s.y TO x
+
+statement ok
+ALTER TABLE dl.swapped RENAME COLUMN s.q TO y
+
+statement ok
+INSERT INTO dl.swapped VALUES ({id}, {'x': 10, 'y': 1})
+
+endloop
+
+statement ok
+ALTER TABLE dl.quiet ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE dl.quiet DROP COLUMN c
+
+statement ok
+INSERT INTO dl.quiet VALUES (2, {'x': 20, 'y': 2})
+
+statement ok
+ALTER TABLE dl.quiet ALTER COLUMN id SET DEFAULT 5
+
+statement ok
+INSERT INTO dl.quiet VALUES (3, {'x': 30, 'y': 3})
+
+foreach version 25 28
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_6_20
+FROM __ducklake_metadata_dl.ducklake_inlined_data_6_{version}
+
+endloop
+
+foreach version 30 31
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_7_22
+FROM __ducklake_metadata_dl.ducklake_inlined_data_7_{version}
+
+endloop
+
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE schema_version IN (25, 28, 30, 31)
+
+foreach table_id 6 7
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = (
+	SELECT begin_snapshot FROM __ducklake_metadata_dl.ducklake_table WHERE table_id = {table_id})
+WHERE table_id = {table_id}
+
+endloop
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT * FROM dl.quiet ORDER BY id
+----
+1	{'x': 10, 'y': 1}
+2	{'x': 20, 'y': 2}
+3	{'x': 30, 'y': 3}
+
+# the table of the first row would give the second row of swapped the values of the other field
+statement error
+CALL ducklake_flush_inlined_data('dl', table_name => 'swapped')
+----
+the columns of its rows cannot be told
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'quiet')
+
+query II
+SELECT * FROM dl.quiet ORDER BY id
+----
+1	{'x': 10, 'y': 1}
+2	{'x': 20, 'y': 2}
+3	{'x': 30, 'y': 3}
+
+query I
+SELECT COUNT(*) FROM __ducklake_metadata_dl.ducklake_inlined_data_6_20
+----
+3

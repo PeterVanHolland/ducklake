@@ -1,0 +1,62 @@
+# name: test/sql/data_inlining/inlined_table_created_before_second_alter.test
+# description: A transaction keeps reading a table that gets its first inlined table and a second ALTER after its read
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/inlined_table_created_before_second_alter', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.acc (id INTEGER, bal INTEGER)
+
+statement ok
+INSERT INTO lake.acc SELECT range + 1, 100 FROM range(8)
+
+statement ok
+ALTER TABLE lake.acc ADD COLUMN note VARCHAR
+
+statement ok reader
+BEGIN
+
+query II reader
+SELECT count(*), sum(bal) FROM lake.acc
+----
+8	800
+
+# the first inlined rows create the inlined table of the schema version that the reader read
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.acc VALUES (9, 100, 'new')
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+# behind a second ALTER the reader looks the table up at the schema version it read
+statement ok
+ALTER TABLE lake.acc ADD COLUMN extra INTEGER
+
+query II
+SELECT count(*), sum(bal) FROM lake.acc
+----
+9	900
+
+query II reader
+SELECT count(*), sum(bal) FROM lake.acc
+----
+8	800
+
+statement ok reader
+COMMIT

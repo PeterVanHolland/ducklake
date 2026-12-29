@@ -889,8 +889,27 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEnt
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }
 
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetKeptSchemaCacheEntry(const string &key) {
+	return schema_pins->GetKept(key);
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeTransaction::KeepSchemaCacheEntry(const string &key, shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	return schema_pins->Keep(key, std::move(entry));
+}
+
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
+}
+
+void DuckLakeTransaction::ForgetMetadataView() {
+	metadata_view_snapshot = DConstants::INVALID_INDEX;
+	schema_pins->ForgetKept();
+}
+
+void DuckLakeTransaction::InvalidateSchemaCache(idx_t schema_version) {
+	ducklake_catalog.InvalidateSchemaCache(schema_version);
+	schema_pins->ForgetKept();
 }
 
 const LocalTableChanges &DuckLakeTransaction::GetLocalChanges() const {
@@ -1076,6 +1095,7 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
 		metadata_transaction_released = true;
+		ForgetMetadataView();
 	}
 }
 
@@ -1754,7 +1774,7 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 		return metadata_manager->ExecuteDropInTransaction(q);
 	};
 	context.invalidate_schema_cache = [&](idx_t schema_version) {
-		ducklake_catalog.InvalidateSchemaCache(schema_version);
+		InvalidateSchemaCache(schema_version);
 	};
 	try {
 		DuckLakeTransactionState::DropEmptySupersededInlinedTables(context);
@@ -1849,7 +1869,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 				return;
 			}
 			for (auto &snapshot : expired) {
-				ducklake_catalog.InvalidateSchemaCache(snapshot.schema_version);
+				InvalidateSchemaCache(snapshot.schema_version);
 			}
 			if (metadata_manager->CommitsEachStatement()) {
 				// the batch has committed on the server, a failure must not repeat it
@@ -1996,6 +2016,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		metadata_manager->ClearInlinedTableCaches();
 		connection->BeginTransaction();
 		snapshot.reset();
+		ForgetMetadataView();
 	};
 	context.verify_retry = [&]() {
 		if (ExpiredSnapshotsInMetadataTransaction() && !ExpiresSnapshotsOnCommit()) {
@@ -2122,7 +2143,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return DuckLakeCatalog::ConstructStatsMap(stats, schema);
 	};
 	context.invalidate_schema_cache = [&](idx_t schema_version) {
-		ducklake_catalog.InvalidateSchemaCache(schema_version);
+		InvalidateSchemaCache(schema_version);
 	};
 	context.set_catalog_version = [&](idx_t schema_version) {
 		catalog_version = schema_version;
@@ -3196,7 +3217,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	}
 	set<idx_t> expired_ids;
 	for (auto &snapshot : expired) {
-		ducklake_catalog.InvalidateSchemaCache(snapshot.schema_version);
+		InvalidateSchemaCache(snapshot.schema_version);
 		expired_ids.insert(snapshot.id);
 	}
 	if (!expired_ids.empty()) {
@@ -3378,6 +3399,8 @@ DuckLakeSnapshot DuckLakeTransaction::GetLatestSnapshot() {
 	if (!snapshot) {
 		// no snapshot loaded yet for this transaction - load it
 		snapshot = metadata_manager->GetSnapshot();
+		metadata_view_snapshot = snapshot->snapshot_id;
+		reads_metadata_view = true;
 	} else if (branch_checked_query != GetActiveQuery()) {
 		// a later statement checks the row of the attached branch once
 		VerifyAttachedBranchRow();
@@ -3435,6 +3458,16 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot() {
 
 idx_t DuckLakeTransaction::GetNewestVisibleSnapshotId() {
 	return GetLatestSnapshot().snapshot_id;
+}
+
+idx_t DuckLakeTransaction::GetMetadataViewSnapshotId() {
+	idx_t view_snapshot = metadata_view_snapshot;
+	// no lookup of the newest snapshot for a transaction that was handed its snapshot
+	if (view_snapshot == DConstants::INVALID_INDEX && reads_metadata_view) {
+		view_snapshot = metadata_manager->GetSnapshot()->snapshot_id;
+		metadata_view_snapshot = view_snapshot;
+	}
+	return view_snapshot;
 }
 
 bool DuckLakeTransaction::HasLatestSnapshot() {

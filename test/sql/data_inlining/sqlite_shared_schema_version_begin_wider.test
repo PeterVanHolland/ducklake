@@ -111,10 +111,8 @@ CREATE TABLE __ducklake_metadata_dl.ducklake_inlined_data_1_2 AS
 FROM __ducklake_metadata_dl.ducklake_inlined_data_1_5
 
 statement ok
-INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_tables VALUES (1, 'ducklake_inlined_data_1_2', 2)
-
-statement ok
-DELETE FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE schema_version = 5
+UPDATE __ducklake_metadata_dl.ducklake_inlined_data_tables
+SET table_name = 'ducklake_inlined_data_1_2', schema_version = 2 WHERE schema_version = 5
 
 statement ok
 UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 1

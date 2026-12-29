@@ -2027,7 +2027,7 @@ void DuckLakeCatalog::FinishLoad(bool success) {
 	}
 }
 
-bool DuckLakeCatalog::WaitsForOtherCatalog(vector<shared_ptr<AttachedDatabase>> &lookups) {
+bool DuckLakeCatalog::WaitsForOtherCatalog(bool switches_branch, vector<shared_ptr<AttachedDatabase>> &lookups) {
 	if (!OwnsMetadataDatabase()) {
 		return false;
 	}
@@ -2035,6 +2035,10 @@ bool DuckLakeCatalog::WaitsForOtherCatalog(vector<shared_ptr<AttachedDatabase>> 
 	for (const auto &entry : attached_catalogs->catalogs) {
 		const auto &other = entry.get();
 		if (!other.OwnsMetadataDatabase() || !(other.MetadataDatabaseName() == MetadataDatabaseName())) {
+			continue;
+		}
+		// a switch keeps the metadata database, and the other load can need a lock that its caller holds there
+		if (switches_branch && other.MetadataType() == MetadataType() && other.MetadataPath() == MetadataPath()) {
 			continue;
 		}
 		if (other.loading) {
@@ -2109,12 +2113,13 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	// a connection of a DuckLake attaches the metadata database of a DuckLake that is loading and waits for it
 	auto &states = context.GetContext().GetRegisteredState();
 	bool waits = !states.Get<DuckLakeInternalConnectionState>(DuckLakeInternalConnectionState::KEY);
+	bool switches_branch = states.Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY) != nullptr;
 	unique_lock<mutex> guard(attached_catalogs->lock);
 	while (true) {
 		// an ATTACH that cannot succeed fails before it waits, the DuckLake it would wait for can depend on it
 		CheckAttachConflicts(context, lookups);
 		// a DuckLake that gets its name after another one replaced its metadata database would use that of the other
-		if (!waits || !WaitsForOtherCatalog(lookups)) {
+		if (!waits || !WaitsForOtherCatalog(switches_branch, lookups)) {
 			break;
 		}
 		guard.unlock();

@@ -629,7 +629,7 @@ private:
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
 	void CheckAttachConflicts(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &lookups);
 	//! Whether a DuckLake with the same metadata catalog is still attaching, requires the registry lock
-	bool WaitsForOtherCatalog(vector<shared_ptr<AttachedDatabase>> &lookups);
+	bool WaitsForOtherCatalog(bool switches_branch, vector<shared_ptr<AttachedDatabase>> &lookups);
 	//! Ends the load that began with the registration
 	void FinishLoad(bool success);
 	//! Returns whether no other DuckLake uses the metadata catalog

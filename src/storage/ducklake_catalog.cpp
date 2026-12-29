@@ -1415,6 +1415,10 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 			// a time is read in the time zone of the session
 			return true;
 		}
+		if (StringUtil::CIEquals(entry.first, "create_if_not_exists")) {
+			// an attached DuckLake exists, and a switch of the branch sets the option
+			continue;
+		}
 		auto attached = attached_options.find(StringUtil::Lower(entry.first));
 		if (attached == attached_options.end()) {
 			return true;

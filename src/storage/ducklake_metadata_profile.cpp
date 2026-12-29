@@ -130,10 +130,6 @@ DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profi
 	for (auto &entry : profile->column_type_overrides) {
 		auto type = entry.first;
 		bool is_text_type = type == LogicalTypeId::VARCHAR;
-		if (is_text_type && profile->natively_unsupported_types.count(type)) {
-			// strings are stored as bytes
-			continue;
-		}
 		auto column_type_name = "\"" + entry.second + "\"";
 		if (IsNestedTypeId(type)) {
 			if (!profile->natively_unsupported_types.count(type)) {
@@ -165,6 +161,16 @@ DuckLakeMetadataProfile::Resolve(shared_ptr<const DuckLakeMetadataProfile> profi
 			continue;
 		}
 		bool is_binary = is_text_type && column_type.id() == LogicalTypeId::BLOB;
+		if (is_text_type && profile->natively_unsupported_types.count(type)) {
+			// strings are written as bytes, which a VARIANT keeps too
+			if (!is_binary && column_type.id() != LogicalTypeId::VARIANT) {
+				throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is %s in "
+				                            "the metadata database: \"types.column_type_overrides\" must name a "
+				                            "binary column type for VARCHAR",
+				                            entry.second, column_type.ToString());
+			}
+			continue;
+		}
 		if (is_text_type && !is_binary && column_type.id() != LogicalTypeId::VARCHAR) {
 			throw InvalidInputException("The metadata profile creates VARCHAR columns as \"%s\", which is %s in the "
 			                            "metadata database: \"types.column_type_overrides\" must name a text or a "

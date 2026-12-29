@@ -299,3 +299,64 @@ SELECT s, len(s) FROM dl.t ORDER BY s
 \x41	4
 it's	4
 é	1
+
+statement ok
+DETACH dl
+
+# strings are written as bytes then: a column type that does not keep bytes is refused
+foreach column_type TEXT JSON BIT INTEGER
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "{column_type}"}}}')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_listed_{column_type}.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_listed_{column_type}', DATA_INLINING_ROW_LIMIT 10)
+----
+"types.column_type_overrides" must name a binary column type for VARCHAR
+
+endloop
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "no_such_type"}}}')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_listed_unknown.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_listed_unknown', DATA_INLINING_ROW_LIMIT 10)
+----
+which is no type of the metadata database
+
+# another name of the binary type, and VARIANT, which keeps the bytes
+foreach column_type BYTEA VARIANT
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "{column_type}"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_varchar_listed_{column_type}.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_listed_{column_type}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES ('it''s'), (chr(92) || 'x41'), ('é')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query TI
+SELECT s, len(s) FROM dl.t ORDER BY s
+----
+\x41	4
+it's	4
+é	1
+
+statement ok
+DETACH dl
+
+endloop

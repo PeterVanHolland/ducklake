@@ -21,8 +21,8 @@ SET GLOBAL default_collation = 'nocase'
 foreach version 1.0 1.1
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_${version}.db' AS x
-(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '${version}')
+ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_{version}.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '{version}')
 
 # the first snapshot of the merged file 4 and the snapshot of file 24, which was not merged
 statement ok
@@ -32,7 +32,7 @@ statement ok
 DETACH x
 
 statement ok
-ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_${version}.db' AS x
+ATTACH 'ducklake:{TEST_DIR}/merged_files_partial_max_{version}.db' AS x
 (DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
 
 # before the snapshot that wrote each merged file and before the next one that changed the fields of its table

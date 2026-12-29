@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_inlined_legacy_names.test
-# description: the migration to 2.0-dev1 refuses an inlined data table with rows that still has the column names of 1.0
+# description: the migration to 2.0-dev1 renames the columns of inlined tables that a client of 1.0 created meanwhile
 # group: [migration]
 
 require ducklake
@@ -15,23 +15,53 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST
     DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE dl.n (a INTEGER)
+CREATE TABLE dl.filled (i INTEGER)
 
 statement ok
-INSERT INTO dl.n VALUES (2)
+INSERT INTO dl.filled VALUES (7)
 
 statement ok
-CREATE TABLE dl.e (a INTEGER)
+CREATE TABLE dl.no_rows (i INTEGER)
 
-# a column of b has one of the old names, its inlined table has the names of 1.1
+# a column of the user has one of the old names, the inlined table has the names of 1.1
 statement ok
-CREATE TABLE dl.b (a INTEGER, begin_snapshot INTEGER)
+CREATE TABLE dl.old_name (i INTEGER, begin_snapshot INTEGER)
 
 statement ok
-INSERT INTO dl.b VALUES (3, 4)
+BEGIN
 
-# a session of 1.0 that stays attached after the migration to 1.1 names the columns of its inlined tables as 1.0 did
-foreach inlined ducklake_inlined_data_1_1 ducklake_inlined_data_2_2
+statement ok
+ALTER TABLE dl.filled ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.filled VALUES (8, 9)
+
+statement ok
+COMMIT
+
+# a commit of a client of 1.0 can record a later schema version than that of the inlined table it creates
+statement ok
+UPDATE meta.ducklake_schema_versions SET schema_version = 5 WHERE schema_version = 4
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 5 WHERE schema_version = 4
+
+# such a client can commit until the first batch of the migration has renamed the snapshot and file tables
+foreach first_batch no yes
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version = 4
+
+foreach table,suffix snapshot,old snapshot_changes,old data_file,ranges delete_file,ranges
+
+onlyif first_batch=yes
+statement ok
+ALTER TABLE meta.ducklake_{table} RENAME TO ducklake_{table}_{suffix}
+
+endloop
+
+# a client of 1.0 gives the metadata columns of its inlined tables these names
+foreach inlined ducklake_inlined_data_1_1 ducklake_inlined_data_1_4 ducklake_inlined_data_2_2
 
 statement ok
 ALTER TABLE meta.{inlined} RENAME COLUMN _ducklake_row_id TO row_id
@@ -47,111 +77,53 @@ endloop
 statement ok
 DETACH dl
 
-# the migration converts no inlined rows, the ones under the old names included
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE)
-----
-inlined data table ducklake_inlined_data_1_1 has the metadata column names of DuckLake 1.0
-
-# the flush that the refusal asks for names the catalog as a string
+# the rows are found under the old names too, the flush that the refusal asks for names the catalog as a string
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS "it's" (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
 ----
-run CALL ducklake_flush_inlined_data('it''s') and attach again with the migration
+<REGEX>:.*inlined data table ducklake_inlined_data_1_1 holds rows.*run CALL ducklake_flush_inlined_data\('it''s'\).*
 
-# the catalog stays at 1.1 and keeps the table with its row
+# the refused catalog stays at 1.1 with the names of 1.1, so the flush finds the row
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     DUCKLAKE_VERSION '1.1')
 
-query I
-SELECT value FROM dl.options() WHERE option_name = 'version'
+query III
+SELECT (SELECT value FROM dl.options() WHERE option_name = 'version'), (SELECT list((i, w) ORDER BY i) FROM dl.filled),
+    (SELECT count(*) FROM dl.no_rows)
 ----
-1.1
+1.1	[(7, NULL), (8, 9)]	0
 
-query II
-SELECT table_name, schema_version FROM meta.ducklake_inlined_data_tables ORDER BY ALL
-----
-ducklake_inlined_data_1_1	1
-ducklake_inlined_data_2_2	2
-ducklake_inlined_data_3_3	3
+endloop
+
+statement ok
+INSERT INTO dl.old_name VALUES (3, 4)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# an empty table with the old names goes as it is, also with reserved names and beside a registration without its table
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN _ducklake_row_id TO row_id;
+ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN _ducklake_begin_snapshot TO begin_snapshot;
+ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN _ducklake_end_snapshot TO end_snapshot;
+ALTER TABLE meta.ducklake_inlined_data_2_2 ADD COLUMN _ducklake_end_snapshot INTEGER;
+ALTER TABLE meta.ducklake_inlined_data_2_2 ADD COLUMN _ducklake_branch_id INTEGER;
+DROP TABLE meta.ducklake_inlined_data_3_3;
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
 
 query IIII
-SELECT row_id, begin_snapshot, end_snapshot, a FROM meta.ducklake_inlined_data_1_1
+SELECT (SELECT value FROM dl.options() WHERE option_name = 'version'), (SELECT list((i, w) ORDER BY i) FROM dl.filled),
+    (SELECT count(*) FROM dl.no_rows), (SELECT begin_snapshot FROM dl.old_name)
 ----
-0	2	NULL	2
-
-# under the names of 1.1 the row is read and flushed
-statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME COLUMN row_id TO _ducklake_row_id
-
-statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME COLUMN begin_snapshot TO _ducklake_begin_snapshot
-
-statement ok
-ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME COLUMN end_snapshot TO _ducklake_end_snapshot
-
-statement ok
-DETACH dl
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DUCKLAKE_VERSION '1.1')
-
-query I
-SELECT a FROM dl.n
-----
-2
-
-statement ok
-CALL ducklake_flush_inlined_data('dl', table_name => 'n')
-
-statement ok
-DETACH dl
-
-# the rows of b are refused as those of any table of 1.1
-statement error
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE)
-----
-inlined data table ducklake_inlined_data_3_3 holds rows and the migration to 2.0 converts no inlined rows
-
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    DUCKLAKE_VERSION '1.1')
-
-statement ok
-CALL ducklake_flush_inlined_data('dl', table_name => 'b')
-
-statement ok
-DETACH dl
-
-# an empty table under the old names goes with its registration
-statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
-    AUTOMATIC_MIGRATION TRUE)
-
-query I
-SELECT value FROM dl.options() WHERE option_name = 'version'
-----
-2.0-dev1
-
-query I
-SELECT a FROM dl.n
-----
-2
-
-query II
-SELECT a, begin_snapshot FROM dl.b
-----
-3	4
-
-query I
-SELECT count(*) FROM dl.e
-----
-0
+2.0-dev1	[(7, NULL), (8, 9)]	0	4
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_data_tables
@@ -162,3 +134,11 @@ statement error
 SELECT * FROM meta.ducklake_inlined_data_2_2
 ----
 Table with name ducklake_inlined_data_2_2 does not exist
+
+statement ok
+INSERT INTO dl.no_rows VALUES (8)
+
+query I
+SELECT i FROM dl.no_rows
+----
+8

@@ -397,7 +397,6 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			}
 			if (catalog_version < target_version) {
 				VerifyCanChangeLayout();
-				metadata_cache_stale = true;
 			}
 			if (catalog_version == DuckLakeVersion::V2_0_DEV1 && target_version == DuckLakeVersion::V2_0_DEV1) {
 				// one dev version, so the shape of the catalog tells which of its steps are missing
@@ -410,7 +409,6 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 				}
 				if (!missing_step.empty()) {
 					VerifyCanChangeLayout();
-					metadata_cache_stale = true;
 				}
 			}
 			if (catalog_version == DuckLakeVersion::V1_1 && target_version == DuckLakeVersion::V1_1 &&
@@ -457,6 +455,11 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
 			// every check passed, migrate the catalog to the target version
 			migrating = catalog_version < target_version || !missing_step.empty();
 			if (migrating) {
+				if (metadata_cache_stale) {
+					// an earlier attach or a catalog that was put back can leave other columns in the cache
+					metadata_manager.ClearCache();
+				}
+				metadata_cache_stale = true;
 				transaction.MarkCatalogMigrated();
 			}
 			if (catalog_version == DuckLakeVersion::V0_1) {

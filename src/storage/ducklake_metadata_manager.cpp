@@ -2778,6 +2778,15 @@ bool DuckLakeMetadataManager::V2_0InlinedCompanion::Incomplete() const {
 	return false;
 }
 
+bool DuckLakeMetadataManager::V2_0InlinedCompanion::HasV1_0Names() const {
+	for (auto &payload : payloads) {
+		if (payload.has_v1_0_names) {
+			return true;
+		}
+	}
+	return false;
+}
+
 vector<string> DuckLakeMetadataManager::ProbedInlinedDeletionTables() {
 	ProbeMetadataSchema();
 	vector<string> names;
@@ -2814,6 +2823,7 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 	inlined.has_companion = HasMetadataColumn(RowVisibilityTableName("inlined_data"), "branch_id");
 	// every catalog that reaches 2.0 carries the prefixed names of 1.1
 	DuckLakeInlinedColNames col_names(true);
+	DuckLakeInlinedColNames v1_0_names(false);
 	auto payloads = Query("SELECT table_id, table_name FROM {METADATA_CATALOG}.ducklake_inlined_data_tables "
 	                      "ORDER BY table_name");
 	payloads->ThrowIfError("Failed to list the inlined data tables of DuckLake while probing the layout: ");
@@ -2824,12 +2834,11 @@ DuckLakeMetadataManager::V2_0InlinedCompanion DuckLakeMetadataManager::ProbeV2_0
 		auto &name = payload.table.GetIdentifierName();
 		payload.present = HasMetadataColumn(name, col_names.begin_snapshot.GetIdentifierName());
 		payload.has_v1_0_names =
-		    !payload.present &&
-		    HasMetadataColumn(name, DuckLakeInlinedColNames(false).begin_snapshot.GetIdentifierName());
+		    !payload.present && HasMetadataColumn(name, v1_0_names.begin_snapshot.GetIdentifierName());
 		payload.has_branch_column = HasMetadataColumn(name, col_names.branch_id.GetIdentifierName());
 		payload.has_end_column = HasMetadataColumn(name, col_names.end_snapshot.GetIdentifierName());
 		// the previous layout had no branch column, so one next to the end column is a user column
-		payload.has_user_branch_column = payload.has_end_column && payload.has_branch_column;
+		payload.has_user_branch_column = payload.present && payload.has_end_column && payload.has_branch_column;
 		inlined.payloads.push_back(std::move(payload));
 	}
 	for (auto &name : ProbedInlinedDeletionTables()) {
@@ -2894,19 +2903,6 @@ string DuckLakeMetadataManager::V2_0InlinedRowsMessage(const string &holder, idx
 	                          holder, dropped_table);
 }
 
-string DuckLakeMetadataManager::V2_0InlinedLegacyRowsMessage(const string &table, idx_t table_id) {
-	DuckLakeInlinedColNames old_names(false);
-	DuckLakeInlinedColNames new_names(true);
-	// the rows are reached like those of any other inlined table once the table is read at the current version
-	auto holder = StringUtil::Format(
-	    "inlined data table %s has the metadata column names of DuckLake 1.0, which this build cannot read before "
-	    "the columns %s, %s and %s of the inlined data tables that still have them are renamed to %s, %s and %s. It",
-	    table, old_names.row_id.GetIdentifierName(), old_names.begin_snapshot.GetIdentifierName(),
-	    old_names.end_snapshot.GetIdentifierName(), new_names.row_id.GetIdentifierName(),
-	    new_names.begin_snapshot.GetIdentifierName(), new_names.end_snapshot.GetIdentifierName());
-	return V2_0InlinedRowsMessage(holder, table_id);
-}
-
 bool DuckLakeMetadataManager::HasListedFileDeletions(const string &deletion_table) {
 	// the first batch moves the file table aside under its range name
 	auto range_table = RangeTableName("ducklake_data_file");
@@ -2937,11 +2933,7 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedCompanion(const V2_0Layout &layou
 			                            "ducklake_inlined_data_<table>_<version>",
 			                            name, payload.table_id);
 		}
-		// a session of 1.0 that outlived the migration to 1.1 stores its rows under the bare names
-		if (payload.has_v1_0_names && TableHasRows(name)) {
-			throw InvalidInputException(V2_0InlinedLegacyRowsMessage(name, payload.table_id));
-		}
-		if (!payload.present) {
+		if (!payload.present && !payload.has_v1_0_names) {
 			continue;
 		}
 		if (payload.Incomplete() && TableHasRows(name)) {
@@ -3028,6 +3020,19 @@ void DuckLakeMetadataManager::VerifyV2_0InlinedStep(const V2_0Layout &layout, co
 		auto undo_query = V2_0RenameUndoSql(layout);
 		if (!undo_query.empty()) {
 			ExecuteMigration(undo_query, false, from_version, "2.0-dev1");
+			transaction.ReleaseMetadataTransaction();
+		}
+		if (layout.inlined.HasV1_0Names()) {
+			// a writer of 1.0 names the metadata columns differently and can leave out the schema version of its table
+			auto has_snapshots = HasV1_1Layout();
+			if (has_snapshots) {
+				MigrateInlinedSchemaVersions();
+			}
+			MigrateInlinedColumnNames(true);
+			if (has_snapshots) {
+				// the rename also takes the tables of a commit between the two
+				MigrateInlinedSchemaVersions();
+			}
 			transaction.ReleaseMetadataTransaction();
 		}
 		throw;

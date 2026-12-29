@@ -2068,6 +2068,10 @@ shared_ptr<AttachedDatabase> DuckLakeCatalog::GetMetadataDatabase() const {
 		return nullptr;
 	}
 	lock_guard<mutex> guard(metadata_database->lock);
+	if (metadata_database->oid != metadata_database_oid && metadata_database->path != metadata_target[1]) {
+		// a later ATTACH of the same path has brought the metadata database of another DuckLake
+		return nullptr;
+	}
 	return AttachedDatabase::TryGetReference(metadata_database->database);
 }
 
@@ -2076,7 +2080,11 @@ unique_lock<mutex> DuckLakeCatalog::LockMetadataDatabase() const {
 }
 
 void DuckLakeCatalog::SetMetadataDatabase(const unique_lock<mutex> &, AttachedDatabase &database) {
+	metadata_database_oid = database.oid;
 	metadata_database->database = database.shared_from_this();
+	metadata_database->oid = database.oid;
+	// all databases in memory have the same path
+	metadata_database->path = database.GetCatalog().InMemory() ? string() : metadata_target[1];
 }
 
 bool DuckLakeCatalog::SharesMetadataCatalog() {

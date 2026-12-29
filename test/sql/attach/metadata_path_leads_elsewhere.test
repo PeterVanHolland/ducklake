@@ -1,0 +1,200 @@
+# name: test/sql/attach/metadata_path_leads_elsewhere.test
+# description: a DuckLake keeps to its own metadata database when a later ATTACH of its path leads to another DuckLake
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# the directories of the two DuckLakes, which are DuckDB files in every configuration
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_a' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_b' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_b/meta.db' AS other (TYPE ducklake, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE other.t AS SELECT 100 AS i
+
+statement ok
+DETACH other
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_a'
+
+statement ok
+ATTACH '~/meta.db' AS lake (TYPE ducklake, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the path leads to the other DuckLake: an ATTACH OR REPLACE that fails
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_b'
+
+statement ok con1
+BEGIN
+
+statement error con1
+ATTACH OR REPLACE '~/meta.db' AS lake (TYPE ducklake, METADATA_CATALOG 'meta', BRANCH 'missing')
+----
+No branch with the name "missing" exists
+
+# a transaction that has read the metadata database of the failed ATTACH keeps it open
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM meta.ducklake_snapshot
+
+statement ok con1
+ROLLBACK
+
+statement error
+FROM lake.t
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement error
+INSERT INTO lake.t VALUES (2)
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement ok con2
+COMMIT
+
+# the remedy is a new ATTACH that leads to the DuckLake again
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_a'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '~/meta.db' AS lake (TYPE ducklake, METADATA_CATALOG 'meta')
+
+query I
+FROM lake.t
+----
+1
+
+# the ATTACH of a second DuckLake with the same path and metadata catalog, first rolled back and then kept
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_b'
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH '~/meta.db' AS second (TYPE ducklake, METADATA_CATALOG 'meta')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM meta.ducklake_snapshot
+
+statement ok con1
+ROLLBACK
+
+statement error
+FROM lake.t
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement error
+INSERT INTO lake.t VALUES (3)
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement ok con2
+COMMIT
+
+statement ok
+ATTACH '~/meta.db' AS second (TYPE ducklake, METADATA_CATALOG 'meta')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+FROM meta.ducklake_snapshot
+
+statement ok
+DETACH meta
+
+statement error
+FROM lake.t
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement error
+INSERT INTO lake.t VALUES (4)
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
+statement ok con2
+COMMIT
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/{BASE_TEST_NAME}_a'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '~/meta.db' AS lake (TYPE ducklake, METADATA_CATALOG 'meta')
+
+query I
+FROM lake.t
+----
+1
+
+# its own database under the name again: an ATTACH that fails leaves the DuckLake bound to it
+statement ok
+DETACH meta
+
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_a/meta.db' AS meta
+
+statement error
+ATTACH OR REPLACE '~/meta.db' AS lake (TYPE ducklake, METADATA_CATALOG 'meta', BRANCH 'missing')
+----
+No branch with the name "missing" exists
+
+query I
+FROM lake.t
+----
+1
+
+# nothing was written to the other DuckLake
+statement ok
+ATTACH '{TEST_DIR}/{BASE_TEST_NAME}_b/meta.db' AS other (TYPE ducklake)
+
+query I
+FROM other.t
+----
+100
+
+# metadata databases in memory all have the same path, each one belongs to the DuckLake of its ATTACH
+statement ok
+ATTACH 'ducklake::memory:' AS in_memory (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_in_memory', METADATA_CATALOG 'meta_in_memory')
+
+statement ok
+CREATE TABLE in_memory.t AS SELECT 1 AS i
+
+statement ok
+DETACH meta_in_memory
+
+statement ok
+ATTACH 'ducklake::memory:' AS second_in_memory (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_in_memory', METADATA_CATALOG 'meta_in_memory')
+
+statement ok
+CREATE TABLE second_in_memory.t AS SELECT 100 AS i
+
+statement error
+FROM in_memory.t
+----
+The metadata database "meta_in_memory" of DuckLake "in_memory" was detached

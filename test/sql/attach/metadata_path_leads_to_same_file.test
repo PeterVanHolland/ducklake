@@ -1,0 +1,55 @@
+# name: test/sql/attach/metadata_path_leads_to_same_file.test
+# description: a DuckLake that was attached by another path to the same SQLite file keeps its metadata database
+# group: [attach]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# leads to the root directory: SQLite takes ~ as the name of a directory, DuckDB takes it as the home directory
+test-env PATH_TO_ROOT ~/../../../../../../../../../../../../../../../..
+
+statement ok
+SET GLOBAL home_directory = '{TEMP_DIR_ABSOLUTE}'
+
+statement ok
+ATTACH 'ducklake:sqlite:{PATH_TO_ROOT}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}.sqlite' AS lake (METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# DuckDB resolves the path below this directory now, SQLite opens the same file
+statement ok
+SET GLOBAL home_directory = '{TEMP_DIR_ABSOLUTE}/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'
+
+statement ok
+ATTACH 'ducklake:sqlite:{PATH_TO_ROOT}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}.sqlite' AS second (METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:sqlite:{PATH_TO_ROOT}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}.sqlite' AS third (METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+query I
+FROM second.t
+----
+1
+
+statement ok
+INSERT INTO second.t VALUES (2)
+
+query I
+FROM third.t ORDER BY ALL
+----
+1
+2

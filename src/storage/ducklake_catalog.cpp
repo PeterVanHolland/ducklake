@@ -584,7 +584,8 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          bool require_columns) {
 	// a catalog opened at a snapshot can predate the version asked for
 	if (!OnBranch() && !CatalogSnapshot()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
@@ -596,7 +597,8 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
+	auto snapshot =
+	    transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, require_columns);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		return nullptr;

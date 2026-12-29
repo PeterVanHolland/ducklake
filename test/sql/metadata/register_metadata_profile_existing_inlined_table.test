@@ -1015,7 +1015,7 @@ DETACH dl
 statement ok
 CALL truncate_duckdb_logs()
 
-# a column type that is no type of the metadata database creates no column, the text column gets no bytes
+# a column type that is no type of the metadata database is refused, the table keeps its rows
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{}')
 
@@ -1040,24 +1040,10 @@ DETACH dl
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "no_such_type"}}}')
 
-statement ok
-ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_no_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_no_type', DATA_INLINING_ROW_LIMIT 10)
-
-statement ok
-INSERT INTO dl.t VALUES (2, 'it''s'), (3, 'ü')
-
-query I
-SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
-----
-DuckLake writes the rows of table "t" to files instead of inlining them, because column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as "no_such_type", which is no type there
-
 statement error
-SELECT s FROM dl.t
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_no_type.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_no_type', DATA_INLINING_ROW_LIMIT 10)
 ----
-column "s" is VARCHAR in the metadata database, which the metadata profile creates as "no_such_type", which is no type there
-
-statement ok
-DETACH dl
+which is no type of the metadata database
 
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{}')
@@ -1069,8 +1055,6 @@ query ITI
 SELECT id, s, len(s) FROM dl.t ORDER BY id
 ----
 1	seed	4
-2	it's	4
-3	ü	1
 
 statement ok
 DETACH dl
@@ -1086,3 +1070,70 @@ query IT
 SELECT id, variant_typeof(st.v) FROM dl.native
 ----
 1	INT32
+
+statement ok
+DETACH dl
+
+# an inlined data table without rows has no strings to change: here a flush without the profile took them
+foreach version 2.0-dev1 1.1
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_empty_{version}.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_empty_{version}', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'it''s'), (2, 'a\x41b')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_empty_{version}.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_empty_{version}', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	it's	4
+2	a\x41b	6
+
+query I
+SELECT id FROM dl.t WHERE s = 'it''s'
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# rows still go to files
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO dl.t VALUES (3, 'it''s')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+query I
+SELECT id FROM dl.t WHERE s = 'it''s' ORDER BY id
+----
+1
+3
+
+statement ok
+DETACH dl
+
+endloop

@@ -386,9 +386,10 @@ public:
 	//! Keeps the columns of a table that gets inlined rows for the comparison at the commit
 	virtual void KeepInlinedTableColumns(DuckLakeTableEntry &table);
 	//! Refuses a read that would change the values of a column that the metadata profile creates with another type
-	void VerifyInlinedColumnRead(const Identifier &inlined_table_name, const Identifier &column_name,
-	                             const LogicalType &type,
-	                             InlinedColumnReader reader = InlinedColumnReader::REFUSES_OTHER_TYPES);
+	//! Returns the expression that reads the column, NULL for such a column in a table without rows
+	string InlinedColumnForRead(const Identifier &inlined_table_name, const Identifier &column_name,
+	                            const string &column, const LogicalType &type,
+	                            InlinedColumnReader reader = InlinedColumnReader::REFUSES_OTHER_TYPES);
 	//! Whether the inlined data table of a table with this many columns fits the backend
 	bool InlinedTableFits(idx_t column_count) const;
 	bool CanInlineColumns(const vector<DuckLakeColumnInfo> &columns);
@@ -820,6 +821,8 @@ public:
 	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table);
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
+	//! Whether the inlined data table is there and holds no row
+	bool InlinedTableIsEmpty(const Identifier &table_name);
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name);
 	virtual Identifier GetInlinedTableQueries(DuckLakeSnapshot commit_snapshot, const DuckLakeTableInfo &table,
 	                                          vector<string> &inlined_tables, string &inlined_table_queries);

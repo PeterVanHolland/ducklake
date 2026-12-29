@@ -297,3 +297,154 @@ query IIII
 SELECT count(*), sum(i), (SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'), (SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%') FROM dl.t
 ----
 2	-1	0	0
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# an inlined data table without rows has no strings to change: here a flush under the base profile took them
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_empty.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_empty', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'it''s'), (2, 'a\x41b')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CREATE TABLE dl.altered (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.altered VALUES (1, 'it''s'), (2, 'a\x41b')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT", "VARCHAR"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER", "VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_empty.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_empty', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	it's	4
+2	a\x41b	6
+
+query I
+SELECT id FROM dl.t WHERE s = 'it''s'
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# rows still go to files
+statement ok
+INSERT INTO dl.t VALUES (9, 'ü')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "t" to files instead of inlining them, because column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the bounds of a commit come from the new inlined data table, the one without rows has none
+statement ok
+ALTER TABLE dl.t ALTER id TYPE BIGINT
+
+statement ok
+INSERT INTO dl.t VALUES (4, 'z')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_empty.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_empty', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dl.t WHERE id = 9
+
+query ITT
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_dl.ducklake_table_column_stats WHERE table_id = 1 ORDER BY column_id
+----
+1	1	4
+2	a\x41b	z
+
+statement ok
+DETACH dl
+
+# an ALTER under this profile adds an inlined data table without rows, the base profile still reads its rows
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_empty.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_empty', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ALTER TABLE dl.altered ADD COLUMN x INTEGER
+
+# the other direction
+statement ok
+CREATE TABLE dl.r (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 'it''s'), (2, 'a\x41b')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'r')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_empty.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_empty', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.altered ORDER BY id
+----
+1	it's	4
+2	a\x41b	6
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'altered')
+
+query ITI
+SELECT id, s, len(s) FROM dl.altered ORDER BY id
+----
+1	it's	4
+2	a\x41b	6
+
+query ITI
+SELECT id, s, len(s) FROM dl.r ORDER BY id
+----
+1	it's	4
+2	a\x41b	6
+
+query I
+SELECT id FROM dl.r WHERE s = 'it''s'
+----
+1
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'r')
+
+statement ok
+INSERT INTO dl.r VALUES (3, 'z')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "r" to files instead of inlining them, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR

@@ -148,3 +148,42 @@ SELECT id, n, typeof(n) FROM dl.t ORDER BY id
 
 statement ok
 DETACH dl
+
+# a text column without rows does not keep the strings of the files from being read
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server_empty.db' AS rest_empty (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files_empty', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_empty.t (id INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_empty.t VALUES (1, 'it''s'), (2, 'a\x41b')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_empty')
+
+statement ok rest_db:rest_server_con
+DETACH rest_empty
+
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server_empty.db' AS rest_empty (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files_empty')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_empty_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_empty'))
+
+set variable rest_empty_server <variable:rest_server_con:rest_empty_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_empty_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	it's	4
+2	a\x41b	6
+
+statement ok
+DETACH dl

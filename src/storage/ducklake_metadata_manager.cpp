@@ -493,11 +493,12 @@ void DuckLakeMetadataManager::KeepInlinedTableColumns(DuckLakeTableEntry &table)
 	}
 }
 
-void DuckLakeMetadataManager::VerifyInlinedColumnRead(const Identifier &inlined_table_name,
-                                                      const Identifier &column_name, const LogicalType &type,
-                                                      InlinedColumnReader reader) {
+string DuckLakeMetadataManager::InlinedColumnForRead(const Identifier &inlined_table_name,
+                                                     const Identifier &column_name, const string &column,
+                                                     const LogicalType &type, InlinedColumnReader reader) {
+	auto read = CastColumnToTarget(column, type);
 	if (!ComparesInlinedColumnTypes()) {
-		return;
+		return read;
 	}
 	// the branches of CastColumnToTarget
 	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
@@ -508,15 +509,15 @@ void DuckLakeMetadataManager::VerifyInlinedColumnRead(const Identifier &inlined_
 	bool is_checked_later = is_scalar_as_is && reader == InlinedColumnReader::REFUSES_OTHER_TYPES;
 	if (is_checked_later || (!is_string && !TypeVisitor::Contains(type, LogicalTypeId::VARIANT))) {
 		// a cast of another type fails or keeps the values
-		return;
+		return read;
 	}
 	auto column_types = GetInlinedColumnTypes(inlined_table_name);
 	if (!column_types) {
-		return;
+		return read;
 	}
 	auto entry = column_types->find(column_name);
 	if (entry == column_types->end()) {
-		return;
+		return read;
 	}
 	auto &column_type = entry->second;
 	// strings that are stored as bytes are decoded: the bytes come out of a BLOB and of a VARIANT that holds them
@@ -529,20 +530,24 @@ void DuckLakeMetadataManager::VerifyInlinedColumnRead(const Identifier &inlined_
 		changes_values = CastChangesValues(column_type, type, variant_as_bytes);
 	}
 	if (!changes_values) {
-		return;
+		return read;
 	}
 	auto mismatch = GetColumnMismatch(ColumnOfType(type), column_type);
-	if (!mismatch.empty()) {
+	if (mismatch.empty()) {
+		return read;
+	}
+	if (!InlinedTableIsEmpty(inlined_table_name)) {
 		throw InvalidInputException("Failed to read inlined data from DuckLake table %s: column %s is %s",
 		                            inlined_table_name, column_name, mismatch);
 	}
+	// without a row there is no value to change
+	return "CAST(NULL AS " + type.ToString() + ")";
 }
 
 string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined_table_name,
                                                        const Identifier &column_name, const LogicalType &type) {
-	VerifyInlinedColumnRead(inlined_table_name, column_name, type, InlinedColumnReader::CASTS);
 	auto column = SQLQuotedIdentifier::ToString(column_name);
-	auto read = CastColumnToTarget(column, type);
+	auto read = InlinedColumnForRead(inlined_table_name, column_name, column, type, InlinedColumnReader::CASTS);
 	if (read != column || !ComparesInlinedColumnTypes()) {
 		return read;
 	}
@@ -7260,8 +7265,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 	bool has_casts = false;
 	for (auto &col : table.GetColumns().Physical()) {
 		auto name = SQLIdentifier::ToString(col.Name());
-		VerifyInlinedColumnRead(inlined_table_name, col.Name(), col.Type());
-		auto typed_column = CastColumnToTarget(name, col.Type());
+		auto typed_column = InlinedColumnForRead(inlined_table_name, col.Name(), name, col.Type());
 		if (typed_column != name) {
 			has_casts = true;
 			typed_column += " AS " + name;
@@ -7529,6 +7533,11 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
 
 string DuckLakeMetadataManager::InlinedTableHasRowsQuery(const Identifier &table_name) {
 	return StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1;", table_name);
+}
+
+bool DuckLakeMetadataManager::InlinedTableIsEmpty(const Identifier &table_name) {
+	auto result = Query(InlinedTableHasRowsQuery(table_name));
+	return !result->HasError() && result->begin() == result->end();
 }
 
 string DuckLakeMetadataManager::DropInlinedTableSql(idx_t table_id, idx_t schema_version,

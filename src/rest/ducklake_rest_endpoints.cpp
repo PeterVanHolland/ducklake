@@ -425,9 +425,9 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 				columns.push_back(MissingFieldExpression(field.get()));
 				continue;
 			}
-			metadata_manager.VerifyInlinedColumnRead(inlined_table.table_name, written->Name(), written->Type(),
-			                                         InlinedColumnReader::CASTS);
-			auto read = metadata_manager.CastColumnToTarget(SQLIdentifier::ToString(written->Name()), written->Type());
+			auto column = SQLIdentifier::ToString(written->Name());
+			auto read = metadata_manager.InlinedColumnForRead(inlined_table.table_name, written->Name(), column,
+			                                                  written->Type(), InlinedColumnReader::CASTS);
 			columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0));
 		}
 		auto query_result = read_rows(inlined_table.table_name, columns);

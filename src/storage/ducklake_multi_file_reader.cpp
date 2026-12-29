@@ -530,10 +530,10 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			                  ExpressionType::COMPARE_NOTEQUAL, snapshot_filter_identity);
 		}
 	}
-	// only a file written after the snapshot that embeds row ids and snapshots can hold the rows of another file
+	// only a file that DuckLake wrote after the snapshot with row ids and snapshots can hold the rows of another file
 	auto row_id_col = FindColumnByFieldId(reader.columns, ROW_ID_FIELD_ID);
 	auto row_snapshot_col = FindColumnByFieldId(reader.columns, LAST_UPDATED_SEQUENCE_NUMBER_ID);
-	if (file_entry.data_type == DuckLakeDataType::DATA_FILE &&
+	if (file_entry.data_type == DuckLakeDataType::DATA_FILE && !file_entry.mapping_id.IsValid() &&
 	    file_entry.file_id.index >= read_info.snapshot.next_file_id && row_id_col.IsValid() &&
 	    row_snapshot_col.IsValid()) {
 		auto ended_files = file_list.GetEndedFiles(context);

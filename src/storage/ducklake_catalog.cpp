@@ -29,7 +29,9 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_view_entry.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -413,11 +415,14 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
+	VerifySwitchBranch(*context);
 	RegisterCatalog(*context);
 	try {
 		DuckLakeInitializer initializer(*context, *this, options);
 		try {
 			initializer.Initialize();
+			// another connection can detach or replace the metadata database during the load
+			VerifySwitchBranch(*context);
 		} catch (...) {
 			// a database that failed to attach does not keep its name in the calling transaction
 			auto &meta_transaction = MetaTransaction::Get(*context);
@@ -457,12 +462,13 @@ static bool CanGeneratePathFromName(const string &name) {
 	return true;
 }
 
-string DuckLakeCatalog::GeneratePathFromName(const string &uuid, const string &name) {
+string DuckLakeCatalog::PathSeparator(const string &path) const {
+	return DuckLakeUtil::IsURL(path) ? "/" : separator;
+}
+
+string DuckLakeCatalog::GeneratePathFromName(const string &parent_path, const string &uuid, const string &name) {
 	// if the name has special characters or is too long we fall back to the uuid
-	if (CanGeneratePathFromName(name)) {
-		return name + separator;
-	}
-	return uuid + separator;
+	return parent_path + (CanGeneratePathFromName(name) ? name : uuid) + PathSeparator(parent_path);
 }
 
 optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
@@ -497,11 +503,11 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchemaExtended(CatalogTransact
 		schema_uuid = duck_transaction.GenerateUUID();
 	}
 	if (schema_data_path.empty()) {
-		schema_data_path = DataPath() + (parent ? schema_uuid + separator
-		                                        : GeneratePathFromName(schema_uuid, schema_name.GetIdentifierName()));
+		schema_data_path = parent ? DataPath() + schema_uuid + separator
+		                          : GeneratePathFromName(DataPath(), schema_uuid, schema_name.GetIdentifierName());
 	} else if (schema_data_path.back() != '/' && schema_data_path.back() != '\\') {
 		// the paths of the tables are appended to the path of the schema
-		schema_data_path += separator;
+		schema_data_path += PathSeparator(schema_data_path);
 	}
 	auto schema_entry = make_uniq<DuckLakeSchemaEntry>(*this, info, schema_id, std::move(schema_uuid),
 	                                                   std::move(schema_data_path), parent);
@@ -593,9 +599,7 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
-		// LCOV_EXCL_START
 		return nullptr;
-		// LCOV_EXCL_STOP
 	}
 	return &entry->Cast<DuckLakeTableEntry>();
 }
@@ -1623,6 +1627,49 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	}
 }
 
+vector<string> DuckLakeCatalog::ResolveMetadataTarget(DuckLakeTransaction &transaction) {
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	string prefix;
+	vector<string> target {options.metadata_path, metadata_catalog.GetDBPath()};
+	if (metadata_type.empty() || !options.metadata_parameters.count("type")) {
+		DBPathAndType::ExtractExtensionPrefix(target[0], prefix);
+	}
+	auto type = ExtensionHelper::ApplyExtensionAlias(metadata_type.empty() ? "duckdb" : metadata_type);
+	if (!metadata_catalog.InMemory() && (type == "duckdb" || type == "sqlite_scanner")) {
+		for (auto &path : target) {
+			// SQLite also opens its file where the file system of DuckDB is disabled
+			path = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path);
+		}
+	}
+	auto schema = options.metadata_schema.empty() ? transaction.GetDefaultSchemaName() : options.metadata_schema;
+	target.push_back(schema.GetIdentifierName());
+	target.push_back(std::move(type));
+	return target;
+}
+
+bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
+	auto switch_branch =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
+	if (!switch_branch) {
+		return false;
+	}
+	auto &attached = switch_branch->catalog;
+	// the open transactions of the DuckLake go on over the same metadata connection
+	metadata_query_lock = attached.metadata_query_lock;
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto metadata_catalog = Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName());
+	// the transaction still finds a metadata database that another connection has detached or replaced
+	auto metadata_database = DatabaseManager::Get(context).GetDatabase(MetadataDatabaseName());
+	if (!metadata_catalog || &metadata_catalog->GetAttached() != metadata_database.get() ||
+	    ResolveMetadataTarget(transaction) != attached.metadata_target) {
+		throw BinderException("Cannot switch the branch of DuckLake %s, its path, secret or metadata catalog no longer "
+		                      "matches what was attached: attach it again with ATTACH OR REPLACE, the right path or "
+		                      "secret, its other options and a BRANCH",
+		                      GetName());
+	}
+	return true;
+}
+
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {
 	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
 	if (!hint.empty()) {
@@ -1631,20 +1678,32 @@ void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string 
 	throw NotImplementedException(message);
 }
 
-const DuckLakeBranchInfo &DuckLakeCatalog::AttachedBranch(const vector<DuckLakeBranchInfo> &branches) const {
-	auto branch = DuckLakeBranchChain::FindBranch(branches, AttachedBranchId());
-	if (!branch) {
-		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped",
-		                            AttachedBranchName(), GetName().GetIdentifierName());
+void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &branches, bool allow_missing) const {
+	if (!OnBranch()) {
+		return;
 	}
-	return *branch;
+	auto &branch_name = AttachedBranchName();
+	auto branch = DuckLakeBranchChain::FindBranch(branches, AttachedBranchId());
+	if (branch && StringUtil::CIEquals(branch->name, branch_name)) {
+		return;
+	}
+	// a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, branch_name)) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was reset: detach "
+		                            "and attach it again",
+		                            branch_name, GetName().GetIdentifierName());
+	}
+	// a branch whose row is gone holds no snapshot, the listing of an expiry passes it
+	if (branch || !allow_missing) {
+		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
+		                            GetName().GetIdentifierName());
+	}
 }
 
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
-	auto &branch = AttachedBranch(branches);
+	VerifyAttachedBranch(branches);
 	// a chain that no longer resolves fails as it does at an attach
-	bool unchanged = StringUtil::CIEquals(branch.name, options.branch_name) &&
-	                 DuckLakeBranchChain::Resolve(branches, branch.branch_id).Segments() == attached_chain.Segments();
+	bool unchanged = DuckLakeBranchChain::Resolve(branches, AttachedBranchId()).Segments() == attached_chain.Segments();
 	if (!unchanged) {
 		throw InvalidInputException(
 		    "Branch \"%s\" was dropped or changed since it was attached: detach and attach it again",

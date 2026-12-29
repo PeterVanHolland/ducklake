@@ -1,6 +1,7 @@
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 
 #include "storage/ducklake_storage.hpp"
@@ -54,7 +55,7 @@ static void HandleDuckLakeOption(ClientContext &context, DuckLakeOptions &option
 		for (auto &child : children) {
 			auto &key_value = StructValue::GetChildren(child);
 			auto &parameter_name = StringValue::Get(key_value[0]);
-			options.metadata_parameters[parameter_name] = key_value[1];
+			HandleDuckLakeOption(context, options, "meta_" + parameter_name, key_value[1]);
 		}
 	} else if (lcase == "encrypted") {
 		if (value.GetValue<bool>()) {
@@ -167,6 +168,21 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 			is_create_if_not_exists_set = true;
 		}
 		HandleDuckLakeOption(context, options, entry.first, entry.second);
+	}
+	auto attached = DatabaseManager::Get(context).GetDatabase(db.GetName());
+	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT && !secret && attached &&
+	    attached->GetCatalog().GetCatalogType() == "ducklake" &&
+	    !options.attach_info->options.count("metadata_schema")) {
+		auto &catalog = attached->GetCatalog().Cast<DuckLakeCatalog>();
+		auto parameters = catalog.MetadataParameters();
+		bool has_schema = parameters.erase("schema") || catalog.GetAttachInfo().options.count("metadata_schema");
+		// over the same metadata database a schema that is left out is the one that the attached DuckLake was given
+		if (has_schema && catalog.GetAttachInfo().path == info.path &&
+		    catalog.MetadataPath() == options.metadata_path && parameters == options.metadata_parameters &&
+		    !parameters.count("secret")) {
+			options.metadata_schema = catalog.MetadataSchemaName();
+			options.attach_info->options["metadata_schema"] = Value(options.metadata_schema.GetIdentifierName());
+		}
 	}
 	if (options.access_mode == AccessMode::READ_ONLY && !is_create_if_not_exists_set) {
 		options.create_if_not_exists = false;

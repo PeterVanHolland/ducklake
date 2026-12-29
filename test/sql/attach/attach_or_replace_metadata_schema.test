@@ -53,3 +53,62 @@ query I
 SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 2]
+
+# a statement that leaves out the schema means the one that is attached, also beside another option
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+# the same words keep the DuckLake and its open transaction, also with the schema named
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0, METADATA_SCHEMA 'metadata_s1')
+
+statement ok
+COMMIT
+
+# the option of the statement holds: the row is in a file
+query II
+SELECT list(i ORDER BY i), (SELECT count(*) > 0 FROM ducklake_list_files('lake', 't')) FROM lake.t
+----
+[1, 2, 3]	true
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (SNAPSHOT_VERSION 1)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2, 3]
+
+# a metadata parameter without a value is refused, the attached DuckLake that has the parameter stays
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (METADATA_SCHEMA 's1', META_BLOCK_SIZE 16384)
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (METADATA_PARAMETERS MAP {'block_size': NULL})
+----
+NULL is not supported as a valid option for ATTACH option "meta_block_size"
+
+statement ok
+CREATE TABLE other.t (i INTEGER)

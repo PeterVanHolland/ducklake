@@ -67,3 +67,12 @@ statement error
 ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_varchar_integer_column_sqlite.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_integer_column_sqlite', DATA_INLINING_ROW_LIMIT 10)
 ----
 "types.column_type_overrides" must name a text or a binary column type for VARCHAR
+
+# with VARCHAR in "types.natively_unsupported" strings are written as bytes: a text column type is refused
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT", "VARCHAR"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER", "VARCHAR": "TEXT"}}}')
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_varchar_listed_text_sqlite.db' AS dl (DATA_PATH '{TEST_DIR}/profile_varchar_listed_text_sqlite', DATA_INLINING_ROW_LIMIT 10)
+----
+"types.column_type_overrides" must name a binary column type for VARCHAR

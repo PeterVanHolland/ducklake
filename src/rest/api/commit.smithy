@@ -271,7 +271,7 @@ structure InsertFilesRequest {
     files: DataFileList
 
     /// The name maps of the files, which map the columns of the files by name. A file refers to its name map with its
-    /// `mapping_id`, an id of the client.
+    /// `mapping_id`, an id of the client. A name map needs at least one column.
     name_maps: NameMapList = []
 }
 

@@ -1,0 +1,197 @@
+# name: test/sql/rest/rest_insert_files_name_maps.test
+# description: The REST server refuses a file under a name map that no reader could find
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t(i INTEGER, j INTEGER)
+
+# the file has a column in front of the mapped one, so it is read through its name map
+statement ok
+COPY (SELECT 5 AS a, 9 AS x) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+statement ok
+CREATE TEMP MACRO insert_files(name_maps, mapping_id) AS (
+    SELECT json_object('requests', json_array(json_object('insert_files', json_object(
+        'table_id', 1,
+        'name_maps', name_maps,
+        'files', json_array(json_object(
+            'path', file_name,
+            'record_count', num_rows,
+            'file_size_bytes', file_size_bytes,
+            'footer_size', footer_size,
+            'mapping_id', mapping_id
+        ))
+    ))))
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}.parquet')
+)
+
+# a name map without columns
+statement ok
+SET VARIABLE payload = insert_files(json_array(json_object('mapping_id', 9223372036854775808::UBIGINT,
+    'columns', json_array())), 9223372036854775808::UBIGINT)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+400	Name map 9223372036854775808 has no columns
+
+# a name map that the catalog does not have
+statement ok
+SET VARIABLE payload = insert_files(json_array(), 12345)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+400	Name map 12345 does not exist
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_column_mapping),
+       (SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_data_file)
+----
+0	0
+
+# a name map with a column, then a second file under the name map that the catalog has by now
+statement ok
+SET VARIABLE payload = insert_files(json_array(json_object('mapping_id', 9223372036854775808::UBIGINT,
+    'columns', json_array(json_object('column_id', 0, 'source_name', 'x', 'target_field_id', 1)))),
+    9223372036854775808::UBIGINT)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+200
+
+statement ok rest_db:rest_server_con
+SET VARIABLE map_id = (SELECT mapping_id FROM __ducklake_metadata_rest_lake.ducklake_column_mapping)
+
+set variable map_id <variable:rest_server_con:map_id>
+
+statement ok
+SET VARIABLE payload = insert_files(json_array(), {map_id})
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+200
+
+query II
+SELECT i, j FROM dl.t
+----
+9	NULL
+9	NULL
+
+# a request that starts from an older snapshot can name a name map that was committed after it
+statement ok rest_db:rest_server_con
+SET VARIABLE old_snapshot = (SELECT max(snapshot_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot)
+
+set variable old_snapshot <variable:rest_server_con:old_snapshot>
+
+statement ok
+SET VARIABLE payload = insert_files(json_array(json_object('mapping_id', 9223372036854775808::UBIGINT,
+    'columns', json_array(json_object('column_id', 0, 'source_name', 'x', 'target_field_id', 2)))),
+    9223372036854775808::UBIGINT)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+200
+
+statement ok rest_db:rest_server_con
+SET VARIABLE new_map_id = (SELECT max(mapping_id) FROM __ducklake_metadata_rest_lake.ducklake_column_mapping)
+
+set variable new_map_id <variable:rest_server_con:new_map_id>
+
+statement ok
+SET VARIABLE payload = json_merge_patch(insert_files(json_array(), {new_map_id}), '{"snapshot_id": {old_snapshot}}')
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+200
+
+# the server asks the metadata for the name map once and has it loaded for the second request
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_name_mapping%mapping_id IN%'
+----
+1
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+SELECT i, j FROM dl.t ORDER BY ALL
+----
+9	NULL
+9	NULL
+NULL	9
+NULL	9
+NULL	9
+
+statement ok
+SET VARIABLE payload = insert_files(json_array(), {map_id})
+
+# a relay refuses the map without columns itself and leaves the lookup of a name map to its server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+200
+
+statement ok
+SET VARIABLE payload = insert_files(json_array(), 12345)
+
+query II
+SELECT status, response->>'$.error.message' LIKE '%Name map 12345 does not exist'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+409	true
+
+statement ok
+SET VARIABLE payload = insert_files(json_array(json_object('mapping_id', 9223372036854775808::UBIGINT,
+    'columns', json_array())), 9223372036854775808::UBIGINT)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('payload'))
+----
+400	Name map 9223372036854775808 has no columns
+
+query I
+SELECT count(*) FROM dl.t
+----
+6
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

@@ -322,17 +322,34 @@ DETACH lake
 statement ok
 DROP SECRET replace_options_secret
 
-# a statement without METADATA_SCHEMA over an attach with it attaches the DuckLake of the default schema
+# a statement without METADATA_SCHEMA over an attach with it keeps the attached DuckLake
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/replace_options_secret.db' AS lake (METADATA_SCHEMA 'la')
 
 statement ok
+SET VARIABLE lake_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_secret.db' AS lake
 
-query I
-SELECT i FROM lake.t
+query II
+SELECT database_oid = getvariable('lake_oid'), (SELECT i FROM lake.t) FROM duckdb_databases() WHERE database_name = 'lake'
 ----
-7
+true	1
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_options_secret.db' AS lake (METADATA_SCHEMA 'la')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
 
 statement ok
 DETACH lake

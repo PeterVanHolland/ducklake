@@ -1409,13 +1409,14 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 		return true;
 	}
 	// an option of the statement that the attached DuckLake was not given in this form is read again
+	auto &attached_options = GetAttachInfo().options;
 	for (auto &entry : attach_options.options) {
 		if (StringUtil::CIEquals(entry.first, "snapshot_time")) {
 			// a time is read in the time zone of the session
 			return true;
 		}
-		auto attached = options.attach_options.find(entry.first);
-		if (attached == options.attach_options.end()) {
+		auto attached = attached_options.find(StringUtil::Lower(entry.first));
+		if (attached == attached_options.end()) {
 			return true;
 		}
 		// values that are equal can still be written differently, and the options are read from what is written
@@ -1426,9 +1427,9 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 			return true;
 		}
 	}
-	// the schema and the snapshot of the attached DuckLake also count when the statement leaves them out
-	for (const string name : {"metadata_schema", "meta_schema", "snapshot_version", "snapshot_time"}) {
-		if (options.attach_options.count(name) && !DuckLakeUtil::FindAttachOption(attach_options.options, name)) {
+	// the snapshot of the attached DuckLake also counts when the statement leaves it out
+	for (const string name : {"snapshot_version", "snapshot_time"}) {
+		if (attached_options.count(name) && !DuckLakeUtil::FindAttachOption(attach_options.options, name)) {
 			return true;
 		}
 	}

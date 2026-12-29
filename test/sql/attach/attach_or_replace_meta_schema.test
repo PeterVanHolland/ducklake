@@ -82,14 +82,14 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok
 SET VARIABLE lake_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
-# without META_SCHEMA the statement attaches again, as without METADATA_SCHEMA
+# without META_SCHEMA the statement keeps the attached DuckLake, as without METADATA_SCHEMA
 statement ok
 ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 
 query I
 SELECT database_oid = getvariable('lake_oid') FROM duckdb_databases() WHERE database_name = 'lake'
 ----
-false
+true
 
 statement ok
 DETACH lake

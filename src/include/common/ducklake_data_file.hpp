@@ -68,6 +68,13 @@ struct DuckLakeDeleteFile {
 	bool DatesNewDeletes() const {
 		return source == DeleteFileSource::REGULAR && max_snapshot.IsValid();
 	}
+	//! Whether the file applies at its commit as snapshot_id, which rewrites a file with another max_snapshot
+	bool AppliesAt(idx_t snapshot_id) const {
+		if (DatesNewDeletes() && max_snapshot.GetIndex() != snapshot_id) {
+			return true;
+		}
+		return !begin_snapshot.IsValid() || begin_snapshot.GetIndex() <= snapshot_id;
+	}
 };
 
 //! An end another branch wrote on a row a flush moved, the deletion row of the written file at that branch
@@ -111,14 +118,10 @@ struct DuckLakeDataFile {
 	}
 	//! The delete file that a scan of the snapshot applies to the rows of the file, if any
 	optional_ptr<const DuckLakeDeleteFile> GetDeleteFile(idx_t snapshot_id) const {
-		if (delete_files.empty()) {
+		if (delete_files.empty() || !delete_files.back().AppliesAt(snapshot_id)) {
 			return nullptr;
 		}
-		auto &delete_file = delete_files.back();
-		if (delete_file.begin_snapshot.IsValid() && delete_file.begin_snapshot.GetIndex() > snapshot_id) {
-			return nullptr;
-		}
-		return delete_file;
+		return delete_files.back();
 	}
 };
 

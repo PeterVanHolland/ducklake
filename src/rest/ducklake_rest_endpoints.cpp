@@ -1450,8 +1450,14 @@ void DuckLakeRESTCommit::CheckFilesNotNull(const DuckLakeTableEntry &table, vect
 	if (not_null_fields.empty()) {
 		return;
 	}
-	// the first snapshot that the commit can get
+	// the first snapshot that the commit can get, only deletes need the latest one of the lake for it
 	auto commit_snapshot = transaction.GetSnapshot().snapshot_id + 1;
+	for (auto &file : files) {
+		if (!file.delete_files.empty()) {
+			commit_snapshot = transaction.GetMetadataManager().GetSnapshot()->snapshot_id + 1;
+			break;
+		}
+	}
 	map<vector<FieldIndex>, vector<reference<const DuckLakeDataFile>>> unverified_files;
 	for (auto &file : files) {
 		// deleted rows may account for the NULL values

@@ -51,18 +51,14 @@ struct DuckLakeColumnScan {
 	unique_ptr<ExecutionContext> execution_context;
 	vector<LogicalType> types;
 
-	//! Scans columns of the table, or of files that the transaction adds as of a snapshot
+	//! Scans columns of the table, or of files that the transaction adds, as of its commit when that snapshot is given
 	DuckLakeColumnScan(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
-	                   const vector<reference<const ColumnDefinition>> &columns,
-	                   optional_ptr<const vector<reference<const DuckLakeDataFile>>> files = nullptr,
-	                   idx_t snapshot_id = DConstants::INVALID_INDEX) {
+	                   const vector<reference<const ColumnDefinition>> &columns, optional_idx commit_snapshot,
+	                   optional_ptr<const vector<reference<const DuckLakeDataFile>>> files = nullptr) {
 		function = DuckLakeFunctions::GetDuckLakeScanFunction(*context.db);
-		auto snapshot = transaction.GetSnapshot();
-		if (files) {
-			snapshot.snapshot_id = snapshot_id;
-		}
-		auto read_info = DuckLakeFunctionInfo::Create(table, transaction, snapshot);
-		// the deletes of the given files apply by their dates, whatever the transaction holds for their paths
+		auto read_info = DuckLakeFunctionInfo::Create(table, transaction, transaction.GetSnapshot());
+		read_info->commit_snapshot = commit_snapshot;
+		// the given files bring their own deletes, whatever the transaction holds for their paths
 		read_info->include_local_changes = !files;
 		function.function_info = read_info;
 		bind_data = DuckLakeFunctions::BindDuckLakeScan(context, function);
@@ -70,11 +66,8 @@ struct DuckLakeColumnScan {
 			vector<DuckLakeFileListEntry> files_to_scan;
 			idx_t row_id_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 			for (auto &file : *files) {
-				auto file_entry = DuckLakeMultiFileList::GetLocalFileEntry(file.get(), row_id_start);
-				if (!file.get().GetDeleteFile(snapshot_id)) {
-					file_entry.delete_file = DuckLakeFileData();
-				}
-				files_to_scan.push_back(std::move(file_entry));
+				files_to_scan.push_back(
+				    DuckLakeMultiFileList::GetLocalFileEntry(file.get(), row_id_start, commit_snapshot));
 				row_id_start += file.get().row_count;
 			}
 			bind_data->Cast<MultiFileBindData>().file_list =
@@ -124,25 +117,13 @@ struct DuckLakeColumnScan {
 
 void VerifyNoNullValues(ClientContext &context, DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
                         const ColumnDefinition &col) {
-	DuckLakeColumnScan scan(context, transaction, table, {col});
-	bool has_null = scan.FindNullColumn(context).IsValid();
-	if (!has_null && transaction.FilesOwnedByClient()) {
-		// a request can date the deletes of its files after the commit, the scan above applies them all
-		auto local_files = transaction.GetTransactionLocalFiles(table.GetTableId());
-		vector<reference<const DuckLakeDataFile>> files;
-		for (auto &file : local_files) {
-			// deletes dated with max_snapshot get the snapshot of the commit
-			if (!file.delete_files.empty() && !file.delete_files.back().DatesNewDeletes()) {
-				files.push_back(file);
-			}
-		}
-		if (!files.empty()) {
-			auto commit_snapshot = transaction.GetSnapshot().snapshot_id + 1;
-			DuckLakeColumnScan commit_scan(context, transaction, table, {col}, &files, commit_snapshot);
-			has_null = commit_scan.FindNullColumn(context).IsValid();
-		}
+	optional_idx commit_snapshot;
+	if (transaction.FilesOwnedByClient()) {
+		// a request can date its deletes after its commit, and name another snapshot than the latest
+		commit_snapshot = transaction.GetMetadataManager().GetSnapshot()->snapshot_id + 1;
 	}
-	if (has_null) {
+	DuckLakeColumnScan scan(context, transaction, table, {col}, commit_snapshot);
+	if (scan.FindNullColumn(context).IsValid()) {
 		throw CatalogException("Cannot SET NOT NULL on column %s - the column has NULL values", col.GetName());
 	}
 }
@@ -430,7 +411,7 @@ void DuckLakeTableEntry::VerifyNotNullValues(ClientContext &context, DuckLakeTra
 	for (auto &field_index : fields) {
 		scan_columns.push_back(GetColumnByFieldId(field_index));
 	}
-	DuckLakeColumnScan scan(context, transaction, *this, scan_columns, &files, snapshot_id);
+	DuckLakeColumnScan scan(context, transaction, *this, scan_columns, snapshot_id, &files);
 	auto null_column = scan.FindNullColumn(context);
 	if (null_column.IsValid()) {
 		ThrowNotNullViolation(scan_columns[null_column.GetIndex()].get().Name());

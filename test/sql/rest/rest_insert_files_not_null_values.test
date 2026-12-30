@@ -730,6 +730,239 @@ SELECT count(*), count(c) FROM dl.late_integer_t
 ----
 2	2
 
+# a delete dated in front of the max_snapshot of its file keeps its date, so the commit can show its NULL row
+statement ok
+CREATE TABLE dl.max_struct_t (c STRUCT(a INTEGER))
+
+statement ok
+CREATE TABLE dl.max_integer_t (c INTEGER)
+
+statement ok
+CREATE MACRO max_set_not_null(server, kind, files) AS commit(server, [
+    insert_files(files, table_id := 16 + list_position(['struct', 'integer'], kind)),
+    alter_column('set_not_null', 'c', entry_id := 16 + list_position(['struct', 'integer'], kind))])
+
+foreach kind struct integer
+
+foreach ahead 2 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_{kind}.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_max_{kind}_delete_{ahead}.parquet'
+
+statement ok
+SET VARIABLE max_dated_{ahead} = (SELECT json_merge_patch(getvariable('{kind}_file'), json_object('column_stats', NULL,
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size, 'max_snapshot',
+    (SELECT max(snapshot_id) + 5 FROM ducklake_snapshots('dl')))]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_max_{kind}_delete_{ahead}.parquet'))
+
+endloop
+
+query I
+SELECT max_set_not_null('{rest_server}', '{kind}', [getvariable('max_dated_2')])
+----
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
+
+# a relay reads the file itself
+query I
+SELECT max_set_not_null('{relay_server}', '{kind}', [getvariable('max_dated_2')])
+----
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
+
+query I
+SELECT max_set_not_null('{rest_server}', '{kind}', [getvariable('max_dated_1')])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.max_{kind}_t
+----
+1	1
+
+endloop
+
+# deletes dated with max_snapshot get the snapshot of the commit, for a column that is NOT NULL before and at a relay
+foreach request 1 2
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_struct.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + 5 FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_max_delete_{request}.parquet'
+
+statement ok
+SET VARIABLE max_{request} = (SELECT json_merge_patch(getvariable('struct_file'), json_object(
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size, 'max_snapshot',
+    (SELECT max(snapshot_id) + 5 FROM ducklake_snapshots('dl')))]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_max_delete_{request}.parquet'))
+
+endloop
+
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('max_1')], table_id := 17)])
+----
+200
+
+query I
+SELECT commit('{relay_server}', [alter_column('drop_not_null', 'c', entry_id := 17),
+    insert_files([getvariable('max_2')], table_id := 17), alter_column('set_not_null', 'c', entry_id := 17)])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.max_struct_t
+----
+3	3
+
+# a delete file whose max_snapshot is the snapshot of the commit keeps its begin_snapshot
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_struct.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + 1 FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_max_begin_delete.parquet'
+
+statement ok
+SET VARIABLE max_begin = (SELECT json_merge_patch(getvariable('struct_file'), json_object(
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size, 'begin_snapshot',
+    (SELECT max(snapshot_id) + 2 FROM ducklake_snapshots('dl')), 'max_snapshot',
+    (SELECT max(snapshot_id) + 1 FROM ducklake_snapshots('dl')))]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_max_begin_delete.parquet'))
+
+query I
+SELECT commit('{rest_server}', [insert_files([getvariable('max_begin')], table_id := 17)])
+----
+400 Constraint NOT NULL constraint failed: max_struct_t.c
+
+query I
+SELECT commit('{rest_server}', [alter_column('drop_not_null', 'c', entry_id := 17),
+    insert_files([getvariable('max_begin')], table_id := 17), alter_column('set_not_null', 'c', entry_id := 17)])
+----
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
+
+# set_not_null reads the files of the table as of the commit as well, with the deletes that the request brings for them
+statement ok
+CREATE TABLE dl.committed_t (c INTEGER)
+
+query I
+SELECT commit('{rest_server}', [insert_files([json_merge_patch(getvariable('integer_file'),
+    json_object('column_stats', NULL))], table_id := 19)])
+----
+200
+
+statement ok rest_db:rest_server_con
+SET VARIABLE committed_file = (SELECT max(data_file_id) FROM __ducklake_metadata_rest_lake.ducklake_data_file
+    WHERE table_id = 19)
+
+set variable committed_file <variable:rest_server_con:committed_file>
+
+foreach ahead 2 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_integer.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_committed_delete_{ahead}.parquet'
+
+statement ok
+SET VARIABLE committed_dated_{ahead} = (SELECT json_object('delete_data', json_object('table_id', 19, 'delete_files',
+    [json_object('path', filename, 'data_file_path', '{TEST_DIR}/{BASE_TEST_NAME}_integer.parquet', 'data_file_id',
+    {committed_file}, 'delete_count', 1, 'file_size_bytes', size)]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_committed_delete_{ahead}.parquet'))
+
+endloop
+
+# a delete file without dates that starts after the commit
+statement ok
+SET VARIABLE committed_begin_2 = (SELECT json_object('delete_data', json_object('table_id', 19, 'delete_files',
+    [json_object('path', filename, 'data_file_path', '{TEST_DIR}/{BASE_TEST_NAME}_integer.parquet', 'data_file_id',
+    {committed_file}, 'delete_count', 1, 'file_size_bytes', size, 'begin_snapshot',
+    (SELECT max(snapshot_id) + 2 FROM ducklake_snapshots('dl')))]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_integer_delete_0.parquet'))
+
+foreach late_delete committed_dated_2 committed_begin_2
+
+query I
+SELECT commit('{rest_server}', [getvariable('{late_delete}'), alter_column('set_not_null', 'c', entry_id := 19)])
+----
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
+
+endloop
+
+query II
+SELECT count(*), count(c) FROM dl.committed_t
+----
+2	1
+
+query I
+SELECT commit('{rest_server}', [getvariable('committed_dated_1'), alter_column('set_not_null', 'c', entry_id := 19)])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.committed_t
+----
+1	1
+
+# a request can name another snapshot than the latest one, its deletes are read as of its commit all the same
+statement ok
+CREATE TABLE dl.named_t (c INTEGER)
+
+statement ok
+INSERT INTO dl.max_integer_t VALUES (5)
+
+statement ok
+CREATE MACRO commit_at(snapshot, requests) AS (
+    SELECT concat_ws(' ', status, response->'error'->>'type', response->'error'->>'message')
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    json_merge_patch(snapshot, json_object('requests', requests))::VARCHAR))
+
+statement ok
+SET VARIABLE older_snapshot = (SELECT json_object('snapshot_id', max(snapshot_id) - 1) FROM ducklake_snapshots('dl'))
+
+statement ok rest_db:rest_server_con
+SET VARIABLE next_catalog_id = (SELECT max(next_catalog_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot)
+
+set variable next_catalog_id <variable:rest_server_con:next_catalog_id>
+
+statement ok rest_db:rest_server_con
+SET VARIABLE next_file_id = (SELECT max(next_file_id) FROM __ducklake_metadata_rest_lake.ducklake_snapshot)
+
+set variable next_file_id <variable:rest_server_con:next_file_id>
+
+statement ok
+SET VARIABLE later_snapshot = (SELECT json_object('snapshot', json_object('snapshot_id', max(snapshot_id) + 1000,
+    'schema_version', max(schema_version), 'next_catalog_id', {next_catalog_id}, 'next_file_id', {next_file_id}))
+    FROM ducklake_snapshots('dl'))
+
+foreach ahead 2 1
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_integer.parquet' AS file_path, 0::BIGINT AS pos,
+    (SELECT max(snapshot_id) + {ahead} FROM ducklake_snapshots('dl'))::BIGINT AS _ducklake_internal_snapshot_id)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_named_delete_{ahead}.parquet'
+
+statement ok
+SET VARIABLE named_{ahead} = (SELECT json_merge_patch(getvariable('integer_file'), json_object('column_stats', NULL,
+    'delete_files', [json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size)]))
+    FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_named_delete_{ahead}.parquet'))
+
+endloop
+
+query I
+SELECT commit_at(getvariable('later_snapshot'), [insert_files([getvariable('named_2')], table_id := 20),
+    alter_column('set_not_null', 'c', entry_id := 20)])
+----
+404 Catalog Cannot SET NOT NULL on column "c" - the column has NULL values
+
+query I
+SELECT commit_at(getvariable('older_snapshot'), [insert_files([getvariable('named_1')], table_id := 20),
+    alter_column('set_not_null', 'c', entry_id := 20)])
+----
+200
+
+query II
+SELECT count(*), count(c) FROM dl.named_t
+----
+1	1
+
 statement ok relay_db:relay_con
 SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
 

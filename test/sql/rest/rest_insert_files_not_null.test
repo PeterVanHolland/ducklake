@@ -60,9 +60,9 @@ SELECT commit('{rest_server}', [insert_files([data_file('null_j', 0, 1), data_fi
 ----
 400 Constraint NOT NULL constraint failed: t.i
 
-# a scan reads the last delete file of a file, which removes no row
+# a delete file that removes no row leaves the NULL row
 query I
-SELECT commit('{rest_server}', [insert_files([data_file('null_i', 1, 0, delete_counts := [1, 0])])])
+SELECT commit('{rest_server}', [insert_files([data_file('null_i', 1, 0, delete_counts := [0])])])
 ----
 400 Constraint NOT NULL constraint failed: t.i
 

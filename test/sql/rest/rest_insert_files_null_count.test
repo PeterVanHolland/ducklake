@@ -85,9 +85,9 @@ SELECT commit('{rest_server}', [insert_files([getvariable('null_i')], table_id :
 ----
 400 Invalid Input The statistics of a file need a null_count for NOT NULL column g.g
 
-# a file without a live row needs no count, a scan reads the last delete file of a file
+# a file without a live row needs no count, a delete file that removes no row leaves one
 query I
-SELECT commit('{rest_server}', [insert_files([data_file('null_i', [], delete_counts := [1, 0])])])
+SELECT commit('{rest_server}', [insert_files([data_file('null_i', [], delete_counts := [0])])])
 ----
 400 Invalid Input The statistics of a file need a null_count for NOT NULL column t.i
 

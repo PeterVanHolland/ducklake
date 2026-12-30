@@ -1,0 +1,87 @@
+# name: test/sql/rest/rest_branch_add_files_existing_path.test
+# description: A REST client at a branch is refused a path that its branch holds and takes one that main got later
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+foreach file fork main dev other
+
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_{file}.parquet'
+
+endloop
+
+# t holds the file of the fork, dev and other continue from it
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('rest_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_fork.parquet')
+
+foreach branch dev other
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', '{branch}')
+
+endloop
+
+include test/template/rest_branch_setup.test_template
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake_other (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'other')
+
+# main and other get a file each behind the fork
+foreach catalog,file rest_lake,main rest_lake_other,other
+
+statement ok rest_db:rest_server_con
+CALL ducklake_add_data_files('{catalog}', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{file}.parquet')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# dev takes a file of its own and the file of main
+foreach file dev main
+
+statement ok
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{file}.parquet')
+
+endloop
+
+# it is refused both a second time, and the file of the fork
+foreach file dev main fork
+
+statement error
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_{file}.parquet')
+----
+.parquet" is already a data file of table "t"
+
+endloop
+
+# other is served under the prefix of dev while a transaction of the client is open, its files do not answer for dev
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.t
+----
+3
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('rest_lake_other', prefix := 'rest_lake_dev',
+    port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT)
+
+statement error
+CALL ducklake_add_data_files('dev', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other.parquet')
+----
+The DuckLake REST server serves another DuckLake or branch under "rest_lake_dev"
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

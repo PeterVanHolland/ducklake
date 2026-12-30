@@ -76,9 +76,10 @@ BEGIN
 statement ok
 CALL lake.set_option('data_path', '~/data')
 
-# a cleanup of another connection keeps the file whose new path is not committed yet
+# a cleanup of another connection keeps the file at its uncommitted new path, Quack frees the old one at once
 query I con2
 SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+WHERE parse_path(path)[-2] = 'data'
 ----
 0
 

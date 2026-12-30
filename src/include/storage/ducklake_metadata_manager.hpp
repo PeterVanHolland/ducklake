@@ -1410,10 +1410,9 @@ public:
 	void MigrateMergedPartialMax();
 	//! Ends a data file that DuckLake 0.3 rewrote before its last delete at the snapshot of that delete
 	void MigrateRewrittenFileEnds();
-	//! The late delete files by table and data file, an expiry passes no snapshot as it needs no file another removed
+	//! The late delete files by table and data file, for an expiry or for the deletion feed of a chain
 	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>
-	GetLateDeleteFiles(optional_idx snapshot_id = optional_idx(),
-	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	GetLateDeleteFiles(bool for_expiry, optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}

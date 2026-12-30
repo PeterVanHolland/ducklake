@@ -318,3 +318,25 @@ query II
 SELECT file_count, delete_file_count FROM ducklake_table_info('middle_u') WHERE table_name = 'u'
 ----
 2	0
+
+# a server of a branch looks at the branch behind all that it reads for a deletion feed, the late delete files too
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('late'))
+
+set variable served_late <variable:listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{served_late}' AS served (BRANCH 'late')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake_table_deletions('served', 'main', 't', 5, 5)
+----
+[1]
+
+query I
+SELECT last(contains(query, 'ducklake_branch;') ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true

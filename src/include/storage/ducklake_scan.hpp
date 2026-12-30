@@ -63,8 +63,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	unique_ptr<DuckLakeSnapshot> start_snapshot;
 	//! Sort order of the flushed file, only set for flush scans
 	string flush_sort_order_sql;
-	//! The ends of the deleted rows, which a flush scan reads with its rows
-	shared_ptr<DuckLakeDeletedRowVersions> flush_deleted_rows;
+	//! The ends on the rows of a flush, which the flush scan fills
+	shared_ptr<DuckLakeInlinedRowEnds> flush_row_ends;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
 	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer

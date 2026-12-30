@@ -22,14 +22,14 @@ class DuckLakeFlushData : public PhysicalOperator {
 public:
 	DuckLakeFlushData(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeTableEntry &table,
 	                  DuckLakeInlinedTableInfo inlined_table, string encryption_key, optional_idx partition_id,
-	                  shared_ptr<DuckLakeDeletedRowVersions> deleted_rows, PhysicalOperator &child);
+	                  shared_ptr<DuckLakeInlinedRowEnds> row_ends, PhysicalOperator &child);
 
 	DuckLakeTableEntry &table;
 	DuckLakeInlinedTableInfo inlined_table;
 	string encryption_key;
 	optional_idx partition_id;
-	//! The ends of the deleted rows, which the scan of the flush reads with its rows
-	shared_ptr<DuckLakeDeletedRowVersions> deleted_rows;
+	//! The ends on the flushed rows, which the scan of the flush and Finalize fill
+	shared_ptr<DuckLakeInlinedRowEnds> row_ends;
 
 public:
 	// // Source interface

@@ -585,7 +585,7 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
                                                                           TableIndex table_id, idx_t schema_version,
-                                                                          bool require_columns) {
+                                                                          idx_t registrar, bool require_columns) {
 	// a catalog opened at a snapshot can predate the version asked for
 	if (!OnBranch() && !CatalogSnapshot()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
@@ -597,8 +597,8 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 			}
 		}
 	}
-	auto snapshot =
-	    transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, require_columns);
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar,
+	                                                                             require_columns);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
 		return nullptr;
@@ -1556,7 +1556,7 @@ bool DuckLakeCatalog::TryGetConfigOption(const string &option, string &result, c
 	return true;
 }
 
-idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
+idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
 	string value_str;
 	if (TryGetConfigOption("data_inlining_row_limit", value_str, scope)) {
 		return Value(value_str).GetValue<idx_t>();
@@ -1565,14 +1565,6 @@ idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const 
 	idx_t row_limit = 10;
 	context.TryGetCurrentSetting("ducklake_default_data_inlining_row_limit", row_limit);
 	return row_limit;
-}
-
-idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
-	// an attach at a branch writes rows and deletions to files
-	if (OnBranch()) {
-		return 0;
-	}
-	return ConfiguredInliningRowLimit(context, scope);
 }
 
 idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const {
@@ -1605,17 +1597,12 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEnt
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier &table_name,
                                         const DuckLakeOptionScope &scope, const ColumnList &columns) {
-	idx_t limit = ConfiguredInliningRowLimit(context, scope);
+	idx_t limit = DataInliningRowLimit(context, scope);
 	if (limit == 0) {
 		return 0;
 	}
-	string obstacle;
-	if (OnBranch()) {
-		obstacle = "the DuckLake is attached at a branch";
-	} else {
-		auto &transaction = DuckLakeTransaction::Get(context, *this);
-		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
-	}
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
 	if (!obstacle.empty()) {
 		LogInliningObstacle(context, table_name, obstacle);
 		return 0;

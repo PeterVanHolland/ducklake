@@ -1196,9 +1196,10 @@ public:
 	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, idx_t first_snapshot,
 	                               string &batch_query);
 	//! Why a merge would change values as it copies the inlined rows of a branch into the inlined data table of main,
-	//! by default the one that takes new rows at the snapshot. Empty when it keeps them
+	//! by default the one that takes new rows at the snapshot. Empty when it keeps them, with the functions that turn
+	//! strings between text and bytes for it
 	string GetMergedInlinedObstacle(DuckLakeSnapshot snapshot, TableIndex table_id, const Identifier &branch_table,
-	                                Identifier main_table = Identifier());
+	                                identifier_map_t<string> &string_functions, Identifier main_table = Identifier());
 	//! Whether a registered inlined data table exists
 	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head

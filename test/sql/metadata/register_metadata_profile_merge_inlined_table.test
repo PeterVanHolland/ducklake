@@ -1,5 +1,5 @@
 # name: test/sql/metadata/register_metadata_profile_merge_inlined_table.test
-# description: A merge refuses to copy inlined rows between columns of two metadata profiles where that changes values
+# description: A merge keeps the inlined values of a branch between the columns of two metadata profiles, or is refused
 # group: [metadata]
 
 require ducklake
@@ -22,7 +22,13 @@ statement ok
 CREATE TABLE dl.v (v VARIANT)
 
 statement ok
+CREATE TABLE dl.j (id INTEGER, s VARCHAR, j JSON)
+
+statement ok
 CALL ducklake_create_branch('dl', 'strings')
+
+statement ok
+CALL ducklake_create_branch('dl', 'texts')
 
 statement ok
 CALL ducklake_create_branch('dl', 'numbers')
@@ -39,7 +45,13 @@ ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS dl (DATA_PATH '{TEST_DI
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS at_main (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
 
-# the branches create their inlined data tables under a profile
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS texts (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'texts')
+
+statement ok
+INSERT INTO texts.j VALUES (1, 'ü', '{"a": "it''s"}'), (2, '\x41', NULL), (3, '', '"\u00fc"')
+
+# the other branches create their inlined data tables under a profile
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR", "VARIANT"], "column_type_overrides": {"VARCHAR": "BLOB", "INTEGER": "BIGINT", "DECIMAL": "VARCHAR"}}}')
 
@@ -79,7 +91,7 @@ CALL ducklake_merge_branch('dl', 'variants')
 ----
 Cannot merge branch "variants" yet, column "v" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARIANT
 
-# main gets its inlined data table behind the call
+# main gets its inlined data table behind the call, the merge decodes the strings that the branch keeps as bytes
 statement ok con1
 BEGIN
 
@@ -89,20 +101,35 @@ CALL ducklake_merge_branch('dl_bytes', 'strings')
 statement ok con2
 INSERT INTO dl.t VALUES (3, 'main')
 
-statement error con1
+statement ok con1
 COMMIT
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
 ----
-Cannot merge branch "strings" yet, column "s" is BLOB in its inlined data table and VARCHAR in the one of main
+1	it's	4
+2	\x41	4
+3	main	4
+
+# and encodes those that it keeps as text, the metadata profile of the merge has to read the ones of the branch
+statement ok
+INSERT INTO dl_bytes.j VALUES (4, 'main', '4')
 
 statement error
-CALL ducklake_merge_branch('dl_bytes', 'strings')
+CALL ducklake_merge_branch('dl_bytes', 'texts')
 ----
-Cannot merge branch "strings" yet, column "s" is BLOB in its inlined data table and VARCHAR in the one of main
+Cannot merge branch "texts" yet, column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
 
-query IT
-SELECT id, s FROM dl.t
+statement ok
+CALL ducklake_merge_branch('dl', 'texts')
+
+query ITIT
+SELECT id, s, len(s), j FROM dl_bytes.j ORDER BY id
 ----
-3	main
+1	ü	1	{"a": "it's"}
+2	\x41	4	NULL
+3	(empty)	0	"\u00fc"
+4	main	4	4
 
 # a merge creates no column that does not hold every value
 statement ok

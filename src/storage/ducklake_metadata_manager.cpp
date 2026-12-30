@@ -8197,7 +8197,9 @@ static optional_ptr<const LogicalType> FindColumnType(const shared_ptr<const ide
 }
 
 string DuckLakeMetadataManager::GetMergedInlinedObstacle(DuckLakeSnapshot snapshot, TableIndex table_id,
-                                                         const Identifier &branch_table, Identifier main_table) {
+                                                         const Identifier &branch_table,
+                                                         identifier_map_t<string> &string_functions,
+                                                         Identifier main_table) {
 	if (!ComparesInlinedColumnTypes()) {
 		return string();
 	}
@@ -8227,28 +8229,39 @@ string DuckLakeMetadataManager::GetMergedInlinedObstacle(DuckLakeSnapshot snapsh
 		}
 		auto type = DuckLakeTypes::FromColumnInfo(col);
 		auto main_type = FindColumnType(main_types, col.name);
-		string obstacle;
+		// without a table of main the merge creates it under the metadata profile
+		auto mismatch = GetColumnMismatch(col, *branch_type);
+		if (main_type ? SameColumnType(*branch_type, *main_type) : mismatch.empty()) {
+			continue;
+		}
+		bool is_string = type.id() == LogicalTypeId::VARCHAR;
+		if (is_string && main_type && mismatch.empty()) {
+			// strings are kept as text or as bytes, the metadata profile reads those of the branch
+			if (branch_type->id() == LogicalTypeId::VARCHAR && main_type->id() == LogicalTypeId::BLOB) {
+				string_functions[col.name] = "encode";
+				continue;
+			}
+			if (branch_type->id() == LogicalTypeId::BLOB && main_type->id() == LogicalTypeId::VARCHAR) {
+				string_functions[col.name] = "decode";
+				continue;
+			}
+		}
 		bool holds_values;
 		if (main_type) {
-			if (!SameColumnType(*branch_type, *main_type)) {
-				obstacle = StringUtil::Format("column %s is %s in its inlined data table and %s in the one of main",
-				                              col.name, *branch_type, *main_type);
-			}
 			holds_values = SameColumnType(type, *main_type) ||
 			               DuckLakeMetadataProfile::ColumnTypeHoldsEveryValue(type.id(), *main_type);
 		} else {
-			// the merge creates the table of main under the metadata profile
-			auto mismatch = GetColumnMismatch(col, *branch_type);
-			if (!mismatch.empty()) {
-				obstacle = StringUtil::Format("column %s of its inlined data table is %s", col.name, mismatch);
-			}
 			holds_values = GetInliningObstacle(col.name, type).empty();
 		}
 		// a string and a VARIANT are also kept as bytes, a cast does not decode them
-		bool kept_as_bytes = type.id() == LogicalTypeId::VARCHAR || TypeVisitor::Contains(type, LogicalTypeId::VARIANT);
-		if (!obstacle.empty() && (kept_as_bytes || !holds_values)) {
-			return obstacle;
+		if (holds_values && !is_string && !TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
+			continue;
 		}
+		if (mismatch.empty() || (main_type && !is_string)) {
+			return StringUtil::Format("column %s is %s in its inlined data table and %s in the one of main", col.name,
+			                          *branch_type, *main_type);
+		}
+		return StringUtil::Format("column %s of its inlined data table is %s", col.name, mismatch);
 	}
 	return string();
 }

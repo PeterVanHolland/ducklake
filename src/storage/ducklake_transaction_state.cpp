@@ -3628,22 +3628,27 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 		auto payload =
 		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, result);
 		// main can have a new table since the call
-		auto obstacle = context.merged_inlined_obstacle(table.table_id, table.table_name, payload);
+		identifier_map_t<string> string_functions;
+		auto obstacle = context.merged_inlined_obstacle(table.table_id, table.table_name, payload, string_functions);
 		// the text of the refusal holds names
 		merge_refused = !obstacle.empty();
 		CheckMergedInlinedValues(merge, obstacle);
 		merged_inlined_targets[table.table_id].push_back(payload);
 		string column_list;
+		string value_list;
 		for (auto &column : table.columns) {
 			// an inlined data table holds a column for each top level column
 			column_list += StringUtil::Format("%s, ", column);
+			auto function = string_functions.find(column);
+			value_list += function == string_functions.end() ? StringUtil::Format("%s, ", column)
+			                                                 : StringUtil::Format("%s(%s), ", function->second, column);
 		}
 		// every version is a row, it lands as far above its snapshot as main has moved since the fork
 		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s (%s, %s, %s%s) SELECT %s, %s%s, %s%llu FROM "
 		                             "{METADATA_CATALOG}.%s WHERE %s = %llu;\n",
 		                             payload, col_names.row_id, col_names.begin_snapshot, column_list,
 		                             col_names.branch_id, col_names.row_id, col_names.begin_snapshot, moved_snapshot,
-		                             column_list, target, table.table_name, col_names.branch_id, source);
+		                             value_list, target, table.table_name, col_names.branch_id, source);
 	}
 	return result;
 }

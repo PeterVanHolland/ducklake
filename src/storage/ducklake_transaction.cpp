@@ -1879,8 +1879,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
 	};
 	context.merged_inlined_obstacle = [&](TableIndex table_id, const Identifier &branch_table,
-	                                      const Identifier &main_table) {
-		return metadata_manager->GetMergedInlinedObstacle(transaction_snapshot, table_id, branch_table, main_table);
+	                                      const Identifier &main_table, identifier_map_t<string> &string_functions) {
+		return metadata_manager->GetMergedInlinedObstacle(transaction_snapshot, table_id, branch_table,
+		                                                  string_functions, main_table);
 	};
 	context.list_inlined_tables = [&](const vector<idx_t> &branch_ids) {
 		return metadata_manager->ListInlinedTables(branch_ids);
@@ -2900,8 +2901,9 @@ vector<DuckLakeMergedSnapshot> DuckLakeTransaction::MergeCommittedBranch(const v
 		for (auto &table : merge.inlined_tables) {
 			if (table.holds_rows) {
 				// at the snapshot of the call, GetSnapshot can wait for the tag lock that the call holds
-				auto obstacle =
-				    GetMetadataManager().GetMergedInlinedObstacle(target_head, table.table_id, table.table_name);
+				identifier_map_t<string> string_functions;
+				auto obstacle = GetMetadataManager().GetMergedInlinedObstacle(target_head, table.table_id,
+				                                                              table.table_name, string_functions);
 				DuckLakeTransactionState::CheckMergedInlinedValues(merge, obstacle);
 			}
 		}

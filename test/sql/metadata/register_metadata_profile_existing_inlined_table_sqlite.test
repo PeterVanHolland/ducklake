@@ -500,7 +500,7 @@ SELECT id, s, len(s) FROM dl.t ORDER BY id
 2	it's	4
 3	\x41	4
 
-# a merge refuses to copy inlined rows between the columns of the two profiles
+# a merge encodes the strings of a branch for a table of main that keeps them as bytes
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dl_files (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
@@ -524,7 +524,11 @@ Cannot merge branch "late" yet, column "s" of its inlined data table is VARCHAR 
 statement ok
 INSERT INTO dl.late VALUES (2, 'main')
 
-statement error
+statement ok
 CALL ducklake_merge_branch('dl_text', 'late')
+
+query ITI
+SELECT id, s, len(s) FROM dl.late ORDER BY id
 ----
-Cannot merge branch "late" yet, column "s" is VARCHAR in its inlined data table and BLOB in the one of main
+1	\x41	4
+2	main	4

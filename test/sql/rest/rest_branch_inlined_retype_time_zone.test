@@ -1,0 +1,66 @@
+# name: test/sql/rest/rest_branch_inlined_retype_time_zone.test
+# description: A REST client at a branch reads and stores the inlined rows of main in the time zone of its session
+# group: [rest]
+
+require json
+
+require icu
+
+include test/template/rest_setup.test_template
+
+# main has a row in a data file and an inlined one, both written as a DATE, when the branch continues from it
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER, d DATE)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, DATE '2024-01-01')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (2, DATE '2024-01-01')
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t ALTER COLUMN d TYPE TIMESTAMPTZ
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.stored (id INTEGER, d TIMESTAMPTZ)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('QueryLog', storage = 'memory')
+
+query II
+SELECT id, d FROM dev.t ORDER BY id
+----
+1	2024-01-01 00:00:00-08
+2	2024-01-01 00:00:00-08
+
+# the server sends no row count of a branch, the read lists its files once all the same
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'QueryLog' AND message LIKE '%ducklake_file_partition_value%' AND message NOT LIKE '%duckdb_logs%'
+----
+1
+
+statement ok
+INSERT INTO dev.stored SELECT * FROM dev.t
+
+query II rest_db:rest_server_con
+SELECT id, epoch(d) FROM rest_lake_dev.stored ORDER BY id
+----
+1	1704096000.0
+2	1704096000.0
+
+include test/template/rest_teardown.test_template

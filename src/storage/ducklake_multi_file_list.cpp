@@ -472,6 +472,8 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
 		if (!stats || stats->record_count_unknown) {
+			// DuckDB counts the files instead, without the context
+			GetFiles(context);
 			return nullptr;
 		}
 		return make_uniq<NodeStatistics>(stats->record_count);
@@ -479,6 +481,7 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 	auto record_count = read_info.table.GetRecordCount(transaction);
 	if (!record_count.IsValid()) {
+		GetFiles(context);
 		return nullptr;
 	}
 	idx_t cardinality = record_count.GetIndex();

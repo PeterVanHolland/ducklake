@@ -123,6 +123,10 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 	}
 
 	DuckLakeCatalogSet catalog_set;
+	mutex folder_stats_lock;
+	//! The result of GetFolderStatsColumns and the next file id of the transaction that looked it up
+	shared_ptr<const DuckLakeColumnSet> folder_stats_columns;
+	idx_t folder_stats_file_id = 0;
 	//! Differs for every loaded set, also for a set of the same schema version that was loaded again
 	idx_t catalog_version;
 
@@ -505,6 +509,9 @@ public:
 	}
 	//! The ids of the name maps that are loaded
 	set<idx_t> GetLoadedNameMapIds();
+	//! The columns whose statistics DuckDB 1.4 and 1.5 may have taken from the folder of a date part partition
+	shared_ptr<const DuckLakeColumnSet> GetFolderStatsColumns(DuckLakeTransaction &transaction,
+	                                                          DuckLakeSnapshot snapshot);
 	//! Adds name maps that are not loaded yet, e.g. the ones that a REST server returns with a scan
 	void AddNameMaps(vector<DuckLakeColumnMappingInfo> column_mappings);
 	//! The client of the REST server that serves the metadata, for REST catalogs

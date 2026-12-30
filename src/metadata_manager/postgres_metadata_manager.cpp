@@ -775,6 +775,14 @@ SELECT data_file_id, FALSE FROM (
 	return true;
 }
 
+string PostgresMetadataManager::PartitionColumnsMissingInFilesQuery() const {
+	// the server joins the mappings, which can have many rows
+	auto remote_query = DuckLakeMetadataManager::PartitionColumnsMissingInFilesQuery();
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return PostgresQuery(remote_query);
+}
+
 string PostgresMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
                                                       const FilterPushdownInfo *filter_info,
                                                       const vector<DuckLakeFileListOrder> &file_order,

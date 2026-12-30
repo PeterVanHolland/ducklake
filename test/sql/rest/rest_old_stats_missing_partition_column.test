@@ -1,0 +1,34 @@
+# name: test/sql/rest/rest_old_stats_missing_partition_column.test
+# description: A REST client reads files without the source column of a date part partition that DuckDB 1.4 and 1.5 added
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+require json
+
+# DuckDB 1.4.4 wrote dates, defaults and days, 1.5.6 wrote times and texts, whose DATE column it changed to JSON
+# rows 0 to 2 of each table are in a file without the column ts
+unzip data/old_ducklake/missing_partition_column.db.gz {TEST_DIR}/rest_old_stats_missing_partition_column.db
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_old_stats_missing_partition_column.db' AS legacy
+(DATA_PATH 'data/old_ducklake/missing_partition_column/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE legacy_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('legacy', port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable legacy_server <variable:rest_server_con:legacy_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{legacy_server}' AS dl
+
+query IIIIII
+SELECT (SELECT list(id ORDER BY id) FROM dl.dates WHERE ts IS NULL),
+       (SELECT list(id ORDER BY id) FROM dl.times WHERE ts IS NULL),
+       (SELECT list(id ORDER BY id) FROM dl.texts WHERE ts IS NULL),
+       (SELECT list(id ORDER BY id) FROM dl.defaults WHERE ts = '2020-01-01'),
+       (SELECT count(ts) FROM dl.dates), (SELECT min(ts) FROM dl.days)
+----
+[0, 1, 2]	[0, 1, 2]	[0, 1, 2]	[0, 1, 2]	2	2024-05-04
+
+include test/template/rest_teardown.test_template

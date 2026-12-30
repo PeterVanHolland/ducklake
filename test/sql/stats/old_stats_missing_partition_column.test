@@ -1,0 +1,80 @@
+# name: test/sql/stats/old_stats_missing_partition_column.test
+# description: Files without the source column of a date part partition, whose statistics DuckDB 1.4 and 1.5 wrote from the folder value and without counting a NULL
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+# DuckDB 1.4.4 wrote dates, defaults and days, 1.5.6 wrote times and texts, whose DATE column it changed to JSON
+# rows 0 to 2 of each table are in a file without the column ts
+unzip data/old_ducklake/missing_partition_column.db.gz {TEST_DIR}/old_stats_missing_partition_column_false.db
+
+unzip data/old_ducklake/missing_partition_column.db.gz {TEST_DIR}/old_stats_missing_partition_column_true.db
+
+foreach migrate false true
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/old_stats_missing_partition_column_{migrate}.db' AS legacy
+(DATA_PATH 'data/old_ducklake/missing_partition_column/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION {migrate},
+ DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM legacy.dates WHERE ts IS NULL),
+       (SELECT list(id ORDER BY id) FROM legacy.times WHERE ts IS NULL),
+       (SELECT list(id ORDER BY id) FROM legacy.texts WHERE ts IS NULL),
+       (SELECT list(id ORDER BY id) FROM legacy.defaults WHERE ts = '2020-01-01')
+----
+[0, 1, 2]	[0, 1, 2]	[0, 1, 2]	[0, 1, 2]
+
+query IIIII
+SELECT (SELECT count(ts) FROM legacy.dates), (SELECT count(ts) FROM legacy.texts), (SELECT min(ts) FROM legacy.days),
+       (SELECT min(ts) FROM legacy.defaults), (SELECT count(*) FROM legacy.defaults WHERE ts > '2022-01-01')
+----
+2	1	2024-05-04	2020-01-01	2
+
+# the files with the column are still left out
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM legacy.dates WHERE ts IS NULL
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# the other column keeps its statistics
+query II
+SELECT DISTINCT (stats(id)).max, (stats(ts)).has_null FROM legacy.dates
+----
+11	true
+
+statement error
+ALTER TABLE legacy.times ALTER COLUMN ts SET NOT NULL
+----
+the column has NULL values
+
+# rolled back, the fixture keeps its files
+statement ok
+BEGIN
+
+query I
+UPDATE legacy.times SET id = id + 20 WHERE ts IS NULL
+----
+3
+
+query I
+DELETE FROM legacy.dates WHERE ts IS NOT NULL
+----
+2
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM legacy.times), (SELECT list(id ORDER BY id) FROM legacy.dates)
+----
+[10, 20, 21, 22]	[0, 1, 2]
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH legacy
+
+endloop

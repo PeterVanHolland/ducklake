@@ -4554,6 +4554,7 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 	auto global_stats = ParseGlobalTableStats(*result);
 	FillMissingTableSizes(
 	    global_stats, [&](string query) { return Query(snapshot, query); }, DataFiles());
+	RemoveFolderStats(snapshot, global_stats);
 	return global_stats;
 }
 
@@ -5084,10 +5085,12 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 		}
 		select_list += ", " + stat;
 	}
+	// the statistics of a column that the file lacks have no size
+	auto folder_filter = req.skip_folder_stats ? " AND column_size_bytes > 0" : "";
 	return StringUtil::Format("  SELECT %s\n"
 	                          "  FROM %s.ducklake_file_column_stats\n"
-	                          "  WHERE column_id = %d AND table_id = %d%s\n",
-	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index,
+	                          "  WHERE column_id = %d AND table_id = %d%s%s\n",
+	                          select_list, metadata_table_prefix, req.column_field_index, table_id.index, folder_filter,
 	                          FileIdFilter("data_file_id", file_ids));
 }
 
@@ -5604,6 +5607,11 @@ bool DuckLakeMetadataManager::OrdersByStats(const vector<DuckLakeFileListOrder> 
 	return false;
 }
 
+//! Whether a column of the type can have been the source of a date part partition, DuckDB 1.5 could change it to JSON
+static bool MayHoldFolderStats(const LogicalType &type) {
+	return type.IsTemporal() || type.IsJSONType();
+}
+
 //! The joins with the file events and with the files of a partition do not keep the id order the readers expect
 static void RestoreFileIdOrder(vector<DuckLakeFileListEntry> &files) {
 	auto by_id = [](const DuckLakeFileListEntry &a, const DuckLakeFileListEntry &b) {
@@ -5691,6 +5699,20 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 			}
 			runtime_filter_stats_columns.push_back(column_field_index);
 			AddCTERequirement(filter_result.required_ctes, column_field_index, runtime_stats);
+		}
+	}
+	for (auto &entry : filter_result.required_ctes) {
+		auto &requirement = entry.second;
+		auto field_id = table.GetFieldId(FieldIndex(entry.first));
+		if (!field_id || !MayHoldFolderStats(field_id->Type())) {
+			continue;
+		}
+		// a missing column without a default reads NULL, which only a filter on the null count can match
+		if (requirement.referenced_stats.count("null_count") > 0 ||
+		    !field_id->GetColumnData().initial_default.IsNull()) {
+			auto folder_stats_columns = catalog.GetFolderStatsColumns(transaction, snapshot);
+			requirement.skip_folder_stats =
+			    folder_stats_columns->count(make_pair(table_id, field_id->GetFieldIndex())) > 0;
 		}
 	}
 	for (auto &order : file_order) {
@@ -9483,6 +9505,59 @@ string DuckLakeMetadataManager::WriteNewColumnMappings(const vector<DuckLakeColu
 	}
 	return InsertValuesSql("ducklake_column_mapping", column_mapping_values) +
 	       InsertValuesSql("ducklake_name_mapping", name_map_values);
+}
+
+void DuckLakeMetadataManager::RemoveFolderStats(DuckLakeSnapshot snapshot, vector<DuckLakeGlobalStatsInfo> &stats) {
+	auto &catalog = transaction.GetCatalog();
+	auto &schema = catalog.GetSchemaForSnapshot(transaction, snapshot);
+	shared_ptr<const DuckLakeColumnSet> folder_stats_columns;
+	for (auto &table_stats : stats) {
+		auto table = schema.GetEntryById(table_stats.table_id);
+		if (!table) {
+			continue;
+		}
+		for (auto &field_id : table->Cast<DuckLakeTableEntry>().GetFieldData().GetFieldIds()) {
+			if (!MayHoldFolderStats(field_id->Type())) {
+				continue;
+			}
+			if (!folder_stats_columns) {
+				folder_stats_columns = catalog.GetFolderStatsColumns(transaction, snapshot);
+			}
+			if (folder_stats_columns->empty()) {
+				return;
+			}
+			auto column_id = field_id->GetFieldIndex();
+			if (folder_stats_columns->count(make_pair(table_stats.table_id, column_id)) == 0) {
+				continue;
+			}
+			for (auto &column_stats : table_stats.column_stats) {
+				if (column_stats.column_id == column_id) {
+					column_stats = DuckLakeGlobalColumnStatsInfo();
+					column_stats.column_id = column_id;
+				}
+			}
+		}
+	}
+}
+
+string DuckLakeMetadataManager::PartitionColumnsMissingInFilesQuery() const {
+	return R"(
+SELECT DISTINCT part.table_id, part.column_id
+FROM {METADATA_CATALOG}.ducklake_partition_column part
+JOIN {METADATA_CATALOG}.ducklake_column_mapping mapping ON mapping.table_id = part.table_id
+LEFT JOIN {METADATA_CATALOG}.ducklake_name_mapping mapped
+	ON mapped.mapping_id = mapping.mapping_id AND mapped.target_field_id = part.column_id
+WHERE part.transform IN ('year', 'month', 'day', 'hour') AND mapped.mapping_id IS NULL)";
+}
+
+DuckLakeColumnSet DuckLakeMetadataManager::GetPartitionColumnsMissingInFiles() {
+	auto result = Query(PartitionColumnsMissingInFilesQuery());
+	result->ThrowIfError("Failed to get the partition columns missing in files from DuckLake: ");
+	DuckLakeColumnSet columns;
+	for (auto &row : *result) {
+		columns.emplace(TableIndex(row.GetValue<idx_t>(0)), FieldIndex(row.GetValue<idx_t>(1)));
+	}
+	return columns;
 }
 
 string DuckLakeMetadataManager::InsertSnapshotSql(bool write_branch_id) {

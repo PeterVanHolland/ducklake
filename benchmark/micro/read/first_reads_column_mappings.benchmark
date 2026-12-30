@@ -1,0 +1,54 @@
+# name: benchmark/micro/read/first_reads_column_mappings.benchmark
+# description: Attach a lake with 1000 column mappings 20 times and read the statistics of a date partition column
+# group: [read]
+
+name First Reads Column Mappings
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file column_mappings_ready.marker
+
+# The added file has the only real mapping, the metadata repeats it 999 times
+load
+COPY (SELECT r AS id, TIMESTAMP '2024-03-04' AS ts, r AS c2, r AS c3, r AS c4, r AS c5, r AS c6, r AS c7, r AS c8,
+r AS c9, 2024 AS year FROM range(100) t(r))
+TO '${BENCHMARK_DIR}/column_mappings_source' (FORMAT PARQUET, PARTITION_BY (year), OVERWRITE);
+@create column_mappings
+@attach column_mappings AS lake (DATA_PATH '${BENCHMARK_DIR}/column_mappings_files')
+CREATE TABLE lake.t (id BIGINT, ts TIMESTAMP, c2 BIGINT, c3 BIGINT, c4 BIGINT, c5 BIGINT, c6 BIGINT, c7 BIGINT,
+c8 BIGINT, c9 BIGINT);
+ALTER TABLE lake.t SET PARTITIONED BY (year(ts));
+CALL ducklake_add_data_files('lake', 't', '${BENCHMARK_DIR}/column_mappings_source/*/*.parquet');
+CREATE TEMP TABLE mappings AS FROM __ducklake_metadata_lake.ducklake_column_mapping;
+CREATE TEMP TABLE names AS FROM __ducklake_metadata_lake.ducklake_name_mapping;
+INSERT INTO __ducklake_metadata_lake.ducklake_column_mapping
+SELECT m.* REPLACE (mapping_id + n AS mapping_id) FROM mappings m, range(1, 1000) r(n);
+INSERT INTO __ducklake_metadata_lake.ducklake_name_mapping
+SELECT m.* REPLACE (mapping_id + n AS mapping_id) FROM names m, range(1, 1000) r(n);
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = next_file_id + 1000
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot);
+DROP TABLE mappings;
+DROP TABLE names;
+DETACH lake;
+@seal column_mappings
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/column_mappings_ready.marker' (FORMAT CSV);
+@attach column_mappings AS lake (READ_ONLY)
+
+reload
+@attach column_mappings AS lake (READ_ONLY)
+
+run
+@for i in range(20)
+DETACH lake;
+@attach column_mappings AS lake (READ_ONLY)
+SELECT count(*), count(ts), min(ts)::DATE FROM lake.t;
+@end
+
+result_query III
+SELECT * FROM __answer
+----
+100	100	2024-03-04

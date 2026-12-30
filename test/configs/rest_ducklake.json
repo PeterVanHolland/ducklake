@@ -558,6 +558,7 @@
         "test/sql/stats/nested_column_stats.test",
         "test/sql/stats/null_first_bounds_across_commits.test",
         "test/sql/stats/null_first_bounds_concurrent_flush.test",
+        "test/sql/stats/old_stats_missing_partition_column_catalogs.test",
         "test/sql/stats/null_first_bounds_other_catalog.test",
         "test/sql/stats/numeric_stats_one_bound.test",
         "test/sql/stats/prefix_range_file_pruning.test",

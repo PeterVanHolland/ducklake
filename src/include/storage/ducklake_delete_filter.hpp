@@ -27,6 +27,8 @@ struct DuckLakeDeleteData {
 	bool IsDeleted(idx_t position, optional_idx snapshot_filter = optional_idx()) const;
 
 	bool HasEmbeddedSnapshots() const;
+	//! Drops the deletes dated past the snapshot
+	void TrimToSnapshot(idx_t snapshot_id);
 
 	optional_idx GetSnapshotForPosition(idx_t position) const;
 };
@@ -103,6 +105,8 @@ private:
 	vector<DuckLakeEndedFileRows> rows;
 	//! For each range the largest row_id_end of the ranges that a binary search can reach from it
 	vector<idx_t> max_row_id_ends;
+	//! The newest snapshot of the rows
+	idx_t max_row_snapshot = 0;
 	idx_t snapshot_id;
 	//! The deletes of the files that have any at the snapshot, read when a row of the file is looked up
 	unordered_map<idx_t, FileDeletes> deletes;

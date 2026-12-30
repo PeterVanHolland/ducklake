@@ -6,6 +6,7 @@
 #include "common/parquet_file_scanner.hpp"
 #include "storage/ducklake_delete_filter.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
+#include "storage/ducklake_catalog.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -55,8 +56,8 @@ DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
 	inlined_data_tables.push_back(inlined_table);
 }
 
-optional_ptr<const DuckLakeFieldId> DuckLakeMultiFileList::ResolveFilterField(const Expression &subject,
-                                                                              column_t column_id) const {
+unique_ptr<DuckLakeFilterNode>
+DuckLakeMultiFileList::GetFieldFilterNode(const Expression &expr, const Expression &subject, column_t column_id) const {
 	if (IsVirtualColumn(column_id)) {
 		return nullptr;
 	}
@@ -79,7 +80,11 @@ optional_ptr<const DuckLakeFieldId> DuckLakeMultiFileList::ResolveFilterField(co
 			// LCOV_EXCL_STOP
 		}
 	}
-	return field_id;
+	// stats for a nested field are stored against that field, not against the column that contains it
+	auto rewritten =
+	    ExpressionIterator::ReplaceExpression(expr, subject, BoundReferenceExpression(field_id->Type(), 0U));
+	return make_uniq<DuckLakeFilterNode>(ColumnFilterInfo(field_id->GetFieldIndex().index, field_id->Type(),
+	                                                      make_uniq<ExpressionFilter>(std::move(rewritten))));
 }
 
 unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::GetColumnFilterNode(column_t column_id, const Expression &expr,
@@ -91,15 +96,7 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::GetColumnFilterNode(column
 			    ColumnFilterInfo(read_info.table.GetFieldId(PhysicalIndex(column_id)).GetFieldIndex().index,
 			                     column_type, make_uniq<ExpressionFilter>(expr.Copy())));
 		}
-		// stats for a nested field are stored against that field, not against the column that contains it
-		auto field_id = ResolveFilterField(*subject, column_id);
-		if (!field_id) {
-			return nullptr;
-		}
-		auto rewritten =
-		    ExpressionIterator::ReplaceExpression(expr, *subject, BoundReferenceExpression(field_id->Type(), 0U));
-		return make_uniq<DuckLakeFilterNode>(ColumnFilterInfo(field_id->GetFieldIndex().index, field_id->Type(),
-		                                                      make_uniq<ExpressionFilter>(std::move(rewritten))));
+		return GetFieldFilterNode(expr, *subject, column_id);
 	}
 	// a conjunction may constrain several nested fields of the same column, each with their own stats
 	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
@@ -160,15 +157,7 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::GetExpressionFilterNode(Mu
 		return nullptr;
 		// LCOV_EXCL_STOP
 	}
-	auto column_id = info.column_ids[projection_index];
-	auto field_id = ResolveFilterField(*subject, column_id);
-	if (!field_id) {
-		return nullptr;
-	}
-	auto rewritten =
-	    ExpressionIterator::ReplaceExpression(expr, *subject, BoundReferenceExpression(field_id->Type(), 0U));
-	return make_uniq<DuckLakeFilterNode>(ColumnFilterInfo(field_id->GetFieldIndex().index, field_id->Type(),
-	                                                      make_uniq<ExpressionFilter>(std::move(rewritten))));
+	return GetFieldFilterNode(expr, *subject, info.column_ids[projection_index]);
 }
 
 void DuckLakeMultiFileList::AddFilterToPushdownInfo(FilterPushdownInfo &pushdown_info, column_t column_id,
@@ -226,7 +215,7 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 		}
 	}
 
-	for (auto &entry : filters) {
+	for (auto &entry : filters.ColumnFilters()) {
 		auto column_id = column_ids[entry.GetIndex().GetIndex()];
 		AddFilterToPushdownInfo(
 		    *pushdown_info, column_id,
@@ -288,12 +277,14 @@ unique_ptr<DuckLakeFilterNode> DuckLakeMultiFileList::CombineFilterNode(ClientCo
 		return make_uniq<DuckLakeFilterNode>(DuckLakeFilterNodeType::MATCH_NONE);
 	}
 	vector<FilterPushdownResult> pushdown_results;
-	auto table_filter_set = combiner.GenerateTableScanFilters(info.column_indexes, pushdown_results);
+	TableFilterSet table_filter_set;
+	combiner.GenerateTableScanFilters(table_filter_set, info.column_indexes, pushdown_results);
+	table_filter_set.Finalize();
 	if (combiner.HasFilters() || !table_filter_set.HasFilters()) {
 		return nullptr;
 	}
 	auto result = make_uniq<DuckLakeFilterNode>(DuckLakeFilterNodeType::CONJUNCTION_AND);
-	for (auto &entry : table_filter_set) {
+	for (auto &entry : table_filter_set.ColumnFilters()) {
 		auto node = GetFilterNode(info.column_ids[entry.GetIndex().GetIndex()], entry.TakeFilter());
 		if (node) {
 			result->children.push_back(std::move(node));
@@ -389,11 +380,13 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::ComplexFilterPushdown(ClientCon
 		combiner.AddFilter(filter->Copy());
 	}
 	vector<FilterPushdownResult> pushdown_results;
-	auto table_filter_set = combiner.GenerateTableScanFilters(info.column_indexes, pushdown_results);
+	TableFilterSet table_filter_set;
+	combiner.GenerateTableScanFilters(table_filter_set, info.column_indexes, pushdown_results);
+	table_filter_set.Finalize();
 
 	auto pushdown_info = filter_info ? filter_info->Copy() : make_uniq<FilterPushdownInfo>();
 
-	for (auto &entry : table_filter_set) {
+	for (auto &entry : table_filter_set.ColumnFilters()) {
 		auto column_id = info.column_ids[entry.GetIndex().GetIndex()];
 		AddFilterToPushdownInfo(*pushdown_info, column_id, entry.TakeFilter());
 	}
@@ -451,11 +444,26 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
-	auto stats = read_info.table.GetTableStats(context);
-	if (!stats || stats->record_count_unknown) {
+	if (!read_info.CanUseGlobalStats()) {
+		auto stats = read_info.table.GetTableStats(context);
+		if (!stats || stats->record_count_unknown) {
+			return nullptr;
+		}
+		return make_uniq<NodeStatistics>(stats->record_count);
+	}
+	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
+	auto record_count = read_info.table.GetRecordCount(transaction);
+	if (!record_count.IsValid()) {
 		return nullptr;
 	}
-	return make_uniq<NodeStatistics>(stats->record_count);
+	idx_t cardinality = record_count.GetIndex();
+	for (auto &file : transaction_local_files) {
+		cardinality += file.AddedRowCount();
+	}
+	if (transaction_local_data) {
+		cardinality += transaction_local_data->Count();
+	}
+	return make_uniq<NodeStatistics>(cardinality);
 }
 
 DuckLakeTableEntry &DuckLakeMultiFileList::GetTable() {
@@ -471,10 +479,7 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 	auto &file = file_entry.file;
 	OpenFileInfo result(file.path);
 	auto extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-	idx_t inlined_data_file_start = files.size() - inlined_data_tables.size();
-	if (transaction_local_data) {
-		inlined_data_file_start--;
-	}
+	auto inlined_data_file_start = GetInlinedDataFileStart();
 	if (transaction_local_data && i + 1 == files.size()) {
 		// scanning transaction local data
 		extended_info->options["transaction_local_data"] = Value::BOOLEAN(true);
@@ -516,11 +521,13 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (!file.encryption_key.empty()) {
 			extended_info->options["encryption_key"] = Value::BLOB_RAW(file.encryption_key);
 		}
-		// files managed by DuckLake are never modified - we can keep them cached
-		extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
-		// etag / last modified time can be set to dummy values
-		extended_info->options["etag"] = Value("");
-		extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));
+		// files written by DuckLake are never modified, the path of an added file can hold another file later
+		if (!file_entry.mapping_id.IsValid()) {
+			extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+			// etag / last modified time can be set to dummy values
+			extended_info->options["etag"] = Value("");
+			extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));
+		}
 		if (!file_entry.delete_file.path.empty()) {
 			extended_info->options["has_deletes"] = Value::BOOLEAN(true);
 		}
@@ -547,6 +554,18 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	result->delete_scans = delete_scans;
 	result->inlined_data_tables = inlined_data_tables;
 	return std::move(result);
+}
+
+const vector<DuckLakeInlinedTableInfo> &DuckLakeMultiFileList::GetInlinedDataTables() const {
+	// the inlined tables are read with the files
+	GetFiles();
+	return inlined_data_tables;
+}
+
+idx_t DuckLakeMultiFileList::GetInlinedDataFileStart() const {
+	// only the transaction local data comes after the inlined tables
+	auto start = GetFiles().size() - inlined_data_tables.size();
+	return transaction_local_data ? start - 1 : start;
 }
 
 const DuckLakeFileListEntry &DuckLakeMultiFileList::GetFileEntry(idx_t file_idx) const {
@@ -599,6 +618,11 @@ static bool ReadEmbeddedRowIds(ClientContext &context, const DuckLakeFileListEnt
 	return true;
 }
 
+void DuckLakeMultiFileList::AddFileWithoutRowIds(DataFileIndex file_id) const {
+	lock_guard<mutex> guard(files_without_row_ids_lock);
+	files_without_row_ids.insert(file_id);
+}
+
 shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContext &context) const {
 	auto &files = GetFiles();
 	lock_guard<mutex> guard(ended_files_lock);
@@ -612,6 +636,10 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			newest_file_id = MaxValue(newest_file_id, file.file_id.index);
 		}
 	}
+	auto can_embed_row_ids = [&](const DuckLakeFileListEntry &file) {
+		lock_guard<mutex> files_guard(files_without_row_ids_lock);
+		return !file.mapping_id.IsValid() && files_without_row_ids.count(file.file_id) == 0;
+	};
 	vector<DuckLakeEndedFileRows> rows;
 	vector<reference<const DuckLakeFileListEntry>> files_with_rows;
 	for (auto &file : files) {
@@ -619,15 +647,20 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			continue;
 		}
 		files_with_rows.push_back(file);
-		// embedded row ids take precedence over the first row id of the catalog
-		if (ReadEmbeddedRowIds(context, file, read_info.snapshot.snapshot_id, rows)) {
+		// the scan skips the rows of an inherited file that are dated past its fork, so they hide no row either
+		auto max_snapshot = read_info.snapshot.snapshot_id;
+		if (file.snapshot_filter_max.IsValid()) {
+			max_snapshot = file.snapshot_filter_max.GetIndex();
+		}
+		// embedded row ids take precedence over the first row id of the catalog, but not those of an added file
+		if (can_embed_row_ids(file) && ReadEmbeddedRowIds(context, file, max_snapshot, rows)) {
 			continue;
 		}
 		if (file.row_id_start.IsValid() && file.file.row_count.IsValid()) {
 			auto row_id_start = file.row_id_start.GetIndex();
 			rows.push_back(DuckLakeEndedFileRows {file.file_id, row_id_start,
 			                                      row_id_start + file.file.row_count.GetIndex(),
-			                                      file.ended_max_snapshot.GetIndex(), 0});
+			                                      MinValue(file.ended_max_snapshot.GetIndex(), max_snapshot), 0});
 		}
 	}
 	auto result = make_shared_ptr<DuckLakeEndedFiles>(std::move(rows), read_info.snapshot.snapshot_id);
@@ -675,7 +708,7 @@ template <class ENTRY>
 static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries) {
 	if (transaction.HasDroppedFiles()) {
 		entries.erase(std::remove_if(entries.begin(), entries.end(),
-		                             [&](const ENTRY &entry) { return transaction.FileIsDropped(entry.file.path); }),
+		                             [&](const ENTRY &entry) { return transaction.FileIsDropped(entry.file_id); }),
 		              entries.end());
 	}
 	// if the transaction has any local deletes - apply them to the file list
@@ -691,6 +724,10 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 }
 
 void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
+	if (read_info.chain) {
+		// the table entry lists the inlined data tables of the attached chain
+		return;
+	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	for (auto &table : inlined_data_tables) {
@@ -706,9 +743,8 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 	if (!IsTransactionLocal(read_info.table_id)) {
 		// not a transaction local table - read the file list from the metadata store
 		auto &metadata_manager = transaction.GetMetadataManager();
-		result = metadata_manager.GetExtendedFilesForTable(
-		    read_info.table, read_info.snapshot, filter_info.get(),
-		    has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr);
+		result = metadata_manager.GetExtendedFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
+		                                                   GetProjection());
 	}
 	ApplyLocalFileChanges(transaction, read_info.table_id, result);
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
@@ -724,13 +760,14 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		transaction_row_start += file.row_count;
 		result.push_back(std::move(file_entry));
 	}
-	inlined_data_tables = read_info.table.GetInlinedDataTables(transaction, read_info.snapshot);
-	for (auto &table : inlined_data_tables) {
+	// the member inlined_data_tables pairs with files, so this listing leaves it as it is
+	for (auto &table : read_info.table.GetInlinedDataTables(transaction, read_info.snapshot)) {
 		DuckLakeFileListExtendedEntry file_entry;
 		file_entry.file.path = table.table_name.GetIdentifierName();
 		file_entry.row_count = 0;
 		file_entry.row_id_start = 0;
 		file_entry.data_type = DuckLakeDataType::INLINED_DATA;
+		file_entry.registrar_branch_id = table.branch_id;
 		result.push_back(std::move(file_entry));
 	}
 	if (transaction_local_data) {
@@ -742,6 +779,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		file_entry.data_type = DuckLakeDataType::TRANSACTION_LOCAL_INLINED_DATA;
 		result.push_back(std::move(file_entry));
 	}
+	transaction.VerifyAttachedBranchRow();
 	return result;
 }
 
@@ -780,11 +818,10 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
     DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
-	auto scan_projection = has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr;
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
 	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                         read_info.include_local_changes, scan_projection);
+		                                         read_info.include_local_changes, GetProjection());
 	}
 	// every query sees the latest commits, so the inlined rows are read first and again if a file was written since
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -796,13 +833,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
-			vector<MultiFileColumnDefinition> columns;
-			// an invalid schema version reads the inlined data in the schema of the table at the snapshot
-			auto schema_version =
-			    table.schema_version == DConstants::INVALID_INDEX ? optional_idx() : optional_idx(table.schema_version);
-			if (!DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, schema_version, columns)) {
-				continue;
-			}
+			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
 			if (scan_field_ids) {
 				columns.erase(std::remove_if(columns.begin(), columns.end(),
 				                             [&](const MultiFileColumnDefinition &col) {
@@ -816,11 +847,13 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
 		}
 		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                                read_info.include_local_changes, scan_projection);
-		// without inlined rows a flush cannot move any of them
+		                                                read_info.include_local_changes, GetProjection());
+		// without inlined rows a flush cannot move any, main checks its own files and a branch every listed file
+		bool on_branch = transaction.GetCatalog().OnBranch();
 		bool written_since = next_file_id.IsValid() &&
 		                     std::any_of(result.begin(), result.end(), [&](const DuckLakeFileListEntry &entry) {
-			                     return entry.file_id.IsValid() && entry.file_id.index >= next_file_id.GetIndex();
+			                     return entry.file_id.IsValid() && (on_branch || entry.snapshot_branch_id == 0) &&
+			                            entry.file_id.index >= next_file_id.GetIndex();
 		                     });
 		if (!written_since) {
 			return result;
@@ -834,10 +867,15 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
+	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
+	// a remote catalog returns the inlined rows with the file list, so it reads the files first
+	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
+	if (files_first) {
+		files = ReadCommittedFiles(transaction, inlined_rows);
+	}
 	inlined_data_tables =
 	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
-	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
-	if (!IsTransactionLocal(read_info.table_id)) {
+	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
 	if (read_info.include_local_changes) {
@@ -871,36 +909,30 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	}
 }
 
-void DuckLakeMultiFileList::GetTableInsertions() const {
+void DuckLakeMultiFileList::GetTableChanges() const {
 	if (IsTransactionLocal(read_info.table_id)) {
 		throw InternalException("Cannot get changes between snapshots for transaction-local files");
 	}
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
 	auto &metadata_manager = transaction.GetMetadataManager();
-	files = metadata_manager.GetTableInsertions(
-	    read_info.table, *read_info.start_snapshot, read_info.snapshot,
-	    has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr);
-	AddInlinedDataTables(transaction);
-}
-
-void DuckLakeMultiFileList::GetTableDeletions() const {
-	if (IsTransactionLocal(read_info.table_id)) {
-		throw InternalException("Cannot get changes between snapshots for transaction-local files");
-	}
-	auto transaction_ref = read_info.GetTransaction();
-	auto &transaction = *transaction_ref;
-	auto &metadata_manager = transaction.GetMetadataManager();
-	delete_scans = metadata_manager.GetTableDeletions(
-	    read_info.table, *read_info.start_snapshot, read_info.snapshot, read_info.include_local_changes,
-	    has_projection ? optional_ptr<const vector<DuckLakeProjectedColumn>>(projection) : nullptr);
-	for (auto &file : delete_scans) {
-		DuckLakeFileListEntry file_entry;
-		file_entry.file = file.file;
-		file_entry.row_id_start = file.row_id_start;
-		file_entry.snapshot_id = file.snapshot_id;
-		file_entry.mapping_id = file.mapping_id;
-		files.emplace_back(std::move(file_entry));
+	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
+		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
+		                                            GetProjection(), read_info.chain.get());
+	} else {
+		delete_scans =
+		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
+		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		for (auto &file : delete_scans) {
+			DuckLakeFileListEntry file_entry;
+			file_entry.file = file.file;
+			file_entry.row_id_start = file.row_id_start;
+			file_entry.snapshot_id = file.snapshot_id;
+			file_entry.mapping_id = file.mapping_id;
+			// the rows of an inherited partial file past the cap of its writer's segment were never visible
+			file_entry.snapshot_filter_max = file.row_snapshot_max;
+			files.emplace_back(std::move(file_entry));
+		}
 	}
 	AddInlinedDataTables(transaction);
 }
@@ -941,14 +973,13 @@ const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles() const {
 			GetFilesForTable();
 			break;
 		case DuckLakeScanType::SCAN_INSERTIONS:
-			GetTableInsertions();
-			break;
 		case DuckLakeScanType::SCAN_DELETIONS:
-			GetTableDeletions();
+			GetTableChanges();
 			break;
 		default:
 			throw InternalException("Unknown DuckLake scan type");
 		}
+		read_info.GetTransaction()->VerifyAttachedBranchRow();
 		read_file_list = true;
 	}
 	return files;

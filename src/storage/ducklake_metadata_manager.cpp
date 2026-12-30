@@ -1283,15 +1283,15 @@ static string HadNonDoubleTypeSql(const string &alias) {
 }
 
 //! A column of a table with added files or retyped to DOUBLE, whose bounds can be of another type
-static string StaleBoundColumnSql(const string &alias) {
+static string StaleBoundColumnSql(const string &alias, const string &mapping_table) {
 	return StringUtil::Format(R"(EXISTS (
 	SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS col
 	WHERE col.table_id = %s.table_id AND col.column_id = %s.column_id AND ((col.column_type IN ('float64', 'timestamp',
 		'timestamp_ms', 'timestamp_s', 'timestamptz')
-		AND col.table_id IN (SELECT mapping.table_id FROM {METADATA_CATALOG}.ducklake_column_mapping AS mapping))
+		AND col.table_id IN (SELECT mapping.table_id FROM {METADATA_CATALOG}.%s AS mapping))
 	OR (col.column_type = 'float64' AND %s))
 ))",
-	                          alias, alias, HadNonDoubleTypeSql("col"));
+	                          alias, alias, mapping_table, HadNonDoubleTypeSql("col"));
 }
 
 static string RangedDataFileSource(const string &data_file_table, bool file_events) {
@@ -1303,7 +1303,8 @@ static string RangedDataFileSource(const string &data_file_table, bool file_even
 }
 
 //! Table bounds that do not cover the bounds of the live files, as merged from bounds of another type
-static string TableBoundsMissFilesSql(const string &data_files, const string &live_column) {
+static string TableBoundsMissFilesSql(const string &data_files, const string &live_column,
+                                      const string &mapping_table) {
 	auto compare = [](const string &type, const char *bound, const char *op) {
 		return StringUtil::Format("TRY_CAST(live.%s AS %s) %s TRY_CAST(table_stats.%s AS %s)", bound, type, op, bound,
 		                          type);
@@ -1332,7 +1333,7 @@ static string TableBoundsMissFilesSql(const string &data_files, const string &li
 	AND CASE col.column_type%s
 		ELSE FALSE END
 )))",
-	                          StaleBoundColumnSql("table_stats"), live_column, data_files, cases);
+	                          StaleBoundColumnSql("table_stats", mapping_table), live_column, data_files, cases);
 }
 
 string DuckLakeMetadataManager::LiveColumnSql(const string &alias) {
@@ -1397,7 +1398,8 @@ WHERE (table_stats.min_value IS NOT NULL OR table_stats.max_value IS NOT NULL) A
 	AND ((%s) OR (%s) OR (%s))
 ) OR %s);)",
 		    file_rows, float_bounds, timestamp_bounds, timestamptz_bounds,
-		    TableBoundsMissFilesSql(RangedDataFileSource(data_file_table, file_events), LiveColumnSql("col")));
+		    TableBoundsMissFilesSql(RangedDataFileSource(data_file_table, file_events), LiveColumnSql("col"),
+		                            CompleteColumnMappingTable()));
 	}
 	query +=
 	    StringUtil::Format(R"(
@@ -1422,7 +1424,7 @@ WHERE %s%s;)",
 		query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.ducklake_file_column_stats AS stats SET min_is_exact = false, max_is_exact = false
 WHERE (stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL)%s AND %s;)",
-		                            file_rows, StaleBoundColumnSql("stats"));
+		                            file_rows, StaleBoundColumnSql("stats", CompleteColumnMappingTable()));
 	} else {
 		// table bounds merged from those files can hide a larger value
 		query += StringUtil::Format(R"(
@@ -2671,7 +2673,7 @@ DuckLakeMetadataManager::V2_0FileRanges DuckLakeMetadataManager::ProbeV2_0FileRa
 	return ranges;
 }
 
-void DuckLakeMetadataManager::RepairV10Bounds() {
+void DuckLakeMetadataManager::RepairV10Bounds(bool migrating) {
 	// only catalogs migrated from 1.0 have rows without exactness flags
 	auto legacy = Query(R"(
 SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats
@@ -2682,13 +2684,19 @@ LIMIT 1)");
 	if (!found || found->size() == 0) {
 		return;
 	}
+	string mapping_table = "ducklake_column_mapping";
+	if (migrating) {
+		// a migration to 2.0 that stopped can hold the mappings in the renamed table
+		ResetProbedColumns();
+		mapping_table = CompleteColumnMappingTable();
+	}
 	// only added files and retyped columns can hold such bounds
 	auto candidates = Query(StringUtil::Format(R"(
-SELECT 1 FROM {METADATA_CATALOG}.ducklake_column_mapping
+SELECT 1 FROM {METADATA_CATALOG}.%s
 UNION ALL
 SELECT 1 FROM {METADATA_CATALOG}.ducklake_column AS retyped WHERE retyped.column_type = 'float64' AND %s
 LIMIT 1)",
-	                                           HadNonDoubleTypeSql("retyped")));
+	                                           mapping_table, HadNonDoubleTypeSql("retyped")));
 	candidates->ThrowIfError("Failed to look for the bounds of retyped columns: ");
 	found = candidates->Fetch();
 	if (!found || found->size() == 0) {
@@ -2700,7 +2708,7 @@ SELECT 1 FROM {METADATA_CATALOG}.ducklake_file_column_stats AS stats
 WHERE stats.min_is_exact IS NULL AND stats.max_is_exact IS NULL
 AND (stats.min_value IS NOT NULL OR stats.max_value IS NOT NULL) AND %s
 LIMIT 1)",
-	                                          StaleBoundColumnSql("stats")));
+	                                          StaleBoundColumnSql("stats", mapping_table)));
 	unchecked->ThrowIfError("Failed to look for the bounds of retyped columns: ");
 	found = unchecked->Fetch();
 	if (!found || found->size() == 0) {
@@ -3373,6 +3381,10 @@ DuckLakeMetadataManager::V2_0ColumnMapping DuckLakeMetadataManager::ProbeV2_0Col
 	mapping.has_rebuild = HasMetadataColumn(COLUMN_MAPPING_REBUILD_TABLE, "mapping_id");
 	mapping.has_old = HasMetadataColumn(COLUMN_MAPPING_OLD_TABLE, "mapping_id");
 	return mapping;
+}
+
+string DuckLakeMetadataManager::CompleteColumnMappingTable() {
+	return HasMetadataColumn(COLUMN_MAPPING_OLD_TABLE, "mapping_id") ? COLUMN_MAPPING_OLD_TABLE : COLUMN_MAPPING_TABLE;
 }
 
 string DuckLakeMetadataManager::V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping) {

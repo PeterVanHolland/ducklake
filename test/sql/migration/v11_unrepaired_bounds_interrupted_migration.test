@@ -58,12 +58,15 @@ CALL ducklake_merge_adjacent_files('dl', 'compacted')
 statement ok
 CALL ducklake_expire_snapshots('dl', older_than => now())
 
-# the first batch of the migration to 2.0-dev1 renamed the snapshot and file tables and committed with the version still 1.1
+# the first batch of the migration to 2.0-dev1 renamed these tables and committed with the version still 1.1
 statement ok
 ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
 
 statement ok
 ALTER TABLE meta.ducklake_snapshot_changes RENAME TO ducklake_snapshot_changes_old
+
+statement ok
+ALTER TABLE meta.ducklake_column_mapping RENAME TO ducklake_column_mapping_old
 
 statement ok
 ALTER TABLE meta.ducklake_data_file RENAME TO ducklake_data_file_ranges

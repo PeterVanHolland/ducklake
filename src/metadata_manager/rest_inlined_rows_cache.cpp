@@ -102,6 +102,7 @@ shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedR
 	response->projection = projection;
 	response->max_file_id = max_file_id;
 	if (inlined_data) {
+		response->row_count = inlined_data->rows.rows->Count();
 		response->rows = make_shared_ptr<RESTCachedInlinedRows>();
 		response->rows->rows = std::move(*inlined_data);
 	}
@@ -117,8 +118,11 @@ shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedR
 		}
 	}
 	for (auto &existing : entries) {
+		if (existing->row_count != response->row_count) {
+			response->rows_changed = true;
+		}
 		if (existing->projection.Covers(projection)) {
-			// a scan that ran at the same time has the columns already
+			// an earlier scan, or one that ran at the same time, has the columns already
 			return response;
 		}
 	}

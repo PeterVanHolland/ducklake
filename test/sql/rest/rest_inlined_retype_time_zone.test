@@ -103,11 +103,12 @@ statement ok
 COMMIT
 
 # a time zone that the server does not know is refused, and a page has the time zone of its request
-query II
-SELECT status, (response->>'$.error.message') LIKE 'Cannot read the inlined rows in the time zone "Mars/Olympus"%'
+query III
+SELECT status, response->>'$.error.type',
+       (response->>'$.error.message') LIKE 'Cannot read the inlined rows in the time zone "Mars/Olympus"%'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{"time_zone": "Mars/Olympus"}')
 ----
-400	true
+400	Conversion	true
 
 query I
 SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan',

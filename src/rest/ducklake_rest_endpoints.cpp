@@ -486,8 +486,8 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 			if (!reads_in_time_zone && GetsTimeZone(*written, field.get(), identifiers[i])) {
 				auto set_result = connection.Query("SET TimeZone = " + SQLString(time_zone));
 				if (set_result->HasError()) {
-					throw InvalidInputException("Cannot read the inlined rows in the time zone \"%s\": %s", time_zone,
-					                            set_result->GetErrorObject().RawMessage());
+					throw ConversionException("Cannot read the inlined rows in the time zone \"%s\": %s", time_zone,
+					                          set_result->GetErrorObject().RawMessage());
 				}
 				reads_in_time_zone = true;
 			}

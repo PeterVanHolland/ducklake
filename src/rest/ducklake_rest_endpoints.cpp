@@ -1505,8 +1505,18 @@ static void VerifyCommitCatalog(DuckLakeRESTRequest &request, const RESTCommitTr
 	request.VerifyCatalogToken(catalog_token);
 }
 
+//! The snapshot that a commit starts from, a snapshot that the client sent is checked behind its catalog token
+static DuckLakeSnapshot GetCommitSnapshot(DuckLakeRESTRequest &request,
+                                          const RESTCommitTransactionRequest &parameters) {
+	if (!RESTIsNull(parameters.snapshot)) {
+		VerifyCommitCatalog(request, parameters);
+	}
+	return request.GetSnapshot(parameters);
+}
+
 void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
 	auto &requests = parameters.requests;
+	VerifyCommitCatalog(request, parameters);
 	auto fork_snapshot = catalog.AttachedChain().ForkSnapshot();
 	if (fork_snapshot.IsValid() && (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid())) {
 		// the conflicts of a branch are read from its own commits, so a commit starts at its fork or behind it
@@ -1535,10 +1545,9 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 }
 
 RESTCommitTransactionResponse DuckLakeRESTCommit::Run(const RESTCommitTransactionRequest &parameters) {
-	VerifyCommitCatalog(request, parameters);
 	if (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid()) {
 		// conflicts are detected against the snapshot the client transaction started from
-		transaction.SetSnapshot(request.GetSnapshot(parameters));
+		transaction.SetSnapshot(GetCommitSnapshot(request, parameters));
 	}
 	Configure(parameters);
 	ApplyRequests(parameters);
@@ -1643,11 +1652,10 @@ string DuckLakeRESTCommitGroup::Commit(DuckLakeRESTRequest &request,
 	bool has_snapshot = false;
 	DuckLakeSnapshot oldest;
 	for (auto &parameters : group) {
-		VerifyCommitCatalog(request, parameters);
 		if (RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid()) {
 			continue;
 		}
-		auto snapshot = request.GetSnapshot(parameters);
+		auto snapshot = GetCommitSnapshot(request, parameters);
 		if (!has_snapshot || snapshot.snapshot_id < oldest.snapshot_id) {
 			oldest = snapshot;
 			has_snapshot = true;

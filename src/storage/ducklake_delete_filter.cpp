@@ -541,6 +541,10 @@ bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end
 }
 
 bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, DataFileIndex file_id, idx_t row_id, idx_t row_snapshot) {
+	if (file_id.IsValid() && row_snapshot > snapshot_id) {
+		// a later snapshot changed the row, the version has it as the older file holds it
+		row_snapshot = 0;
+	}
 	// none of the files holds a row that is newer than all of their rows
 	return row_snapshot <= max_row_snapshot && HoldsRow(context, 0, rows.size(), file_id, row_id, row_snapshot);
 }

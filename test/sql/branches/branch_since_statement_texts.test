@@ -148,11 +148,23 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 1	0
 
+foreach catalog <variable:catalog_type>
+
 # the head is read first, then the branches, the steps and the end of the changes
+skipif catalog=quack
 query I
 FROM logged_steps(4)
 ----
 [head, branches, steps, end]
+
+# where reads show concurrent commits the scan reads the head once more behind the statistics it loads
+onlyif catalog=quack
+query I
+FROM logged_steps(4)
+----
+[head, branches, steps, end, head]
+
+endloop
 
 statement ok
 CALL truncate_duckdb_logs()

@@ -1,0 +1,71 @@
+# name: test/sql/rest/rest_profile_column_type.test
+# description: A REST server refuses to inline rows in a column type of its metadata profile that would change them
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# the server creates INTEGER columns of inlined data tables as BOOLEAN
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "BOOLEAN"}}}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# the client does not know the profile of the server and sends the row to be inlined, where 42 would become true
+statement error
+INSERT INTO dl.t VALUES (42)
+----
+which the metadata profile creates as "BOOLEAN", a column type that does not hold every INTEGER value
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+# rows that the client writes to a file are stored as they are
+statement ok
+INSERT INTO dl.t SELECT 42 FROM range(20)
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+20	840
+
+# rows that were inserted before the column became an INTEGER in the same transaction are sent with their first type
+statement ok
+CREATE TABLE dl.s (i SMALLINT)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.s VALUES (42)
+
+statement ok
+ALTER TABLE dl.s ALTER i TYPE INTEGER
+
+statement error
+COMMIT
+----
+Cannot inline a row with column "i" of type INTEGER, which the metadata profile creates as "BOOLEAN"
+
+query I
+SELECT count(*) FROM dl.s
+----
+0
+
+statement ok
+DETACH dl

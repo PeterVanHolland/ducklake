@@ -86,6 +86,9 @@ private:
 	//! Replace {METADATA_CATALOG}, {SNAPSHOT_ID}, etc. in SQL.
 	string SubstitutePlaceholders(string sql, const DuckLakeSnapshot &snapshot) const;
 	bool InlinedFileDeletionTableExists(TableIndex table_id);
+	//! A column of an inlined data table for the bounds of the commit, by its type in the database of the server
+	string InlinedColumnForBounds(const Identifier &inlined_table_name, const Identifier &column_name,
+	                              const LogicalType &type);
 	//! Execute a query on the fresh connection, with its placeholders replaced
 	unique_ptr<QueryResult> Query(string query, const DuckLakeSnapshot &snapshot);
 	//! The same, throwing on error

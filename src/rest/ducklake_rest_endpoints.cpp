@@ -435,7 +435,9 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 				columns.push_back(MissingFieldExpression(field.get()));
 				continue;
 			}
-			auto read = metadata_manager.CastColumnToTarget(SQLIdentifier::ToString(written->Name()), written->Type());
+			auto column = SQLIdentifier::ToString(written->Name());
+			auto read = metadata_manager.InlinedColumnForRead(inlined_table.table_name, written->Name(), column,
+			                                                  written->Type(), InlinedColumnReader::CASTS);
 			columns.push_back(EvolveFieldExpression(read, *written, field.get(), 0));
 		}
 		auto query_result = read_rows(inlined_table.table_name, columns);
@@ -1437,6 +1439,7 @@ void DuckLakeRESTCommit::InsertRows(RESTInsertRowsRequest &parameters) {
 		// the commit creates the inlined data table, which the server-side commit of a metadata server cannot
 		transaction.SetRequiresNewInlinedTable(true);
 	}
+	transaction.GetMetadataManager().KeepInlinedTableColumns(table);
 	transaction.AppendInlinedData(context, table.GetTableId(), std::move(new_data));
 }
 

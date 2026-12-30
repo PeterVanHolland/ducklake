@@ -41,6 +41,10 @@ struct DuckLakeCommitContext {
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
 	//! The statements that move the inlined data tables of a rebased branch
 	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
+	//! Why the inlined data table of main would change values of the one of a branch, empty when it keeps them with the
+	//! functions for its strings
+	std::function<string(TableIndex, const Identifier &, const Identifier &, identifier_map_t<string> &)>
+	    merged_inlined_obstacle;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -169,11 +173,11 @@ struct DuckLakeCommitContext {
 		return vector<DuckLakeColumnSchemaEntry> {};
 	};
 	// LCOV_EXCL_STOP
-	//! Reads an inlined data column as its type, for catalogs that store some types differently.
-	std::function<string(const string &, const LogicalType &)> cast_inlined_column = [](const string &column,
-	                                                                                    const LogicalType &) {
-		return column;
-	};
+	//! Reads a column of an inlined data table as its type, for catalogs that store some types differently.
+	std::function<string(const Identifier &, const Identifier &, const LogicalType &)> cast_inlined_column =
+	    [](const Identifier &, const Identifier &column_name, const LogicalType &) {
+		    return SQLQuotedIdentifier::ToString(column_name);
+	    };
 	//! Names of the inlined-data tables associated with a table id at the commit snapshot.
 	// LCOV_EXCL_START
 	std::function<vector<Identifier>(TableIndex)> get_inlined_table_names = [](TableIndex) {
@@ -408,6 +412,8 @@ public:
 	CheckMergedInlinedColumns(DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
 	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
+	//! Fails on a merge whose inlined rows would change in the inlined data table of main
+	static void CheckMergedInlinedValues(const DuckLakeBranchMerge &merge, const string &obstacle);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main

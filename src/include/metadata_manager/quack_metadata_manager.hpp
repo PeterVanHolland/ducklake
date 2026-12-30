@@ -34,6 +34,7 @@ public:
 	bool IsRetryableCommitError(const string &message) const override;
 	void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name) override;
 	bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const override;
+	void KeepInlinedTableColumns(DuckLakeTableEntry &table) override;
 	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
 	                            DuckLakeSnapshot transaction_snapshot,
 	                            const TransactionChangeInformation &transaction_changes,

@@ -57,6 +57,10 @@ struct FlushedInlinedFileDeletions;
 //! timestamp, time travel takes the newest snapshot at or before it and refuses times before expired snapshots
 enum class SnapshotBound { LOWER_BOUND, UPPER_BOUND, TIME_TRAVEL };
 
+//! What happens to a column of an inlined data table that is read as it is: the reader refuses rows of another
+//! type, or casts them, as a REST client and the bounds of a commit do
+enum class InlinedColumnReader { REFUSES_OTHER_TYPES, CASTS };
+
 //! A check whether the live rows of an inlined data table hold a value of a column
 struct DuckLakeInlinedValueCheck {
 	Identifier table_name;
@@ -382,12 +386,28 @@ public:
 
 	//! Why the rows of a table with the given columns cannot be inlined, empty when they can
 	string GetInliningObstacle(const ColumnList &columns);
+	//! Why the rows of the table cannot go to the inlined data table that it has, empty when they can
+	string GetInlinedTableObstacle(DuckLakeTableEntry &table);
+	//! Keeps the columns of a table that gets inlined rows for the comparison at the commit
+	virtual void KeepInlinedTableColumns(DuckLakeTableEntry &table);
+	//! Refuses a read that would change the values of a column that the metadata profile creates with another type
+	//! Returns the expression that reads the column, NULL for such a column in a table without rows
+	string InlinedColumnForRead(const Identifier &inlined_table_name, const Identifier &column_name,
+	                            const string &column, const LogicalType &type,
+	                            InlinedColumnReader reader = InlinedColumnReader::REFUSES_OTHER_TYPES);
 	//! Whether the inlined data table of a table with this many columns fits the backend
 	bool InlinedTableFits(idx_t column_count) const;
 	bool CanInlineColumns(const vector<DuckLakeColumnInfo> &columns);
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! The column of an inlined data table for the bounds of a commit: nothing refuses another type of a column that
+	//! is read as it is, so it is cast to the type
+	string InlinedColumnForBounds(const Identifier &inlined_table_name, const Identifier &column_name,
+	                              const LogicalType &type);
+	//! The same for a column that is read as it is, by the type it has in the metadata database
+	static string InlinedColumnForBounds(const Identifier &inlined_table_name, const Identifier &column_name,
+	                                     const LogicalType &column_type, const LogicalType &type);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0);
@@ -822,6 +842,8 @@ public:
 	string DropInlinedTableIfEmpty(TableIndex table_id, const DuckLakeTableEntry &table);
 	//! A query that returns a row if the inlined data table holds any row
 	static string InlinedTableHasRowsQuery(const Identifier &table_name);
+	//! Whether the inlined data table is there and holds no row
+	bool InlinedTableIsEmpty(const Identifier &table_name);
 	//! Drops an inlined data table of main with its registration
 	static string DropInlinedTableSql(idx_t table_id, idx_t schema_version, const Identifier &table_name,
 	                                  bool row_visibility);
@@ -1178,6 +1200,11 @@ public:
 	//! The inlined data table of main for the inlined rows a merge moves, a new one begins at first_snapshot
 	Identifier MergedInlinedTarget(DuckLakeSnapshot &commit_snapshot, TableIndex table_id, idx_t first_snapshot,
 	                               string &batch_query);
+	//! Why a merge would change values as it copies the inlined rows of a branch into the inlined data table of main,
+	//! by default the one that takes new rows at the snapshot. Empty when it keeps them, with the functions that turn
+	//! strings between text and bytes for it
+	string GetMergedInlinedObstacle(DuckLakeSnapshot snapshot, TableIndex table_id, const Identifier &branch_table,
+	                                identifier_map_t<string> &string_functions, Identifier main_table = Identifier());
 	//! Whether a registered inlined data table exists
 	bool RegisteredInlinedTableExists(const Identifier &table_name);
 	//! The statement that counts the data files of a table that main reads at its head
@@ -1533,6 +1560,24 @@ protected:
 	string GetInlinedTableQuery(const DuckLakeTableInfo &table, const Identifier &table_name);
 	bool CanInlineColumn(const Identifier &name, const LogicalType &type);
 	string GetInliningObstacle(const Identifier &name, const LogicalType &type);
+	//! What is wrong with the column type that the metadata profile gives to a column of the type, empty when it fits
+	string GetUnfitColumnType(const LogicalType &type);
+	//! Refuses inlined rows for a table that has a column with an unfit column type, and for an inlined data table
+	//! in the metadata database whose columns the metadata profile creates with other types
+	void VerifyInlinedColumnTypes(TableIndex table_id, optional_ptr<const DuckLakeTableInfo> new_inlined_table,
+	                              const Identifier &inlined_table_name);
+	//! Whether the columns of an inlined data table depend on the metadata profile, the managers of their own
+	//! create one type for a column
+	bool ComparesInlinedColumnTypes() const;
+	//! What differs between the columns of an inlined data table and the columns that the metadata profile creates
+	string GetInlinedTableObstacle(const Identifier &inlined_table_name, const vector<DuckLakeColumnInfo> &columns);
+	//! How a column of the metadata database differs from the column that the metadata profile creates, empty when
+	//! it does not
+	string GetColumnMismatch(const DuckLakeColumnInfo &col, const LogicalType &column_type);
+	//! Whether a column of the metadata database is the one that is created with the type
+	bool IsCreatedColumnType(const LogicalType &column_type, const LogicalType &created_type);
+	//! The column types of an inlined data table in the metadata database, nullptr when it is not there
+	shared_ptr<const identifier_map_t<LogicalType>> GetInlinedColumnTypes(const Identifier &inlined_table_name);
 	string GetColumnType(const DuckLakeColumnInfo &col);
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
@@ -1654,6 +1699,13 @@ private:
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;
+	mutex inlined_column_types_lock;
+	//! The column types of the inlined data tables that were looked up, until the retry of a commit
+	identifier_map_t<shared_ptr<const identifier_map_t<LogicalType>>> inlined_column_types;
+	//! The inlined data tables that were compared with the metadata profile, until the retry of a commit
+	identifier_set_t compared_inlined_tables;
+	//! The columns of the tables that got inlined rows in this transaction, by table id
+	unordered_map<idx_t, vector<DuckLakeColumnInfo>> inlined_data_columns;
 	unordered_set<idx_t> delete_inlined_table_cache;
 	//! The inlined deletion tables listed for the running commit attempt
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;

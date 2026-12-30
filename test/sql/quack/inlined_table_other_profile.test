@@ -1,0 +1,242 @@
+# name: test/sql/quack/inlined_table_other_profile.test
+# description: A Quack attachment does not inline rows into columns that a metadata profile created with another type
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.r (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.r VALUES (1, 'plain'), (2, 'it''s')
+
+statement ok
+CREATE TABLE dl.own (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.own VALUES (1, 'plain')
+
+statement ok
+CREATE TABLE dl.altered (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.altered VALUES (1, 'plain')
+
+# the column of the first and the third table as a direct attach creates it under a profile that stores strings as
+# bytes
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_3_3 ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.r VALUES (4, 'a\x41b')
+
+query I
+SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
+----
+DuckLake writes the rows of table "r" to files instead of inlining them, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+# the row is in a file, the inlined data table has the two rows from before
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'r')
+----
+1
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_1_1')
+----
+2
+
+# a table whose inlined data table has the columns of this attachment is inlined as before
+statement ok
+INSERT INTO dl.own VALUES (4, 'a\x41b')
+
+# a transaction that creates a table is committed by the client, the server checks none of its rows
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.r VALUES (6, 'c\x43d')
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'r')
+----
+2
+
+# the rows of a REST client do not pass the planning of this attachment, they are refused
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('dl'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS rest_dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+INSERT INTO rest_dl.r VALUES (5, 'b\x42c')
+----
+Cannot inline a row, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT count(*) FROM ducklake_inlined_data_1_1')
+----
+2
+
+statement ok
+INSERT INTO rest_dl.own VALUES (5, 'b\x42c')
+
+# a table that the transaction of the REST client alters gets a new inlined data table, its rows are not refused
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE rest_dl.altered DROP COLUMN s
+
+statement ok
+INSERT INTO rest_dl.altered VALUES (5)
+
+statement ok
+COMMIT
+
+query I
+SELECT id FROM rest_dl.altered ORDER BY id
+----
+1
+5
+
+statement ok
+DETACH rest_dl
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'own')
+----
+0
+
+query ITI
+SELECT id, s, len(s) FROM dl.own ORDER BY id
+----
+1	plain	5
+4	a\x41b	6
+5	b\x42c	6
+
+# with the column as this attachment creates it, every string of the first table is as it was written
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE VARCHAR USING decode(s)')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT id, s, len(s) FROM dl.r ORDER BY id
+----
+1	plain	5
+2	it's	4
+4	a\x41b	6
+6	c\x43d	6
+
+# a merge decodes the strings that a direct attach kept as bytes in the inlined data table of a branch
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.own VALUES (6, 'ü')
+
+statement ok
+SET VARIABLE branch_table = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE branch_id > 0)
+
+set variable branch_table <variable:branch_table>
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE {branch_table} ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query ITI
+SELECT id, s, len(s) FROM dl.own WHERE s > 'plain' ORDER BY id
+----
+6	ü	1
+
+# another client creates the inlined data table of main behind this attachment, the merge reads its column types
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 0, METADATA_CATALOG 'files_meta')
+
+statement ok
+CREATE TABLE files.late (s VARCHAR)
+
+statement ok
+CALL ducklake_create_branch('files', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10, METADATA_CATALOG 'late_meta', BRANCH 'late')
+
+statement ok
+INSERT INTO late.late VALUES ('\x41')
+
+statement ok
+SET VARIABLE branch_table = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE branch_id > 0)
+
+set variable branch_table <variable:branch_table>
+
+statement ok
+SET VARIABLE main_table = regexp_replace('{branch_table}', '_[0-9]+$', '')
+
+set variable main_table <variable:main_table>
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'CREATE TABLE {main_table} AS SELECT * REPLACE (encode(s) AS s) FROM {branch_table} LIMIT 0')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'INSERT INTO ducklake_inlined_data_tables SELECT * REPLACE (''{main_table}'' AS table_name, 0 AS branch_id, 0 AS begin_snapshot) FROM ducklake_inlined_data_tables WHERE table_name = ''{branch_table}''')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT decode(s) FROM {main_table}')
+----
+\x41

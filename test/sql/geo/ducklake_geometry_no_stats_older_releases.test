@@ -1,0 +1,80 @@
+# name: test/sql/geo/ducklake_geometry_no_stats_older_releases.test
+# description: Geometry files that an older release added without geospatial statistics are read as unknown
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# written by DuckDB 1.5.6, v201 is the same lake behind its migration to 1.1 by DuckDB 2.0.1
+unzip data/old_ducklake/geometry_no_stats_v156.db.gz {TEST_DIR}/geometry_no_stats_v156.db
+
+unzip data/old_ducklake/geometry_no_stats_v201.db.gz {TEST_DIR}/geometry_no_stats_v201.db
+
+# a lake that stays at 1.0
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_no_stats_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/geometry_no_stats/', OVERRIDE_DATA_PATH TRUE
+)
+
+query I
+SELECT vertex_extract(g, 'x') FROM v156.t ORDER BY ALL
+----
+1.0
+100.0
+
+statement ok
+DETACH v156
+
+foreach lake v156 v201
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_no_stats_{lake}.db' AS {lake} (
+	DATA_PATH 'data/old_ducklake/geometry_no_stats/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
+)
+
+query I
+SELECT vertex_extract(g, 'x') FROM {lake}.t ORDER BY ALL
+----
+1.0
+100.0
+
+# the delete keeps the row that the filter finds
+statement ok
+DELETE FROM {lake}.t WHERE g NOT IN (SELECT g FROM {lake}.t WHERE vertex_extract(g, 'x') > 50)
+
+query I
+SELECT count(*) FROM {lake}.t WHERE vertex_extract(g, 'x') > 50
+----
+1
+
+endloop
+
+# a later file of only NULLs has the same statistics and leaves the range of its table as it is
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/geometry_no_stats_older_releases')
+
+statement ok
+CREATE TABLE ducklake.points (g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.points VALUES ('POINT(1 2)')
+
+statement ok
+INSERT INTO ducklake.points VALUES (NULL)
+
+statement ok
+INSERT INTO ducklake.points VALUES ('POINT(100 100)')
+
+# this delete computes the range from the files that are left
+statement ok
+DELETE FROM ducklake.points WHERE vertex_extract(g, 'x') > 50
+
+query II
+EXPLAIN SELECT g FROM ducklake.points WHERE vertex_extract(g, 'x') > 50
+----
+physical_plan	<REGEX>:.*Empty Result.*

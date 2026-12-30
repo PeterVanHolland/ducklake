@@ -1,0 +1,49 @@
+# name: test/sql/geo/ducklake_geometry_ranges_older_catalog.test
+# description: The geometry ranges of a catalog that stays below 2.0 are not used, older releases left files out of them
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6 and 2.0.1, the ranges of two and three leave out their first file, which has POINT(nan 5)
+unzip data/old_ducklake/geometry_nan_bbox_v156.db.gz {TEST_DIR}/geometry_ranges_older_catalog_v156.db
+
+unzip data/old_ducklake/geometry_nan_bbox_v201.db.gz {TEST_DIR}/geometry_ranges_older_catalog_v201.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_ranges_older_catalog_v156.db' AS v156 (
+	DATA_PATH 'data/old_ducklake/geometry_nan_bbox_v156/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_v156'
+)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/geometry_ranges_older_catalog_v201.db' AS v201 (
+	DATA_PATH 'data/old_ducklake/geometry_nan_bbox_v201/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_v201'
+)
+
+# the catalogs are not migrated
+query II
+SELECT (SELECT value FROM meta_v156.ducklake_metadata WHERE key = 'version'),
+	(SELECT value FROM meta_v201.ducklake_metadata WHERE key = 'version')
+----
+1.0	1.1
+
+foreach lake v156 v201
+
+query II
+SELECT (SELECT list(id) FROM {lake}.two WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM {lake}.two WHERE g && 'POINT(103 1)'::GEOMETRY)
+----
+[3]	[103]
+
+query I
+SELECT list(id) FROM {lake}.two WHERE vertex_extract(g, 'y') = 5
+----
+[99]
+
+query I
+SELECT list(id) FROM {lake}.three WHERE g && 'POINT(3 1)'::GEOMETRY
+----
+[3]
+
+endloop

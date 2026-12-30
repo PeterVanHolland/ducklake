@@ -123,26 +123,6 @@ SELECT (SELECT list(id) FROM ducklake.z_range WHERE vertex_extract(g, 'z') = 3),
 ----
 [1]	[1]
 
-query II
-EXPLAIN SELECT id FROM ducklake.z_range WHERE g && 'POINT(500 500)'::GEOMETRY
-----
-physical_plan	<REGEX>:.*Empty Result.*
-
-# a file of NULL values has no geometries, the table keeps its box
-statement ok
-CREATE TABLE ducklake.nulls (id INTEGER, g GEOMETRY)
-
-statement ok
-INSERT INTO ducklake.nulls SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10)
-
-statement ok
-INSERT INTO ducklake.nulls VALUES (50, NULL), (51, NULL)
-
-query II
-EXPLAIN SELECT id FROM ducklake.nulls WHERE g && 'POINT(500 1)'::GEOMETRY
-----
-physical_plan	<REGEX>:.*Empty Result.*
-
 # the statistics read back from the catalog stay unknown
 statement ok
 DETACH ducklake

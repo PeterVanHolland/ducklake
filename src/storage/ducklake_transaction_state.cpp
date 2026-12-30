@@ -2692,7 +2692,9 @@ ReadInlinedTableColumns(TableIndex table_id, const DuckLakeCommitContext &contex
 			DuckLakeMetadataManager::VerifyInlinedTableName(inlined_table_name, table_id, 0);
 		}
 		FieldIndex field_index(AsIdx(row, 3));
-		DuckLakeColumnSchemaEntry column {field_index, row.GetValue<Identifier>(1),
+		// without a name, any live row of the inlined table counts as a value of the column
+		auto column_name = row.GetValue<bool>(4) ? row.GetValue<Identifier>(1) : Identifier();
+		DuckLakeColumnSchemaEntry column {field_index, std::move(column_name),
 		                                  DuckLakeTypes::FromString(row.GetValue<string>(2)), true};
 		result[inlined_table_name].emplace(field_index, std::move(column));
 	}
@@ -2738,7 +2740,8 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			auto &table_columns = older_columns[inlined_table_name];
 			for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 				auto source = table_columns.find(columns[col_idx].field_index);
-				if (source == table_columns.end() || !IsFoldableScalarType(source->second.column_type)) {
+				if (source == table_columns.end() || source->second.column_name.empty() ||
+				    !IsFoldableScalarType(source->second.column_type)) {
 					return false;
 				}
 				sources[col_idx] = source->second;

@@ -4031,27 +4031,33 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
+	auto version_filter = BirthChainFilter(row_visibility && lineage_columns, chain, "");
 	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
+	// without a row of that version, the flag tells whether the column stayed the same up to the next row
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
 	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (%s
 	), (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
-	)) AS snapshot_id
+	)) AS snapshot_id, COALESCE(sv.begin_snapshot, (
+		SELECT MIN(begin_snapshot) - 1 FROM {METADATA_CATALOG}.ducklake_schema_versions
+		WHERE table_id = idt.table_id AND schema_version > idt.schema_version%s
+	), 9223372036854775807) AS last_snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
 	LEFT JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
 		ON sv.table_id = idt.table_id AND sv.schema_version = idt.schema_version%s%s
 )
-SELECT inlined.table_name, col.column_name, col.column_type, col.column_id
+SELECT inlined.table_name, col.column_name, col.column_type, col.column_id, %s
 FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
-	    LastChangeBeforeSchemaVersionSql("idt.table_id", "idt.schema_version",
-	                                     BirthChainFilter(row_visibility && lineage_columns, chain, "")),
-	    BirthChainFilter(row_visibility, chain, "t"), BirthChainFilter(row_visibility && lineage_columns, chain, "sv"),
-	    table_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
+	    LastChangeBeforeSchemaVersionSql("idt.table_id", "idt.schema_version", version_filter),
+	    BirthChainFilter(row_visibility, chain, "t"), version_filter,
+	    BirthChainFilter(row_visibility && lineage_columns, chain, "sv"), table_filter,
+	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.last_snapshot_id"), column_filter,
+	    LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }
 
 void DuckLakeMetadataManager::VerifyInlinedTableName(const Identifier &inlined_table_name, TableIndex table_id,

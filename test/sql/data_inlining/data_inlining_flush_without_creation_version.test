@@ -14,7 +14,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
 (DATA_PATH '{DATA_PATH}/data_inlining_flush_without_creation_version', DATA_INLINING_ROW_LIMIT 0)
 
-foreach tbl changed twice unchanged added
+foreach tbl changed twice unchanged added defaulted
 
 statement ok
 CREATE TABLE lake.{tbl} (id INTEGER, name VARCHAR)
@@ -29,6 +29,9 @@ CREATE TABLE lake.renamed (id INTEGER, name VARCHAR)
 
 statement ok
 INSERT INTO lake.renamed VALUES (1, NULL)
+
+statement ok
+CREATE TABLE lake.restored (id INTEGER, v INTEGER)
 
 # a writer that follows the queries of the specification records no schema version at the creation of a table
 statement ok
@@ -57,6 +60,29 @@ statement ok
 ALTER TABLE lake.added ADD COLUMN z INTEGER
 
 statement ok
+ALTER TABLE lake.restored RENAME COLUMN v TO w
+
+# the other writer records no schema version for a change of a column either
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.restored RENAME COLUMN w TO v
+
+statement ok
+ALTER TABLE lake.restored ADD COLUMN w INTEGER
+
+statement ok
+ALTER TABLE lake.defaulted ALTER COLUMN id SET DEFAULT 5
+
+statement ok
+COMMIT
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_schema_versions WHERE schema_version = (
+	SELECT MAX(schema_version) FROM __ducklake_metadata_lake.ducklake_schema_versions)
+
+statement ok
 DETACH lake
 
 statement ok
@@ -78,6 +104,20 @@ INSERT INTO lake.renamed VALUES (2, NULL)
 
 statement ok
 INSERT INTO lake.added VALUES (2, 'b', 20)
+
+statement ok
+INSERT INTO lake.defaulted VALUES (2, 'b')
+
+statement ok
+ALTER TABLE lake.defaulted ALTER COLUMN id SET DEFAULT 6
+
+statement ok
+INSERT INTO lake.restored VALUES (1, -5, NULL), (2, NULL, NULL)
+
+# statistics without bounds do not tell whether the column has values
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table_column_stats SET min_value = NULL, max_value = NULL WHERE table_id = (
+	SELECT table_id FROM __ducklake_metadata_lake.ducklake_table WHERE table_name = 'restored')
 
 # the row of twice that is inlined so far belongs to an earlier schema version from here on
 statement ok
@@ -104,6 +144,19 @@ SELECT id, z FROM lake.added ORDER BY ALL
 1	NULL
 2	20
 
+# the last change with a row has the name of another column of these inlined rows, so the bounds stay unknown
+statement ok
+INSERT INTO lake.restored VALUES (3, 1, NULL)
+
+query I
+SELECT id FROM lake.restored WHERE v < 0
+----
+1
+
+# the bounds behind a dropped file are not read from the inlined row of a column that changed without a row
+statement ok
+DELETE FROM lake.defaulted WHERE id = 1
+
 # the first value of a column is looked for in the inlined rows under the name the column has there
 statement ok
 INSERT INTO lake.renamed VALUES (3, 'c')
@@ -121,7 +174,9 @@ query II
 SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake') ORDER BY ALL
 ----
 added	1
+defaulted	1
 renamed	2
+restored	3
 twice	2
 unchanged	1
 
@@ -159,3 +214,10 @@ SELECT id, label FROM lake.renamed ORDER BY ALL
 1	NULL
 2	NULL
 3	c
+
+query III
+SELECT id, v, w FROM lake.restored ORDER BY ALL
+----
+1	-5	NULL
+2	NULL	NULL
+3	1	NULL

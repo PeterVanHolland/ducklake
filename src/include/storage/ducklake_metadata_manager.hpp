@@ -660,6 +660,7 @@ public:
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
 	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one
+	//! The last value of a row is false if a change without a version row may have renamed the column
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
 	//! The inserts of the given rows, in batches

@@ -209,6 +209,8 @@ struct DuckLakeCopyInput {
 	optional_idx get_table_index;
 	//! Whether the rows reach the copy in the order they must be written in
 	bool ordered_input = false;
+	//! Whether data_path is known to exist, as the directory of a file that is read
+	bool directory_exists = false;
 };
 
 } // namespace duckdb

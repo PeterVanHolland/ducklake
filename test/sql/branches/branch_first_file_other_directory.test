@@ -1,0 +1,143 @@
+# name: test/sql/branches/branch_first_file_other_directory.test
+# description: A branch without a file of its own writes and deletes files only where its data path leads to the files of the DuckLake
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE files = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END || '/branch_first_file_'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('files') || 'own/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_create_branch('lake', 'small')
+
+# main writes its first file behind the branches, which do not see it
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(100)
+
+# another DuckLake keeps its files in another directory
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/branch_first_file_other.db' AS other (DATA_PATH getvariable('files') || 'other/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE other.t AS SELECT range AS i FROM range(1000)
+
+# for a process in another working directory the same path leads elsewhere, here to the directory of the other DuckLake
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = getvariable('files') || 'other/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO dev.t SELECT range AS i FROM range(100)
+----
+is relative and does not lead to its data file
+
+statement error
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+----
+is relative and does not lead to its data file
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+statement error
+INSERT INTO lake.t SELECT range AS i FROM range(100)
+----
+is relative and does not lead to its data file
+
+# the files of the other DuckLake are as they were
+query II
+SELECT count(*), sum(i) FROM other.t
+----
+1000	499500
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/branch_first_file_other/**/*.parquet')
+----
+1
+
+statement ok
+DETACH lake
+
+# rows that stay inlined write no file
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS small (BRANCH 'small', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO small.t VALUES (1000)
+
+query II
+SELECT count(*), sum(i) FROM small.t
+----
+1	1000
+
+# where the path leads to the files the branch writes its first one, and the cleanup keeps every file
+statement ok
+UPDATE __ducklake_metadata_small.ducklake_metadata SET value = getvariable('files') || 'own/' WHERE key = 'data_path'
+
+statement ok
+DETACH small
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t SELECT range AS i FROM range(100)
+
+statement ok
+CALL ducklake_delete_orphaned_files('dev', cleanup_all => true)
+
+query II
+SELECT count(*), sum(i) FROM dev.t
+----
+100	4950
+
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+100	4950
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+statement ok
+INSERT INTO lake.t SELECT range AS i FROM range(100, 200)
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+200	19900

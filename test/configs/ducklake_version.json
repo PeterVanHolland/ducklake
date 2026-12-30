@@ -572,6 +572,7 @@
         "test/sql/branches/branch_expire_inlined_rows.test",
         "test/sql/branches/branch_expire_main_versions.test",
         "test/sql/branches/branch_expire_rewritten.test",
+        "test/sql/branches/branch_first_file_other_directory.test",
         "test/sql/branches/branch_expire_below_rewrite.test",
         "test/sql/branches/branch_maintenance_reset.test",
         "test/sql/branches/branch_fork_expiry.test",

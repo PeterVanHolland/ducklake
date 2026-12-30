@@ -1719,8 +1719,8 @@ pair<string, string> DuckLakeCatalog::VerifyWrittenDataPath(ClientContext &conte
 			return directories;
 		}
 	}
-	// a DuckLake that never had a file has none to look for
-	if (transaction.GetSnapshot().next_file_id > 0) {
+	// a DuckLake that never had a file has none to look for, a branch does not see the files of the others
+	if (transaction.GetSnapshot().next_file_id > 0 || OnBranch()) {
 		VerifyDataPath(transaction, fs);
 	}
 	return directories;

@@ -1,0 +1,141 @@
+# name: test/sql/transaction/full_table_delete_stats_cache.test
+# description: A delete of every row keeps the next file id, an open transaction that deletes too gets a conflict
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/full_table_delete_stats_cache')
+
+# con2 deletes every row and reads the table, con1 deletes from its older snapshot
+statement ok
+CREATE TABLE lake.orders AS SELECT range AS id FROM range(20)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders
+----
+20
+
+statement ok con2
+DELETE FROM lake.orders
+
+query I con2
+SELECT count(*) FROM lake.orders
+----
+0
+
+statement ok con1
+DELETE FROM lake.orders
+
+statement error con1
+COMMIT
+----
+Transaction conflict
+
+query I con1
+SELECT 'connection 1 goes on'
+----
+connection 1 goes on
+
+query I con2
+SELECT 'connection 2 goes on'
+----
+connection 2 goes on
+
+query I
+SELECT count(*) FROM lake.orders
+----
+0
+
+# con2 inserts a row in place of its read
+statement ok
+CREATE TABLE lake.orders_insert AS SELECT range AS id FROM range(20)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders_insert
+----
+20
+
+statement ok con2
+DELETE FROM lake.orders_insert
+
+statement ok con2
+INSERT INTO lake.orders_insert VALUES (100)
+
+statement ok con1
+DELETE FROM lake.orders_insert
+
+statement error con1
+COMMIT
+----
+Transaction conflict
+
+query I con1
+SELECT 'connection 1 goes on'
+----
+connection 1 goes on
+
+query I con2
+SELECT 'connection 2 goes on'
+----
+connection 2 goes on
+
+query I
+SELECT count(*) FROM lake.orders_insert
+----
+1
+
+# con1 updates all rows of the one data file in place of its delete
+statement ok
+CREATE TABLE lake.orders_update AS SELECT range AS id FROM range(20)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.orders_update
+----
+20
+
+statement ok con2
+DELETE FROM lake.orders_update
+
+query I con2
+SELECT count(*) FROM lake.orders_update
+----
+0
+
+statement ok con1
+UPDATE lake.orders_update SET id = id + 100
+
+statement error con1
+COMMIT
+----
+Transaction conflict
+
+query I con1
+SELECT 'connection 1 goes on'
+----
+connection 1 goes on
+
+query I con2
+SELECT 'connection 2 goes on'
+----
+connection 2 goes on
+
+query I
+SELECT count(*) FROM lake.orders_update
+----
+0

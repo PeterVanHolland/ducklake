@@ -1331,15 +1331,37 @@ static string LateDeleteFilesSql(const string &delete_files) {
 	                          delete_files);
 }
 
-//! Leaves out the data files that main rewrote before the fork and ended after it, the branch reads the rewritten file
-static string LateEndedFilesFilter(const DuckLakeBranchChain &chain, const string &alias, const string &delete_files) {
+//! The data files that main rewrote before the fork and ended after it, with the end that the rewrite gave them
+static string LateEndedFilesSql(const DuckLakeBranchChain &chain, const string &delete_files) {
 	auto fork = chain.SegmentCap(0);
 	if (!fork.IsValid()) {
 		return string();
 	}
-	return StringUtil::Format(" AND %s.data_file_id NOT IN (SELECT data_file_id FROM %s late WHERE end_snapshot <= "
-	                          "{SNAPSHOT_ID} AND end_snapshot <= %d AND begin_snapshot > %d)",
-	                          alias, LateDeleteFilesSql(delete_files), fork.GetIndex(), fork.GetIndex());
+	return StringUtil::Format(
+	    "(SELECT data_file_id, end_snapshot FROM %s late WHERE end_snapshot <= %d AND begin_snapshot > %d)",
+	    LateDeleteFilesSql(delete_files), fork.GetIndex(), fork.GetIndex());
+}
+
+//! Leaves out these files from that end on, the branch reads the rewritten file
+static string LateEndedFilesFilter(const DuckLakeBranchChain &chain, const string &alias, const string &delete_files) {
+	auto late_files = LateEndedFilesSql(chain, delete_files);
+	if (late_files.empty()) {
+		return string();
+	}
+	return StringUtil::Format(
+	    " AND %s.data_file_id NOT IN (SELECT data_file_id FROM %s late WHERE end_snapshot <= {SNAPSHOT_ID})", alias,
+	    late_files);
+}
+
+//! The end of a file of the table data, the fork hides the last delete of a file that main rewrote before it
+static string FileEndSql(const DuckLakeBranchChain &chain, const string &delete_files) {
+	auto late_files = LateEndedFilesSql(chain, delete_files);
+	if (late_files.empty()) {
+		return "data.end_snapshot";
+	}
+	return StringUtil::Format("COALESCE((SELECT late.end_snapshot FROM %s late "
+	                          "WHERE late.data_file_id = data.data_file_id), data.end_snapshot)",
+	                          late_files);
 }
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
@@ -6051,11 +6073,13 @@ void DuckLakeMetadataManager::MarkEndedFiles(TableIndex table_id, DuckLakeSnapsh
 	if (files.size() < 2 || std::none_of(files.begin(), files.end(), written_later)) {
 		return;
 	}
+	auto file_end = FileEndSql(transaction.GetCatalog().AttachedChain(),
+	                           DeleteFileSource(WritesFileVisibilityEvents(), "{METADATA_CATALOG}", table_id.index));
 	auto result = Query(snapshot, StringUtil::Format(R"(
-SELECT data_file_id, end_snapshot, COALESCE(partial_max, begin_snapshot), record_count
+SELECT data_file_id, %s, COALESCE(partial_max, begin_snapshot), record_count
 FROM %s data
-WHERE table_id = %d AND {SNAPSHOT_ID} >= begin_snapshot AND {SNAPSHOT_ID} < end_snapshot)",
-	                                                 DataFiles(table_id), table_id.index));
+WHERE table_id = %d AND {SNAPSHOT_ID} >= begin_snapshot AND {SNAPSHOT_ID} < %s)",
+	                                                 file_end, DataFiles(table_id), table_id.index, file_end));
 	result->ThrowIfError("Failed to get the ends of the data files from DuckLake: ");
 	struct EndedFile {
 		idx_t end_snapshot;

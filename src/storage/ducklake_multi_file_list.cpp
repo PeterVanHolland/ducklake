@@ -191,6 +191,29 @@ void DuckLakeMultiFileList::AddFilterNodeToPushdownInfo(FilterPushdownInfo &push
 	    std::move(existing_filter->expr), std::move(column_filter.table_filter->expr)));
 }
 
+//! An optional filter prunes files like the filter it wraps, which can be optional as well
+static const Expression &UnwrapOptionalFilter(const Expression &filter) {
+	auto optional_child = ExpressionFilter::GetOptionalFilterChild(filter);
+	return optional_child ? UnwrapOptionalFilter(*optional_child) : filter;
+}
+
+static bool HasSameColumnFilters(const FilterPushdownInfo &left, const FilterPushdownInfo &right) {
+	if (left.column_filters.size() != right.column_filters.size()) {
+		return false;
+	}
+	for (auto &entry : left.column_filters) {
+		auto right_entry = right.column_filters.find(entry.first);
+		if (right_entry == right.column_filters.end()) {
+			return false;
+		}
+		auto &filter = UnwrapOptionalFilter(*entry.second.table_filter->expr);
+		if (!filter.Equals(UnwrapOptionalFilter(*right_entry->second.table_filter->expr))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<MultiFileList>
 DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_pushdown_info) const {
 	auto &options = dynamic_pushdown_info.options;
@@ -223,6 +246,10 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 
 	if (pushdown_info->Empty()) {
 		// no pushdown possible
+		return nullptr;
+	}
+	if (filter_info && HasSameColumnFilters(*filter_info, *pushdown_info) &&
+	    !read_info.GetTransaction()->FilesMayHaveChanged(read_info.table_id)) {
 		return nullptr;
 	}
 
@@ -733,7 +760,6 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLake
 			file_entry.snapshot_id = file.snapshot_id;
 			file_entry.mapping_id = file.mapping_id;
 			file_entry.file_id = file.file_id;
-			file_entry.snapshot_branch_id = file.snapshot_branch_id;
 			// the rows of an inherited partial file past the cap of its writer's segment were never visible
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			result.emplace_back(std::move(file_entry));

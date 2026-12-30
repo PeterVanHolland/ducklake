@@ -378,7 +378,7 @@ bool DuckLakeInitializer::ReplacesMetadataDatabase() {
 	return attached->GetCatalog().HasConflictingAttachOptions(path, attach_options);
 }
 
-//! The path of the metadata database and the tags that a DuckLake never changes
+//! The path of the metadata database and the tags that tell DuckLakes apart
 static string MetadataIdentity(DuckLakeTransaction &transaction) {
 	auto identity = transaction.GetMetadataCatalog().GetDBPath();
 	for (auto &tag : transaction.GetMetadataManager().LoadDuckLake().tags) {

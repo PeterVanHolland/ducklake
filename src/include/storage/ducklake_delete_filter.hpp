@@ -97,8 +97,9 @@ private:
 	};
 
 	idx_t SetMaxRowIdEnds(idx_t begin, idx_t end);
+	//! Without a snapshot the row is looked up by its row id alone
 	bool HoldsRow(ClientContext &context, idx_t begin, idx_t end, DataFileIndex file_id, idx_t row_id,
-	              idx_t row_snapshot);
+	              optional_idx row_snapshot);
 	bool IsDeleted(ClientContext &context, const DuckLakeEndedFileRows &range, idx_t row_id);
 
 	//! Ordered by their first row id

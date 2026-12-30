@@ -1,0 +1,86 @@
+# name: test/sql/rest/rest_branch_table_sizes.test
+# description: A REST client at a branch lists the table sizes that the attachment of the server at that branch lists
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT range AS i FROM range(100)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.kept AS SELECT range AS i FROM range(10)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+# behind the fork main writes a file and a delete file
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range FROM range(1000)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.kept WHERE i < 5
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+# the client writes a file and deletes a row of the file from before the fork
+statement ok
+INSERT INTO dev.t SELECT range FROM range(5)
+
+statement ok
+DELETE FROM dev.t WHERE i = 50
+
+query III
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('dev') ORDER BY table_name
+----
+kept	1	0
+t	2	1
+
+query III rest_db:rest_server_con
+SELECT table_name, file_count, delete_file_count FROM ducklake_table_info('rest_lake') ORDER BY table_name
+----
+kept	1	1
+t	2	0
+
+statement ok rest_db:rest_server_con
+SET VARIABLE listing = (SELECT md5(string_agg(t::VARCHAR, ';' ORDER BY table_id))
+    FROM ducklake_table_info('rest_lake_dev') t)
+
+set variable server_listing <variable:rest_server_con:listing>
+
+query I
+SELECT md5(string_agg(t::VARCHAR, ';' ORDER BY table_id)) = '{server_listing}' FROM ducklake_table_info('dev') t
+----
+true
+
+# a transaction holds a snapshot of the branch while the branch is dropped
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM dev.t
+----
+104
+
+statement ok rest_db:rest_server_con
+CALL ducklake_drop_branch('rest_lake', 'dev')
+
+statement error
+FROM ducklake_table_info('dev')
+----
+No snapshot found at version
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

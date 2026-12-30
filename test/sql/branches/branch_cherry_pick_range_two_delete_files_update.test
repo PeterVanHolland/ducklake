@@ -20,7 +20,7 @@ CREATE TABLE lake.t AS SELECT i, 'a' AS v FROM range(1, 5) r(i)
 statement ok
 UPDATE lake.t SET v = 'b' WHERE i < 3
 
-# the delete does not see the delete file of the update, DuckLake 1.0 left two where a flush ran beside a delete
+# the delete does not see the delete file of the update
 statement ok
 UPDATE meta.ducklake_delete_file_visibility SET branch_id = 1
 
@@ -29,6 +29,11 @@ DELETE FROM lake.t WHERE i = 4
 
 statement ok
 UPDATE meta.ducklake_delete_file_visibility SET branch_id = 0
+
+# and ends it, a state that DuckLake never writes
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility
+    SELECT branch_id, table_id, delete_file_id, 3, true FROM meta.ducklake_delete_file_visibility WHERE snapshot_id = 2
 
 # dev continues from snapshot 3 of main and tgt from 1
 foreach name,fork dev,3 tgt,1
@@ -42,7 +47,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_
 
 endloop
 
-# a branch reads the later file alone, so dev holds the old and the new version of the updated rows and updates both
+# only the later file is left, so dev holds the old and the new version of the updated rows and updates both
 query IIT
 SELECT rowid, i, v FROM dev.t ORDER BY ALL
 ----

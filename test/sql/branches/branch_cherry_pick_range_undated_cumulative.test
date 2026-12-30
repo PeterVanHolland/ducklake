@@ -206,3 +206,76 @@ SELECT rowid, i, v FROM {target}.t ORDER BY i
 3	4	D
 
 endloop
+
+# the snapshots 16 to 19 update a row of w each, its last row stays in the data file
+statement ok
+CREATE TABLE lake.w AS SELECT * FROM (VALUES (0, 'a'), (1, 'b'), (2, 'c'), (3, 'd'), (4, 'e')) w(i, v)
+
+foreach row,value 0,A 1,B 2,C 3,D
+
+statement ok
+UPDATE lake.w SET v = '{value}' WHERE i = {row}
+
+endloop
+
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE table_id = 3
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE table_id = 3
+
+statement ok
+SET VARIABLE data_file = (SELECT MIN(data_file_id) FROM meta.ducklake_data_file WHERE table_id = 3)
+
+# 2004 and 2005 both stay, as DuckDB 1.5 could leave two files, the rows that 2006 removes come back at 17
+foreach file_id,first,last,start,end 2001,0,0,16,17 2002,0,1,17,18 2003,0,2,18,19 2004,0,3,19,NULL 2005,0,3,19,NULL 2006,3,4,16,17
+
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos FROM range({first}, {last} + 1) r(pos))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes) SELECT {file_id}, 3, getvariable('data_file'),
+    '{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet', false, 'parquet', num_rows, file_size_bytes
+    FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_{file_id}.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+    SELECT 0, 3, {file_id}, * FROM (VALUES ({start}, false), ({end}, true)) e(snapshot_id, is_delete)
+    WHERE snapshot_id IS NOT NULL
+
+endloop
+
+# late reads both files through its fork, a pick from it updates the rows that the commits of main updated
+foreach branch_name,snapshot late,19 created,15
+
+statement ok
+CALL ducklake_create_branch('lake', '{branch_name}', version => {snapshot})
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS created (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'created', DATA_INLINING_ROW_LIMIT 0)
+
+foreach start,updated,values 16,4,ABCDe 18,2,abCDe
+
+statement ok
+BEGIN
+
+query IIII
+SELECT table_name = 'w', rows_inserted, rows_updated = {updated}, rows_deleted
+FROM ducklake_cherry_pick('created', 'late', {start}, end_snapshot => 19)
+----
+true	0	true	0
+
+query I
+SELECT string_agg(v, '' ORDER BY i) = '{values}' FROM created.w
+----
+true
+
+statement ok
+ROLLBACK
+
+endloop

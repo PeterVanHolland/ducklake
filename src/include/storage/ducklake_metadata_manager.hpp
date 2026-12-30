@@ -498,7 +498,7 @@ public:
 	static string VisibilityEventRanges(const string &visibility_table, const string &file_id_column,
 	                                    const DuckLakeBranchChain &chain, const string &prefix,
 	                                    const string &file_ids = string());
-	//! The delete files the filter selects on a branch, one per data file (and begin) with the writer nearest the leaf
+	//! For each data file the selected delete files of the segment nearest the leaf, or the newest one of each begin
 	static string ChosenDeleteFiles(const DuckLakeBranchChain &chain, const string &source, const string &filter,
 	                                bool per_begin_snapshot = false);
 	bool WritesFileVisibilityEvents() const;
@@ -641,14 +641,14 @@ public:
 	static string VersionSnapshotSql(const DuckLakeBranchChain &chain, TableIndex table_id, idx_t schema_version,
 	                                 optional_ptr<const DuckLakeSnapshot> snapshot);
 	virtual DuckLakeTableSchemaVersions GetTableSchemaVersions(TableIndex table_id, DuckLakeSnapshot snapshot);
-	//! The net row count of the data files that were committed before the snapshot's next file id
-	virtual idx_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
+	//! The net row count of the data files ahead of the snapshot's next file id, too low where two deletions name a row
+	virtual int64_t GetNetDataFileRowCount(TableIndex table_id, DuckLakeSnapshot snapshot);
 	virtual optional_idx GetNetDataFileRowCountForStats(TableIndex table_id, DuckLakeSnapshot snapshot);
 	virtual idx_t GetNetInlinedRowCount(const Identifier &inlined_table_name, DuckLakeSnapshot snapshot);
 	//! The number of rows of a table, in data files and inlined, or invalid if it cannot be computed exactly
 	virtual optional_idx GetNetRowCount(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot);
 	//! SQL builders for stats-refresh metadata lookups; caller substitutes placeholders + executes.
-	//! With require_exact, the count is NULL if any visible file is only partially visible to the snapshot.
+	//! With require_exact, the count is NULL with a partially visible file or a data file with several delete files.
 	//! With exclude_new_files, the files of the commit, which can already be in the catalog, are not counted.
 	static string GetNetDataFileRowCountSql(TableIndex table_id, const Identifier &inlined_deletion_table,
 	                                        bool file_events, const DuckLakeBranchChain &chain,

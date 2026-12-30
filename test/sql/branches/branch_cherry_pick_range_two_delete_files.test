@@ -43,7 +43,8 @@ endloop
 
 endloop
 
-# DuckLake 1.0 left two delete files where a flush of the first change ran beside the third, both hold the second
+# DuckLake 1.0 left two delete files where a flush of the first change ran beside the third, both hold the second,
+# the snapshot 12 ends the earlier files of t and u
 statement ok
 DELETE FROM meta.ducklake_delete_file_visibility
 
@@ -71,6 +72,7 @@ endloop
 statement ok
 INSERT INTO meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
     VALUES (0, 1, 1001, 4, false), (0, 1, 1002, 5, false), (0, 2, 1003, 7, false), (0, 2, 1004, 8, false),
+    (0, 1, 1001, 12, true), (0, 2, 1003, 12, true),
     (0, 3, 1005, 10, false), (0, 3, 1005, 11, true), (0, 3, 1006, 11, false)
 
 # 13 deletes the last row of w and ends its data file
@@ -165,7 +167,7 @@ ROLLBACK
 
 endloop
 
-# only the earlier file names the last row of u and the first of t, so dev reads them, 14 deletes one and 15 updates one
+# only the ended files name the last row of u and the first of t, so dev reads them, 14 deletes one and 15 updates one
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
@@ -235,6 +237,9 @@ SELECT rowid, snapshot_id, i FROM ducklake_table_deletions('dev', 'main', 'u', 9
 3	14	4
 
 # where the file of dev names none the files before it do, the range is refused and 14 alone is not
+statement ok
+DELETE FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 AND table_id = 2
+
 statement ok
 COPY (SELECT ''::VARCHAR AS file_path, pos::BIGINT AS pos FROM range(1, 4) r(pos))
     TO '{TEST_DIR}/{BASE_TEST_NAME}_1007.parquet' (FORMAT PARQUET)

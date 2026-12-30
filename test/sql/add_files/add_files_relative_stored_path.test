@@ -296,3 +296,51 @@ statement error
 SELECT sum(id) FROM tilde.people
 ----
 of table "people" has a relative path, unlike the data path of DuckLake "tilde"
+
+# set_option of the data path keeps such a path, also in a process that stands in the data path that is stored
+statement ok
+COPY (SELECT 7 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_moved' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 70 AS id) TO '{TEST_DIR}/{BASE_TEST_NAME}_moved/inner' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved (DATA_PATH '{WORKING_DIRECTORY}', METADATA_CATALOG 'meta_moved')
+
+statement ok
+CREATE TABLE moved.people (id BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('moved', 'people', '{TEST_DIR}/{BASE_TEST_NAME}_moved/data_0.parquet')
+
+statement ok
+UPDATE meta_moved.ducklake_data_file SET path = 'inner/data_0.parquet', path_is_relative = false
+
+statement ok
+DETACH moved
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_moved.db' AS moved (DATA_PATH '{absolute_dir}/{BASE_TEST_NAME}_moved', OVERRIDE_DATA_PATH true)
+
+statement ok
+CALL moved.set_option('data_path', '{absolute_dir}/{BASE_TEST_NAME}_moved')
+
+statement error
+SELECT sum(id) FROM moved.people
+----
+of table "people" has a relative path
+
+# a stored data path that is relative too depends on the same working directory: the file moved with it
+statement ok
+UPDATE __ducklake_metadata_moved.ducklake_metadata SET value = 'moved_from/' WHERE key = 'data_path'
+
+statement ok
+UPDATE __ducklake_metadata_moved.ducklake_data_file SET path = 'moved_from/inner/data_0.parquet'
+
+statement ok
+CALL moved.set_option('data_path', '{absolute_dir}/{BASE_TEST_NAME}_moved')
+
+query I
+SELECT sum(id) FROM moved.people
+----
+70

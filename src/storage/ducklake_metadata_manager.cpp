@@ -12365,6 +12365,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 				UpdateMovedFilePaths(true);
 			}
 		}
+		if (transaction.GetCatalog().IsUnresolvedPath(path) && !DuckLakeUtil::IsWorkingDirectoryPath(old_folder)) {
+			// the working directory would decide which file this is
+			continue;
+		}
 		bool in_folder = StringUtil::StartsWith(path, old_folder);
 		auto name = in_folder ? path.substr(old_folder.size()) : path;
 		auto normal_name = in_folder ? Path::Normalize("./" + name) : "..";

@@ -15,6 +15,7 @@
 #include "common/ducklake_branch_chain.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "common/index.hpp"
+#include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
 class DuckLakeMultiFileList;
@@ -60,6 +61,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	DuckLakeScanType scan_type = DuckLakeScanType::SCAN_TABLE;
 	//! Start snapshot - only set for DuckLakeScanType::SCAN_INSERTIONS and DuckLakeScanType::SCAN_DELETIONS
 	unique_ptr<DuckLakeSnapshot> start_snapshot;
+	//! The ends on the rows of a flush, which the scan of a flush of a branch reads ahead of them
+	shared_ptr<DuckLakeInlinedRowEnds> flush_row_ends;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
 	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer

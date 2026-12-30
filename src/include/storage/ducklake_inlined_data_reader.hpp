@@ -24,9 +24,9 @@ enum class InlinedVirtualColumn { NONE, COLUMN_ROW_ID, COLUMN_FILE_ROW_NUMBER, C
 
 class DuckLakeInlinedDataReader : public BaseFileReader {
 public:
-	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog
-	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info, Identifier table_name,
-	                          vector<MultiFileColumnDefinition> columns);
+	//! Initialize an inlined data reader over a set of data stored within a table in the metadata catalog, without its
+	//! columns
+	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info, Identifier table_name);
 	//! Initialize an inlined data reader over a set of data
 	DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
 	                          shared_ptr<DuckLakeInlinedData> data, vector<MultiFileColumnDefinition> columns);
@@ -34,6 +34,9 @@ public:
 public:
 	bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
+	//! Runs the metadata query without the lock of the scan, which the open tasks on the async pool also take
+	void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
+	                 LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
 
@@ -44,7 +47,7 @@ public:
 	//! Scan rows read before instead of querying the inlined table
 	void SetCommittedRows(shared_ptr<DuckLakeCommittedInlinedRows> rows);
 
-	//! Read the columns of a committed inlined table, and the highest file counter main recorded when it has rows
+	//! Read the columns of a committed inlined table, with its rows the file counter the attach checks files against
 	static shared_ptr<DuckLakeCommittedInlinedRows> ReadCommittedRows(DuckLakeFunctionInfo &read_info,
 	                                                                  const Identifier &table_name,
 	                                                                  const vector<MultiFileColumnDefinition> &columns,
@@ -96,7 +99,7 @@ private:
 	bool page_type_set = false;
 	DuckLakeInlinedDataPage key_page;
 	vector<pair<idx_t, idx_t>> keys;
-	//! The branch of each key, set for a branch attach
+	//! The branch of each key, set for a table scan of a branch attach
 	vector<idx_t> key_branches;
 	idx_t key_position = 0;
 	bool read_all_keys = false;

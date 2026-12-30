@@ -24,7 +24,7 @@ ALTER TABLE dl.large SET SORTED BY (id DESC);
 loop i 0 8
 
 statement ok
-INSERT INTO dl.large SELECT ${i}, repeat('A', 1048576);
+INSERT INTO dl.large SELECT {i}, repeat('A', 1048576);
 
 endloop
 

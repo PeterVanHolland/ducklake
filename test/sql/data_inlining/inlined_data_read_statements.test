@@ -27,7 +27,7 @@ CREATE TABLE dl.large (id INTEGER, c VARCHAR);
 loop i 0 8
 
 statement ok
-INSERT INTO dl.large SELECT ${i}, repeat('A', 1048576);
+INSERT INTO dl.large SELECT {i}, repeat('A', 1048576);
 
 endloop
 

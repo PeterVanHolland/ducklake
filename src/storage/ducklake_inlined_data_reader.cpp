@@ -17,10 +17,8 @@
 namespace duckdb {
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
-                                                     Identifier table_name_p,
-                                                     vector<MultiFileColumnDefinition> columns_p)
+                                                     Identifier table_name_p)
     : BaseFileReader(info), read_info(read_info), table_name(std::move(table_name_p)) {
-	columns = std::move(columns_p);
 }
 
 DuckLakeInlinedDataReader::DuckLakeInlinedDataReader(DuckLakeFunctionInfo &read_info, const OpenFileInfo &info,
@@ -87,7 +85,11 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
-	if (transaction->GetCatalog().SupportsBranching()) {
+	auto &catalog = transaction->GetCatalog();
+	if (catalog.OnBranch()) {
+		// a branch reads the id counter row, a file any lineage writes since the read takes its id at or above it
+		result->columns.push_back("(SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter)");
+	} else if (catalog.SupportsBranching()) {
 		// a flush of main since the read takes its file id from the id counter row, at or above this counter
 		result->columns.push_back(
 		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
@@ -100,7 +102,12 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
 	if (rows.Count() > 0) {
-		auto file_id = rows.GetValue(types.size() - 1, 0).GetValue<idx_t>();
+		auto file_counter = rows.GetValue(types.size() - 1, 0);
+		if (file_counter.IsNull() && catalog.OnBranch()) {
+			// an id counter table without a row or without a file counter answers a branch NULL
+			DuckLakeMetadataManager::ThrowCorruptIdCounter();
+		}
+		auto file_id = file_counter.GetValue<idx_t>();
 		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
 			next_file_id = file_id;
 		}
@@ -137,14 +144,17 @@ static shared_ptr<DuckLakeInlinedData> ProjectCommittedRows(ClientContext &conte
 
 bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
                                                   LocalTableFunctionState &lstate) {
-	{
-		// check if we are the reader responsible for scanning
-		lock_guard<mutex> guard(lock);
-		if (initialized_scan) {
-			return false;
-		}
-		initialized_scan = true;
+	// check if we are the reader responsible for scanning
+	lock_guard<mutex> guard(lock);
+	if (initialized_scan) {
+		return false;
 	}
+	initialized_scan = true;
+	return true;
+}
+
+void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
+                                            LocalTableFunctionState &lstate) {
 	if (!data) {
 		// scanning data from a table - read it from the metadata catalog
 		auto transaction = read_info.GetTransaction();
@@ -185,6 +195,12 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 			data->data->InitializeScan(state);
 			MapDeletedRows();
 		} else {
+			if (read_info.flush_row_ends) {
+				// an expiry between the two reads deletes dead rows with their ends, so the ends are read first
+				auto &row_ends = *read_info.flush_row_ends;
+				row_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(
+				    read_info.table, table_name, read_info.snapshot, row_ends.rehomed_rows);
+			}
 			LoadNextPage(context);
 		}
 	} else {
@@ -223,7 +239,6 @@ bool DuckLakeInlinedDataReader::TryInitializeScan(ClientContext &context, Global
 		auto &expression = *expression_data.expression;
 		expression_executors[column_id] = make_uniq<ExpressionExecutor>(context, expression);
 	}
-	return true;
 }
 
 bool DuckLakeInlinedDataReader::TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx,
@@ -310,11 +325,12 @@ bool DuckLakeInlinedDataReader::ReadNextKeys() {
 	}
 	key_page.type = DuckLakeInlinedPageType::NEXT_KEYS;
 	key_page.limit = KEYS_PER_QUERY;
-	auto result = ReadPage(key_page);
 	auto transaction = read_info.GetTransaction();
+	key_page.branch_keys =
+	    read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH && transaction->GetCatalog().OnBranch();
+	auto result = ReadPage(key_page);
 	vector<LogicalType> key_types {LogicalType::BIGINT, LogicalType::BIGINT};
-	bool on_branch = transaction->GetCatalog().OnBranch();
-	if (on_branch) {
+	if (key_page.branch_keys) {
 		key_types.push_back(LogicalType::BIGINT);
 	}
 	auto key_data = transaction->GetMetadataManager().TransformInlinedData(*result, key_types, table_name);
@@ -326,7 +342,7 @@ bool DuckLakeInlinedDataReader::ReadNextKeys() {
 		auto begin_snapshots = FlatVector::GetData<int64_t>(chunk.data[1]);
 		for (idx_t r = 0; r < chunk.size(); r++) {
 			keys.emplace_back(NumericCast<idx_t>(row_ids[r]), NumericCast<idx_t>(begin_snapshots[r]));
-			if (on_branch) {
+			if (key_page.branch_keys) {
 				key_branches.push_back(NumericCast<idx_t>(FlatVector::GetData<int64_t>(chunk.data[2])[r]));
 			}
 		}
@@ -357,9 +373,10 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		constant_size = constant_size && TypeIsConstantSize(type.InternalType());
 		constant_row_bytes += constant_size ? GetTypeIdSize(type.InternalType()) : 0;
 	}
-	// the feeds and the flush of an attach at a branch are one query
-	bool pages_scan =
-	    read_info.scan_type == DuckLakeScanType::SCAN_TABLE || !read_info.GetTransaction()->GetCatalog().OnBranch();
+	// the feeds of an attach at a branch are one query
+	bool pages_scan = read_info.scan_type == DuckLakeScanType::SCAN_TABLE ||
+	                  read_info.scan_type == DuckLakeScanType::SCAN_FOR_FLUSH ||
+	                  !read_info.GetTransaction()->GetCatalog().OnBranch();
 	bool single_page = !pages_scan || !metadata_manager.ReadsInlinedDataInPages();
 	if (!page_type_set) {
 		page_type_set = true;
@@ -410,6 +427,7 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		auto page_end = MinValue<idx_t>(keys.size(), key_position + limit);
 		rows_page.keys.assign(keys.begin() + NumericCast<int64_t>(key_position),
 		                      keys.begin() + NumericCast<int64_t>(page_end));
+		rows_page.branch_keys = key_page.branch_keys;
 		rows_page.listed_branch_id = key_branches.empty() ? 0 : key_branches[key_position];
 		key_position = page_end;
 		query_result = ReadPage(rows_page);

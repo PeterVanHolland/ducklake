@@ -20,7 +20,7 @@ CREATE TABLE dl.large (id INTEGER, c VARCHAR);
 loop i 0 24
 
 statement ok
-INSERT INTO dl.large SELECT ${i}, repeat('A', 4194304);
+INSERT INTO dl.large SELECT {i}, repeat('A', 4194304);
 
 endloop
 
@@ -54,7 +54,7 @@ INSERT INTO dl.mixed VALUES (1, 'small');
 loop i 2 17
 
 statement ok
-INSERT INTO dl.mixed SELECT ${i}, repeat('A', 4194304);
+INSERT INTO dl.mixed SELECT {i}, repeat('A', 4194304);
 
 endloop
 
@@ -65,7 +65,7 @@ CREATE TABLE dl.tail (id INTEGER, c VARCHAR);
 loop i 0 80
 
 statement ok
-INSERT INTO dl.tail SELECT ${i}, repeat('A', 1048576);
+INSERT INTO dl.tail SELECT {i}, repeat('A', 1048576);
 
 endloop
 

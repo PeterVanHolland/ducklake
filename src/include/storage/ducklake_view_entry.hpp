@@ -49,16 +49,29 @@ public:
 	string ToSQL() const override;
 
 	void BindView(ClientContext &context, BindViewAction action = BindViewAction::BIND_IF_UNBOUND) override;
+	//! Returns an unbound copy without parsing SQL
+	unique_ptr<DuckLakeViewEntry> CopyUnbound() const;
 
 	string GetQuerySQL() const;
+	const string &GetDialect() const {
+		return dialect;
+	}
+	void SetDialect(string dialect_p) {
+		dialect = std::move(dialect_p);
+	}
+	bool HasColumnComments() const {
+		return has_column_comments;
+	}
 
 public:
 	// ALTER VIEW
-	DuckLakeViewEntry(DuckLakeViewEntry &parent, CreateViewInfo &info, LocalChange local_change);
+	DuckLakeViewEntry(const DuckLakeViewEntry &parent, CreateViewInfo &info, LocalChange local_change);
 
-	unique_ptr<CatalogEntry> Alter(DuckLakeTransaction &transaction, SetColumnCommentInfo &info);
+	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction, AlterInfo &info);
 
 private:
+	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction,
+	                               SetColumnCommentInfo &info);
 	unique_ptr<SelectStatement> ParseSelectStatement() const;
 
 private:
@@ -66,7 +79,9 @@ private:
 	TableIndex view_id;
 	string view_uuid;
 	string query_sql;
+	string dialect = "duckdb";
 	LocalChange local_change;
+	bool has_column_comments;
 };
 
 } // namespace duckdb

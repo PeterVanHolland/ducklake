@@ -44,12 +44,14 @@ DuckLakeColumnStats::DuckLakeColumnStats(const DuckLakeColumnStats &other) {
 	}
 }
 
+// LCOV_EXCL_START
 DuckLakeColumnStats &DuckLakeColumnStats::operator=(const DuckLakeColumnStats &other) {
 	if (this != &other) {
 		*this = DuckLakeColumnStats(other);
 	}
 	return *this;
 }
+// LCOV_EXCL_STOP
 
 unique_ptr<DuckLakeTableStats>
 DuckLakeTableStats::FromGlobalStats(const DuckLakeGlobalStatsInfo &stats,
@@ -154,11 +156,12 @@ void DuckLakeMissingField::AddStats(idx_t count, map<FieldIndex, DuckLakeColumnS
 		result.emplace(field_index, std::move(stats));
 		return;
 	}
-	// the statistics of a non NULL default are left unknown
+	// the statistics of a non NULL default are left unknown, variant statistics without fields already are
 	DuckLakeColumnStats unknown_stats(field_type);
-	if (unknown_stats.extra_stats) {
-		// extra statistics cannot be unknown, so the column gets no statistics
-		return;
+	if (unknown_stats.extra_stats && unknown_stats.extra_stats->GetStatsType() == DuckLakeExtraStatsType::GEOMETRY) {
+		auto &geo_stats = unknown_stats.extra_stats->Cast<DuckLakeColumnGeoStats>();
+		geo_stats.SetUnknownExtent();
+		geo_stats.SetUnknownTypes();
 	}
 	result.emplace(field_index, std::move(unknown_stats));
 }
@@ -178,13 +181,42 @@ void DuckLakeColumnStats::WidenFloatBounds() {
 	if (type.id() != LogicalTypeId::FLOAT) {
 		return;
 	}
-	if (has_min) {
-		min = Value(min).DefaultCastAs(type).DefaultCastAs(LogicalType::DOUBLE).ToString();
-	}
-	if (has_max) {
-		max = Value(max).DefaultCastAs(type).DefaultCastAs(LogicalType::DOUBLE).ToString();
-	}
 	type = LogicalType::DOUBLE;
+	CastBoundsFrom(LogicalType::FLOAT);
+}
+
+static bool TryCastBound(string &bound, const LogicalType &source, const LogicalType &target) {
+	auto source_value = TryCastStatsBound(bound, source);
+	if (!source_value) {
+		return false;
+	}
+	auto target_value = source_value->DefaultTryCastAs(target);
+	if (!target_value) {
+		return false;
+	}
+	bound = target_value->ToString();
+	return true;
+}
+
+optional<string> DuckLakeColumnStats::CastBoundsFrom(const LogicalType &source) {
+	optional<string> dropped_value;
+	if (has_min && !TryCastBound(min, source, type)) {
+		if (min_is_exact) {
+			dropped_value = min;
+		}
+		min.clear();
+		has_min = false;
+		min_is_exact = false;
+	}
+	if (has_max && !TryCastBound(max, source, type)) {
+		if (!dropped_value && max_is_exact) {
+			dropped_value = max;
+		}
+		max.clear();
+		has_max = false;
+		max_is_exact = false;
+	}
+	return dropped_value;
 }
 
 bool DuckLakeColumnStats::BoundsSurviveTypePromotion(const LogicalType &source, const LogicalType &target) {
@@ -209,6 +241,13 @@ optional<Value> TryCastStatsBound(const string &bound, const LogicalType &type) 
 	return Value(bound).DefaultTryCastAs(type);
 }
 
+bool StatsBoundLessThan(const Value &left, const Value &right) {
+	if (left.type().id() == LogicalTypeId::TIME_TZ) {
+		return left.GetValue<dtime_tz_t>() < right.GetValue<dtime_tz_t>();
+	}
+	return left < right;
+}
+
 //! Returns false when either bound is unknown
 static bool TryCompareBounds(const LogicalType &type, const string &left, const string &right, int32_t &result) {
 	if (!RequiresValueComparison(type)) {
@@ -222,7 +261,7 @@ static bool TryCompareBounds(const LogicalType &type, const string &left, const 
 	if (!left_value || !right_value) {
 		return false;
 	}
-	result = *left_value < *right_value ? -1 : (*left_value == *right_value ? 0 : 1);
+	result = StatsBoundLessThan(*left_value, *right_value) ? -1 : (*left_value == *right_value ? 0 : 1);
 	return true;
 }
 
@@ -272,27 +311,14 @@ void DuckLakeColumnStats::MergeStats(const DuckLakeColumnStats &new_stats) {
 	if (types_differ) {
 		type = new_stats.type;
 	}
-	if (!new_stats.has_null_count) {
-		has_null_count = false;
-	} else if (has_null_count) {
-		// both stats have a null count - add them up
-		null_count += new_stats.null_count;
-	}
-	if (!new_stats.has_num_values) {
-		has_num_values = false;
-	} else if (has_num_values) {
-		// both stats have a null count - add them up
-		num_values += new_stats.num_values;
-	}
+	// a count or the NaN flag stays known only if both stats know it
+	has_null_count = has_null_count && new_stats.has_null_count;
+	null_count += has_null_count ? new_stats.null_count : 0;
+	has_num_values = has_num_values && new_stats.has_num_values;
+	num_values += has_num_values ? new_stats.num_values : 0;
 	column_size_bytes += new_stats.column_size_bytes;
-	if (!new_stats.has_contains_nan) {
-		has_contains_nan = false;
-	} else if (has_contains_nan) {
-		// both stats have a null count - add them up
-		if (new_stats.contains_nan) {
-			contains_nan = true;
-		}
-	}
+	has_contains_nan = has_contains_nan && new_stats.has_contains_nan;
+	contains_nan = contains_nan || (has_contains_nan && new_stats.contains_nan);
 
 	if (!new_stats.AnyValid()) {
 		// all values in the source are NULL - don't update min/max
@@ -337,10 +363,8 @@ void DuckLakeTableStats::MergeStats(FieldIndex col_id, const DuckLakeColumnStats
 
 void DuckLakeTableStats::MergeFileStats(const DuckLakeDataFile &file,
                                         const map<FieldIndex, DuckLakeColumnStats> &column_stats) {
-	if (!file.max_partial_file_snapshot.IsValid()) {
-		record_count += file.row_count;
-		next_row_id += file.row_count;
-	}
+	record_count += file.AddedRowCount();
+	next_row_id += file.AddedRowCount();
 	table_size_bytes += file.file_size_bytes;
 	for (auto &entry : column_stats) {
 		MergeStats(entry.first, entry.second);
@@ -358,18 +382,25 @@ void DuckLakeColumnStats::SetValidity(BaseStatistics &stats) const {
 }
 
 unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateNumericStats() const {
-	if (!has_min || !has_max) {
-		// an empty statistics object would keep the empty range for a missing bound
+	if (!has_min && !has_max) {
 		return NumericStats::CreateUnknown(type).ToUnique();
 	}
-	auto min_value = TryCastStatsBound(min, type);
-	auto max_value = TryCastStatsBound(max, type);
-	if (!min_value || !max_value) {
-		return nullptr;
+	// a missing bound leaves its side of the range unknown
+	auto stats = NumericStats::CreateUnknown(type);
+	if (has_min) {
+		auto min_value = TryCastStatsBound(min, type);
+		if (!min_value) {
+			return nullptr;
+		}
+		NumericStats::SetMin(stats, *min_value);
 	}
-	auto stats = NumericStats::CreateEmpty(type);
-	NumericStats::SetMin(stats, *min_value);
-	NumericStats::SetMax(stats, *max_value);
+	if (has_max) {
+		auto max_value = TryCastStatsBound(max, type);
+		if (!max_value) {
+			return nullptr;
+		}
+		NumericStats::SetMax(stats, *max_value);
+	}
 	SetValidity(stats);
 	return stats.ToUnique();
 }
@@ -397,6 +428,10 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateGeometryStats() const {
 
 unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateStringStats() const {
 	auto stats = StringStats::CreateUnknown(type);
+	if (!BoundsAreTrusted(type)) {
+		SetValidity(stats);
+		return stats.ToUnique();
+	}
 	if (has_min) {
 		StringStats::SetMin(stats, string_t(min),
 		                    EffectiveMinIsExact() ? StringStatsType::EXACT_STATS : StringStatsType::TRUNCATED_STATS);
@@ -409,7 +444,12 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::CreateStringStats() const {
 	return stats.ToUnique();
 }
 
-unique_ptr<BaseStatistics> DuckLakeColumnStats::ToStats() const {
+bool DuckLakeColumnStats::BoundsAreTrusted(const LogicalType &type) {
+	// older versions changed columns of any type to JSON and kept the bounds of the old type for its files
+	return !type.IsJSONType();
+}
+
+bool DuckLakeColumnStats::StatsFromBounds(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::TINYINT:
@@ -432,12 +472,22 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::ToStats() const {
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::UUID:
-		return CreateNumericStats();
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::VARCHAR:
+		return true;
+	default:
+		return false;
+	}
+}
+
+unique_ptr<BaseStatistics> DuckLakeColumnStats::ToStats() const {
+	switch (type.id()) {
 	case LogicalTypeId::FLOAT:
 	case LogicalTypeId::DOUBLE: {
 		if (!has_contains_nan) {
 			// we only create stats if we know whether there are NaN values
-			auto stats = NumericStats::CreateEmpty(type);
+			auto stats = NumericStats::CreateUnknown(type);
 			SetValidity(stats);
 			return stats.ToUnique();
 		}
@@ -466,7 +516,7 @@ unique_ptr<BaseStatistics> DuckLakeColumnStats::ToStats() const {
 		return stats.ToUnique();
 	}
 	default:
-		return nullptr;
+		return StatsFromBounds(type) ? CreateNumericStats() : nullptr;
 	}
 }
 

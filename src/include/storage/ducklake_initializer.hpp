@@ -15,6 +15,7 @@
 
 namespace duckdb {
 class DuckLakeTransaction;
+class DuckLakeMetadataManager;
 
 class DuckLakeInitializer {
 public:
@@ -22,24 +23,34 @@ public:
 
 public:
 	void Initialize();
+	//! Whether this database can be the metadata database of the DuckLake
+	static bool IsMetadataDatabase(const DuckLakeCatalog &catalog, AttachedDatabase &database);
 
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
-	void LoadExistingDuckLake(DuckLakeTransaction &transaction, bool skip_dev_migration = false);
+	void LoadExistingDuckLake(DuckLakeTransaction &transaction);
 	//! Loads an existing DuckLake, retrying when another attach migrates it at the same time
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
+	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
+	void CheckMetadataCatalogName();
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
+	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does
+	void VerifyCanChangeLayout() const;
 	string GetAttachOptions();
-	void SetVersionedMetadataManager(DuckLakeTransaction &transaction, DuckLakeVersion version);
 	DuckLakeVersion ResolveTargetVersion(DuckLakeVersion catalog_version, const string &catalog_version_str);
+	//! Sets the chain of the catalog when the attach names a branch other than main
+	void ResolveAttachedChain(DuckLakeMetadataManager &metadata_manager);
 
 private:
 	ClientContext &context;
 	DuckLakeCatalog &catalog;
 	DuckLakeOptions &options;
+	bool migrating = false;
+	//! Whether creation, migration, or catalog reuse requires clearing the metadata cache.
+	bool metadata_cache_stale = false;
 };
 
 } // namespace duckdb

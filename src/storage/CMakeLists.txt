@@ -5,6 +5,7 @@ add_library(
   ducklake_checkpoint.cpp
   ducklake_default_functions.cpp
   ducklake_delete_filter.cpp
+  ducklake_deleted_rows.cpp
   ducklake_field_data.cpp
   ducklake_inline_data.cpp
   ducklake_inlined_data.cpp
@@ -16,6 +17,7 @@ add_library(
   ducklake_transaction_manager.cpp
   ducklake_catalog_set.cpp
   ducklake_metadata_manager.cpp
+  ducklake_metadata_profile.cpp
   ducklake_multi_file_list.cpp
   ducklake_storage.cpp
   ducklake_delete.cpp

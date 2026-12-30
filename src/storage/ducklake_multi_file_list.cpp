@@ -631,6 +631,65 @@ static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optiona
 	entry.delete_file_begin_snapshot = begin_snapshot;
 }
 
+static void MergeDeleteFile(DuckLakeFileListEntry &entry, DuckLakeFileListEntry &other) {
+	if (entry.delete_file.path < other.delete_file.path) {
+		std::swap(entry.delete_file, other.delete_file);
+		std::swap(entry.delete_file_id, other.delete_file_id);
+		std::swap(entry.delete_file_begin_snapshot, other.delete_file_begin_snapshot);
+	}
+	entry.other_delete_files.push_back({std::move(other.delete_file), other.delete_file_begin_snapshot});
+	entry.inlined_file_deletions.insert(other.inlined_file_deletions.begin(), other.inlined_file_deletions.end());
+}
+
+static void MergeDeleteFile(DuckLakeFileListExtendedEntry &entry, DuckLakeFileListExtendedEntry &other) {
+	if (entry.delete_file.path < other.delete_file.path) {
+		entry = std::move(other);
+	}
+}
+
+//! The delete files of a data file are scanned as one, the first of them holds its inlined deletions
+static void MergeDeleteFile(DuckLakeDeleteScanEntry &scan, DuckLakeDeleteScanEntry &other) {
+	scan.dated_by_earlier_files = false;
+	scan.other_scans.push_back(std::move(other));
+}
+
+template <class ENTRY>
+static bool IsListedPerDeleteFile(const ENTRY &entry, idx_t &file_key) {
+	file_key = entry.file_id.index;
+	// only a data file with a delete file can be listed more than once, an older REST server gives no id
+	return !entry.delete_file.path.empty() && entry.file_id.IsValid();
+}
+
+static bool IsListedPerDeleteFile(const DuckLakeDeleteScanEntry &scan, idx_t &file_key) {
+	// the end of a data file is a scan of its own
+	file_key = 2 * scan.file_id.index + scan.file_deleted;
+	return scan.file_id.IsValid() && (!scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty());
+}
+
+//! Merges the entries of a data file, an older release could leave it with several visible delete files.
+//! Every file list keeps the delete file with the highest path, which is the one a new delete file replaces
+template <class ENTRY>
+static void MergeDeleteFiles(vector<ENTRY> &entries) {
+	unordered_map<idx_t, idx_t> file_positions;
+	idx_t entry_count = 0;
+	for (idx_t entry_idx = 0; entry_idx < entries.size(); entry_idx++) {
+		auto &entry = entries[entry_idx];
+		idx_t file_key;
+		if (IsListedPerDeleteFile(entry, file_key)) {
+			auto position = file_positions.emplace(file_key, entry_count);
+			if (!position.second) {
+				MergeDeleteFile(entries[position.first->second], entry);
+				continue;
+			}
+		}
+		if (entry_count != entry_idx) {
+			entries[entry_count] = std::move(entry);
+		}
+		entry_count++;
+	}
+	entries.resize(entry_count);
+}
+
 template <class ENTRY>
 static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries) {
 	if (transaction.HasDroppedFiles()) {
@@ -672,6 +731,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 		auto &metadata_manager = transaction.GetMetadataManager();
 		result = metadata_manager.GetExtendedFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                                   GetProjection());
+		MergeDeleteFiles(result);
 	}
 	ApplyLocalFileChanges(transaction, read_info.table_id, result);
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
@@ -805,6 +865,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
+	MergeDeleteFiles(files);
 	if (read_info.include_local_changes) {
 		ApplyLocalChanges(transaction);
 	}
@@ -846,10 +907,23 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                            GetProjection(), read_info.chain.get());
+		MergeDeleteFiles(files);
 	} else {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		auto range_start = read_info.start_snapshot->snapshot_id;
+		if (metadata_manager.ReadChain(read_info.chain.get()).OwnerOf(range_start) == 0) {
+			for (auto &scan : delete_scans) {
+				// the files before a delete file that begins in the range date the rows it copied
+				scan.dated_by_earlier_files = scan.snapshot_id.IsValid() && scan.snapshot_id.GetIndex() >= range_start;
+				if (range_start > 0 && !scan.file_deleted) {
+					// they take out only the rows they date ahead of the range
+					scan.previous_delete_snapshot_max = range_start - 1;
+				}
+			}
+		}
+		MergeDeleteFiles(delete_scans);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;

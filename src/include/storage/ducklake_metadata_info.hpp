@@ -431,6 +431,12 @@ struct DuckLakeMergedSnapshot {
 	idx_t rewritten_files = 0;
 };
 
+//! A live delete file of the target that the delete file of a merged branch stands in for
+struct DuckLakeReplacedDeleteFile {
+	DuckLakeOverwrittenDeleteFile file;
+	bool path_is_relative = false;
+};
+
 //! The delete file of a merged branch on a data file, with what the target holds on that data file
 struct DuckLakeMergedDeleteFile {
 	DataFileIndex delete_file_id;
@@ -453,9 +459,8 @@ struct DuckLakeMergedDeleteFile {
 	bool data_file_path_is_relative = false;
 	//! The table the row of the data file names
 	TableIndex data_file_table_id;
-	//! The delete file of the target that the file of the branch stands in for
-	DuckLakeOverwrittenDeleteFile replaced;
-	bool replaced_path_is_relative = false;
+	//! The delete files of the target on the data file, an older release could leave several, and their earliest begin
+	vector<DuckLakeReplacedDeleteFile> replaced;
 	optional_idx replaced_begin_snapshot;
 	//! The earliest inlined deletion of the target on the data file that the file of the branch carries
 	optional_idx folded_begin_snapshot;
@@ -643,10 +648,18 @@ struct DuckLakeFileColumnStats {
 	bool has_contains_nan = false;
 };
 
+//! A further visible delete file of a data file, an older release could leave a data file with several
+struct DuckLakeOtherDeleteFile {
+	DuckLakeFileData file;
+	//! The snapshot of its add event, only read on a branch
+	optional_idx begin_snapshot;
+};
+
 struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;
 	DuckLakeFileData delete_file;
+	vector<DuckLakeOtherDeleteFile> other_delete_files;
 	optional_idx row_id_start;
 	optional_idx snapshot_id;
 	//! The branch of the add event the lineage reads the file through
@@ -712,7 +725,7 @@ struct DuckLakeDeleteScanEntry {
 	optional_idx start_snapshot;
 	//! The end of the snapshot range for filtering
 	optional_idx end_snapshot;
-	//! The last date of the previous delete file that counts, unset on main and for a file of the attached branch
+	//! The last date of the previous delete file that counts, unset where every date does
 	optional_idx previous_delete_snapshot_max;
 	//! The bound of the rows of an inherited partial data file, its rows past it were never visible
 	optional_idx row_snapshot_max;
@@ -720,6 +733,8 @@ struct DuckLakeDeleteScanEntry {
 	DataFileIndex file_id;
 	//! Inlined file deletions {row_id -> snapshot_id}
 	unordered_map<idx_t, idx_t> inlined_file_deletions;
+	//! The scans of the other delete files of the data file, a row that several of them name is read once
+	vector<DuckLakeDeleteScanEntry> other_scans;
 };
 
 struct DuckLakeFileListExtendedEntry {
@@ -808,6 +823,28 @@ struct DuckLakeCompactionFileEntry {
 	//! Whether this file has any inlined deletions (cheap flag; set for all compaction types).
 	bool has_inlined_deletions = false;
 	double delete_ratio = 0;
+
+	//! The row counts of the live delete files, a row that two of them delete counts twice
+	idx_t LiveDeleteCount() const {
+		idx_t result = 0;
+		for (auto &delete_file : delete_files) {
+			if (!delete_file.end_snapshot.IsValid()) {
+				result += delete_file.row_count;
+			}
+		}
+		return result;
+	}
+
+	//! The row count minus the counts of the deletions, too low or negative where two deletions name one row
+	int64_t NetRowCount() const {
+		return static_cast<int64_t>(file.row_count) -
+		       static_cast<int64_t>(LiveDeleteCount() + inlined_file_deletions.size());
+	}
+
+	//! The least number of rows that the deletions leave
+	idx_t MinimumLiveRows() const {
+		return static_cast<idx_t>(MaxValue<int64_t>(NetRowCount(), 0));
+	}
 };
 
 struct DuckLakeCompactionEntry {
@@ -829,6 +866,8 @@ struct DuckLakeCompactedFileInfo {
 	TableIndex table_index;
 	optional_idx delete_file_start_snapshot;
 	optional_idx delete_file_end_snapshot;
+	//! The row count of the file minus the counts of its deletions
+	int64_t net_row_count = 0;
 };
 
 struct DuckLakeMergeAdjacentOptions {

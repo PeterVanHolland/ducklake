@@ -376,17 +376,23 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 	// the reads of a scan of the branch, the deletions before the files and without local changes
 	auto files = transaction.GetMetadataManager().GetFilesForTable(table, snapshot, nullptr, false);
 	transaction.VerifyAttachedBranchRow();
-	for (auto &file_entry : files) {
+	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
+		auto &file_entry = files[file_idx];
 		auto &moved_deletions = file_entry.own_inlined_deletions;
 		if (moved_deletions.empty()) {
 			continue;
 		}
 		DuckLakeDeletesWithSnapshots deletions(context);
-		if (file_entry.delete_file_id.IsValid()) {
-			// the delete file of the view, the file of an ancestor up to the cap of the segment that wrote it
-			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(
-			    context, file_entry.delete_file, optional_idx(), file_entry.delete_snapshot_filter_max);
-			MergeDeletesWithSnapshots(existing_deletions, file_entry.delete_file_begin_snapshot.GetIndex(), deletions);
+		// a data file is listed once for each delete file of the view, the new one takes the rows of them all
+		for (idx_t entry_idx = file_idx; entry_idx < files.size(); entry_idx++) {
+			auto &entry = files[entry_idx];
+			if (entry.file_id.index != file_entry.file_id.index || !entry.delete_file_id.IsValid()) {
+				break;
+			}
+			// the file of an ancestor up to the cap of the segment that wrote it
+			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(context, entry.delete_file, optional_idx(),
+			                                                               entry.delete_snapshot_filter_max);
+			MergeDeletesWithSnapshots(existing_deletions, entry.delete_file_begin_snapshot.GetIndex(), deletions);
 		}
 		MergeDatedDeletes(file_entry.inherited_inlined_deletions, deletions);
 		MergeDatedDeletes(moved_deletions, deletions);
@@ -460,15 +466,19 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 		// Initialize file info on first encounter
 		if (file_info.file_path.empty()) {
 			file_info.file_path = deletion.data_file_path;
-			file_info.existing_delete_file_id = deletion.delete_file_id;
-			file_info.existing_delete_file = deletion.delete_file;
-			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
 			file_info.deletions = make_uniq<DuckLakeDeletesWithSnapshots>(context);
 			DuckLakeDeleteFile local_delete;
 			if (transaction.GetLocalDeleteFile(table.GetTableId(), file_info.file_path, local_delete) &&
 			    local_delete.source == DeleteFileSource::REGULAR) {
 				file_info.local_delete_file = std::move(local_delete);
 			}
+		}
+		// of several delete files the one with the highest path is replaced, the one the file lists keep
+		if (deletion.delete_file_id.IsValid() && (!file_info.existing_delete_file_id.IsValid() ||
+		                                          file_info.existing_delete_file.path < deletion.delete_file.path)) {
+			file_info.existing_delete_file_id = deletion.delete_file_id;
+			file_info.existing_delete_file = deletion.delete_file;
+			file_info.existing_delete_begin_snapshot = deletion.delete_file_begin_snapshot;
 		}
 		file_info.max_snapshot = MaxValue(file_info.max_snapshot, begin_snapshot);
 		file_info.deletions->Add(deletion.row_id, begin_snapshot);

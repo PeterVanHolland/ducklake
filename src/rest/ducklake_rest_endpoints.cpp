@@ -1324,7 +1324,7 @@ void DuckLakeRESTCommit::VerifyDataFiles(DuckLakeTableEntry &table, const RESTDe
 	for (auto data_file_id : data_file_ids) {
 		if (live_files.find(data_file_id) == live_files.end()) {
 			throw TransactionException("Transaction conflict - attempting to delete from file with index \"%d\""
-			                           " - but another transaction has compacted or dropped it",
+			                           " - but another transaction has compacted it or dropped it",
 			                           data_file_id);
 		}
 	}

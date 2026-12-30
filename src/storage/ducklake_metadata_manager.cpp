@@ -8189,7 +8189,7 @@ set<idx_t> DuckLakeMetadataManager::GetLiveDataFiles(DuckLakeTableEntry &table, 
 	auto query = StringUtil::Format(R"(
 SELECT data.data_file_id
 FROM %s data
-WHERE data.table_id=%d AND data.data_file_id IN (%s) AND {SNAPSHOT_ID} >= data.begin_snapshot
+WHERE data.table_id=%d AND data.data_file_id IN (%s)
   AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
 	                                data_files, table_id, id_list);
 	auto query_result = Query(snapshot, query);

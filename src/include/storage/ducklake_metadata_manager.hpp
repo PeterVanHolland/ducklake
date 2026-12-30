@@ -1631,7 +1631,7 @@ public:
 	//! The delete files of data files of a table at a snapshot, by the id of the data file
 	map<idx_t, DuckLakeOverwrittenDeleteFile> GetDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                                         const set<idx_t> &data_file_ids);
-	//! The ids among the given ones that are data files of a table at a snapshot
+	//! The ids among the given ones that are data files of a table at a snapshot or that begin behind it
 	set<idx_t> GetLiveDataFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const set<idx_t> &data_file_ids);
 	//! Sets the partitioning and the partition values of the files of a table at a snapshot
 	void ReadFilePartitions(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);

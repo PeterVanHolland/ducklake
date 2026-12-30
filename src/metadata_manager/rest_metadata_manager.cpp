@@ -473,7 +473,8 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRo
                                                                    const string &inlined_table_name,
                                                                    const vector<string> &columns_to_read) {
 	idx_t schema_version;
-	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version);
+	optional_idx branch_id;
+	auto table_id = DuckLakeMetadataManager::ParseInlinedTableName(inlined_table_name, schema_version, branch_id);
 	if (!table_id.IsValid()) {
 		throw InternalException("\"%s\" is not the name of the inlined data of a REST catalog", inlined_table_name);
 	}
@@ -696,7 +697,7 @@ unique_ptr<QueryResult> RESTMetadataManager::ReadMetadataTable(const string &tab
 	throw NotImplementedException("DuckLake REST catalogs do not have metadata tables to read");
 }
 
-vector<string> RESTMetadataManager::GetKnownFilePaths() {
+vector<string> RESTMetadataManager::GetKnownFilePaths(CleanupType, const string &) {
 	ThrowMaintenanceOnServer("deleting orphaned files");
 }
 
@@ -814,16 +815,20 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 vector<DuckLakeFileListEntry>
 RESTMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                         DuckLakeSnapshot snapshot,
-                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                        optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
+	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "insertions", projection).insertions);
 }
 
 vector<DuckLakeDeleteScanEntry>
 RESTMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                        DuckLakeSnapshot snapshot, bool include_local_changes,
-                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+                                       optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+                                       optional_ptr<const DuckLakeBranchChain> read_chain) {
 	D_ASSERT(!IsTransactionLocal(table.GetTableId()));
+	D_ASSERT(!read_chain);
 	return std::move(GetTableChanges(table, start_snapshot, snapshot, "deletions", projection).deletions);
 }
 

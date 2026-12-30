@@ -485,6 +485,10 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(
 		// a flush moved the cached rows into a file of this list, so the rows come with the files again
 		plan = InlinedRowsPlan {true, RESTInlinedField(), nullptr};
 	}
+	if (rows_response->rows_moved) {
+		// throws if the snapshot expired, an expiry removes rows that no file holds
+		GetSnapshotData(snapshot, false, false);
+	}
 	if (inlined_rows) {
 		(*inlined_rows)[InlinedTableName(table.GetTableId(), snapshot.schema_version)] = CommittedRows(*rows_response);
 	}

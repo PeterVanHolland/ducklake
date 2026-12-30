@@ -1,0 +1,108 @@
+# name: test/sql/rest/rest_branch_flush_after_expiry.test
+# description: A REST transaction whose snapshot expired is refused the rows that it read before a flush
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER, j INTEGER)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.stored (i INTEGER)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# one client is at the branch, one at main
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+foreach client,lake dl,rest_lake dev,rest_lake_dev
+
+# the second scan reads the column of the first one, or another one
+foreach column i j
+
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}.t VALUES (1, 10), (2, 20)
+
+statement ok
+BEGIN
+
+query I
+SELECT list(i ORDER BY i) FROM {client}.t
+----
+[1, 2]
+
+# a deleted row leaves with the expired snapshot, the flush moves only the other one into a file
+statement ok rest_db:rest_server_con
+DELETE FROM {lake}.t WHERE i = 2
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('{lake}', older_than => now())
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('{lake}')
+
+statement error
+INSERT INTO {client}.stored SELECT {column} FROM {client}.t
+----
+No snapshot found at version
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM {client}.stored), (SELECT list(i) FROM {client}.t)
+----
+0	[1]
+
+statement ok rest_db:rest_server_con
+DELETE FROM {lake}.t
+
+endloop
+
+# behind a flush alone the transaction reads the rows from the file, until its snapshot expired
+statement ok rest_db:rest_server_con
+INSERT INTO {lake}.t VALUES (3, 30)
+
+statement ok
+BEGIN
+
+query I
+SELECT i FROM {client}.t
+----
+3
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('{lake}')
+
+query I
+SELECT i FROM {client}.t
+----
+3
+
+statement ok rest_db:rest_server_con
+DELETE FROM {lake}.t
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('{lake}', older_than => now())
+
+statement error
+SELECT i FROM {client}.t
+----
+No snapshot found at version
+
+statement ok
+ROLLBACK
+
+endloop
+
+include test/template/rest_teardown.test_template

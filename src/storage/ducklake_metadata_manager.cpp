@@ -6004,25 +6004,6 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	return files;
 }
 
-//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
-static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files) {
-	// the delete files by their data file and their begin
-	multimap<pair<idx_t, idx_t>, reference<DuckLakeDeleteScanEntry>> delete_files;
-	for (auto &entry : files) {
-		if (entry.dated_by_earlier_files && !entry.delete_file.path.empty()) {
-			delete_files.emplace(make_pair(entry.file_id.index, entry.snapshot_id.GetIndex()), entry);
-		}
-	}
-	optional_ptr<DuckLakeDeleteScanEntry> previous;
-	for (auto &delete_file : delete_files) {
-		auto &entry = delete_file.second.get();
-		if (previous && previous->file_id == entry.file_id) {
-			entry.previous_delete_file = previous->delete_file;
-		}
-		previous = entry;
-	}
-}
-
 vector<DuckLakeDeleteScanEntry>
 DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                            DuckLakeSnapshot end_snapshot, bool include_local_changes,
@@ -6055,6 +6036,9 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// Check if we have an inlined deletion table for this table (usually cached, no DB hit)
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes, read_chain);
 	bool has_inlined_table = !inlined_table_name.empty();
+
+	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
+	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 
 	// a rewrite ends data files without deleting their rows
 	string rewrite_end_filter;
@@ -6118,10 +6102,17 @@ main_results AS (
 		                       "{SNAPSHOT_ID} OR current_delete.end_snapshot = data.end_snapshot)";
 	}
 
-	// the latest delete file of each data file that began within the bound
-	auto previous_delete = [&](const string &bound) {
+	// the latest delete file of each data file that began before the snapshot, or all that the view still had then
+	auto previous_delete = [&](const string &comparison, const string &snapshot, bool all_files) {
+		string choice = " DISTINCT ON (data_file_id)";
+		auto tail =
+		    StringUtil::Format("ORDER BY data_file_id ASC%s, begin_snapshot DESC%s", segment_order, delete_id_order);
+		if (all_files) {
+			choice.clear();
+			tail = StringUtil::Format("\tAND (end_snapshot IS NULL OR end_snapshot >= %s)", snapshot);
+		}
 		return StringUtil::Format(R"(LEFT JOIN LATERAL (
-	SELECT DISTINCT ON (data_file_id)
+	SELECT%s
 		data_file_id,
 		path,
 		path_is_relative,
@@ -6130,16 +6121,15 @@ main_results AS (
 		encryption_key,
 		format%s{FILE_COUNTS}
 	FROM {DELETE_FILES}
-	WHERE table_id = %d AND begin_snapshot %s
-	ORDER BY data_file_id ASC%s, begin_snapshot DESC%s
+	WHERE table_id = %d AND begin_snapshot %s %s
+	%s
 ) AS previous_delete
 USING (data_file_id))",
-		                          segment_column, table_id.index, bound, segment_order, delete_id_order);
+		                          choice, segment_column, table_id.index, comparison, snapshot, tail);
 	};
 
 	// Main query: partial deletes from delete_file table and full file deletes
-	query +=
-	    StringUtil::Format(R"(
+	query += StringUtil::Format(R"(
 SELECT %s, current_delete.begin_snapshot, false AS file_deleted%s FROM (
 	SELECT data_file_id, begin_snapshot%s, path, path_is_relative, file_size_bytes, footer_size, encryption_key, format,
 		partial_max{FILE_COUNTS}%s
@@ -6170,10 +6160,11 @@ SELECT %s, data.end_snapshot, true%s FROM (
 		CAST(NULL AS VARCHAR) format{NULL_FILE_COUNTS}
 ) current_delete
 )",
-	                       select_list, delete_file_segments, segment_column, end_column, current_delete_files,
-	                       previous_delete("< " + to_string(start_snapshot.snapshot_id)), table_id.index,
-	                       delete_file_in_range, select_list, file_delete_segments, table_id.index,
-	                       start_snapshot.snapshot_id, rewrite_end_filter, previous_delete("<= data.end_snapshot"));
+	                            select_list, delete_file_segments, segment_column, end_column, current_delete_files,
+	                            previous_delete("<", to_string(start_snapshot.snapshot_id), dates_copied_rows),
+	                            table_id.index, delete_file_in_range, select_list, file_delete_segments, table_id.index,
+	                            start_snapshot.snapshot_id, rewrite_end_filter,
+	                            previous_delete("<=", "data.end_snapshot", read_chain));
 	// the row group count only exists in the metadata of DuckLake 1.1
 	string row_group_count =
 	    transaction.GetCatalog().SupportsV1_1Metadata() ? "row_group_count" : "CAST(NULL AS BIGINT) AS row_group_count";
@@ -6236,8 +6227,6 @@ FROM main_results
 	auto result = Query(end_snapshot, query);
 	result->ThrowIfError("Failed to get table deletion file list from DuckLake: ");
 
-	// a pick that starts on main can meet delete files an older release filled with the rows of those before them
-	bool dates_copied_rows = read_chain && chain.OwnerOf(start_snapshot.snapshot_id) == 0;
 	// Build entries from the unified query result
 	vector<DuckLakeDeleteScanEntry> files;
 	unordered_set<idx_t> files_with_inlined_deletions;
@@ -6269,11 +6258,6 @@ FROM main_results
 			entry.end_snapshot = chain.SnapshotBound(current_segment, end_snapshot.snapshot_id);
 			if (previous_segment.IsValid()) {
 				entry.previous_delete_snapshot_max = chain.SegmentCap(previous_segment.GetIndex());
-				if (entry.dated_by_earlier_files && !entry.file_deleted) {
-					// the file before a listed delete file takes out only the rows it dates ahead of the range
-					entry.previous_delete_snapshot_max =
-					    chain.SnapshotBound(previous_segment, start_snapshot.snapshot_id - 1);
-				}
 			}
 			if (!entry.insert_snapshot.IsValid() && data_segment.IsValid() &&
 			    chain.SegmentCap(data_segment.GetIndex()).IsValid()) {
@@ -6284,6 +6268,10 @@ FROM main_results
 			    entry.snapshot_id.GetIndex() > start_snapshot.snapshot_id) {
 				copied_entries.push_back(files.size());
 			}
+		}
+		if (dates_copied_rows && !entry.file_deleted) {
+			// the files before a listed delete file take out only the rows they date ahead of the range
+			entry.previous_delete_snapshot_max = start_snapshot.snapshot_id - 1;
 		}
 
 		// Parse inlined file deletions from the LIST column (last column)
@@ -6303,9 +6291,6 @@ FROM main_results
 	}
 	if (!copied_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, copied_entries, chain);
-	}
-	if (dates_copied_rows && !on_branch) {
-		SetPreviousDeleteFiles(files);
 	}
 	if (!has_inlined_table) {
 		return files;

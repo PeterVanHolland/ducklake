@@ -704,7 +704,7 @@ struct DuckLakeDeleteScanEntry {
 	optional_idx start_snapshot;
 	//! The end of the snapshot range for filtering
 	optional_idx end_snapshot;
-	//! The last date of the previous delete file that counts, unset on main and for a file of the attached branch
+	//! The last date of the previous delete file that counts, unset where every date does
 	optional_idx previous_delete_snapshot_max;
 	//! The bound of the rows of an inherited partial data file, its rows past it were never visible
 	optional_idx row_snapshot_max;
@@ -712,6 +712,8 @@ struct DuckLakeDeleteScanEntry {
 	DataFileIndex file_id;
 	//! Inlined file deletions {row_id -> snapshot_id}
 	unordered_map<idx_t, idx_t> inlined_file_deletions;
+	//! The scans of the other delete files of the data file, a pick reads a row that several of them name once
+	vector<DuckLakeDeleteScanEntry> other_scans;
 };
 
 struct DuckLakeFileListExtendedEntry {

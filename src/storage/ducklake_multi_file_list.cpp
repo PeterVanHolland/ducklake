@@ -647,17 +647,36 @@ static void MergeDeleteFile(DuckLakeFileListExtendedEntry &entry, DuckLakeFileLi
 	}
 }
 
-//! Keeps one entry per data file, an older release could leave a data file with several visible delete files.
-//! Every list keeps the delete file with the highest path, which is the one a new delete file replaces
+//! A pick scans the delete files of a data file as one, the first of them holds its inlined deletions
+static void MergeDeleteFile(DuckLakeDeleteScanEntry &scan, DuckLakeDeleteScanEntry &other) {
+	scan.dated_by_earlier_files = false;
+	scan.other_scans.push_back(std::move(other));
+}
+
+template <class ENTRY>
+static bool IsListedPerDeleteFile(const ENTRY &entry, idx_t &file_key) {
+	file_key = entry.file_id.index;
+	// only a data file with a delete file can be listed more than once, an older REST server gives no id
+	return !entry.delete_file.path.empty() && entry.file_id.IsValid();
+}
+
+static bool IsListedPerDeleteFile(const DuckLakeDeleteScanEntry &scan, idx_t &file_key) {
+	// the end of a data file is a scan of its own
+	file_key = 2 * scan.file_id.index + scan.file_deleted;
+	return !scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty();
+}
+
+//! Merges the entries of a data file, an older release could leave it with several visible delete files.
+//! Every file list keeps the delete file with the highest path, which is the one a new delete file replaces
 template <class ENTRY>
 static void MergeDeleteFiles(vector<ENTRY> &entries) {
 	unordered_map<idx_t, idx_t> file_positions;
 	idx_t entry_count = 0;
 	for (idx_t entry_idx = 0; entry_idx < entries.size(); entry_idx++) {
 		auto &entry = entries[entry_idx];
-		// only a data file with a delete file can be listed more than once, an older REST server gives no id
-		if (!entry.delete_file.path.empty() && entry.file_id.IsValid()) {
-			auto position = file_positions.emplace(entry.file_id.index, entry_count);
+		idx_t file_key;
+		if (IsListedPerDeleteFile(entry, file_key)) {
+			auto position = file_positions.emplace(file_key, entry_count);
 			if (!position.second) {
 				MergeDeleteFile(entries[position.first->second], entry);
 				continue;
@@ -893,6 +912,10 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		if (read_info.chain) {
+			// a pick can meet several delete files that name the same row
+			MergeDeleteFiles(delete_scans);
+		}
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;

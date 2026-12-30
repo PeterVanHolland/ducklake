@@ -407,6 +407,7 @@
         "test/sql/data_inlining/inlined_data_table_leak.test",
         "test/sql/data_inlining/inlined_dead_rows_expire.test",
         "test/sql/data_inlining/inlined_delete_table_drop_cleanup.test",
+        "test/sql/data_inlining/inlined_missing_schema_version_type.test",
         "test/sql/data_inlining/inlining_enabled_after_create.test",
         "test/sql/data_inlining/inlining_global_options.test",
         "test/sql/data_inlining/per_thread_output_no_empty_files.test",

@@ -1,0 +1,122 @@
+# name: test/sql/data_inlining/inlined_missing_schema_version_type.test
+# description: an emptied inlined table whose schema version has no version row is read with the types that it holds
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.retyped (a INTEGER, b INTEGER)
+
+statement ok
+CREATE TABLE dl.added (a INTEGER)
+
+statement ok
+CREATE TABLE dl.renamed (a INTEGER, c BIGINT)
+
+# a writer that follows the specification can leave a table without a version row
+foreach table retyped added renamed
+
+statement ok
+CREATE TABLE dl.beside_{table} (i INTEGER)
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'beside_{table}')
+
+endloop
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# the first inlined row of such a table registers the inlined table beside it below the version row of the commit
+foreach table retyped added renamed
+
+statement ok
+BEGIN
+
+onlyif table=retyped
+statement ok
+ALTER TABLE dl.retyped ALTER b TYPE BIGINT
+
+onlyif table=added
+statement ok
+ALTER TABLE dl.added ADD COLUMN b BIGINT
+
+onlyif table=renamed
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN c TO b
+
+statement ok
+INSERT INTO dl.{table} VALUES (1, 5000000000)
+
+statement ok
+INSERT INTO dl.beside_{table} VALUES (7)
+
+statement ok
+COMMIT
+
+query II
+SELECT a, b FROM dl.{table}
+----
+1	5000000000
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+foreach table retyped added renamed
+
+query II
+SELECT a, b FROM dl.{table}
+----
+1	5000000000
+
+statement ok
+UPDATE dl.{table} SET a = 2
+
+statement ok
+INSERT INTO dl.{table} VALUES (3, 30)
+
+query II
+SELECT a, b FROM dl.{table} ORDER BY a
+----
+2	5000000000
+3	30
+
+endloop
+
+statement ok
+CHECKPOINT dl
+
+foreach table retyped added renamed
+
+query II
+SELECT a, b FROM dl.{table} ORDER BY a
+----
+2	5000000000
+3	30
+
+endloop

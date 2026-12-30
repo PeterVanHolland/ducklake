@@ -3860,28 +3860,39 @@ LIMIT 1)",
 	// an empty table of that commit holds the columns of the row above and not the columns below it
 	auto layout = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", inlined_table_name));
 	CheckInlinedDataReadError(*layout, inlined_table_name);
-	identifier_set_t held_columns;
-	for (auto &name : layout->GetNames()) {
-		Identifier column(name);
+	identifier_map_t<LogicalType> held_columns;
+	for (idx_t i = 0; i < layout->ColumnCount(); i++) {
+		Identifier column(layout->GetNames()[i]);
 		if (!col_names.ConflictsWith(column)) {
-			held_columns.insert(column);
+			held_columns.emplace(std::move(column), layout->GetTypes()[i]);
 		}
 	}
 	auto &chain = transaction.GetCatalog().AttachedChain();
-	auto top_level_columns = [&](idx_t snapshot_id) {
-		identifier_set_t columns;
-		for (auto &column : GetTableColumnRows(table_id, DuckLakeSnapshot(snapshot_id, 0, 0, 0), chain)) {
-			if (!column.second.parent_column.IsValid()) {
-				columns.insert(column.second.name);
+	auto holds_columns_at = [&](idx_t snapshot_id) {
+		idx_t column_count = 0;
+		for (auto &entry : GetTableColumnRows(table_id, DuckLakeSnapshot(snapshot_id, 0, 0, 0), chain)) {
+			auto &column = entry.second;
+			if (column.parent_column.IsValid()) {
+				continue;
 			}
+			auto held = held_columns.find(column.name);
+			if (held == held_columns.end()) {
+				return false;
+			}
+			// the type of a column that a read does not cast has to be the stored one
+			auto name = SQLIdentifier::ToString(column.name);
+			if (held->second != column.type && CastColumnToTarget(name, column.type) == name) {
+				return false;
+			}
+			column_count++;
 		}
-		return columns;
+		return column_count == held_columns.size();
 	};
-	if (top_level_columns(row_above.snapshot_id) != held_columns) {
+	if (!holds_columns_at(row_above.snapshot_id)) {
 		return false;
 	}
 	auto below_snapshot = begin_below.IsValid() ? begin_below.GetIndex() : GetBeginSnapshotForTable(table_id);
-	if (top_level_columns(below_snapshot) == held_columns) {
+	if (holds_columns_at(below_snapshot)) {
 		return false;
 	}
 	result = row_above;

@@ -38,7 +38,10 @@ string DuckLakeInitializer::GetAttachOptions() {
 		attach_options.push_back(EnumUtil::ToString(options.access_mode));
 	}
 	for (auto &option : options.metadata_parameters) {
-		attach_options.push_back(option.first + " " + option.second.ToSQLString());
+		// the shared SCHEMA option is added below
+		if (!StringUtil::CIEquals(option.first, "schema")) {
+			attach_options.push_back(option.first + " " + option.second.ToSQLString());
+		}
 	}
 	bool user_set_type = options.metadata_parameters.find("type") != options.metadata_parameters.end();
 	if (metadata_type.empty() && !user_set_type && !options.hide_metadata_catalog) {

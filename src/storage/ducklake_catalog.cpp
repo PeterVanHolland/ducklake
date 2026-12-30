@@ -350,7 +350,6 @@ DuckLakeCatalog::DuckLakeCatalog(AttachedDatabase &db_p, DuckLakeOptions options
 	}
 	// the DuckLakes of one metadata catalog share the option
 	metadata_schema_scope = RequestedMetadataSchemaScope();
-	options.metadata_parameters.erase("schema");
 }
 
 const DuckLakeMetadataProfile &DuckLakeCatalog::MetadataProfile() const {
@@ -2146,7 +2145,8 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_bran
 		// DuckDB keeps a metadata database that is attached with the same path, and with it the SCHEMA option
 		database = DatabaseManager::Get(GetDatabase()).GetDatabase(MetadataDatabaseName());
 		auto path = database && !database->IsSystem() ? database->GetCatalog().GetDBPath() : string();
-		bool is_kept = database && (path == MetadataPath() || MetadataType() + ":" + path == MetadataPath());
+		bool is_kept = database && (database == metadata_database.lock() || path == MetadataPath() ||
+		                            MetadataType() + ":" + path == MetadataPath());
 		auto &asking = shared->metadata_schema_request == metadata_schema_request ? *this : *shared;
 		auto scope = is_kept ? DuckLakeUtil::FindAttachOption(database->GetAttachOptions(), "schema")
 		                     : asking.MetadataSchemaScope();

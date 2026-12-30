@@ -142,7 +142,8 @@ CREATE MACRO beside_rebase(caller) AS TABLE WITH
     rebase AS (SELECT min(idle_since) AS began, max(ended) AS ended FROM logged()
         WHERE catalog = 'other' AND kind = 'batch'),
     sent AS (SELECT kind, ended, idle_since, row_number() OVER (PARTITION BY kind ORDER BY ended) AS number
-        FROM logged() WHERE catalog = caller AND contains(query, 'quack_query_by_name'))
+        FROM logged() WHERE catalog = caller AND contains(query, 'quack_query_by_name')
+            AND NOT contains(query, 'refresh_catalog'))
     SELECT string_agg(format('{} {}', sent.kind, number), ', ') FILTER (sent.idle_since < rebase.began
         AND sent.ended > rebase.ended) AS around,
         list(sent.kind ORDER BY sent.ended) FILTER (sent.idle_since > rebase.ended) AS behind

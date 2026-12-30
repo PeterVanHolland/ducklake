@@ -132,6 +132,9 @@ private:
 	};
 	InlinedRowsPlan PlanInlinedRows(const RESTInlinedRowsKey &key,
 	                                optional_ptr<const vector<DuckLakeProjectedColumn>> projection);
+	//! Adds the inlined rows of a response to the cache, a client at a branch fails if their number changed
+	void AddInlinedRows(const DuckLakeTableEntry &table, const RESTInlinedRowsKey &key,
+	                    const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have
 	shared_ptr<RESTInlinedRowsResponse> FetchInlinedRows(const RESTInlinedRowsKey &key, DuckLakeSnapshot start_snapshot,
 	                                                     DuckLakeSnapshot snapshot);
@@ -139,6 +142,8 @@ private:
 	unique_ptr<QueryResult> ReadCachedInlinedRows(RESTInlinedRowsKind kind, DuckLakeSnapshot start_snapshot,
 	                                              DuckLakeSnapshot snapshot, const string &inlined_table_name,
 	                                              const vector<string> &columns_to_read);
+	//! An older server ignores the token of a client at a branch and answers with what it serves
+	RESTSnapshotData VerifySnapshotData(RESTSnapshotData response);
 	RESTSnapshotData GetSnapshotData(DuckLakeSnapshot snapshot, bool include_catalog, bool include_stats);
 	//! Sends a snapshot request with the token of the newest snapshot that the DuckLake has read, and takes the
 	//! snapshot of the answer as the newest one if it is newer. The first answer of a transaction makes the DuckLake
@@ -160,7 +165,8 @@ private:
 	//! Asks the server about tokens together with the token of the newest snapshot that this DuckLake has read.
 	//! When the server knows them all, a snapshot of the first token becomes the newest one read if it is newer
 	bool AskSnapshotTokens(const vector<string> &tokens, optional_ptr<const DuckLakeSnapshot> snapshot);
-	//! Sets the snapshot of a request with the token that the transaction read it with
+	//! Sets the snapshot of a request with the token that the transaction read it with, and the catalog_token for a
+	//! client at a branch
 	template <class REQUEST>
 	void SetSnapshot(REQUEST &request, const DuckLakeSnapshot &snapshot);
 	//! Scans the files of a table, the response has the files of all pages of the scan

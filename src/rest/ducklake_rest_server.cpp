@@ -171,10 +171,21 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapsh
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &reference) {
+	if (!reference.catalog_token.empty()) {
+		VerifyCatalogToken(reference.catalog_token);
+	}
 	auto snapshot = GetSnapshot(reference.snapshot, reference.snapshot_id);
 	// the ids and counters of a snapshot of another catalog name other entries and files here
 	GetMetadataManager().VerifySnapshotToken(snapshot, reference.snapshot_token);
 	return snapshot;
+}
+
+void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
+	if (catalog_token != catalog->GetCatalogToken(*transaction)) {
+		throw InvalidInputException("The DuckLake REST server serves another DuckLake or branch under \"%s\" than the "
+		                            "one this client is attached to: detach the catalog and attach it again",
+		                            prefix);
+	}
 }
 
 void DuckLakeRESTRequest::VerifyAttachedBranch() {

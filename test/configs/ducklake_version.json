@@ -224,6 +224,7 @@
       "paths": [
         "test/sql/geo/ducklake_geometry_integer_bbox.test",
         "test/sql/geo/ducklake_geometry_nested_stats.test",
+        "test/sql/geo/ducklake_geometry_no_stats_older_releases.test",
         "test/sql/geo/ducklake_geometry_range_kept.test",
         "test/sql/geo/ducklake_geometry_stats.test"
       ]

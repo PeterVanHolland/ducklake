@@ -86,6 +86,10 @@ void DuckLakeColumnGeoStats::Deserialize(const string &stats) {
 			geo_types.insert(type_val.GetString());
 		}
 	});
+	if (geo_types.empty()) {
+		// DuckLake 1.0 stores no type for a file without geospatial statistics, as for one with only NULLs
+		SetUnknownTypes();
+	}
 	SetMissingExtentUnknown();
 }
 

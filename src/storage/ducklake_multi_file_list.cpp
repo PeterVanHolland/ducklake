@@ -764,19 +764,39 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 	                           read_info.table.name);
 }
 
+//! The inlined tables a remote catalog answered with, a later answer in the same transaction can be without them
+static vector<DuckLakeInlinedTableInfo>
+RemoteInlinedTables(DuckLakeTransaction &transaction, bool include_local_changes,
+                    const identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) {
+	vector<DuckLakeInlinedTableInfo> result;
+	for (auto &entry : inlined_rows) {
+		if (!entry.second->rows || (include_local_changes && transaction.InlinedTableFlushed(entry.first))) {
+			continue;
+		}
+		DuckLakeInlinedTableInfo inlined_table;
+		inlined_table.table_name = entry.first;
+		// the rows are read in the schema of the table at the snapshot
+		inlined_table.schema_version = DConstants::INVALID_INDEX;
+		result.push_back(std::move(inlined_table));
+	}
+	return result;
+}
+
 void DuckLakeMultiFileList::GetFilesForTable() const {
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
 	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
-	// a remote catalog returns the inlined rows with the file list, so it reads the files first
-	bool files_first = transaction.GetMetadataManager().IsRemote() && !IsTransactionLocal(read_info.table_id);
-	if (files_first) {
+	bool committed = !IsTransactionLocal(read_info.table_id);
+	if (committed && transaction.GetMetadataManager().IsRemote()) {
+		// a remote catalog returns the inlined rows with the file list
 		files = ReadCommittedFiles(transaction, inlined_rows);
-	}
-	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
-	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
-		files = ReadCommittedFiles(transaction, inlined_rows);
+		inlined_data_tables = RemoteInlinedTables(transaction, read_info.include_local_changes, inlined_rows);
+	} else {
+		inlined_data_tables =
+		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+		if (committed) {
+			files = ReadCommittedFiles(transaction, inlined_rows);
+		}
 	}
 	if (read_info.include_local_changes) {
 		ApplyLocalChanges(transaction);

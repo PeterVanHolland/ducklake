@@ -4557,22 +4557,25 @@ vector<DuckLakeGlobalStatsInfo> DuckLakeMetadataManager::GetGlobalTableStats(Duc
 	return global_stats;
 }
 
-string DuckLakeMetadataManager::GetChangesSinceQuery(idx_t snapshot_id, DuckLakeSnapshot snapshot) const {
+string DuckLakeMetadataManager::GetChangesSinceQuery(idx_t snapshot_id) const {
 	return StringUtil::Format("SELECT snapshot_id, changes_made FROM {METADATA_CATALOG}.ducklake_snapshot_changes "
-	                          "WHERE snapshot_id > %d AND snapshot_id <= %d%s",
-	                          snapshot_id, snapshot.snapshot_id, MainSnapshotFilter());
+	                          "WHERE snapshot_id > %d%s",
+	                          snapshot_id, MainSnapshotFilter());
 }
 
 bool DuckLakeMetadataManager::GetTablesChangedSince(idx_t snapshot_id, DuckLakeSnapshot snapshot,
                                                     set<TableIndex> &result) {
-	auto changes = Query(GetChangesSinceQuery(snapshot_id, snapshot));
+	auto changes = Query(GetChangesSinceQuery(snapshot_id));
 	changes->ThrowIfError("Failed to get the tables changed since a snapshot from DuckLake: ");
 	idx_t change_count = 0;
+	auto last_snapshot_id = snapshot.snapshot_id;
 	for (auto &row : *changes) {
 		if (row.IsNull(1)) {
 			return false;
 		}
 		change_count++;
+		// a kept load can hold the stats of later commits that metadata reads show, so their changes count as well
+		last_snapshot_id = MaxValue(last_snapshot_id, row.GetValue<idx_t>(0));
 		auto changes_made = row.GetValue<string>(1);
 		SnapshotChangeInformation info;
 		try {
@@ -4592,7 +4595,7 @@ bool DuckLakeMetadataManager::GetTablesChangedSince(idx_t snapshot_id, DuckLakeS
 		}
 	}
 	// every snapshot has its changes, unless an older release expired them with the snapshot
-	return change_count == snapshot.snapshot_id - snapshot_id;
+	return change_count == last_snapshot_id - snapshot_id;
 }
 
 map<TableIndex, idx_t> DuckLakeMetadataManager::GetTableRecordCounts(DuckLakeSnapshot snapshot) {

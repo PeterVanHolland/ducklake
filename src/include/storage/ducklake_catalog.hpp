@@ -618,10 +618,13 @@ private:
 	};
 	//! Puts entries in the object cache and remembers them, under one lock so the entry kept is the one remembered
 	void PutCacheEntry(string key, shared_ptr<ObjectCacheEntry> entry);
-	//! The kept stats of a table no later commit changed, and the tables to read when this lookup read the changes
+	//! The kept stats of a table no later commit changed, the tables to read with it and, if asked, the kept entries
 	bool TryGetUnchangedTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, TableIndex table_id,
 	                               idx_t table_count, bool read_changes,
-	                               shared_ptr<DuckLakeTableStatsCacheEntry> &result, vector<TableIndex> &load_tables);
+	                               shared_ptr<DuckLakeTableStatsCacheEntry> &result, vector<TableIndex> &load_tables,
+	                               optional_ptr<vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>>> kept_entries);
+	//! The kept entries of the tables no commit changed, false if one of them is gone, requires stats_load_lock
+	bool GetKeptStatsEntries(vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> &result);
 	void PutStatsCacheEntries(idx_t next_file_id, vector<pair<TableIndex, shared_ptr<ObjectCacheEntry>>> entries);
 	//! Forgets the last full load, requires stats_load_lock
 	void ForgetStatsLoad();
@@ -684,9 +687,11 @@ private:
 	//! The latest snapshot whose stats were read for every table, later snapshots keep them for unchanged tables
 	DuckLakeSnapshot stats_load_snapshot;
 	bool has_stats_load_snapshot = false;
+	//! Moves with each load that is kept or forgotten, since a later load can have the snapshot of a forgotten one
+	idx_t stats_load_version = 0;
 	//! The entries of that load by table id, since an older snapshot can share their keys, an expired one was evicted
 	unordered_map<idx_t, weak_ptr<DuckLakeTableStatsCacheEntry>> stats_load_entries;
-	//! The latest snapshot whose changes since stats_load_snapshot are known, and the tables they changed
+	//! The latest snapshot whose changes since stats_load_snapshot are known, and the tables they or later ones changed
 	idx_t stats_changes_snapshot_id = 0;
 	set<TableIndex> stats_changed_tables;
 	//! Whether or not the catalog is initialized

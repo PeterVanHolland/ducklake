@@ -1,0 +1,185 @@
+# name: test/sql/stats/read_after_commit_table_stats_later_commits_postgres.test
+# description: An open transaction reads the rows of its snapshot after a load of stats read later commits
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+SET temp_directory = ''
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    META_ISOLATION_LEVEL 'READ COMMITTED')
+
+# its commits reach the stats that dl caches only through the metadata
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_writer')
+
+statement ok
+BEGIN
+
+loop k 0 100
+
+statement ok
+CREATE TABLE dl.f{k} (i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(20)
+
+statement ok
+CREATE TABLE dl.other AS SELECT range AS i FROM range(20)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+# two transactions take their snapshots before they read stats
+statement ok older
+BEGIN
+
+statement ok older
+FROM dl.current_snapshot()
+
+statement ok
+INSERT INTO writer.other SELECT range FROM range(11)
+
+statement ok newer
+BEGIN
+
+statement ok newer
+FROM dl.current_snapshot()
+
+statement ok
+DELETE FROM writer.t WHERE i >= 100
+
+# this load of every table reads the stats of t behind the delete
+statement ok older
+SELECT count(*) FROM dl.other WHERE i >= 100
+
+statement ok
+INSERT INTO writer.t SELECT range FROM range(100, 120)
+
+query I newer
+SELECT count(*) FROM dl.t WHERE i >= 100
+----
+20
+
+statement ok older
+COMMIT
+
+statement ok newer
+COMMIT
+
+# the same for a second load at the snapshot of the first one, whose stats the object cache evicted
+statement ok
+CREATE TABLE writer.later (i INTEGER)
+
+statement ok older
+BEGIN
+
+statement ok older
+SELECT count(*) FROM dl.other WHERE i >= 100
+
+statement ok
+INSERT INTO writer.other SELECT range FROM range(11)
+
+statement ok newer
+BEGIN
+
+statement ok newer
+SELECT count(*) FROM dl.other WHERE i >= 100
+
+statement ok
+DELETE FROM writer.t WHERE i >= 100
+
+statement ok
+CREATE TEMP TABLE held AS SELECT range i FROM range(1000000)
+
+# the limit cannot be met, but the object cache is emptied trying
+statement error
+SET memory_limit = '1B'
+----
+could not free up enough memory
+
+statement ok older
+SELECT count(*) FROM dl.other WHERE i >= 100
+
+statement ok
+INSERT INTO writer.t SELECT range FROM range(100, 120)
+
+query I newer
+SELECT count(*) FROM dl.t WHERE i >= 100
+----
+20
+
+statement ok older
+COMMIT
+
+statement ok newer
+COMMIT
+
+# a failed load of the changed tables and a commit leave no stats of unchanged tables without those of the changed ones
+query I
+SELECT count(*) FROM dl.t WHERE i >= 100
+----
+20
+
+statement ok
+INSERT INTO writer.other SELECT range FROM range(100, 120)
+
+statement ok
+CALL postgres_execute('meta_writer', 'ALTER TABLE ducklake_table_stats RENAME TO table_stats_away')
+
+statement error
+SELECT count(*) FROM dl.t WHERE i >= 100
+----
+ducklake_table_stats
+
+statement ok
+CALL postgres_execute('meta_writer', 'ALTER TABLE table_stats_away RENAME TO ducklake_table_stats')
+
+statement ok newer
+BEGIN
+
+statement ok newer
+FROM dl.current_snapshot()
+
+statement ok
+INSERT INTO dl.f0 VALUES (1)
+
+statement ok newer
+SELECT count(*) FROM dl.t WHERE i >= 100
+
+statement ok
+DELETE FROM writer.other WHERE i >= 100
+
+statement ok
+CREATE OR REPLACE TABLE writer.later (i INTEGER)
+
+query I
+SELECT count(*) FROM dl.other WHERE i >= 100
+----
+0
+
+query I newer
+SELECT count(*) FROM dl.other WHERE i >= 100
+----
+20
+
+statement ok newer
+COMMIT

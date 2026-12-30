@@ -191,6 +191,29 @@ void DuckLakeMultiFileList::AddFilterNodeToPushdownInfo(FilterPushdownInfo &push
 	    std::move(existing_filter->expr), std::move(column_filter.table_filter->expr)));
 }
 
+//! An optional filter prunes files like the filter it wraps, which can be optional as well
+static const Expression &UnwrapOptionalFilter(const Expression &filter) {
+	auto optional_child = ExpressionFilter::GetOptionalFilterChild(filter);
+	return optional_child ? UnwrapOptionalFilter(*optional_child) : filter;
+}
+
+static bool HasSameColumnFilters(const FilterPushdownInfo &left, const FilterPushdownInfo &right) {
+	if (left.column_filters.size() != right.column_filters.size()) {
+		return false;
+	}
+	for (auto &entry : left.column_filters) {
+		auto right_entry = right.column_filters.find(entry.first);
+		if (right_entry == right.column_filters.end()) {
+			return false;
+		}
+		auto &filter = UnwrapOptionalFilter(*entry.second.table_filter->expr);
+		if (!filter.Equals(UnwrapOptionalFilter(*right_entry->second.table_filter->expr))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<MultiFileList>
 DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_pushdown_info) const {
 	auto &options = dynamic_pushdown_info.options;
@@ -223,6 +246,10 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 
 	if (pushdown_info->Empty()) {
 		// no pushdown possible
+		return nullptr;
+	}
+	if (filter_info && HasSameColumnFilters(*filter_info, *pushdown_info) &&
+	    !read_info.GetTransaction()->FilesMayHaveChanged(read_info.table_id)) {
 		return nullptr;
 	}
 
@@ -607,8 +634,10 @@ static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optiona
 static void MergeDeleteFile(DuckLakeFileListEntry &entry, DuckLakeFileListEntry &other) {
 	if (entry.delete_file.path < other.delete_file.path) {
 		std::swap(entry.delete_file, other.delete_file);
+		std::swap(entry.delete_file_id, other.delete_file_id);
+		std::swap(entry.delete_file_begin_snapshot, other.delete_file_begin_snapshot);
 	}
-	entry.other_delete_files.push_back(std::move(other.delete_file));
+	entry.other_delete_files.push_back({std::move(other.delete_file), other.delete_file_begin_snapshot});
 	entry.inlined_file_deletions.insert(other.inlined_file_deletions.begin(), other.inlined_file_deletions.end());
 }
 
@@ -618,21 +647,10 @@ static void MergeDeleteFile(DuckLakeFileListExtendedEntry &entry, DuckLakeFileLi
 	}
 }
 
-template <class FILE_DATA>
-static bool HasFile(const vector<FILE_DATA> &files, const DuckLakeFileData &file) {
-	return std::any_of(files.begin(), files.end(), [&](const FILE_DATA &other) { return other.path == file.path; });
-}
-
+//! The delete files of a data file are scanned as one, the first of them holds its inlined deletions
 static void MergeDeleteFile(DuckLakeDeleteScanEntry &scan, DuckLakeDeleteScanEntry &other) {
-	if (other.delete_file.path != scan.delete_file.path && !HasFile(scan.other_delete_files, other.delete_file)) {
-		scan.other_delete_files.emplace_back(std::move(other.delete_file), other.snapshot_id.GetIndex());
-	}
-	auto &previous_delete_file = other.previous_delete_file;
-	if (previous_delete_file.path != scan.previous_delete_file.path &&
-	    !HasFile(scan.other_previous_delete_files, previous_delete_file)) {
-		scan.other_previous_delete_files.push_back(std::move(previous_delete_file));
-	}
-	scan.inlined_file_deletions.insert(other.inlined_file_deletions.begin(), other.inlined_file_deletions.end());
+	scan.dated_by_earlier_files = false;
+	scan.other_scans.push_back(std::move(other));
 }
 
 template <class ENTRY>
@@ -645,11 +663,11 @@ static bool IsListedPerDeleteFile(const ENTRY &entry, idx_t &file_key) {
 static bool IsListedPerDeleteFile(const DuckLakeDeleteScanEntry &scan, idx_t &file_key) {
 	// the end of a data file is a scan of its own
 	file_key = 2 * scan.file_id.index + scan.file_deleted;
-	return !scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty();
+	return scan.file_id.IsValid() && (!scan.delete_file.path.empty() || !scan.previous_delete_file.path.empty());
 }
 
-//! Merges the entries of a data file, an older release could leave a data file with several visible delete files.
-//! A file list keeps the delete file with the highest path, which is the one a new delete file replaces
+//! Merges the entries of a data file, an older release could leave it with several visible delete files.
+//! Every file list keeps the delete file with the highest path, which is the one a new delete file replaces
 template <class ENTRY>
 static void MergeDeleteFiles(vector<ENTRY> &entries) {
 	unordered_map<idx_t, idx_t> file_positions;
@@ -894,6 +912,17 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		delete_scans =
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		auto range_start = read_info.start_snapshot->snapshot_id;
+		if (metadata_manager.ReadChain(read_info.chain.get()).OwnerOf(range_start) == 0) {
+			for (auto &scan : delete_scans) {
+				// the files before a delete file that begins in the range date the rows it copied
+				scan.dated_by_earlier_files = scan.snapshot_id.IsValid() && scan.snapshot_id.GetIndex() >= range_start;
+				if (range_start > 0 && !scan.file_deleted) {
+					// they take out only the rows they date ahead of the range
+					scan.previous_delete_snapshot_max = range_start - 1;
+				}
+			}
+		}
 		MergeDeleteFiles(delete_scans);
 		for (auto &file : delete_scans) {
 			DuckLakeFileListEntry file_entry;

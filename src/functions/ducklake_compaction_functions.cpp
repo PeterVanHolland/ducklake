@@ -660,7 +660,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 				}
 				result.delete_file = source.delete_files.back().data;
 				for (idx_t delete_idx = 0; delete_idx + 1 < source.delete_files.size(); delete_idx++) {
-					result.other_delete_files.push_back(source.delete_files[delete_idx].data);
+					result.other_delete_files.push_back({source.delete_files[delete_idx].data, optional_idx()});
 				}
 			}
 			break;
@@ -861,6 +861,10 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
                                                DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
                                                const vector<Identifier> &names, vector<LogicalType> types) {
+	if (ducklake_catalog.OnBranch()) {
+		// the request carries no catalog_token, a prefix that serves main by now would compact main
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	RESTCompactRequest request;
 	bool flush = kind == RESTCompactionKind::FLUSH_INLINED_DATA;
 	switch (kind) {

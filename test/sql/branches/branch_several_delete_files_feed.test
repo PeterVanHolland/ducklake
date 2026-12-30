@@ -1,0 +1,111 @@
+# name: test/sql/branches/branch_several_delete_files_feed.test
+# description: the change feed of a branch reads both delete files that one commit left on a data file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, part INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (part)
+
+statement ok
+CALL ducklake_create_branch('lake', 'early')
+
+# snapshot 4 inserts eight rows in two data files and deletes one of each
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t SELECT i, i // 4 FROM range(8) r(i)
+
+statement ok
+DELETE FROM lake.t WHERE i IN (0, 5)
+
+statement ok
+COMMIT
+
+# both delete files begin with one data file and name different rows of it
+statement ok
+UPDATE meta.ducklake_delete_file SET data_file_id = 0 WHERE data_file_id = 1
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+foreach branch early dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {branch} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}',
+    METADATA_CATALOG 'meta', BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+foreach reader lake dev
+
+query II
+SELECT count(*), min(i) FROM ducklake_table_insertions('{reader}', 'main', 't', 4, 4)
+----
+6	2
+
+endloop
+
+foreach source main dev
+
+statement ok
+BEGIN
+
+query TTIII
+CALL ducklake_cherry_pick('early', '{source}', 4)
+----
+main	t	6	0	0
+
+query I
+SELECT i FROM early.t ORDER BY i
+----
+2
+3
+4
+5
+6
+7
+
+statement ok
+ROLLBACK
+
+endloop
+
+# an undated delete file of a branch copied the rows of both, which date them
+query I
+DELETE FROM dev.t WHERE i = 2
+----
+1
+
+statement ok
+COPY (SELECT '' AS file_path, i AS pos FROM range(3) r(i)) TO '{DATA_PATH}/{BASE_TEST_NAME}_undated.parquet'
+    (FORMAT PARQUET)
+
+statement ok
+SET VARIABLE undated_size = (SELECT file_size_bytes
+    FROM parquet_file_metadata('{DATA_PATH}/{BASE_TEST_NAME}_undated.parquet'))
+
+statement ok
+UPDATE meta.ducklake_delete_file SET path = '{DATA_PATH}/{BASE_TEST_NAME}_undated.parquet', path_is_relative = false,
+    format = 'parquet', file_size_bytes = getvariable('undated_size'), footer_size = NULL, partial_max = NULL
+    WHERE delete_count = 3
+
+query IIII
+SELECT snapshot_id, change_type, count(*), min(i) FROM dev.table_changes('t', 4, 5) GROUP BY ALL ORDER BY ALL
+----
+4	insert	6	2
+5	delete	1	2

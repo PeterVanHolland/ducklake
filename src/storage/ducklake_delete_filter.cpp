@@ -477,7 +477,7 @@ DuckLakeEndedFiles::DuckLakeEndedFiles(vector<DuckLakeEndedFileRows> rows_p, idx
 	});
 	SetMaxRowIdEnds(0, rows.size());
 	for (auto &range : rows) {
-		max_row_snapshot = MaxValue(max_row_snapshot, range.max_snapshot);
+		max_row_snapshot = MaxValue(max_row_snapshot, range.snapshot_id);
 	}
 }
 
@@ -517,7 +517,7 @@ bool DuckLakeEndedFiles::IsDeleted(ClientContext &context, const DuckLakeEndedFi
 }
 
 bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end, DataFileIndex file_id, idx_t row_id,
-                                  idx_t row_snapshot) {
+                                  optional_idx row_snapshot) {
 	if (begin >= end) {
 		return false;
 	}
@@ -532,19 +532,22 @@ bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end
 	if (range.row_id_start > row_id) {
 		return false;
 	}
+	// DuckDB 1.4.0 to 1.4.3 gave the rows of a rewritten file the row ids of other rows, the snapshot tells them apart
+	bool same_snapshot = !row_snapshot.IsValid() || row_snapshot.GetIndex() == range.snapshot_id;
+	bool same_row = row_id < range.row_id_end && same_snapshot;
 	// the older file is the one that the row is read from, unless the file has deleted it
-	if (row_id < range.row_id_end && range.file_id.index < file_id.index && row_snapshot <= range.max_snapshot &&
-	    !IsDeleted(context, range, row_id)) {
+	if (same_row && range.file_id.index < file_id.index && !IsDeleted(context, range, row_id)) {
 		return true;
 	}
 	return HoldsRow(context, middle + 1, end, file_id, row_id, row_snapshot);
 }
 
 bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, DataFileIndex file_id, idx_t row_id, idx_t row_snapshot) {
-	if (file_id.IsValid() && row_snapshot > snapshot_id) {
+	if (row_snapshot > snapshot_id) {
 		// a later snapshot changed the row, the version has it as the older file holds it
-		row_snapshot = 0;
-	} else if (DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id))) {
+		return HoldsRow(context, 0, rows.size(), file_id, row_id, optional_idx());
+	}
+	if (DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id))) {
 		// rows of several transactions can have the same transaction local row id
 		return false;
 	}

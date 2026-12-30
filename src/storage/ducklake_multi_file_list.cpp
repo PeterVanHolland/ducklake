@@ -578,12 +578,15 @@ static bool ReadEmbeddedRowIds(ClientContext &context, const DuckLakeFileListEnt
                                vector<DuckLakeEndedFileRows> &result) {
 	ParquetFileScanner scanner(context, file.file, true);
 	auto row_id_column = scanner.FindColumnByFieldId(MultiFileReader::ROW_ID_FIELD_ID);
-	if (!row_id_column.IsValid()) {
-		return false;
-	}
-	vector<column_t> column_ids {row_id_column.GetIndex()};
 	// the rows of a file without snapshots count from its begin
 	auto snapshot_column = scanner.FindColumnByFieldId(MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
+	if (!row_id_column.IsValid() && (!snapshot_column.IsValid() || !file.row_id_start.IsValid())) {
+		return false;
+	}
+	vector<column_t> column_ids;
+	if (row_id_column.IsValid()) {
+		column_ids.push_back(row_id_column.GetIndex());
+	}
 	if (snapshot_column.IsValid()) {
 		column_ids.push_back(snapshot_column.GetIndex());
 	}
@@ -596,7 +599,8 @@ static bool ReadEmbeddedRowIds(ClientContext &context, const DuckLakeFileListEnt
 		auto row_ids = chunk.data[0].Values<int64_t>();
 		auto snapshot_ids = chunk.data[chunk.ColumnCount() - 1].Values<int64_t>();
 		for (idx_t i = 0; i < chunk.size(); i++, position++) {
-			auto row_id = NumericCast<idx_t>(row_ids[i].GetValue());
+			auto row_id = row_id_column.IsValid() ? NumericCast<idx_t>(row_ids[i].GetValue())
+			                                      : file.row_id_start.GetIndex() + position;
 			auto snapshot_id = file.ended_max_snapshot.GetIndex();
 			if (snapshot_column.IsValid()) {
 				snapshot_id = NumericCast<idx_t>(snapshot_ids[i].GetValue());
@@ -607,7 +611,7 @@ static bool ReadEmbeddedRowIds(ClientContext &context, const DuckLakeFileListEnt
 				continue;
 			}
 			if (run.IsValid() && result[run.GetIndex()].row_id_end == row_id &&
-			    result[run.GetIndex()].max_snapshot == snapshot_id) {
+			    result[run.GetIndex()].snapshot_id == snapshot_id) {
 				result[run.GetIndex()].row_id_end++;
 				continue;
 			}
@@ -660,7 +664,7 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			auto row_id_start = file.row_id_start.GetIndex();
 			rows.push_back(DuckLakeEndedFileRows {file.file_id, row_id_start,
 			                                      row_id_start + file.file.row_count.GetIndex(),
-			                                      MinValue(file.ended_max_snapshot.GetIndex(), max_snapshot), 0});
+			                                      file.ended_max_snapshot.GetIndex(), 0});
 		}
 	}
 	auto result = make_shared_ptr<DuckLakeEndedFiles>(std::move(rows), read_info.snapshot.snapshot_id);

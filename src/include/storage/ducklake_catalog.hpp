@@ -223,6 +223,10 @@ public:
 	const string &DataPath() const {
 		return options.data_path;
 	}
+	//! The data path as the ATTACH gives it, in the form in which the catalog stores it
+	const string &GivenDataPath() const {
+		return options.given_data_path;
+	}
 	//! Resolves a stored whole path in the data path as given, table_path turns an added file's path back for storage
 	string RespellPath(const string &path, optional_ptr<const string> table_path = nullptr) const {
 		auto &from = table_path ? options.data_path : options.given_data_path;
@@ -258,6 +262,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
+	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
 	bool IsInitialized() const {
 		return initialized;
 	}
@@ -435,6 +441,9 @@ public:
 	//! Whether the files scheduled for deletion record their size
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();
+	}
+	bool SupportsColumnMappingKey() const {
+		return duckdb::SupportsColumnMappingKey(ducklake_version);
 	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
@@ -640,7 +649,11 @@ private:
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
-	void RegisterCatalog(ClientContext &context);
+	void RegisterCatalog(ClientContext &context, bool switches_branch);
+	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
+	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
+	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
+	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
@@ -726,6 +739,11 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! The attached metadata database, its file if a DuckLake opened it to write, its META_ options and transaction
+	weak_ptr<AttachedDatabase> metadata_database;
+	pair<optional_idx, optional_idx> metadata_file;
+	case_insensitive_map_t<Value> attached_parameters;
+	weak_ptr<DuckLakeTransaction> attaching_transaction;
 	//! Whether the data path is checked: a relative path or one below ~ that was not given with OVERRIDE_DATA_PATH
 	bool ChecksDataPath() const;
 	//! A file with a relative path or below the data path that the transaction wrote or added, empty without a check

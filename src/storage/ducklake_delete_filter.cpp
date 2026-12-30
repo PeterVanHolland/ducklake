@@ -541,6 +541,10 @@ bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end
 }
 
 bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, DataFileIndex file_id, idx_t row_id, idx_t row_snapshot) {
+	if (DuckLakeConstants::IsTransactionLocalRowId(NumericCast<int64_t>(row_id))) {
+		// rows of several transactions can have the same transaction local row id
+		return false;
+	}
 	// none of the files holds a row that is newer than all of their rows
 	return row_snapshot <= max_row_snapshot && HoldsRow(context, 0, rows.size(), file_id, row_id, row_snapshot);
 }

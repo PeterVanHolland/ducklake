@@ -165,8 +165,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 
 	DuckLakeInsert::RemoveEmptyFiles(context, global_state);
 	bool wrote_files = !global_state.written_files.empty();
-	// Two flushes of one statement bind before either runs, so both scan the same rows: the first to get here claims
-	// the inlined table and registers its files, the other removes what it wrote.
+	// the flushes of one statement scan the same rows, only the first to finish registers its files
 	if (!transaction.TryClaimInlinedTableFlush(inlined_table.table_name)) {
 		RemoveWrittenFiles(context, global_state.written_files);
 		global_state.written_files.clear();

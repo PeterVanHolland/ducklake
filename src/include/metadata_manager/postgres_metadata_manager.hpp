@@ -51,12 +51,14 @@ public:
 	                                          const vector<LogicalType> &types) override;
 	bool InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) override;
 	bool IsRetryableCommitError(const string &message) const override;
+	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	bool IsLockTimeout(const ErrorData &error) const override;
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
+	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
 	using DuckLakeMetadataManager::Query;
@@ -64,6 +66,7 @@ public:
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
+	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;
@@ -92,6 +95,9 @@ protected:
 private:
 	//! The types an inlined table stores its columns as, without the ones of the layout, empty when it is not found
 	vector<LogicalType> GetStoredInlinedTypes(const Identifier &inlined_table_name);
+
+	//! The raw error of the last query of Execute, empty where it succeeded
+	string executed_error;
 };
 
 } // namespace duckdb

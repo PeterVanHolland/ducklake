@@ -70,3 +70,15 @@ SELECT regexp_replace(path, '^.*_flat/', '') FROM ducklake_delete_orphaned_files
 ----
 k=1/00000000000000000000000000000000/data_0.parquet
 k=1/data_0.parquet
+
+statement ok
+CALL ducklake_add_data_files('flat_lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_flat/k=1/data_0.parquet');
+DETACH flat_lake;
+COPY (SELECT 1 AS i, unnest([1, 2]) AS k) TO '{TEST_DIR}/flat_moved' (FORMAT parquet, PARTITION_BY (k));
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_flat.db' AS moved (DATA_PATH '{TEST_DIR}/flat_moved', OVERRIDE_DATA_PATH);
+CALL moved.set_option('data_path', '{TEST_DIR}/flat_moved')
+
+query I
+SELECT regexp_replace(path, '^.*_moved/', '') FROM ducklake_delete_orphaned_files('moved', cleanup_all => true)
+----
+k=2/data_0.parquet

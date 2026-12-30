@@ -1266,6 +1266,8 @@ public:
 	string CompactionBranchGuard(CompactionType type, TableIndex table_id);
 	//! Whether the catalog already has every metadata table and column of v1.1
 	bool HasV1_1Additions();
+	//! Whether an added file or a table that took one has a string bound, which the migration to 2.0 makes unknown
+	bool HasAddedStringBounds(const string &file_table, const string &mapping_table);
 	//! Whether the catalog has the tables of 1.1 under their names in their shape, false once a migration to 2.0 began
 	bool HasV1_1Layout();
 	//! A snapshot table to rebuild, through a rebuild table and an old table so an interrupted rebuild resumes
@@ -1298,6 +1300,8 @@ public:
 		bool has_old = false;
 	};
 	V2_0ColumnMapping ProbeV2_0ColumnMapping();
+	//! The column mapping table that holds every mapping, the renamed one until the rebuild drops it
+	string CompleteColumnMappingTable();
 	//! The first batch of the rebuild, which takes the column mapping table away by name and commits
 	static string V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping);
 	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id

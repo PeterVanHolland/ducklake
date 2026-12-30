@@ -1407,8 +1407,9 @@ WHERE data.data_file_id = late.data_file_id AND data.end_snapshot < late.begin_s
 	    "Failed to end the files that DuckDB 1.4 rewrote at their last delete while migrating DuckLake: ");
 }
 
-string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id,
-                                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
+shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>
+DuckLakeMetadataManager::GetLateDeleteFiles(optional_idx snapshot_id,
+                                            optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto load = [&]() {
 		auto delete_files = DeleteFileSource(WritesFileVisibilityEvents(), ReadChain(read_chain), "{METADATA_CATALOG}");
 		auto result = Query("SELECT table_id, data_file_id, begin_snapshot FROM " + LateDeleteFilesSql(delete_files));
@@ -1419,32 +1420,19 @@ string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id,
 		}
 		return files;
 	};
-	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>> late_delete_files;
-	if (read_chain || (table_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction())) {
+	if (read_chain || (snapshot_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction())) {
 		// a rollback can bring back files that this list lacks, another chain reads other files
-		late_delete_files = make_shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>(load());
-	} else {
-		// an expiry reads every table and needs no file that another expiry removed
-		optional_idx snapshot_id;
-		if (table_id.IsValid()) {
-			snapshot_id = transaction.GetNewestVisibleSnapshotId();
-		}
-		late_delete_files = transaction.GetCatalog().GetLateDeleteFiles(snapshot_id, load);
+		return make_shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>(load());
 	}
+	return transaction.GetCatalog().GetLateDeleteFiles(snapshot_id, load);
+}
+
+//! The data files with a late delete file as tuples of their id and the begin of that file
+static string LateDeleteFileTuples(const unordered_map<idx_t, map<idx_t, idx_t>> &late_delete_files) {
 	vector<string> tuples;
-	auto add_tuples = [&](const map<idx_t, idx_t> &files) {
-		for (auto &file : files) {
+	for (auto &table : late_delete_files) {
+		for (auto &file : table.second) {
 			tuples.push_back(StringUtil::Format("(%d, %d)", file.first, file.second));
-		}
-	};
-	if (table_id.IsValid()) {
-		auto entry = late_delete_files->find(table_id.GetIndex());
-		if (entry != late_delete_files->end()) {
-			add_tuples(entry->second);
-		}
-	} else {
-		for (auto &table : *late_delete_files) {
-			add_tuples(table.second);
 		}
 	}
 	return StringUtil::Join(tuples, ", ");
@@ -6201,17 +6189,13 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes, read_chain);
 	bool has_inlined_table = !inlined_table_name.empty();
 
-	// a rewrite and a late delete file end a data file whose other rows live on
+	// a rewrite ends data files without deleting their rows
 	string rewrite_end_filter;
 	string rewrite_end_condition;
-	auto late_delete_files = GetLateDeleteFileTuples(table_id.index, read_chain);
-	if (!late_delete_files.empty()) {
-		rewrite_end_filter = StringUtil::Format(" AND (data_file_id, end_snapshot) NOT IN (%s)", late_delete_files);
-	}
 	auto rewrite_snapshots = GetTableRewriteSnapshots(table_id, start_snapshot, end_snapshot, read_chain);
 	if (!rewrite_snapshots.empty()) {
 		auto snapshot_list = GenerateIDList(rewrite_snapshots);
-		rewrite_end_filter += StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
+		rewrite_end_filter = StringUtil::Format(" AND end_snapshot NOT IN (%s)", snapshot_list);
 		rewrite_end_condition = StringUtil::Format(" OR data.end_snapshot IN (%s)", snapshot_list);
 	}
 
@@ -6434,6 +6418,22 @@ FROM main_results
 	}
 	if (!undated_entries.empty()) {
 		ReadEarlierDeleteFiles(table, end_snapshot, files, undated_entries, chain);
+	}
+	auto file_deleted = [](const DuckLakeDeleteScanEntry &entry) {
+		return entry.file_deleted;
+	};
+	if (std::any_of(files.begin(), files.end(), file_deleted)) {
+		// a late delete file ends a data file whose other rows live on
+		auto late_delete_files = GetLateDeleteFiles(transaction.GetNewestVisibleSnapshotId(), read_chain);
+		auto table_files = late_delete_files->find(table_id.index);
+		if (table_files != late_delete_files->end()) {
+			auto ends_late = [&](const DuckLakeDeleteScanEntry &entry) {
+				auto file = table_files->second.find(entry.file_id.index);
+				return entry.file_deleted && file != table_files->second.end() &&
+				       file->second == entry.snapshot_id.GetIndex();
+			};
+			files.erase(std::remove_if(files.begin(), files.end(), ends_late), files.end());
+		}
 	}
 	if (!has_inlined_table) {
 		return files;
@@ -11794,7 +11794,7 @@ AND NOT EXISTS (
 
 	auto file_events = WritesFileVisibilityEvents();
 	// a data file is read until its late delete file begins
-	auto late_delete_files = GetLateDeleteFileTuples();
+	auto late_delete_files = LateDeleteFileTuples(*GetLateDeleteFiles());
 	string read_until_delete;
 	if (!late_delete_files.empty()) {
 		read_until_delete = StringUtil::Format("EXISTS (SELECT 1 FROM (VALUES %s) late(data_file_id, begin_snapshot) "

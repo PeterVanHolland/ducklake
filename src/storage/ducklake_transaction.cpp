@@ -287,20 +287,25 @@ void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex tab
 	if (table_changes.new_inlined_data) {
 		// already exists - append
 		auto &existing_data = *table_changes.new_inlined_data;
+		auto &existing_stats = existing_data.column_stats;
+		for (auto &entry : new_data->column_stats) {
+			if (!existing_stats.count(entry.first)) {
+				// another connection dropped the field after the rows were planned
+				throw TransactionException(
+				    "The table was altered concurrently by a connection sharing the transaction");
+			}
+		}
 		CastInlinedData(context, existing_data, new_data->data->Types());
 		existing_data.data->Append(*new_data->data);
 		// merge preserved row_ids from update inlining
 		existing_data.MergeRowIds(*new_data, new_data->data->Count());
 		for (auto &entry : new_data->column_stats) {
-			auto stats_entry = existing_data.column_stats.find(entry.first);
-			if (stats_entry == existing_data.column_stats.end()) {
-				throw InternalException("Missing stats when merging inlined data");
-			}
+			auto &stats = existing_stats.at(entry.first);
 			if (entry.second.type.id() == LogicalTypeId::DOUBLE) {
 				// the rows inserted as FLOAT were cast to DOUBLE above
-				stats_entry->second.WidenFloatBounds();
+				stats.WidenFloatBounds();
 			}
-			stats_entry->second.MergeStats(entry.second);
+			stats.MergeStats(entry.second);
 		}
 	} else {
 		// does not exist yet - set it

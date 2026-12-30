@@ -1,0 +1,97 @@
+# name: test/sql/data_inlining/shared_transaction_dropped_struct_field.test
+# description: An INSERT is refused when another connection of its transaction dropped a struct field of its rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/shared_transaction_dropped_struct_field', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT {'a': 1, 'b': 10} AS s
+
+# each connection counts the steps up and waits until the other one reached the given step
+statement ok
+CREATE TEMP SEQUENCE steps
+
+statement ok
+CREATE TEMP MACRO turn(step) AS CASE WHEN nextval('steps') > 0 THEN CASE WHEN list_reduce(range(3000), lambda a, b:
+    CASE WHEN currval('steps') >= step THEN 1 WHEN sleep_ms(10) IS NULL THEN 0 END) = 1 THEN true
+    ELSE error('the other connection did not reach the step') END END
+
+foreach change drop replace add_back
+
+statement ok
+CREATE OR REPLACE TEMP SEQUENCE steps
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.t VALUES ({'a': 2, 'b': 20})
+
+statement ok
+SET VARIABLE txid = [share_transaction()]
+
+foreach txid <variable:txid>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+onlyif threadid=1
+statement ok
+SELECT turn(2)
+
+onlyif threadid=0
+statement error
+INSERT INTO ducklake.t SELECT {'a': 3, 'b': 30} FROM range(1) WHERE turn(3)
+----
+The table was altered concurrently by a connection sharing the transaction
+
+onlyif change<>replace&&threadid=1
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(a INTEGER)
+
+onlyif change=replace&&threadid=1
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(c INTEGER)
+
+onlyif change=add_back&&threadid=1
+statement ok
+ALTER TABLE ducklake.t ALTER s TYPE STRUCT(a INTEGER, b INTEGER)
+
+onlyif threadid=1
+statement ok
+SELECT nextval('steps')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+# the refused statement aborts the shared transaction
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+statement ok
+ROLLBACK
+
+query I
+FROM ducklake.t
+----
+{'a': 1, 'b': 10}
+
+endloop

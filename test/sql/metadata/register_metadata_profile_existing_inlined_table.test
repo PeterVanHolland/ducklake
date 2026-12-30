@@ -50,7 +50,7 @@ SELECT file_count FROM ducklake_table_info('dl') WHERE table_name = 't'
 ----
 2
 
-# the bounds of the table are not read from the text column as bytes either, here after the last row of a file
+# the bounds of the table are read as the text that the column keeps, here behind the last row of a file
 statement ok
 DETACH dl
 
@@ -58,15 +58,15 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-BEGIN
+INSERT INTO dl.t VALUES (8, '漢字')
 
 statement ok
-DELETE FROM dl.t WHERE id = 5
+DELETE FROM dl.t WHERE id = 8
 
-statement error
-COMMIT
+query II
+SELECT min_value, max_value FROM __ducklake_metadata_dl.ducklake_table_column_stats WHERE table_id = 1 AND column_id = 2
 ----
-column "s" is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+it's	ü
 
 statement ok
 DETACH dl
@@ -912,18 +912,18 @@ column "vs" is BLOB[1] in the metadata database, which the metadata profile crea
 statement ok
 DETACH dl
 
-# the bounds that a commit reads are the ones of the type: 2 and not the text 10, false and not 0.00
+# the bounds that a commit reads are the ones of the type: 2 and not the text 10, false and not 0.00, ü and not \xC3\xBC
 statement ok
-CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "VARCHAR", "BOOLEAN": "DECIMAL(3,2)", "SMALLINT": "BIGNUM", "TIME": "VARCHAR"}}}')
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"INTEGER": "VARCHAR", "BOOLEAN": "DECIMAL(3,2)", "SMALLINT": "BIGNUM", "TIME": "VARCHAR", "VARCHAR": "BLOB"}}}')
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_bounds.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_bounds', DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
-CREATE TABLE dl.t (id BIGINT, n INTEGER, b BOOLEAN, s SMALLINT, t TIME)
+CREATE TABLE dl.t (id BIGINT, n INTEGER, b BOOLEAN, s SMALLINT, t TIME, v VARCHAR)
 
 statement ok
-INSERT INTO dl.t VALUES (1, 2, false, 2, TIME '00:00:00'), (2, 10, true, 10, TIME '23:59:59.999999'), (3, 99, false, 99, TIME '12:00:00')
+INSERT INTO dl.t VALUES (1, 2, false, 2, TIME '00:00:00', 'it''s'), (2, 10, true, 10, TIME '23:59:59.999999', 'ü'), (3, 99, false, 99, TIME '12:00:00', 'main')
 
 statement ok
 DETACH dl
@@ -935,7 +935,7 @@ statement ok
 ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_bounds.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_bounds', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-INSERT INTO dl.t VALUES (4, 100, true, 100, TIME '13:00:00')
+INSERT INTO dl.t VALUES (4, 100, true, 100, TIME '13:00:00', '漢字')
 
 statement ok
 DELETE FROM dl.t WHERE id = 4
@@ -948,6 +948,7 @@ SELECT column_id, min_value, max_value FROM __ducklake_metadata_dl.ducklake_tabl
 3	false	true
 4	2	99
 5	00:00:00	23:59:59.999999
+6	it's	ü
 
 query II
 SELECT min(n), max(n) FROM dl.t

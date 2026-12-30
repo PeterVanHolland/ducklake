@@ -25,6 +25,9 @@ statement ok
 CREATE TABLE dl.j (id INTEGER, s VARCHAR, j JSON)
 
 statement ok
+CREATE TABLE dl.u (s VARCHAR)
+
+statement ok
 CALL ducklake_create_branch('dl', 'strings')
 
 statement ok
@@ -35,6 +38,9 @@ CALL ducklake_create_branch('dl', 'numbers')
 
 statement ok
 CALL ducklake_create_branch('dl', 'variants')
+
+statement ok
+CALL ducklake_create_branch('dl', 'rebased')
 
 statement ok
 DETACH dl
@@ -51,6 +57,12 @@ ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS texts (DATA_PATH '{TEST
 statement ok
 INSERT INTO texts.j VALUES (1, 'ü', '{"a": "it''s"}'), (2, '\x41', NULL), (3, '', '"\u00fc"')
 
+statement ok
+INSERT INTO texts.t VALUES (4, 'ü')
+
+statement ok
+INSERT INTO texts.u VALUES ('ü')
+
 # the other branches create their inlined data tables under a profile
 statement ok
 CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR", "VARIANT"], "column_type_overrides": {"VARCHAR": "BLOB", "INTEGER": "BIGINT", "DECIMAL": "VARCHAR"}}}')
@@ -65,6 +77,15 @@ statement ok
 INSERT INTO strings.t VALUES (1, 'it''s'), (2, '\x41')
 
 statement ok
+INSERT INTO strings.j VALUES (5, '漢字', NULL)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS rebased (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'rebased')
+
+statement ok
+INSERT INTO rebased.t VALUES (5, '漢字')
+
+statement ok
 ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS numbers (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'numbers')
 
 statement ok
@@ -76,27 +97,26 @@ ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS variants (DATA_PATH '{T
 statement ok
 INSERT INTO variants.v VALUES (42::VARIANT)
 
-# the merge would create the table of main under the profile of its attach
+# main has no table yet, the merge would create it with a VARIANT column that takes the bytes as a value
 foreach lake dl at_main
 
 statement error
-CALL ducklake_merge_branch('{lake}', 'strings', dry_run => true)
-----
-Cannot merge branch "strings" yet, column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
-
-endloop
-
-statement error
-CALL ducklake_merge_branch('dl', 'variants')
+CALL ducklake_merge_branch('{lake}', 'variants', dry_run => true)
 ----
 Cannot merge branch "variants" yet, column "v" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARIANT
 
-# main gets its inlined data table behind the call, the merge decodes the strings that the branch keeps as bytes
+endloop
+
+# both tables for j keep the strings as bytes
+statement ok
+INSERT INTO dl_bytes.j VALUES (4, 'main', '4')
+
+# main gets its table for t behind the call, the strings are decoded for it whatever the profile of the merge is
 statement ok con1
 BEGIN
 
 statement ok con1
-CALL ducklake_merge_branch('dl_bytes', 'strings')
+CALL ducklake_merge_branch('dl', 'strings')
 
 statement ok con2
 INSERT INTO dl.t VALUES (3, 'main')
@@ -104,24 +124,17 @@ INSERT INTO dl.t VALUES (3, 'main')
 statement ok con1
 COMMIT
 
+# both tables for t keep text, the strings are encoded for j and for the table for u that the merge creates
+statement ok
+CALL ducklake_merge_branch('dl_bytes', 'texts')
+
 query ITI
 SELECT id, s, len(s) FROM dl.t ORDER BY id
 ----
 1	it's	4
 2	\x41	4
 3	main	4
-
-# and encodes those that it keeps as text, the metadata profile of the merge has to read the ones of the branch
-statement ok
-INSERT INTO dl_bytes.j VALUES (4, 'main', '4')
-
-statement error
-CALL ducklake_merge_branch('dl_bytes', 'texts')
-----
-Cannot merge branch "texts" yet, column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
-
-statement ok
-CALL ducklake_merge_branch('dl', 'texts')
+4	ü	1
 
 query ITIT
 SELECT id, s, len(s), j FROM dl_bytes.j ORDER BY id
@@ -130,6 +143,60 @@ SELECT id, s, len(s), j FROM dl_bytes.j ORDER BY id
 2	\x41	4	NULL
 3	(empty)	0	"\u00fc"
 4	main	4	4
+5	漢字	2	NULL
+
+query T
+SELECT s FROM dl_bytes.u
+----
+ü
+
+# the bounds of the table are the ones of the text
+query II
+SELECT (SELECT id FROM dl.t WHERE s > 'main'), (SELECT id FROM dl_bytes.j WHERE s > 'ü')
+----
+4	5
+
+# a rebase renames the inlined data table of the branch, which keeps its bytes whatever the profile of the rebase is
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+foreach lake dl dl_bytes
+
+statement ok
+CREATE TABLE dl.behind_{lake} (i INTEGER)
+
+statement ok
+CALL ducklake_rebase_branch('{lake}', 'rebased')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS rebased_{lake} (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'rebased')
+
+query ITI
+SELECT id, s, len(s) FROM rebased_{lake}.t WHERE id > 3 ORDER BY id
+----
+4	ü	1
+5	漢字	2
+
+endloop
+
+# the table of main keeps text, so the next row of the branch goes to a file
+statement ok
+INSERT INTO rebased_dl_bytes.t VALUES (6, 'next')
+
+query I
+SELECT count(*) FROM ducklake_list_files('rebased_dl_bytes', 't')
+----
+2
+
+statement ok
+CALL ducklake_merge_branch('dl', 'rebased')
+
+query ITI
+SELECT id, s, len(s) FROM dl.t WHERE id > 3 ORDER BY id
+----
+4	ü	1
+5	漢字	2
+6	next	4
 
 # a merge creates no column that does not hold every value
 statement ok

@@ -1145,13 +1145,18 @@ A delete file that the branch wrote behind that snapshot is a conflict that fail
 
 ### `DeleteScanEntry`
 
-A data file whose rows were deleted between two snapshots.
+A data file whose rows were deleted between two snapshots, by one of its delete files or entirely.
+
+A data file has an entry for each of its delete files that can hold deletes of the range. An older release could
+leave delete files that hold the same row. Such a row is deleted once, at the earliest snapshot that one of the
+delete files gives it. The rows that `previous_delete_file` held before the range, or before the data file was
+deleted entirely, were deleted before. An entry is repeated with every delete file that was visible then.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `file` | [`FileData`](#filedata) | The data file. |
-| `delete_file` | [`FileData`](#filedata) (optional) | The delete file at the end of the range. |
-| `previous_delete_file` | [`FileData`](#filedata) (optional) | The delete file at the start of the range. |
+| `delete_file` | [`FileData`](#filedata) (optional) | The delete file with the deletes, absent if the data file was deleted entirely or all its deletes are inlined. |
+| `previous_delete_file` | [`FileData`](#filedata) (optional) | A delete file that was visible before the range, or before the data file was deleted entirely. |
 | `record_count` | `uint64` | The number of rows of the data file. |
 | `row_id_start` | `uint64` (optional) | The row id of the first row. |
 | `mapping_id` | `uint64` (optional) | The name map of the file. |
@@ -1162,7 +1167,7 @@ A data file whose rows were deleted between two snapshots.
 | `end_snapshot` | `uint64` (optional) | The last snapshot of the range. |
 | `previous_delete_snapshot_max` | `uint64` (optional) | Only the deletes of the previous delete file that are dated up to this snapshot were made before the range. Set for a catalog at a branch when a branch that it continues from wrote the previous delete file. |
 | `row_snapshot_max` | `uint64` (optional) | Only the rows of the data file that were inserted up to this snapshot are rows of the served branch. Set for a catalog at a branch, for a data file of a branch that it continues from whose rows carry their own snapshots. |
-| `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file carries no snapshots and was added in the range. |
+| `earlier_delete_files` | list of [`EarlierDeleteFile`](#earlierdeletefile) (optional) | The earlier delete files of the data file. They date the deleted rows that the delete file copied from them. Set for a catalog at a branch when the delete file was added in the range and carries no snapshots. In a range that starts on main a delete file with snapshots has the earlier ones that carry none and were replaced. |
 | `file_id` | `uint64` (optional) | The id of the data file. |
 | `inlined_file_deletions` | list of `uint64` (default `[]`) | Entries of `row_id` and `snapshot_id`. The deleted rows of the file that are inlined in the catalog, with the snapshot that deleted them. |
 
@@ -1197,8 +1202,8 @@ A data file that is deleted entirely.
 
 ### `EarlierDeleteFile`
 
-An earlier delete file of a data file. A later delete file that carries no snapshots copied its deleted rows,
-the earlier file tells when they were deleted.
+An earlier delete file of a data file. A later delete file copied its deleted rows, the earlier file tells when
+they were deleted.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -1266,6 +1271,9 @@ The format of a file.
 ### `FileListEntry`
 
 A data file of a table that is visible in a snapshot, together with its deletes.
+
+A data file that an older release left with several delete files has an entry for each of them. The entries are one
+file, and a row of it is deleted when the delete file of one of the entries deletes it.
 
 | Field | Type | Description |
 |-------|------|-------------|

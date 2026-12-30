@@ -1,0 +1,52 @@
+# name: benchmark/micro/time_travel/branch_table_deletions_two_deletes.benchmark
+# description: table_deletions at a branch over 1024 data files that were deleted from twice inside the range
+# group: [time_travel]
+
+name Branch Table Deletions Two Deletes
+group micro
+subgroup time_travel
+
+require ducklake
+
+require parquet
+
+cache_file branch_two_deletes_ready.marker
+
+# The second delete of a data file replaces its delete file by one that holds a snapshot for each row. The insert of
+# other lies between the rows of t and their deletes, so that the range can begin behind the rows and before a delete
+load
+@create branch_two_deletes
+@attach branch_two_deletes AS lake (DATA_PATH '${BENCHMARK_DIR}/branch_two_deletes_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CALL lake.set_option('parquet_row_group_size', 2048);
+SET ducklake_target_file_size = '4KB';
+CREATE TABLE lake.t AS SELECT i AS id FROM range(1024 * 2048) t(i);
+CREATE TABLE lake.other AS SELECT 1 AS id;
+DELETE FROM lake.t WHERE id % 2048 = 0;
+DELETE FROM lake.t WHERE id % 2048 = 1;
+RESET ducklake_target_file_size;
+CALL ducklake_create_branch('lake', 'dev');
+SELECT CASE WHEN (SELECT count(*) <> 1024 OR sum(delete_count) <> 2048 OR count(partial_max) <> 1024
+FROM __ducklake_metadata_lake.ducklake_delete_file)
+OR (SELECT count(*) <> 6 FROM lake.snapshots())
+THEN error('branch_two_deletes: expected 1024 delete files with two rows and a snapshot for each') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal branch_two_deletes
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/branch_two_deletes_ready.marker' (FORMAT CSV);
+@attach branch_two_deletes AS dev (READ_ONLY, BRANCH 'dev')
+
+reload
+@attach branch_two_deletes AS dev (READ_ONLY, BRANCH 'dev')
+
+# The run is read-only, so the catalog stays attached and warm between runs
+run
+SELECT snapshot_id, count(*) AS cnt, sum(id) AS sum_id FROM ducklake_table_deletions('dev', 'main', 't', 2, 4)
+GROUP BY ALL ORDER BY ALL;
+@for i in range(1, 200)
+SELECT count(*) FROM ducklake_table_deletions('dev', 'main', 't', 2, 4);
+@end
+
+result III
+3	1024	1072693248
+4	1024	1072694272

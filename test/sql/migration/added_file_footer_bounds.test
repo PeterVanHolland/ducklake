@@ -23,7 +23,36 @@ ATTACH 'ducklake:{TEST_DIR}/added_file_footer_bounds_v201.db' AS v201 (
 	METADATA_CATALOG 'meta_v201'
 )
 
-foreach lake v156 v201
+# the same catalog behind a migration that stopped after its first batch, which only renames these tables
+unzip data/old_ducklake/added_file_footer_bounds_v201.db.gz {TEST_DIR}/added_file_footer_bounds_stopped.db
+
+statement ok
+ATTACH '{TEST_DIR}/added_file_footer_bounds_stopped.db' AS renamed
+
+foreach tbl snapshot snapshot_changes column_mapping
+
+statement ok
+ALTER TABLE renamed.ducklake_{tbl} RENAME TO ducklake_{tbl}_old
+
+endloop
+
+foreach tbl data_file delete_file
+
+statement ok
+ALTER TABLE renamed.ducklake_{tbl} RENAME TO ducklake_{tbl}_ranges
+
+endloop
+
+statement ok
+DETACH renamed
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/added_file_footer_bounds_stopped.db' AS stopped (
+	DATA_PATH 'data/old_ducklake/added_file_footer_bounds_v201/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	METADATA_CATALOG 'meta_stopped'
+)
+
+foreach lake v156 v201 stopped
 
 # a decimal in a fixed length byte array, the stored min 2.00 left the row with 1.00 out
 query II

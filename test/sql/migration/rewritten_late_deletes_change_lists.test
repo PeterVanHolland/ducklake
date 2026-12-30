@@ -1,0 +1,83 @@
+# name: test/sql/migration/rewritten_late_deletes_change_lists.test
+# description: A migration lists a rewrite of DuckDB 1.4 at the snapshot where it ended its files
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+ DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table t u healthy
+
+statement ok
+CREATE TABLE dl.{table} AS SELECT unnest([1, 2]) AS id
+
+statement ok
+INSERT INTO dl.{table} VALUES (3), (4)
+
+endloop
+
+# snapshot 7 deletes row 3 and snapshot 8 row 1 of each table
+foreach row 3 1
+
+statement ok
+BEGIN
+
+foreach table t u healthy
+
+statement ok
+DELETE FROM dl.{table} WHERE id = {row}
+
+endloop
+
+statement ok
+COMMIT
+
+endloop
+
+foreach table t u healthy
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', '{table}', delete_threshold => 0)
+
+endloop
+
+statement ok
+DELETE FROM dl.healthy
+
+# DuckDB 1.4 ended both files of a table at the delete of row 3, where it let the rewritten file begin
+statement ok
+UPDATE meta.ducklake_data_file SET end_snapshot = 7 WHERE table_id < 3 AND end_snapshot IS NOT NULL
+
+statement ok
+UPDATE meta.ducklake_data_file SET begin_snapshot = 7 WHERE table_id < 3 AND end_snapshot IS NULL
+
+statement ok
+DELETE FROM meta.ducklake_delete_file WHERE table_id < 3 AND begin_snapshot = 7
+
+statement ok
+UPDATE meta.ducklake_delete_file SET end_snapshot = 7 WHERE table_id < 3
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+ DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT snapshot_id, changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id > 6 ORDER BY ALL
+----
+7	deleted_from_table:1,deleted_from_table:2,deleted_from_table:3,compacted_table:1,compacted_table:2
+8	deleted_from_table:1,deleted_from_table:2,deleted_from_table:3
+9	rewrite_delete:1
+10	rewrite_delete:2
+11	rewrite_delete:3
+12	deleted_from_table:3

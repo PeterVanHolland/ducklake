@@ -1428,14 +1428,25 @@ void DuckLakeMetadataManager::MigrateRewrittenFileEnds() {
 	if (Query(ColumnProbeSql(ranges))->HasError()) {
 		return;
 	}
+	// the rewritten file begins where the rewrite ended its files, so that snapshot, if it is left, lists a compaction
 	// a data file holds rows until its late delete file begins
+	auto late_delete_files = LateDeleteFilesSql("{METADATA_CATALOG}.ducklake_delete_file");
 	auto result = Execute(StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.ducklake_snapshot_changes AS changes
+SET changes_made = CONCAT_WS(',', NULLIF(changes.changes_made, ''), rewritten.compactions)
+FROM (
+	SELECT snapshot_id, STRING_AGG('compacted_table:' || table_id, ',' ORDER BY table_id) AS compactions
+	FROM (SELECT DISTINCT table_id, end_snapshot AS snapshot_id FROM %s late)
+	JOIN {METADATA_CATALOG}.ducklake_snapshot USING (snapshot_id) GROUP BY snapshot_id
+) rewritten
+WHERE changes.snapshot_id = rewritten.snapshot_id
+AND regexp_replace(COALESCE(changes.changes_made, ''), '"[^"]*"', '', 'g') NOT LIKE '%%compacted_table:%%';
 UPDATE {METADATA_CATALOG}.ducklake_data_file AS data
 SET end_snapshot = late.begin_snapshot
 FROM %s late
 WHERE data.data_file_id = late.data_file_id AND data.end_snapshot < late.begin_snapshot;
 )",
-	                                         LateDeleteFilesSql("{METADATA_CATALOG}.ducklake_delete_file")));
+	                                         late_delete_files, late_delete_files));
 	result->ThrowIfError(
 	    "Failed to end the files that DuckDB 1.4 rewrote at their last delete while migrating DuckLake: ");
 }
@@ -6596,10 +6607,17 @@ FROM main_results
 	if (dates_copied_rows && !on_branch) {
 		SetPreviousDeleteFiles(files);
 	}
-	auto file_deleted = [](const DuckLakeDeleteScanEntry &entry) {
-		return entry.file_deleted;
+	// only a rewrite of DuckDB 1.4 left a delete file that begins where its data file ends
+	set<pair<idx_t, idx_t>> file_ends;
+	for (auto &entry : files) {
+		if (entry.file_deleted) {
+			file_ends.emplace(entry.file_id.index, entry.snapshot_id.GetIndex());
+		}
+	}
+	auto begins_at_end = [&](const DuckLakeDeleteScanEntry &entry) {
+		return !entry.file_deleted && file_ends.count(make_pair(entry.file_id.index, entry.snapshot_id.GetIndex()));
 	};
-	if (std::any_of(files.begin(), files.end(), file_deleted)) {
+	if (std::any_of(files.begin(), files.end(), begins_at_end)) {
 		// a late delete file ends a data file whose other rows live on
 		auto late_delete_files = GetLateDeleteFiles(false, read_chain);
 		auto table_files = late_delete_files->find(table_id.index);

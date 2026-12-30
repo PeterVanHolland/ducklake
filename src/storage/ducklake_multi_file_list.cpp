@@ -472,17 +472,15 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
 		if (!stats || stats->record_count_unknown) {
-			// DuckDB counts the files instead, without the context
-			GetFiles(context);
-			return nullptr;
+			// DuckDB counts the files instead, after a failed read an empty estimate leaves them to the scan
+			return ReadFilesAhead(context) ? nullptr : make_uniq<NodeStatistics>();
 		}
 		return make_uniq<NodeStatistics>(stats->record_count);
 	}
 	auto &transaction = DuckLakeTransaction::Get(context, read_info.table.ParentCatalog());
 	auto record_count = read_info.table.GetRecordCount(transaction);
 	if (!record_count.IsValid()) {
-		GetFiles(context);
-		return nullptr;
+		return ReadFilesAhead(context) ? nullptr : make_uniq<NodeStatistics>();
 	}
 	idx_t cardinality = record_count.GetIndex();
 	for (auto &file : transaction_local_files) {
@@ -575,7 +573,10 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 
 	auto result = make_uniq<DuckLakeMultiFileList>(read_info, transaction_local_files, transaction_local_data,
 	                                               std::move(filter_copy));
-	result->files = GetFiles();
+	if (read_file_list || !read_ahead_failed) {
+		result->files = GetFiles();
+	}
+	result->read_ahead_failed = read_ahead_failed;
 	result->has_projection = has_projection;
 	result->projection = projection;
 	result->read_file_list = read_file_list;
@@ -897,17 +898,22 @@ void DuckLakeMultiFileList::SetProjection(vector<DuckLakeProjectedColumn> column
 	projection = std::move(columns);
 }
 
-void DuckLakeMultiFileList::ReadFilesBeforeCopy(ClientContext &context) const {
-	if (!read_info.GetTransaction()->GetMetadataManager().IsRemote()) {
-		return;
+bool DuckLakeMultiFileList::ReadFilesAhead(ClientContext &context) const {
+	if (read_ahead_failed || !read_info.GetTransaction()->GetMetadataManager().IsRemote()) {
+		return !read_ahead_failed;
 	}
-	// a failed read is left to the copy, which reads the files without a time zone
 	try {
 		GetFiles(context);
-	} catch (std::exception &) { // NOLINT
+	} catch (std::exception &ex) {
+		if (ErrorData(ex).Type() != ExceptionType::CONVERSION) {
+			throw;
+		}
+		// the scan may not read the column that the server failed to convert
 		lock_guard<mutex> l(file_lock);
 		files.clear();
+		read_ahead_failed = true;
 	}
+	return !read_ahead_failed;
 }
 
 const vector<DuckLakeFileListEntry> &DuckLakeMultiFileList::GetFiles(optional_ptr<ClientContext> context) const {

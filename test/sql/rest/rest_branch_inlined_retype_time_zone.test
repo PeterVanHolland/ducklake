@@ -31,6 +31,15 @@ statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.stored (id INTEGER, d TIMESTAMPTZ)
 
 statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.w (a INTEGER, b INTEGER, bad TIMESTAMP)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.w VALUES (1, 10, TIMESTAMP '2024-01-01 00:00:00'), (2, 20, TIMESTAMP '294247-01-10 00:00:00')
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.w ALTER COLUMN bad TYPE TIMESTAMPTZ
+
+statement ok rest_db:rest_server_con
 CALL ducklake_create_branch('rest_lake', 'dev')
 
 include test/template/rest_branch_setup.test_template
@@ -65,5 +74,17 @@ SELECT id, epoch(d) FROM rest_lake_dev.stored ORDER BY id
 ----
 1	1704096000.0
 2	1704096000.0
+
+# a column that overflows in the time zone of the client fails no read that leaves it out
+query II
+SELECT a, b FROM dev.w ORDER BY a
+----
+1	10
+2	20
+
+query II
+SELECT a, b FROM dev.w WHERE a > 1
+----
+2	20
 
 include test/template/rest_teardown.test_template

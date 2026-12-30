@@ -143,7 +143,7 @@ virtual_column_map_t DuckLakeVirtualColumns(ClientContext &context, optional_ptr
 
 vector<column_t> DuckLakeGetRowIdColumn(ClientContext &context, optional_ptr<const FunctionData> bind_data) {
 	// the optimizer asks for the row id columns before it copies the file list
-	bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().ReadFilesBeforeCopy(context);
+	bind_data->Cast<MultiFileBindData>().file_list->Cast<DuckLakeMultiFileList>().ReadFilesAhead(context);
 	vector<column_t> result;
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILENAME);
 	result.emplace_back(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);

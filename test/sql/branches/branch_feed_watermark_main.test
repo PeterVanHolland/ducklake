@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_feed_watermark_main.test
-# description: a change feed reading the inlined rows before the files compares them against the file counter of main
+# description: a change feed of a branch reads the inlined rows first and checks each file against the id counter row
 # group: [branches]
 
 require ducklake
@@ -46,6 +46,10 @@ INSERT INTO meta.ducklake_data_file (data_file_id, table_id, path, path_is_relat
 
 statement ok
 INSERT INTO meta.ducklake_file_visibility VALUES (1, 1, 1000, 4, false), (1, 1, 1000, 5, true)
+
+# the id counter row lies above the file id and at the record the fixture wrote by hand
+statement ok
+UPDATE meta.ducklake_id_counter SET next_file_id = 1001
 
 query II
 SELECT MAX(next_file_id) FILTER (WHERE branch_id = 0) < 1000, MAX(next_file_id) FROM meta.ducklake_snapshot

@@ -171,7 +171,18 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapsh
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &reference) {
+	if (!reference.catalog_token.empty()) {
+		VerifyCatalogToken(reference.catalog_token);
+	}
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
+}
+
+void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
+	if (catalog_token != catalog->GetCatalogToken(*transaction)) {
+		throw InvalidInputException("The DuckLake REST server serves another DuckLake or branch under \"%s\" than the "
+		                            "one this client is attached to: detach the catalog and attach it again",
+		                            prefix);
+	}
 }
 
 void DuckLakeRESTRequest::VerifyAttachedBranch() {
@@ -196,7 +207,9 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &sn
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReference &reference) {
-	return GetReadSnapshot(reference.snapshot, reference.snapshot_id);
+	auto result = GetSnapshot(reference);
+	AddReadSnapshot(result.snapshot_id, RESTIsNull(reference.snapshot));
+	return result;
 }
 
 void DuckLakeRESTRequest::AddReadSnapshot(idx_t snapshot_id, bool found) {

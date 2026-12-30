@@ -7,6 +7,7 @@ benchmark/micro/compaction/rewrite_data_files_deletes.benchmark
 benchmark/micro/compaction/rewrite_data_files_partial.benchmark
 benchmark/micro/compaction/merge_adjacent_sorted.benchmark
 benchmark/micro/maintenance/expire_rewritten_inlined_deletes.benchmark
+benchmark/micro/maintenance/flush_removed_file_deletions.benchmark
 benchmark/micro/maintenance/expire_snapshots.benchmark
 benchmark/micro/maintenance/flush_inlined_data.benchmark
 benchmark/micro/maintenance/delete_orphaned_files.benchmark
@@ -20,10 +21,7 @@ benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
 benchmark/micro/read/queries_after_attach_cycles.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
-benchmark/micro/read/file_pruning_partitioned_files.benchmark
-benchmark/micro/read/file_pruning_unanalyzed_catalog.benchmark
-benchmark/micro/read/read_delete_files_v11.benchmark
-benchmark/micro/read/read_delete_files_migrated.benchmark
+benchmark/micro/read/filtered_offset_many_files.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
 benchmark/micro/read/big_lake_filtered_reads.benchmark
@@ -59,11 +57,15 @@ benchmark/micro/ingest/add_files_not_null.benchmark
 benchmark/tpch/q09.benchmark
 benchmark/micro/read/added_column_pruning.benchmark
 benchmark/micro/read/tz_pruning_many_files.benchmark
+benchmark/micro/read/file_pruning_partitioned_files.benchmark
+benchmark/micro/read/file_pruning_unanalyzed_catalog.benchmark
 benchmark/micro/read/join_fact_dim.benchmark
 benchmark/micro/read/join_fact_dim_local_insert.benchmark
 benchmark/micro/read/postgres_types_pruning_many_files.benchmark
 benchmark/micro/time_travel/at_version_cte_copy.benchmark
 benchmark/micro/read/scan_shared_deletes.benchmark
+benchmark/micro/read/read_delete_files_v11.benchmark
+benchmark/micro/read/read_delete_files_migrated.benchmark
 benchmark/micro/write/insert_not_null_struct.benchmark
 benchmark/micro/compaction/rewrite_data_files_inlined.benchmark
 benchmark/micro/write/alter_float_to_double.benchmark
@@ -102,6 +104,7 @@ benchmark/micro/read/snapshots_listing_limit.benchmark
 benchmark/micro/read/snapshots_listing_count.benchmark
 benchmark/micro/read/snapshots_listing_changes.benchmark
 benchmark/micro/read/count_star_cached.benchmark
+benchmark/micro/read/count_star_filtered_commits.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
 benchmark/micro/maintenance/migrate_v10_inlined_tables.benchmark
 benchmark/micro/write/add_column_many_files.benchmark
@@ -117,3 +120,4 @@ benchmark/micro/read/rest_idle_clients.benchmark
 benchmark/micro/maintenance/flush_inlined_deletion_files.benchmark
 benchmark/micro/write/delete_deletion_vector.benchmark
 benchmark/micro/write/delete_deletion_vector_history.benchmark
+benchmark/micro/read/inlined_schema_versions.benchmark

@@ -12382,8 +12382,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 	}
 	unordered_set<string> remote_files;
 	if (DuckLakeUtil::IsRemotePath(new_folder)) {
+		// a secret is found by the pattern, so only a folder that would not match itself is escaped
+		auto pattern = StringUtil::Contains(new_folder, "[") ? DuckLakeUtil::EscapeGlob(new_folder) : new_folder;
 		// one request lists many files
-		for (auto &file : fs.GlobFiles(DuckLakeUtil::EscapeGlob(new_folder) + "**", FileGlobOptions::ALLOW_EMPTY)) {
+		for (auto &file : fs.GlobFiles(pattern + "**", FileGlobOptions::ALLOW_EMPTY)) {
 			remote_files.insert(CanonicalFilePath(file.path));
 		}
 	}

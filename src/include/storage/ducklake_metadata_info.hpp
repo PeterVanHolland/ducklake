@@ -622,13 +622,13 @@ struct DuckLakeFileColumnStats {
 	bool has_contains_nan = false;
 };
 
-//! Rows of a data file that ends after the snapshot of a scan, a range of row ids with a snapshot up to max_snapshot
+//! Rows of a data file that ends after the snapshot of a scan, a range of row ids with one snapshot
 struct DuckLakeEndedFileRows {
 	DataFileIndex file_id;
 	idx_t row_id_start = 0;
 	//! The row id after the last one of the range
 	idx_t row_id_end = 0;
-	idx_t max_snapshot = 0;
+	idx_t snapshot_id = 0;
 	//! The position in the file of the first row of the range
 	idx_t position_start = 0;
 };

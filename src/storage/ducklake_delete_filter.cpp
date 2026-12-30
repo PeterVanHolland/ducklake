@@ -477,7 +477,7 @@ DuckLakeEndedFiles::DuckLakeEndedFiles(vector<DuckLakeEndedFileRows> rows_p, idx
 	});
 	SetMaxRowIdEnds(0, rows.size());
 	for (auto &range : rows) {
-		max_row_snapshot = MaxValue(max_row_snapshot, range.max_snapshot);
+		max_row_snapshot = MaxValue(max_row_snapshot, range.snapshot_id);
 	}
 }
 
@@ -532,9 +532,10 @@ bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end
 	if (range.row_id_start > row_id) {
 		return false;
 	}
+	// DuckDB 1.4.0 to 1.4.3 gave the rows of a rewritten file the row ids of other rows, the snapshot tells them apart
+	bool same_row = row_id < range.row_id_end && row_snapshot == range.snapshot_id;
 	// the older file is the one that the row is read from, unless the file has deleted it
-	if (row_id < range.row_id_end && range.file_id.index < file_id.index && row_snapshot <= range.max_snapshot &&
-	    !IsDeleted(context, range, row_id)) {
+	if (same_row && range.file_id.index < file_id.index && !IsDeleted(context, range, row_id)) {
 		return true;
 	}
 	return HoldsRow(context, middle + 1, end, file_id, row_id, row_snapshot);

@@ -44,14 +44,18 @@ public:
 		}
 	}
 
-	//! Adds a task that writes a delete file, the delete files that it replaces are read into memory
-	void Add(idx_t delete_count, idx_t replaced_file_size, std::function<void()> write_file) {
-		auto file_bytes = BYTES_PER_FILE + delete_count * BYTES_PER_DELETE + replaced_file_size;
-		if (batch_bytes + file_bytes > max_bytes) {
+	//! Runs the batch when a file of that size does not fit, before its deletes take their memory
+	void MakeRoom(idx_t delete_count, idx_t replaced_file_size) {
+		if (batch_bytes + FileBytes(delete_count, replaced_file_size) > max_bytes) {
 			RunBatch();
 		}
+	}
+
+	//! Adds a task that writes a delete file, the delete files that it replaces are read into memory
+	void Add(idx_t delete_count, idx_t replaced_file_size, std::function<void()> write_file) {
+		MakeRoom(delete_count, replaced_file_size);
 		tasks.push_back(make_uniq<CallbackAsyncTask>(std::move(write_file)));
-		batch_bytes += file_bytes;
+		batch_bytes += FileBytes(delete_count, replaced_file_size);
 	}
 
 	//! Passes on the path of a delete file ahead of its creation
@@ -69,6 +73,10 @@ public:
 	}
 
 private:
+	static idx_t FileBytes(idx_t delete_count, idx_t replaced_file_size) {
+		return BYTES_PER_FILE + delete_count * BYTES_PER_DELETE + replaced_file_size;
+	}
+
 	void RunBatch() {
 		if (tasks.empty()) {
 			return;

@@ -8,7 +8,7 @@ CALL ducklake_create_branch('dl', '{name}')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 DELETE FROM {name}.t WHERE i = 1
@@ -67,7 +67,7 @@ CALL ducklake_reset_branch('dl', 'gone', version => 14)
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name gone - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name gone - but another transaction has dropped, merged, rebased or reset it already\n
 
 query II
 SELECT (SELECT count(*) FROM (SELECT file FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -102,15 +102,19 @@ foreach name own gone
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS {name} (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}')
+    METADATA_CATALOG '{writer_catalog}', BRANCH '{name}', DATA_INLINING_ROW_LIMIT 0)
 
 endloop
 
-query ITIT
-SELECT (SELECT id FROM own.current_snapshot()), (SELECT list(i ORDER BY i) FROM own.t),
-    (SELECT id FROM gone.current_snapshot()), (SELECT list(i ORDER BY i) FROM gone.t)
+query IT
+SELECT (SELECT id FROM own.current_snapshot()), (SELECT list(i ORDER BY i) FROM own.t)
 ----
-14	[2, 3]	14	[1, 2, 3]
+14	[2, 3]
+
+query IT
+SELECT (SELECT id FROM gone.current_snapshot()), (SELECT list(i ORDER BY i) FROM gone.t)
+----
+14	[1, 2, 3]
 
 foreach name own gone
 

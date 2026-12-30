@@ -157,7 +157,7 @@ statement ok
 CALL ducklake_create_branch('bl', 'dropped')
 
 statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS at_dropped (BRANCH 'dropped')
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS at_dropped (BRANCH 'dropped', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_dropped.t VALUES (1)
@@ -181,7 +181,7 @@ statement ok
 CALL ducklake_create_branch('bl', 'merged')
 
 statement ok
-ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS at_merged (BRANCH 'merged')
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_catalog_times_session_branches.db' AS at_merged (BRANCH 'merged', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO at_merged.t VALUES (2)

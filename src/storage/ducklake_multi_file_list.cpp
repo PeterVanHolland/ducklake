@@ -852,8 +852,12 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		// the table entry lists the inlined data tables of the attached chain
 		return;
 	}
-	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	if (metadata_manager.IsRemote()) {
+		inlined_data_tables = RemoteInlinedTables(transaction, read_info.include_local_changes, inlined_rows);
+	} else {
+		inlined_data_tables =
+		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	}
 	AddInlinedDataEntries(inlined_rows);
 }
 

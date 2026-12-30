@@ -54,7 +54,7 @@ public:
 	idx_t GetInlinedDataFileStart() const;
 	//! The files that end after the snapshot of the scan, with the rows they hold
 	shared_ptr<DuckLakeEndedFiles> GetEndedFiles(ClientContext &context) const;
-	//! Note a file that the scan has opened and that embeds no row ids, GetEndedFiles does not open it again
+	//! Note a file that the scan has opened and that embeds no row ids and no snapshots, it is not opened again
 	void AddFileWithoutRowIds(DataFileIndex file_id) const;
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,

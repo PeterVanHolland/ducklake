@@ -1,5 +1,5 @@
 # name: test/sql/quack/branch_write_inlined_overtaken.test
-# description: on Quack a commit overtaken by a drop of its branch and a change feed overtaken by a reset say so
+# description: on Quack a commit overtaken by a drop of its branch says so, a feed overtaken by a reset keeps its rows
 # group: [quack]
 
 require ducklake
@@ -298,11 +298,11 @@ CALL quack_query_by_name('meta', 'DROP TABLE main.taken')
 statement ok
 CALL enable_logging('', storage => 'memory', storage_config => {'buffer_size': 1})
 
-# the feed lists its tables in its plan and reads them behind the join, which waits until late is reset to its fork
+# the feed reads its inlined rows in its plan and keeps them while the join waits until late is reset to its fork
 concurrentloop threadid 0 2
 
 onlyif threadid=0
-statement error
+query I
 SELECT count(*) FROM late.table_changes('u', 4, 4) f SEMI JOIN (WITH RECURSIVE gate(done, i) AS (
         SELECT write_log('the join waits', return_value := false), 0
         UNION ALL
@@ -310,7 +310,7 @@ SELECT count(*) FROM late.table_changes('u', 4, 4) f SEMI JOIN (WITH RECURSIVE g
         FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
     SELECT CASE WHEN bool_or(done) THEN -1 ELSE error('no signal of the reset') END AS v FROM gate) s ON f.i = s.v
 ----
-<REGEX>:.*The branch "late" that DuckLake "late" is attached at was reset: detach and attach it again.*
+2
 
 onlyif threadid=1
 statement ok
@@ -330,6 +330,12 @@ statement ok
 SELECT write_log('late is reset')
 
 endloop
+
+# a feed planned behind the reset finds late reset
+statement error
+SELECT count(*) FROM late.table_changes('u', 4, 4)
+----
+<REGEX>:.*The branch "late" that DuckLake "late" is attached at was reset: detach and attach it again.*
 
 statement ok
 CALL disable_logging()

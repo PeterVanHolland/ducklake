@@ -546,16 +546,18 @@ string DuckLakeMetadataManager::InlinedColumnForRead(const Identifier &inlined_t
 string DuckLakeMetadataManager::InlinedColumnForBounds(const Identifier &inlined_table_name,
                                                        const Identifier &column_name, const LogicalType &type) {
 	auto column = SQLQuotedIdentifier::ToString(column_name);
+	auto column_types = ComparesInlinedColumnTypes() ? GetInlinedColumnTypes(inlined_table_name) : nullptr;
+	auto has_type = column_types && column_types->count(column_name);
+	auto column_type = has_type ? column_types->at(column_name) : LogicalType();
+	if (SameColumnType(column_type, type)) {
+		return column;
+	}
+	if (type.id() == LogicalTypeId::VARCHAR && column_type.id() == LogicalTypeId::BLOB) {
+		// strings are kept as text or as bytes, whatever the metadata profile is
+		return "decode(" + column + ")";
+	}
 	auto read = InlinedColumnForRead(inlined_table_name, column_name, column, type, InlinedColumnReader::CASTS);
-	if (read != column || !ComparesInlinedColumnTypes()) {
-		return read;
-	}
-	auto column_types = GetInlinedColumnTypes(inlined_table_name);
-	if (!column_types) {
-		return read;
-	}
-	auto entry = column_types->find(column_name);
-	if (entry == column_types->end() || SameColumnType(entry->second, type)) {
+	if (read != column || !has_type) {
 		return read;
 	}
 	// the smallest text is not the smallest number
@@ -8279,13 +8281,15 @@ string DuckLakeMetadataManager::GetMergedInlinedObstacle(DuckLakeSnapshot snapsh
 			continue;
 		}
 		bool is_string = type.id() == LogicalTypeId::VARCHAR;
-		if (is_string && main_type && mismatch.empty()) {
-			// strings are kept as text or as bytes, the metadata profile reads those of the branch
-			if (branch_type->id() == LogicalTypeId::VARCHAR && main_type->id() == LogicalTypeId::BLOB) {
+		if (is_string) {
+			// strings are kept as text or as bytes, the types of the two tables tell which
+			auto created_id = TypeIsNativelySupported(type) ? LogicalTypeId::VARCHAR : LogicalTypeId::BLOB;
+			auto main_id = main_type ? main_type->id() : created_id;
+			if (branch_type->id() == LogicalTypeId::VARCHAR && main_id == LogicalTypeId::BLOB) {
 				string_functions[col.name] = "encode";
 				continue;
 			}
-			if (branch_type->id() == LogicalTypeId::BLOB && main_type->id() == LogicalTypeId::VARCHAR) {
+			if (branch_type->id() == LogicalTypeId::BLOB && main_id == LogicalTypeId::VARCHAR) {
 				string_functions[col.name] = "decode";
 				continue;
 			}
@@ -8301,7 +8305,7 @@ string DuckLakeMetadataManager::GetMergedInlinedObstacle(DuckLakeSnapshot snapsh
 		if (holds_values && !is_string && !TypeVisitor::Contains(type, LogicalTypeId::VARIANT)) {
 			continue;
 		}
-		if (mismatch.empty() || (main_type && !is_string)) {
+		if (main_type) {
 			return StringUtil::Format("column %s is %s in its inlined data table and %s in the one of main", col.name,
 			                          *branch_type, *main_type);
 		}

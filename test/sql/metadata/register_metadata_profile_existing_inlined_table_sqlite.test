@@ -472,6 +472,15 @@ statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
+CALL ducklake_create_branch('dl', 'bytes')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS bytes (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'bytes')
+
+statement ok
+INSERT INTO bytes.t VALUES (4, '漢字')
+
+statement ok
 CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER"}}}')
 
 statement ok
@@ -500,7 +509,16 @@ SELECT id, s, len(s) FROM dl.t ORDER BY id
 2	it's	4
 3	\x41	4
 
-# a merge encodes the strings of a branch for a table of main that keeps them as bytes
+# a merge reads the bounds of strings that are kept as bytes without escapes, whatever its profile is
+statement ok
+CALL ducklake_merge_branch('dl_text', 'bytes')
+
+query ITI
+SELECT id, s, len(s) FROM dl.t WHERE s > 'z'
+----
+4	漢字	2
+
+# and encodes the strings of a branch for a table of main that keeps them as bytes
 statement ok
 ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dl_files (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
@@ -516,16 +534,11 @@ ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS
 statement ok
 INSERT INTO late.late VALUES (1, '\x41')
 
-statement error
-CALL ducklake_merge_branch('dl', 'late')
-----
-Cannot merge branch "late" yet, column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
-
 statement ok
 INSERT INTO dl.late VALUES (2, 'main')
 
 statement ok
-CALL ducklake_merge_branch('dl_text', 'late')
+CALL ducklake_merge_branch('dl', 'late')
 
 query ITI
 SELECT id, s, len(s) FROM dl.late ORDER BY id

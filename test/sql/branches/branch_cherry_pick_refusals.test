@@ -1015,16 +1015,16 @@ A branch with the name "side" does not exist
 statement ok
 ROLLBACK
 
-# an attach at a branch is no target, the refusal answers ahead of the checks of the name
+# an attach at a branch picks onto its branch, which holds every snapshot of its own lineage
 statement error
 CALL ducklake_cherry_pick('dev_at', 'dev', 6)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Cannot cherry pick snapshot 6 of branch "dev": the attached branch holds it already
 
 statement error
-CALL ducklake_cherry_pick('dev_at', NULL, NULL)
+CALL ducklake_cherry_pick('dev_at', 'main', 2)
 ----
-A DuckLake attached at a branch does not support cherry picking yet: cherry pick on an attach of main
+Cannot cherry pick snapshot 2 of branch "main": the attached branch holds it already
 
 # a table the commit names that main does not hold, by hand, dropped behind the fork or by the picking transaction
 statement ok
@@ -1361,10 +1361,15 @@ CREATE TABLE lake.q (k INTEGER, p STRUCT(a INTEGER), d INTERVAL)
 statement ok
 INSERT INTO lake.q VALUES (1, {'a': 1}, INTERVAL 1 DAY), (2, {'a': 2}, INTERVAL 2 DAY)
 
-query II
-SELECT (SELECT id FROM lake.current_snapshot()), (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q')
+query I
+SELECT id FROM lake.current_snapshot()
 ----
-22	4
+22
+
+query I
+SELECT table_id FROM meta.ducklake_table WHERE table_name = 'q'
+----
+4
 
 statement ok
 SET VARIABLE fork_bytes = (SELECT file_size_bytes FROM meta.ducklake_table_stats WHERE table_id = 4)
@@ -1502,7 +1507,7 @@ DETACH dev_at
 statement ok
 DETACH lake
 
-# nor is an attach of main in read only mode
+# an attach of main in read only mode is no target
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS frozen (READ_ONLY)
 

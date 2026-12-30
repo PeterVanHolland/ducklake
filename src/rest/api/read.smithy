@@ -48,6 +48,10 @@ operation Config {
         /// A client that named a branch does not connect unless the response has it.
         branch_name: String
 
+        /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+        /// A client returns it with every read of a snapshot, scan, request for changes and commit.
+        catalog_token: String
+
         /// The `snapshot_token` of the latest snapshot of the catalog, as in the response of a snapshot.
         snapshot_token: String
     }
@@ -123,6 +127,11 @@ structure SnapshotIncludes {
     @httpQuery("cached_data_version")
     cached_data_version: UInt64
 
+    /// The `catalog_token` that `config` returned, absent for `main`.
+    /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+    @httpQuery("catalog_token")
+    catalog_token: String
+
     /// The `snapshot_token` of the newest snapshot the client has read from the catalog.
     /// If the server does not know that token, the response says so (`cached_snapshot_unknown`). Several tokens are
     /// separated by commas, as a server sends them that passes the token of its client on with its own: the
@@ -136,6 +145,9 @@ structure SnapshotData {
     /// The snapshot.
     @required
     snapshot: Snapshot
+
+    /// The `catalog_token` of the request, which a server that is too old to verify it does not return.
+    catalog_token: String
 
     /// The catalog of the snapshot.
     catalog: CatalogInfo

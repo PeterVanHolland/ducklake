@@ -248,10 +248,12 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
+	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
 	bool IsInitialized() const {
 		return initialized;
 	}
-	//! The inlining limit writers apply, 0 on an attach at a branch
+	//! The inlining limit of the options and the setting
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
@@ -420,6 +422,9 @@ public:
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();
 	}
+	bool SupportsColumnMappingKey() const {
+		return duckdb::SupportsColumnMappingKey(ducklake_version);
+	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
 		return SupportsSnapshotTags();
@@ -512,8 +517,9 @@ public:
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
+	//! The table at a schema version, the registrar is the branch whose inlined data table binds there, 0 for main
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
-	                                                         idx_t schema_version);
+	                                                         idx_t schema_version, idx_t registrar = 0);
 
 	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
 	                                                   DuckLakeCatalogSet &schema);
@@ -572,8 +578,6 @@ public:
 
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
-	//! The inlining limit of the options and the setting
-	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
@@ -625,7 +629,11 @@ private:
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
-	void RegisterCatalog(ClientContext &context);
+	void RegisterCatalog(ClientContext &context, bool switches_branch);
+	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
+	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
+	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
+	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
 	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
@@ -711,6 +719,11 @@ private:
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! The attached metadata database, its file if a DuckLake opened it to write, its META_ options and transaction
+	weak_ptr<AttachedDatabase> metadata_database;
+	pair<optional_idx, optional_idx> metadata_file;
+	case_insensitive_map_t<Value> attached_parameters;
+	weak_ptr<DuckLakeTransaction> attaching_transaction;
 };
 
 } // namespace duckdb

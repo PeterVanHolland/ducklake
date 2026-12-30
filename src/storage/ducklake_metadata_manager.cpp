@@ -417,6 +417,7 @@ string DuckLakeMetadataManager::GetInlinedTableObstacle(DuckLakeTableEntry &tabl
 	}
 	auto &catalog = transaction.GetCatalog();
 	auto last_change = catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change;
+	// a branch asks the table of main too, a merge copies its rows there
 	for (auto &inlined_table : inlined_tables) {
 		if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(inlined_table.schema_version, last_change)) {
 			continue;
@@ -8183,6 +8184,73 @@ Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit
 	// a branch reads the tables registered up to its fork, which can be any of the replayed snapshots
 	batch_query += DuckLakeUtil::ReplacePlaceholders(new_table, {{"{SNAPSHOT_ID}", to_string(first_snapshot)}});
 	return target;
+}
+
+//! The type of a column in the metadata database, nullptr when the table or the column is not there
+static optional_ptr<const LogicalType> FindColumnType(const shared_ptr<const identifier_map_t<LogicalType>> &types,
+                                                      const Identifier &name) {
+	optional_ptr<const LogicalType> result;
+	if (types && types->count(name)) {
+		result = types->at(name);
+	}
+	return result;
+}
+
+string DuckLakeMetadataManager::GetMergedInlinedObstacle(DuckLakeSnapshot snapshot, TableIndex table_id,
+                                                         const Identifier &branch_table, Identifier main_table) {
+	if (!ComparesInlinedColumnTypes()) {
+		return string();
+	}
+	auto table_entry = transaction.GetCatalog().GetEntryById(transaction, snapshot, table_id);
+	if (!table_entry) {
+		return string();
+	}
+	auto &table = table_entry->Cast<DuckLakeTableEntry>();
+	auto &inlined_tables = table.GetInlinedDataTables();
+	if (main_table.empty() && !inlined_tables.empty()) {
+		auto last_change = GetTableSchemaVersions(table_id, snapshot).last_change;
+		idx_t newest_version = 0;
+		for (auto &inlined_table : inlined_tables) {
+			auto version = inlined_table.schema_version;
+			if (version >= newest_version && DuckLakeTableEntry::IsCurrentInlinedDataTable(version, last_change)) {
+				newest_version = version;
+				main_table = inlined_table.table_name;
+			}
+		}
+	}
+	auto branch_types = GetInlinedColumnTypes(branch_table);
+	auto main_types = main_table.empty() ? nullptr : GetInlinedColumnTypes(main_table);
+	for (auto &col : table.GetTableColumns()) {
+		auto branch_type = FindColumnType(branch_types, col.name);
+		if (!branch_type) {
+			continue;
+		}
+		auto type = DuckLakeTypes::FromColumnInfo(col);
+		auto main_type = FindColumnType(main_types, col.name);
+		string obstacle;
+		bool holds_values;
+		if (main_type) {
+			if (!SameColumnType(*branch_type, *main_type)) {
+				obstacle = StringUtil::Format("column %s is %s in its inlined data table and %s in the one of main",
+				                              col.name, *branch_type, *main_type);
+			}
+			holds_values = SameColumnType(type, *main_type) ||
+			               DuckLakeMetadataProfile::ColumnTypeHoldsEveryValue(type.id(), *main_type);
+		} else {
+			// the merge creates the table of main under the metadata profile
+			auto mismatch = GetColumnMismatch(col, *branch_type);
+			if (!mismatch.empty()) {
+				obstacle = StringUtil::Format("column %s of its inlined data table is %s", col.name, mismatch);
+			}
+			holds_values = GetInliningObstacle(col.name, type).empty();
+		}
+		// a string and a VARIANT are also kept as bytes, a cast does not decode them
+		bool kept_as_bytes = type.id() == LogicalTypeId::VARCHAR || TypeVisitor::Contains(type, LogicalTypeId::VARIANT);
+		if (!obstacle.empty() && (kept_as_bytes || !holds_values)) {
+			return obstacle;
+		}
+	}
+	return string();
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,

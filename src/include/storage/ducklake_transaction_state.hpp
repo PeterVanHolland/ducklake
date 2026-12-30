@@ -39,6 +39,8 @@ struct DuckLakeCommitContext {
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
+	//! Why the inlined data table of main would change values of the one of a branch, empty when it keeps them
+	std::function<string(TableIndex, const Identifier &, const Identifier &)> merged_inlined_obstacle;
 	//! The files that only the given branches name by an event, a branch drop removes them
 	std::function<DuckLakeBranchFiles(const vector<idx_t> &, const map<idx_t, idx_t> &)> list_branch_files;
 	//! Returns the latest snapshot for the first commit attempt.
@@ -404,6 +406,8 @@ public:
 	CheckMergedInlinedColumns(DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,
 	                          const DuckLakeSnapshot &target_snapshot, bool row_visibility,
 	                          const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &executor);
+	//! Fails on a merge whose inlined rows would change in the inlined data table of main
+	static void CheckMergedInlinedValues(const DuckLakeBranchMerge &merge, const string &obstacle);
 	//! Fails on the first snapshot of a merge or a rebase that meets a conflict on main
 	static void ThrowMergeConflict(const DuckLakeBranchMerge &merge);
 	//! Whether the rows without a name under a branch hold commits a reset kept for it alone, down to main

@@ -1987,6 +1987,12 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 	}
 }
 
+void DuckLakeTransactionState::CheckMergedInlinedValues(const DuckLakeBranchMerge &merge, const string &obstacle) {
+	if (!obstacle.empty()) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, %s", merge.branch.name, obstacle);
+	}
+}
+
 void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &merge) {
 	for (auto &snapshot : merge.snapshots) {
 		if (snapshot.conflict.empty()) {
@@ -3621,6 +3627,11 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 		}
 		auto payload =
 		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, result);
+		// main can have a new table since the call
+		auto obstacle = context.merged_inlined_obstacle(table.table_id, table.table_name, payload);
+		// the text of the refusal holds names
+		merge_refused = !obstacle.empty();
+		CheckMergedInlinedValues(merge, obstacle);
 		merged_inlined_targets[table.table_id].push_back(payload);
 		string column_list;
 		for (auto &column : table.columns) {

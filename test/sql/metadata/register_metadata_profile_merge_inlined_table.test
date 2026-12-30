@@ -1,0 +1,156 @@
+# name: test/sql/metadata/register_metadata_profile_merge_inlined_table.test
+# description: A merge refuses to copy inlined rows between columns of two metadata profiles where that changes values
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require json
+
+# a table that is created without inlining has no inlined data table yet
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE dl.n (i INTEGER, d DECIMAL(9,2))
+
+statement ok
+CREATE TABLE dl.v (v VARIANT)
+
+statement ok
+CALL ducklake_create_branch('dl', 'strings')
+
+statement ok
+CALL ducklake_create_branch('dl', 'numbers')
+
+statement ok
+CALL ducklake_create_branch('dl', 'variants')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS dl (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS at_main (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', SNAPSHOT_VERSION 'main')
+
+# the branches create their inlined data tables under a profile
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR", "VARIANT"], "column_type_overrides": {"VARCHAR": "BLOB", "INTEGER": "BIGINT", "DECIMAL": "VARCHAR"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS dl_bytes (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS strings (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'strings')
+
+statement ok
+INSERT INTO strings.t VALUES (1, 'it''s'), (2, '\x41')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS numbers (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'numbers')
+
+statement ok
+INSERT INTO numbers.n VALUES (2147483647, 1234567.89)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS variants (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'variants')
+
+statement ok
+INSERT INTO variants.v VALUES (42::VARIANT)
+
+# the merge would create the table of main under the profile of its attach
+foreach lake dl at_main
+
+statement error
+CALL ducklake_merge_branch('{lake}', 'strings', dry_run => true)
+----
+Cannot merge branch "strings" yet, column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+endloop
+
+statement error
+CALL ducklake_merge_branch('dl', 'variants')
+----
+Cannot merge branch "variants" yet, column "v" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARIANT
+
+# main gets its inlined data table behind the call
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_branch('dl_bytes', 'strings')
+
+statement ok con2
+INSERT INTO dl.t VALUES (3, 'main')
+
+statement error con1
+COMMIT
+----
+Cannot merge branch "strings" yet, column "s" is BLOB in its inlined data table and VARCHAR in the one of main
+
+statement error
+CALL ducklake_merge_branch('dl_bytes', 'strings')
+----
+Cannot merge branch "strings" yet, column "s" is BLOB in its inlined data table and VARCHAR in the one of main
+
+query IT
+SELECT id, s FROM dl.t
+----
+3	main
+
+# a merge creates no column that does not hold every value
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"INTEGER": "BOOLEAN"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS dl_bool (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement error
+CALL ducklake_merge_branch('dl_bool', 'numbers')
+----
+Cannot merge branch "numbers" yet, column "i" of its inlined data table is BIGINT in the metadata database, which the metadata profile creates as BOOLEAN
+
+# a wider number and a number that is kept as text are cast to the types of the table
+statement ok
+INSERT INTO dl.n VALUES (1, 0.01)
+
+statement ok
+CALL ducklake_merge_branch('dl_bytes', 'numbers')
+
+query II
+SELECT i, d FROM dl.n ORDER BY i
+----
+1	0.01
+2147483647	1234567.89
+
+# an older version creates a table of main with a column that does not hold every value
+statement ok
+CALL ducklake_create_branch('dl', 'older')
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_merge_inlined.db' AS older (DATA_PATH '{TEST_DIR}/profile_merge_inlined', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'older')
+
+statement ok
+INSERT INTO older.n VALUES (7, 7)
+
+statement ok
+SET VARIABLE main_table = (SELECT table_name FROM meta.ducklake_inlined_data_tables WHERE table_id = 2 AND branch_id = 0)
+
+set variable main_table <variable:main_table>
+
+statement ok
+ALTER TABLE meta.{main_table} ALTER i TYPE BOOLEAN
+
+statement error
+CALL ducklake_merge_branch('dl', 'older')
+----
+Cannot merge branch "older" yet, column "i" is INTEGER in its inlined data table and BOOLEAN in the one of main

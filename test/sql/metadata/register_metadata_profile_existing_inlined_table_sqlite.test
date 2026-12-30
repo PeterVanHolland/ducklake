@@ -499,3 +499,32 @@ SELECT id, s, len(s) FROM dl.t ORDER BY id
 1	plain	5
 2	it's	4
 3	\x41	4
+
+# a merge refuses to copy inlined rows between the columns of the two profiles
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dl_files (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl_files.late (id INTEGER, s VARCHAR)
+
+statement ok
+CALL ducklake_create_branch('dl_files', 'late')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS late (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'late')
+
+statement ok
+INSERT INTO late.late VALUES (1, '\x41')
+
+statement error
+CALL ducklake_merge_branch('dl', 'late')
+----
+Cannot merge branch "late" yet, column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+INSERT INTO dl.late VALUES (2, 'main')
+
+statement error
+CALL ducklake_merge_branch('dl_text', 'late')
+----
+Cannot merge branch "late" yet, column "s" is VARCHAR in its inlined data table and BLOB in the one of main

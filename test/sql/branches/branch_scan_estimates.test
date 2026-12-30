@@ -83,9 +83,9 @@ EXPLAIN SELECT * FROM dev.facts
 ----
 physical_plan	<REGEX>:.*~6,000 rows.*
 
-# a branch writes a row to a file
+# a branch writes more rows than it inlines to a file
 statement ok
-INSERT INTO dev.dims VALUES (1000)
+INSERT INTO dev.dims SELECT range FROM range(1000, 1020)
 
 # the plan lists the files of the table once with their rows, a scan of main lists no rows
 statement ok
@@ -94,7 +94,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 query II
 EXPLAIN SELECT * FROM dev.dims
 ----
-physical_plan	<REGEX>:.*~101 rows.*
+physical_plan	<REGEX>:.*~120 rows.*
 
 query I
 SELECT sum(id) FROM dl.facts
@@ -112,6 +112,15 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 statement ok
 CALL truncate_duckdb_logs()
+
+# an inlined row of the branch is in no file
+statement ok
+INSERT INTO dev.dims VALUES (1020)
+
+query II
+EXPLAIN SELECT * FROM dev.dims
+----
+physical_plan	<REGEX>:.*~120 rows.*
 
 # the rows of small are in no file, its scan keeps the estimate it had
 query II
@@ -146,7 +155,7 @@ INSERT INTO dev.dims VALUES (3000)
 query II
 EXPLAIN SELECT * FROM dev.dims
 ----
-physical_plan	<REGEX>:.*~102 rows.*
+physical_plan	<REGEX>:.*~121 rows.*
 
 statement ok
 INSERT INTO dev.dims SELECT range FROM range(2000, 2500)
@@ -154,7 +163,7 @@ INSERT INTO dev.dims SELECT range FROM range(2000, 2500)
 query II
 EXPLAIN SELECT * FROM dev.dims
 ----
-physical_plan	<REGEX>:.*~602 rows.*
+physical_plan	<REGEX>:.*~621 rows.*
 
 statement ok
 ROLLBACK
@@ -162,7 +171,7 @@ ROLLBACK
 query II
 EXPLAIN SELECT * FROM dev.dims
 ----
-physical_plan	<REGEX>:.*~101 rows.*
+physical_plan	<REGEX>:.*~120 rows.*
 
 # an attach at a snapshot of the branch lists the files of that snapshot
 statement ok

@@ -6016,9 +6016,13 @@ vector<DuckLakeFileListEntry> DuckLakeMetadataManager::GetTableInsertions(
 	auto table_id = table.GetTableId();
 	auto &chain = ReadChain(read_chain);
 	bool on_branch = chain.OnBranch();
-	string select_list = "data.data_file_id, " + GetDataFileSelectList("data") +
+	string select_list = GetDataFileSelectList("data") +
 	                     ", data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, " +
 	                     GetDeleteFileSelectList("del");
+	if (!read_chain) {
+		// a REST server answers the file ids of a change feed to its client
+		select_list = "data.data_file_id, " + select_list;
+	}
 	if (on_branch) {
 		// the segment of the add event bounds the rows of an inherited partial file
 		select_list += ", data.begin_segment";
@@ -6058,7 +6062,9 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 	for (auto &row : *result) {
 		DuckLakeFileListEntry file_entry;
 		idx_t col_idx = 0;
-		file_entry.file_id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
+		if (!read_chain) {
+			file_entry.file_id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
+		}
 		file_entry.file = ReadDataFile(table, row, col_idx, IsEncrypted());
 		file_entry.row_id_start = OptIdx(row, col_idx++);
 		auto begin_snapshot = row.GetValue<idx_t>(col_idx++);

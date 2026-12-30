@@ -1,0 +1,81 @@
+# name: test/sql/rest/rest_insert_files_one_delete_file.test
+# description: An insert_files request of the REST server takes one delete file for a data file
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+require json
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a data file with the rows 1 and 2 and a delete file for each of them
+statement ok
+COPY (SELECT * FROM (VALUES (1), (2)) v(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_f.parquet' (FIELD_IDS {i: 1})
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_f.parquet' AS file_path, 0::BIGINT AS pos)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_d0.parquet'
+
+statement ok
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_f.parquet' AS file_path, 1::BIGINT AS pos)
+TO '{TEST_DIR}/{BASE_TEST_NAME}_d1.parquet'
+
+statement ok
+CREATE MACRO delete_file(file_name) AS (
+	SELECT json_object('path', filename, 'delete_count', 1, 'file_size_bytes', size) FROM read_blob(file_name)
+)
+
+statement ok
+CREATE MACRO insert_files(delete_files) AS (
+	SELECT json_object('requests', [json_object('insert_files', json_object('table_id', 1, 'files',
+	    [json_object('path', filename, 'record_count', 2, 'file_size_bytes', size, 'delete_files', delete_files)]))])
+	    ::VARCHAR
+	FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_f.parquet')
+)
+
+statement ok
+SET VARIABLE two_delete_files = insert_files([delete_file('{TEST_DIR}/{BASE_TEST_NAME}_d0.parquet'),
+    delete_file('{TEST_DIR}/{BASE_TEST_NAME}_d1.parquet')])
+
+statement ok
+SET VARIABLE one_delete_file = insert_files([delete_file('{TEST_DIR}/{BASE_TEST_NAME}_d0.parquet')])
+
+query II
+SELECT status, response->>'$.error.message' LIKE 'File "%_f.parquet" has 2 delete files, a data file takes one'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('two_delete_files'))
+----
+400	true
+
+query II
+SELECT count(*), (SELECT count(*) FROM ducklake_list_files('dl', 't')) FROM dl.t
+----
+0	0
+
+# one delete file is taken, its row is gone and a DELETE of the other row leaves the table empty
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('one_delete_file'))
+----
+200
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+1	2
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

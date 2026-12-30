@@ -1073,7 +1073,7 @@ read it.
 | `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request. |
 | `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys. |
-| `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files for the rows of the file. |
+| `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | The delete file for the rows of the file. The server takes at most one. |
 
 ### `DeleteFile`
 

@@ -105,6 +105,8 @@ private:
 	vector<DuckLakeEndedFileRows> rows;
 	//! For each range the largest row_id_end of the ranges that a binary search can reach from it
 	vector<idx_t> max_row_id_ends;
+	//! The newest snapshot of the rows
+	idx_t max_row_snapshot = 0;
 	idx_t snapshot_id;
 	//! The deletes of the files that have any at the snapshot, read when a row of the file is looked up
 	unordered_map<idx_t, FileDeletes> deletes;

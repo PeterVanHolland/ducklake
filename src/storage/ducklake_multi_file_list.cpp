@@ -618,6 +618,11 @@ static bool ReadEmbeddedRowIds(ClientContext &context, const DuckLakeFileListEnt
 	return true;
 }
 
+void DuckLakeMultiFileList::AddFileWithoutRowIds(DataFileIndex file_id) const {
+	lock_guard<mutex> guard(files_without_row_ids_lock);
+	files_without_row_ids.insert(file_id);
+}
+
 shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContext &context) const {
 	auto &files = GetFiles();
 	lock_guard<mutex> guard(ended_files_lock);
@@ -631,6 +636,10 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			newest_file_id = MaxValue(newest_file_id, file.file_id.index);
 		}
 	}
+	auto can_embed_row_ids = [&](const DuckLakeFileListEntry &file) {
+		lock_guard<mutex> files_guard(files_without_row_ids_lock);
+		return !file.mapping_id.IsValid() && files_without_row_ids.count(file.file_id) == 0;
+	};
 	vector<DuckLakeEndedFileRows> rows;
 	vector<reference<const DuckLakeFileListEntry>> files_with_rows;
 	for (auto &file : files) {
@@ -644,7 +653,7 @@ shared_ptr<DuckLakeEndedFiles> DuckLakeMultiFileList::GetEndedFiles(ClientContex
 			max_snapshot = file.snapshot_filter_max.GetIndex();
 		}
 		// embedded row ids take precedence over the first row id of the catalog, but not those of an added file
-		if (!file.mapping_id.IsValid() && ReadEmbeddedRowIds(context, file, max_snapshot, rows)) {
+		if (can_embed_row_ids(file) && ReadEmbeddedRowIds(context, file, max_snapshot, rows)) {
 			continue;
 		}
 		if (file.row_id_start.IsValid() && file.file.row_count.IsValid()) {

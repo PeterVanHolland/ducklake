@@ -5949,11 +5949,11 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
 
 void DuckLakeMetadataManager::MarkEndedFiles(TableIndex table_id, DuckLakeSnapshot snapshot,
                                              vector<DuckLakeFileListEntry> &files) {
-	// only a file written after the snapshot can hold the rows of a file that ends later
+	// only a file written after the snapshot can hold the rows of another file, one that ends later
 	auto written_later = [&](const DuckLakeFileListEntry &file) {
 		return file.file_id.index >= snapshot.next_file_id;
 	};
-	if (std::none_of(files.begin(), files.end(), written_later)) {
+	if (files.size() < 2 || std::none_of(files.begin(), files.end(), written_later)) {
 		return;
 	}
 	auto result = Query(snapshot, StringUtil::Format(R"(

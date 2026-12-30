@@ -174,3 +174,42 @@ query I
 SELECT list(id ORDER BY id) FROM dl.a AT (VERSION => getvariable('before_delete'))
 ----
 [1, 2, 3, 10, 11]
+
+# a version that lists the merged file alone reads no ends of other files
+statement ok
+CREATE TABLE dl.m (id BIGINT)
+
+statement ok
+INSERT INTO dl.m VALUES (1)
+
+statement ok
+INSERT INTO dl.m VALUES (2)
+
+statement ok
+SET VARIABLE before_merge = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 'm')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(id ORDER BY id) FROM dl.m AT (VERSION => getvariable('before_merge'))
+----
+[1, 2]
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%COALESCE(partial_max, begin_snapshot), %'
+----
+0
+
+query I
+SELECT list(id ORDER BY id) FROM dl.a AT (VERSION => getvariable('before_delete'))
+----
+[1, 2, 3, 10, 11]
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%COALESCE(partial_max, begin_snapshot), %'
+----
+1

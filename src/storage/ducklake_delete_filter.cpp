@@ -476,6 +476,9 @@ DuckLakeEndedFiles::DuckLakeEndedFiles(vector<DuckLakeEndedFileRows> rows_p, idx
 		return left.row_id_start < right.row_id_start;
 	});
 	SetMaxRowIdEnds(0, rows.size());
+	for (auto &range : rows) {
+		max_row_snapshot = MaxValue(max_row_snapshot, range.max_snapshot);
+	}
 }
 
 idx_t DuckLakeEndedFiles::SetMaxRowIdEnds(idx_t begin, idx_t end) {
@@ -538,7 +541,8 @@ bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, idx_t begin, idx_t end
 }
 
 bool DuckLakeEndedFiles::HoldsRow(ClientContext &context, DataFileIndex file_id, idx_t row_id, idx_t row_snapshot) {
-	return HoldsRow(context, 0, rows.size(), file_id, row_id, row_snapshot);
+	// none of the files holds a row that is newer than all of their rows
+	return row_snapshot <= max_row_snapshot && HoldsRow(context, 0, rows.size(), file_id, row_id, row_snapshot);
 }
 
 } // namespace duckdb

@@ -54,6 +54,8 @@ public:
 	idx_t GetInlinedDataFileStart() const;
 	//! The files that end after the snapshot of the scan, with the rows they hold
 	shared_ptr<DuckLakeEndedFiles> GetEndedFiles(ClientContext &context) const;
+	//! Note a file that the scan has opened and that embeds no row ids, GetEndedFiles does not open it again
+	void AddFileWithoutRowIds(DataFileIndex file_id) const;
 	//! Set the columns a scan reads, before its file list is read
 	void SetScanColumns(const vector<MultiFileColumnDefinition> &global_columns,
 	                    const vector<ColumnIndex> &column_ids) const;
@@ -150,6 +152,8 @@ private:
 	unique_ptr<FilterPushdownInfo> filter_info;
 	mutable mutex ended_files_lock;
 	mutable shared_ptr<DuckLakeEndedFiles> ended_files;
+	mutable mutex files_without_row_ids_lock;
+	mutable set<DataFileIndex> files_without_row_ids;
 };
 
 } // namespace duckdb

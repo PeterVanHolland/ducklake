@@ -1,0 +1,40 @@
+# name: test/sql/migration/v03_merged_local_row_ids.test
+# description: Time travel reads every row of a merged file of DuckDB 1.4 whose rows share a transaction local row id
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4: rows 3 and 6 were each updated by the transaction that inserted them and share a row id
+unzip data/old_ducklake/merged_local_row_ids.db.gz {TEST_DIR}/v03_merged_local_row_ids.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_merged_local_row_ids.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_local_row_ids/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT list(v ORDER BY v), count(*) FROM x.t AT (VERSION => 2)
+----
+[10, 20, 31]	3
+
+# an older file holds row 6, the merged file row 3
+query II
+SELECT list(v ORDER BY v), count(*) FROM x.t AT (VERSION => 3)
+----
+[10, 20, 31, 40, 50, 61]	6
+
+query I
+SELECT count(*) FROM x.t AT (VERSION => 3)
+----
+6
+
+query II
+SELECT list(v ORDER BY v), count(*) FROM x.t AT (VERSION => 4)
+----
+[10, 20, 31, 40, 50, 62]	6
+
+query II
+SELECT list(v ORDER BY v), count(*) FROM x.t
+----
+[10, 20, 31, 40, 50, 62]	6

@@ -3908,8 +3908,8 @@ void DuckLakeMetadataManager::MigrateInlinedStructValues() {
 }
 
 bool DuckLakeMetadataManager::HoldsV10StructLiterals(const LogicalType &type) {
-	// DuckLake 1.0 inlined no VARIANT into a text catalog
-	return type.id() == LogicalTypeId::STRUCT && !transaction.GetCatalog().SupportsV1_1Metadata() &&
+	// older builds migrated to 1.1 with the literals in place, DuckLake 1.0 inlined no VARIANT into a text catalog
+	return type.id() == LogicalTypeId::STRUCT && !transaction.GetCatalog().SupportsRowVisibility() &&
 	       !TypeIsNativelySupported(type) && DuckLakeUtil::GetInlinedStorageType(*this, type) == type;
 }
 

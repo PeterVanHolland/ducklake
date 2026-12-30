@@ -108,6 +108,9 @@ shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedR
 	}
 	lock_guard<mutex> guard(lock);
 	auto &entries = responses[key];
+	for (auto &existing : entries) {
+		response->rows_moved |= existing->rows_moved || existing->row_count != response->row_count;
+	}
 	if (max_file_id.IsValid()) {
 		// the rows of a response that has not seen a file of this list moved into it since
 		for (idx_t i = entries.size(); i > 0; i--) {

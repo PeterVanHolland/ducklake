@@ -45,6 +45,8 @@ struct RESTInlinedRowsResponse {
 	idx_t row_count = 0;
 	//! Whether an earlier response has another number of rows
 	bool rows_changed = false;
+	//! Whether a flush or an expiry took rows of an earlier response since
+	bool rows_moved = false;
 	//! The largest id of the files written since the snapshot in the list that came with the rows
 	optional_idx max_file_id;
 	//! The rows in the form a scan reads, built once

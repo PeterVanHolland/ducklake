@@ -497,6 +497,10 @@ RESTSelectResponse RESTMetadataManager::SelectFiles(
 		    inlined_data = std::move(response.inlined_data);
 		    return extended ? MaxFileId(response.extended_files, snapshot) : MaxFileId(response.files, snapshot);
 	    });
+	if (rows_response->rows_moved) {
+		// throws if the snapshot expired, an expiry removes rows that no file holds
+		GetSnapshotData(snapshot, false, false);
+	}
 	if (inlined_rows) {
 		(*inlined_rows)[InlinedTableName(table.GetTableId(), snapshot.schema_version)] = CommittedRows(*rows_response);
 	}

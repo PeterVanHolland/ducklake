@@ -1739,10 +1739,13 @@ string DuckLakeCatalog::ServedCatalogError(const string &message) const {
 		return message;
 	}
 	const auto &lake_name = GetName().GetIdentifierName();
+	string start;
 	string ending;
+	// the error of a commit that the server retried has a text in front of the message
+	auto ended_branch = "(?s)(.*?)" + MessagePattern(ENDED_BRANCH_FORMAT);
 	// the names of the server are not read, a name can hold the words between them
-	if (duckdb_re2::RE2::FullMatch(message, MessagePattern(ENDED_BRANCH_FORMAT), nullptr, nullptr, &ending)) {
-		return StringUtil::Format(ENDED_BRANCH_FORMAT, AttachedBranchName(), lake_name, ending);
+	if (duckdb_re2::RE2::FullMatch(message, ended_branch, &start, nullptr, nullptr, &ending)) {
+		return start + StringUtil::Format(ENDED_BRANCH_FORMAT, AttachedBranchName(), lake_name, ending);
 	}
 	if (duckdb_re2::RE2::FullMatch(message, MessagePattern(UNSERVED_CATALOG_FORMAT)) ||
 	    duckdb_re2::RE2::FullMatch(message, MessagePattern(LOST_CATALOG_FORMAT))) {

@@ -215,3 +215,76 @@ statement ok relay_db:relay_con
 DETACH relay
 
 include test/template/rest_teardown.test_template
+
+# a server in the database of the test, where a loop can drop the branch by hand beside the commit of a client
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_beside.db' AS beside (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_beside_files', METADATA_CATALOG 'beside_meta')
+
+statement ok
+CREATE TABLE beside.t (id INTEGER)
+
+statement ok
+CALL ducklake_create_branch('beside', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_beside.db' AS srvbeside (METADATA_CATALOG 'beside_meta', BRANCH 'dev')
+
+statement ok
+SET VARIABLE beside_uri = (SELECT listen_uri FROM ducklake_rest_serve('srvbeside'))
+
+set variable beside_server <variable:beside_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{beside_server}' AS cbeside (BRANCH 'dev')
+
+include test/template/gate_wait.test_template
+
+concurrentloop i 0 2
+
+onlyif i=0
+statement ok
+BEGIN
+
+onlyif i=0
+statement ok
+UPDATE beside_meta.ducklake_branch SET branch_name = NULL WHERE branch_name = 'dev'
+
+# the server cannot move the id counter while this transaction holds it, so it retries the commit
+onlyif i=0
+statement ok
+UPDATE beside_meta.ducklake_id_counter SET next_file_id = next_file_id
+
+onlyif i=0
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/{BASE_TEST_NAME}_gate.csv'
+
+onlyif i=0
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif i=0
+statement ok
+COMMIT
+
+loop wait 0 60
+
+onlyif i=1
+statement ok
+SELECT gate_wait('{TEST_DIR}/{BASE_TEST_NAME}_gate.csv', 1, {wait})
+
+endloop
+
+onlyif i=1
+statement error
+INSERT INTO cbeside.t VALUES (1)
+----
+The branch "dev" that DuckLake "cbeside" is attached at was dropped: detach it
+
+endloop
+
+statement ok
+DETACH cbeside
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('beside_uri'), '^(.*://[^/]+)', 1))

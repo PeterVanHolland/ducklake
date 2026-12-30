@@ -200,6 +200,14 @@ void DuckLakeRESTRequest::CheckSentSnapshot(const DuckLakeSnapshot &snapshot) {
 	if (catalog->RemembersSnapshot(snapshot)) {
 		return;
 	}
+	if (catalog->OnBranch()) {
+		auto branches = GetMetadataManager().LoadBranches();
+		auto branch = DuckLakeBranchChain::FindBranch(branches, catalog->AttachedBranchId());
+		if (!branch || !StringUtil::CIEquals(branch->name, catalog->AttachedBranchName())) {
+			// a request at a branch that was dropped or reset fails behind its reads
+			return;
+		}
+	}
 	auto latest = transaction->GetSnapshot();
 	auto stored = snapshot.snapshot_id == latest.snapshot_id ? latest : GetSnapshotById(snapshot.snapshot_id);
 	if (stored != snapshot) {

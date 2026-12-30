@@ -41,6 +41,12 @@ public:
 	//! The value of a property: the value of the server if it overrides it, the client value if it has one, else the
 	//! default
 	string GetProperty(const string &name, const string &client_value = string()) const;
+	//! Identifies the DuckLake and the branch that the client connected to, empty for main
+	const string &CatalogToken() const {
+		return catalog_token;
+	}
+	//! The server does not know the token of a branch, so it answers for whatever it serves
+	[[noreturn]] static void ThrowOlderServer(const string &branch_name);
 	//! What the metadata database of the server cannot hold as inlined rows, no limits before Discover
 	const RESTInliningLimits &InliningLimits() const {
 		return inlining_limits;
@@ -88,6 +94,7 @@ private:
 	string token;
 	//! Whether the server confirmed the branch that the client named
 	bool at_branch = false;
+	string catalog_token;
 	//! The database for the contexts of the conversions of Arrow. A context holds its database, so the client, which
 	//! the database owns, cannot hold a context
 	weak_ptr<DatabaseInstance> db;

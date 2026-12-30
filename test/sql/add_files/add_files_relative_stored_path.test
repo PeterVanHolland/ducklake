@@ -330,9 +330,24 @@ SELECT sum(id) FROM moved.people
 ----
 of table "people" has a relative path
 
-# a stored data path that is relative too depends on the same working directory: the file moved with it
+# with a relative data path stored, the name of the working directory is part of this path
 statement ok
-UPDATE __ducklake_metadata_moved.ducklake_metadata SET value = 'moved_from/' WHERE key = 'data_path'
+UPDATE __ducklake_metadata_moved.ducklake_metadata SET value = './moved_from/' WHERE key = 'data_path'
+
+statement ok
+UPDATE __ducklake_metadata_moved.ducklake_data_file SET path = '../' || parse_path('{WORKING_DIRECTORY}')[-1] || '/moved_from/inner/data_0.parquet'
+
+statement ok
+CALL moved.set_option('data_path', '{absolute_dir}/{BASE_TEST_NAME}_moved')
+
+statement error
+SELECT sum(id) FROM moved.people
+----
+of table "people" has a relative path
+
+# a file whose stored path begins with the relative data path moves with it
+statement ok
+UPDATE __ducklake_metadata_moved.ducklake_metadata SET value = './moved_from/' WHERE key = 'data_path'
 
 statement ok
 UPDATE __ducklake_metadata_moved.ducklake_data_file SET path = 'moved_from/inner/data_0.parquet'

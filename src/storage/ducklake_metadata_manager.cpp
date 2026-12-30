@@ -12316,6 +12316,19 @@ struct MovedFileRow {
 	int64_t file_size;
 };
 
+//! Whether a relative path leads below a relative folder from every working directory
+static bool IsBelowRelativeFolder(const string &path, const string &folder) {
+	auto folder_path = Path::FromString(folder);
+	if (folder_path.IsAbsolute()) {
+		return false;
+	}
+	auto file_path = Path::FromString(path);
+	auto &folder_names = folder_path.GetPathSegments();
+	auto &names = file_path.GetPathSegments();
+	return names.size() > folder_names.size() && names[folder_names.size()] != ".." &&
+	       std::equal(folder_names.begin(), folder_names.end(), names.begin());
+}
+
 void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 	vector<string> absolute_paths;
 	for (auto &table : PATH_TABLES) {
@@ -12365,7 +12378,7 @@ WHERE path IS NOT NULL AND old_path <> %s
 				UpdateMovedFilePaths(true);
 			}
 		}
-		if (transaction.GetCatalog().IsUnresolvedPath(path) && !DuckLakeUtil::IsWorkingDirectoryPath(old_folder)) {
+		if (transaction.GetCatalog().IsUnresolvedPath(path) && !IsBelowRelativeFolder(path, old_folder)) {
 			// the working directory would decide which file this is
 			continue;
 		}

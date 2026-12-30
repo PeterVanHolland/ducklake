@@ -416,12 +416,8 @@ string DuckLakeMetadataManager::GetInlinedTableObstacle(DuckLakeTableEntry &tabl
 		return string();
 	}
 	auto &catalog = transaction.GetCatalog();
-	auto last_change = catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change;
 	// a branch asks the table of main too, a merge copies its rows there
 	for (auto &inlined_table : inlined_tables) {
-		if (!DuckLakeTableEntry::IsCurrentInlinedDataTable(inlined_table.schema_version, last_change)) {
-			continue;
-		}
 		{
 			lock_guard<mutex> guard(inlined_column_types_lock);
 			if (compared_inlined_tables.count(inlined_table.table_name)) {
@@ -429,11 +425,16 @@ string DuckLakeMetadataManager::GetInlinedTableObstacle(DuckLakeTableEntry &tabl
 			}
 		}
 		auto obstacle = GetInlinedTableObstacle(inlined_table.table_name, table.GetTableColumns());
-		if (!obstacle.empty()) {
+		if (obstacle.empty()) {
+			lock_guard<mutex> guard(inlined_column_types_lock);
+			compared_inlined_tables.insert(inlined_table.table_name);
+			continue;
+		}
+		// a superseded table takes no rows, the metadata database is only asked for that behind a difference
+		auto last_change = catalog.GetTableSchemaVersions(transaction, table.GetTableId()).last_change;
+		if (DuckLakeTableEntry::IsCurrentInlinedDataTable(inlined_table.schema_version, last_change)) {
 			return obstacle;
 		}
-		lock_guard<mutex> guard(inlined_column_types_lock);
-		compared_inlined_tables.insert(inlined_table.table_name);
 	}
 	return string();
 }

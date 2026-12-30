@@ -693,8 +693,7 @@ bool PostgresMetadataManager::OtherTransactionsMayReadDroppedTables() {
 	if (DuckLakeMetadataManager::OtherTransactionsMayReadDroppedTables()) {
 		return true;
 	}
-	// a dropped table is gone for older snapshots too, so every open transaction in the database may read it; the
-	// sessions of other roles without pg_read_all_stats and with track_activities off show none, so they count too
+	// a drop takes the table from older snapshots too, a session that hides its transactions counts as open
 	auto result = Query(PostgresQuery(
 	    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND "
 	    "((backend_type = 'client backend' AND (xact_start IS NOT NULL OR state = 'disabled')) OR "

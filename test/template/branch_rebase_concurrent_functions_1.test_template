@@ -35,7 +35,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (50)
@@ -108,7 +108,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
 statement error party
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 # the refused rebase left no snapshot of main, no branch id and no record of a renumbering
 query IIIITT
@@ -163,7 +163,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (51)
@@ -187,7 +187,7 @@ SELECT source_snapshot, snapshot FROM ducklake_rebase_branch('dl', 'beside')
 statement error party
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name beside - but another transaction has dropped or merged it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to merge branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 query II party
 SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
@@ -205,7 +205,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (52)
@@ -237,7 +237,7 @@ ORDER BY branch_id
 # a branch that shares no table with the rebase inserts behind its call on once, which makes one attempt
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'other')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'other', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok once
 BEGIN
@@ -302,7 +302,7 @@ CALL ducklake_drop_branch('dl', 'beside')
 statement error rebase
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 # a merge of the branch lands behind the call, the commit finds its row gone
 statement ok
@@ -310,7 +310,7 @@ CALL ducklake_create_branch('dl', 'beside')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS beside (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside')
+    METADATA_CATALOG '{writer_catalog}', BRANCH 'beside', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO beside.t VALUES (53)
@@ -334,7 +334,7 @@ SELECT source_snapshot, snapshot FROM ducklake_merge_branch('dl', 'beside')
 statement error rebase
 COMMIT
 ----
-<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged or rebased it already\n
+<REGEX>:.*transaction\.\nTransaction conflict - attempting to rebase branch with name beside - but another transaction has dropped, merged, rebased or reset it already\n
 
 # main holds a snapshot per commit that landed and none of a refused one, the two merges brought their rows
 query IT

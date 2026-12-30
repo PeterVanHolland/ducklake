@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_write_refused.test
-# description: A REST client at a branch is refused what an attach there is, another catalog and a read across a flush
+# description: A REST client at a branch is refused what an attach there is and another catalog
 # group: [rest]
 
 require json

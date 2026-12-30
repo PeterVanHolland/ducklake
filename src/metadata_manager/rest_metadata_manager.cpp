@@ -938,6 +938,11 @@ RESTTableChangesResponse RESTMetadataManager::GetTableChanges(
 		                       inlined_data = std::move(response.inlined_data);
 		                       return MaxFileId(response.insertions, response.deletions, snapshot);
 	                       });
+	if (rows_response->rows_moved) {
+		// throws if the start or the end expired, an expiry removes changes that no file holds
+		GetSnapshotData(start_snapshot, false, false);
+		GetSnapshotData(snapshot, false, false);
+	}
 	if (inlined_rows) {
 		(*inlined_rows)[InlinedTableName(table.GetTableId(), snapshot.schema_version)] = CommittedRows(*rows_response);
 	}

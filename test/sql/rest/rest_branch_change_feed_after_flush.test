@@ -115,4 +115,49 @@ SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dev', 'ma
 statement ok con1
 COMMIT
 
+# an expiry removes a row ahead of the flush, so the feeds that end or start at the expired snapshot are refused
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (6), (7)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 6
+
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con2
+BEGIN TRANSACTION
+
+query II con1
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 1, 7)
+----
+7	28
+
+query II con2
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 7, 8)
+----
+2	13
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake_dev', versions => [7])
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake_dev')
+
+statement error con1
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 1, 7)
+----
+No snapshot found at version 7
+
+statement error con2
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 7, 8)
+----
+No snapshot found at version 7
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+ROLLBACK
+
 include test/template/rest_teardown.test_template

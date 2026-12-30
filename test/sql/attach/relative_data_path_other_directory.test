@@ -208,3 +208,45 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH getvariable('relative
 
 statement ok
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+
+# an attach with a relative data path looks for files once, at its first commit of them, with an absolute one never
+statement ok
+SET VARIABLE absolute_test_dir = CASE WHEN '{TEST_DIR}'[1] = '/' THEN '{TEST_DIR}' ELSE '{WORKING_DIRECTORY}/{TEST_DIR}' END
+
+foreach form,lookups relative,1 absolute,0
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = getvariable('{form}_test_dir') || '/relative_data_path_files/' WHERE key = 'data_path'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO lake.t SELECT range AS id FROM range(300, 400)
+
+statement ok
+INSERT INTO lake.t SELECT range AS id FROM range(400, 500)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) = {lookups} FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%inherits_data_path%'
+----
+true
+
+endloop
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+650	203425

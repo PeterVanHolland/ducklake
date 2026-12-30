@@ -2044,7 +2044,7 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_bran
 			                      "attach this one with a METADATA_CATALOG of its own",
 			                      MetadataDatabaseName(), other_name);
 		}
-		if (shares_metadata_catalog && same_metadata_database) {
+		if (shares_metadata_catalog && (switches_branch || same_metadata_database)) {
 			bound_metadata_database = other.bound_metadata_database;
 		}
 	}

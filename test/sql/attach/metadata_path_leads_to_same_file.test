@@ -53,3 +53,40 @@ FROM third.t ORDER BY ALL
 ----
 1
 2
+
+# the DuckLakes still share a metadata database after a branch switch that spells its path in another way
+statement ok
+CREATE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/{BASE_TEST_NAME}_switched.sqlite',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_switched')
+
+statement ok
+ATTACH 'ducklake:s' AS switched (METADATA_CATALOG 'switched_meta', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE switched.t AS SELECT 1 AS i
+
+statement ok
+ATTACH 'ducklake:s' AS beside (METADATA_CATALOG 'switched_meta')
+
+statement ok
+CREATE OR REPLACE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/./{BASE_TEST_NAME}_switched.sqlite',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_switched')
+
+statement ok
+CALL ducklake_switch_branch('switched', 'main')
+
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:s' AS beside (METADATA_CATALOG 'switched_meta', BRANCH 'missing')
+----
+No branch with the name "missing" exists
+
+query I
+FROM beside.t
+----
+1
+
+statement ok con2
+ROLLBACK

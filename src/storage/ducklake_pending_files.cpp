@@ -110,15 +110,15 @@ void DuckLakePendingFiles::KeepExisting(ClientContext &context, const vector<str
 	state->kept_files.insert(file_paths.begin(), file_paths.end());
 }
 
-string DuckLakePendingFiles::CanonicalPath(FileSystem &fs, const string &file_path) {
-	auto normalized = StringUtil::Replace(file_path, "\\", "/");
+string DuckLakePendingFiles::CanonicalPath(FileSystem &fs, const string &file_path, bool exact_name) {
+	auto normalized = exact_name ? file_path : StringUtil::Replace(file_path, "\\", "/");
 	auto parsed = Path::FromString(normalized);
 	if (parsed.IsLocal()) {
 		return fs.CanonicalizePath(normalized);
 	}
 	// key remote paths by authority and path so scheme aliases and query strings match
 	auto path_start = parsed.GetScheme().size();
-	auto query_start = normalized.find('?', path_start);
+	auto query_start = exact_name ? string::npos : normalized.find('?', path_start);
 	auto path_end = query_start == string::npos ? normalized.size() : query_start;
 	return normalized.substr(path_start, path_end - path_start);
 }

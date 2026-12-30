@@ -37,7 +37,8 @@ public:
 	//! Stops tracking files that a transaction holds
 	static void Release(ClientContext &context, const vector<string> &file_names);
 	//! The path that the orphan cleanup compares, differently spelled paths to the same file match
-	static string CanonicalPath(FileSystem &fs, const string &file_path);
+	//! An exact name keeps its case, its backslashes and its query string
+	static string CanonicalPath(FileSystem &fs, const string &file_path, bool exact_name = false);
 	//! Adds the files that the statements of the database are writing
 	static void GetPendingFiles(DatabaseInstance &db, vector<string> &result);
 

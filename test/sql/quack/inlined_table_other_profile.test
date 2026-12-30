@@ -165,3 +165,38 @@ SELECT id, s, len(s) FROM dl.r ORDER BY id
 2	it's	4
 4	a\x41b	6
 6	c\x43d	6
+
+# a merge decodes the strings that a direct attach kept as bytes in the inlined data table of a branch
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.own VALUES (6, 'ü')
+
+statement ok
+SET VARIABLE branch_table = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE branch_id > 0)
+
+set variable branch_table <variable:branch_table>
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE {branch_table} ALTER COLUMN s TYPE BLOB USING encode(s)')
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query ITI
+SELECT id, s, len(s) FROM dl.own WHERE s > 'plain' ORDER BY id
+----
+6	ü	1

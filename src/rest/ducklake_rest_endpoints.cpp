@@ -406,8 +406,9 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 	auto result = make_uniq<RESTInlinedRows>();
 	unique_ptr<ColumnDataCollection> collection;
 	for (auto &inlined_table : inlined_tables) {
-		auto table_at_version = request.catalog->GetTableAtSchemaVersion(*request.transaction, table.GetTableId(),
-		                                                                 inlined_table.schema_version);
+		// a table a branch registered binds through the version rows of that branch
+		auto table_at_version = request.catalog->GetTableAtSchemaVersion(
+		    *request.transaction, table.GetTableId(), inlined_table.schema_version, inlined_table.branch_id);
 		if (!table_at_version) {
 			continue; // LCOV_EXCL_LINE: every schema version of an inlined table has its table
 		}
@@ -1454,6 +1455,11 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 		next_request = nullptr;
 		if (i + 1 < requests.size()) {
 			next_request = requests[i + 1].get();
+		}
+		auto type = requests[i]->type;
+		if (type != RESTCommitRequestType::CREATE_BRANCH && type != RESTCommitRequestType::DROP_BRANCH) {
+			// a change of a branch checks the version ahead of this
+			catalog.VerifyWritable();
 		}
 		Apply(*requests[i]);
 	}

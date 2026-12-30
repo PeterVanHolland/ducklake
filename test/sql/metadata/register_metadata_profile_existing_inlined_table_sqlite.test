@@ -448,3 +448,87 @@ query I
 SELECT DISTINCT message FROM duckdb_logs WHERE message LIKE 'DuckLake writes the rows of table%'
 ----
 DuckLake writes the rows of table "r" to files instead of inlining them, because column "s" of its inlined data table is BLOB in the metadata database, which the metadata profile creates as VARCHAR
+
+statement ok
+DETACH dl
+
+# a branch writes its rows to files too, a merge would copy them into the inlined data table of main
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT", "VARCHAR"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER", "VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'plain')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["STRUCT", "MAP", "LIST", "FLOAT", "DOUBLE", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS", "VARIANT"], "column_type_overrides": {"FLOAT": "VARCHAR", "DOUBLE": "VARCHAR", "NULL": "INTEGER"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dl_text (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dev (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (2, 'it''s'), (3, '\x41')
+
+query ITI
+SELECT id, s, len(s) FROM dev.t ORDER BY id
+----
+1	plain	5
+2	it's	4
+3	\x41	4
+
+statement ok
+CALL ducklake_merge_branch('dl_text', 'dev')
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	plain	5
+2	it's	4
+3	\x41	4
+
+# a merge encodes the strings of a branch for a table of main that keeps them as bytes
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS dl_files (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl_files.late (id INTEGER, s VARCHAR)
+
+statement ok
+CALL ducklake_create_branch('dl_files', 'late')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/profile_existing_inlined_sqlite_branch.db' AS late (DATA_PATH '{TEST_DIR}/profile_existing_inlined_sqlite_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'late')
+
+statement ok
+INSERT INTO late.late VALUES (1, '\x41')
+
+statement error
+CALL ducklake_merge_branch('dl', 'late')
+----
+Cannot merge branch "late" yet, column "s" of its inlined data table is VARCHAR in the metadata database, which the metadata profile creates as BLOB
+
+statement ok
+INSERT INTO dl.late VALUES (2, 'main')
+
+statement ok
+CALL ducklake_merge_branch('dl_text', 'late')
+
+query ITI
+SELECT id, s, len(s) FROM dl.late ORDER BY id
+----
+1	\x41	4
+2	main	4

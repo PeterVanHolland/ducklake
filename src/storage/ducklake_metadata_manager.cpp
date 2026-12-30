@@ -6152,6 +6152,16 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	string inlined_segments = on_branch ? ", CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), data.begin_segment, "
 	                                      "CAST(NULL AS BIGINT)"
 	                                    : "";
+	string previous_delete_end;
+	if (!read_chain) {
+		// only a change feed dates the files that ended at expired snapshots
+		delete_file_segments = ", false AS undated_end" + delete_file_segments;
+		file_delete_segments =
+		    ",\n\tCOALESCE(previous_delete.end_snapshot < data.end_snapshot, previous_delete.path IS NULL)" +
+		    file_delete_segments;
+		inlined_segments = ", false" + inlined_segments;
+		previous_delete_end = ",\n\t\tend_snapshot";
+	}
 
 	// Check if we have an inlined deletion table for this table (usually cached, no DB hit)
 	auto inlined_table_name = GetInlinedDeletionTableName(table_id, end_snapshot, include_local_changes, read_chain);
@@ -6221,20 +6231,20 @@ main_results AS (
 		file_size_bytes,
 		footer_size,
 		encryption_key,
-		format%s{FILE_COUNTS},
-		end_snapshot
+		format%s{FILE_COUNTS}%s
 	FROM {DELETE_FILES}
 	WHERE table_id = %d AND begin_snapshot %s
 	ORDER BY data_file_id ASC%s, begin_snapshot DESC%s
 ) AS previous_delete
 USING (data_file_id))",
-		                          segment_column, table_id.index, bound, segment_order, delete_id_order);
+		                          segment_column, previous_delete_end, table_id.index, bound, segment_order,
+		                          delete_id_order);
 	};
 
 	// Main query: partial deletes from delete_file table and full file deletes
 	query +=
 	    StringUtil::Format(R"(
-SELECT %s, current_delete.begin_snapshot, false AS file_deleted, false AS undated_end%s FROM (
+SELECT %s, current_delete.begin_snapshot, false AS file_deleted%s FROM (
 	SELECT data_file_id, begin_snapshot%s, path, path_is_relative, file_size_bytes, footer_size, encryption_key, format,
 		partial_max{FILE_COUNTS}
 	FROM %s
@@ -6250,8 +6260,7 @@ WHERE %s
 
 UNION ALL
 
-SELECT %s, data.end_snapshot, true,
-	COALESCE(previous_delete.end_snapshot < data.end_snapshot, previous_delete.path IS NULL)%s FROM (
+SELECT %s, data.end_snapshot, true%s FROM (
 	SELECT *
 	FROM {DATA_FILES}
 	WHERE table_id = %d AND end_snapshot >= %d AND end_snapshot <= {SNAPSHOT_ID}%s
@@ -6294,7 +6303,7 @@ UNION ALL
 SELECT data.data_file_id, %s, data.row_id_start, data.record_count, data.mapping_id, %s,
        %s,
        %s,
-       inlined_dels.min_snapshot, false, false%s
+       inlined_dels.min_snapshot, false%s
 FROM {DATA_FILES} data
 JOIN inlined_dels ON data.data_file_id = inlined_dels.file_id
 WHERE data.table_id = %d
@@ -6352,7 +6361,7 @@ FROM main_results
 		entry.previous_delete_file = ReadDeleteFile(table, row, col_idx, IsEncrypted());
 		entry.snapshot_id = row.GetValue<idx_t>(col_idx++);
 		entry.file_deleted = row.GetValue<bool>(col_idx++);
-		auto undated_end = row.GetValue<bool>(col_idx++);
+		bool undated_end = !read_chain && row.GetValue<bool>(col_idx++);
 		auto lost_file = rewrite_snapshots.lost_files.find(file_id);
 		if (entry.file_deleted && lost_file != rewrite_snapshots.lost_files.end()) {
 			// the delete files that dated the rows are gone
@@ -6413,7 +6422,7 @@ FROM main_results
 	if (dates_copied_rows && !on_branch) {
 		SetPreviousDeleteFiles(files);
 	}
-	if (!undated_ends.empty() && !read_chain) {
+	if (!undated_ends.empty()) {
 		DateExpiredEnds(table, end_snapshot, files, undated_ends, row_dates);
 	}
 	if (!row_dates.empty()) {

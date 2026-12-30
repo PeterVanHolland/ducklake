@@ -1326,9 +1326,20 @@ AND ((%s AND (%s OR %s)) OR ((%s OR %s) AND %s));)",
 static string LateDeleteFilesSql(const string &delete_files) {
 	return StringUtil::Format(R"((
 	SELECT table_id, data_file_id, MIN(end_snapshot) AS end_snapshot, MAX(begin_snapshot) AS begin_snapshot
-	FROM %s WHERE begin_snapshot > end_snapshot GROUP BY table_id, data_file_id
+	FROM %s del_src WHERE begin_snapshot > end_snapshot GROUP BY table_id, data_file_id
 ))",
 	                          delete_files);
+}
+
+//! Leaves out the data files that main rewrote before the fork and ended after it, the branch reads the rewritten file
+static string LateEndedFilesFilter(const DuckLakeBranchChain &chain, const string &alias, const string &delete_files) {
+	auto fork = chain.SegmentCap(0);
+	if (!fork.IsValid()) {
+		return string();
+	}
+	return StringUtil::Format(" AND %s.data_file_id NOT IN (SELECT data_file_id FROM %s late WHERE end_snapshot <= "
+	                          "{SNAPSHOT_ID} AND end_snapshot <= %d AND begin_snapshot > %d)",
+	                          alias, LateDeleteFilesSql(delete_files), fork.GetIndex(), fork.GetIndex());
 }
 
 void DuckLakeMetadataManager::MigrateMergedPartialMax() {
@@ -1396,9 +1407,11 @@ WHERE data.data_file_id = late.data_file_id AND data.end_snapshot < late.begin_s
 	    "Failed to end the files that DuckDB 1.4 rewrote at their last delete while migrating DuckLake: ");
 }
 
-string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id) {
+string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id,
+                                                        optional_ptr<const DuckLakeBranchChain> read_chain) {
 	auto load = [&]() {
-		auto result = Query("SELECT table_id, data_file_id, begin_snapshot FROM " + LateDeleteFilesSql(DeleteFiles()));
+		auto delete_files = DeleteFileSource(WritesFileVisibilityEvents(), ReadChain(read_chain), "{METADATA_CATALOG}");
+		auto result = Query("SELECT table_id, data_file_id, begin_snapshot FROM " + LateDeleteFilesSql(delete_files));
 		result->ThrowIfError("Failed to get the late delete files from DuckLake: ");
 		unordered_map<idx_t, map<idx_t, idx_t>> files;
 		for (auto &row : *result) {
@@ -1407,8 +1420,8 @@ string DuckLakeMetadataManager::GetLateDeleteFileTuples(optional_idx table_id) {
 		return files;
 	};
 	shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>> late_delete_files;
-	if (table_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction()) {
-		// a rollback can bring back files that this list lacks
+	if (read_chain || (table_id.IsValid() && transaction.ExpiredSnapshotsInMetadataTransaction())) {
+		// a rollback can bring back files that this list lacks, another chain reads other files
 		late_delete_files = make_shared_ptr<const unordered_map<idx_t, map<idx_t, idx_t>>>(load());
 	} else {
 		// an expiry reads every table and needs no file that another expiry removed
@@ -5889,6 +5902,7 @@ WHERE data.table_id=%d AND {SNAPSHOT_ID} >= data.begin_snapshot AND ({SNAPSHOT_I
 	    select_list,
 	    DataFileSource(file_events, chain, metadata_table_prefix, table_id.index, partition_files.file_ids),
 	    stats_join_list, delete_files, table_id.index);
+	query += LateEndedFilesFilter(chain, "data", DeleteFileSource(file_events, metadata_table_prefix, table_id.index));
 
 	if (!filter_result.where_conditions.empty()) {
 		query += "\nAND " + filter_result.where_conditions;
@@ -6188,7 +6202,7 @@ DuckLakeMetadataManager::GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSn
 	// a rewrite and a late delete file end a data file whose other rows live on
 	string rewrite_end_filter;
 	string rewrite_end_condition;
-	auto late_delete_files = GetLateDeleteFileTuples(table_id.index);
+	auto late_delete_files = GetLateDeleteFileTuples(table_id.index, read_chain);
 	if (!late_delete_files.empty()) {
 		rewrite_end_filter = StringUtil::Format(" AND (data_file_id, end_snapshot) NOT IN (%s)", late_delete_files);
 	}
@@ -12149,13 +12163,14 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 	vector<DuckLakeTableSizeInfo> table_sizes;
 	auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto &chain = transaction.GetCatalog().AttachedChain();
+	auto main_delete_files = DeleteFileSource(WritesFileVisibilityEvents(), "{METADATA_CATALOG}");
 	// a branch counts the delete file its scan reads per data file, the chosen one of a data file of its view
 	auto delete_files = DeleteFiles();
 	if (chain.OnBranch()) {
 		auto live_data_file = StringUtil::Format(
 		    "EXISTS (SELECT 1 FROM %s data WHERE data.data_file_id = del_src.data_file_id AND {SNAPSHOT_ID} >= "
-		    "data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
-		    DataFiles());
+		    "data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL)%s)",
+		    DataFiles(), LateEndedFilesFilter(chain, "data", main_delete_files));
 		delete_files = "(" +
 		               ChosenDeleteFiles(chain, DeleteFiles(),
 		                                 "{SNAPSHOT_ID} >= del_src.begin_snapshot AND ({SNAPSHOT_ID} < "
@@ -12163,7 +12178,8 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 		                                     live_data_file) +
 		               ")";
 	}
-	auto result = Query(snapshot, StringUtil::Format(R"(
+	auto result =
+	    Query(snapshot, StringUtil::Format(R"(
 SELECT
 	schema_id, table_id, table_name, table_uuid,
 	data_file_info.file_count AS data_file_count,
@@ -12173,7 +12189,7 @@ SELECT
 FROM {METADATA_CATALOG}.ducklake_table tbl, LATERAL (
 	SELECT COUNT(*) file_count, SUM(file_size_bytes) total_file_size
 	FROM %s df
-	WHERE df.table_id = tbl.table_id AND {SNAPSHOT_ID} >= begin_snapshot AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)
+	WHERE df.table_id = tbl.table_id AND {SNAPSHOT_ID} >= begin_snapshot AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)%s
 ) data_file_info, LATERAL (
 	SELECT COUNT(*) file_count, SUM(file_size_bytes) total_file_size
 	FROM %s df
@@ -12181,8 +12197,8 @@ FROM {METADATA_CATALOG}.ducklake_table tbl, LATERAL (
 ) delete_file_info
 WHERE %s
 )",
-	                                                 DataFiles(), delete_files,
-	                                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));
+	                                       DataFiles(), LateEndedFilesFilter(chain, "df", main_delete_files),
+	                                       delete_files, LiveRowFilter(row_visibility, chain, "tbl", "table")));
 	for (auto &row : *result) {
 		DuckLakeTableSizeInfo table_size;
 		table_size.schema_id = SchemaIndex(row.GetValue<idx_t>(0));

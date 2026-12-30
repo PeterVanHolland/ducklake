@@ -1137,3 +1137,44 @@ statement ok
 DETACH dl
 
 endloop
+
+# a branch writes its rows to files too, a merge would copy them into the inlined data table of main
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_branch.db' AS dl (DATA_PATH '{TEST_DIR}/profile_existing_inlined_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 'plain')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_branch.db' AS dl_bytes (DATA_PATH '{TEST_DIR}/profile_existing_inlined_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_existing_inlined_branch.db' AS dev (DATA_PATH '{TEST_DIR}/profile_existing_inlined_branch', METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (2, 'it''s'), (3, '\x41')
+
+statement ok
+CALL ducklake_merge_branch('dl_bytes', 'dev')
+
+query ITI
+SELECT id, s, len(s) FROM dl.t ORDER BY id
+----
+1	plain	5
+2	it's	4
+3	\x41	4

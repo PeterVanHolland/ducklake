@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_branch_change_feed_after_flush.test
-# description: A REST transaction at a branch reads the inherited changes of inlined rows once after main flushes them
+# description: A REST transaction at a branch reads the changes of inlined rows once after main or the branch flushes
 # group: [rest]
 
 include test/template/rest_setup.test_template
@@ -69,6 +69,48 @@ query II con1
 SELECT count(*), sum(i) FROM dev.t
 ----
 2	4
+
+statement ok con1
+COMMIT
+
+# the same for rows that the branch inlines and flushes itself
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (4), (5)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 4
+
+statement ok con1
+BEGIN TRANSACTION
+
+query II con1
+SELECT count(*), sum(i) FROM dev.t
+----
+3	9
+
+query II con1
+SELECT count(*), count(DISTINCT rowid) FROM ducklake_table_changes('dev', 'main', 't', 1, 5)
+----
+7	5
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake_dev')
+
+query II con1
+SELECT count(*), sum(i) FROM dev.t
+----
+3	9
+
+query IIII con1
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dev', 'main', 't', 1, 5) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+2	2	insert	3
+3	1	delete	2
+4	3	insert	4
+4	4	insert	5
+5	3	delete	4
 
 statement ok con1
 COMMIT

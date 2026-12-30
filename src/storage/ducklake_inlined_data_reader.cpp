@@ -383,11 +383,14 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		if (constant_size) {
 			row_bytes = constant_row_bytes;
 		} else if (!single_page) {
-			// rows that fit a page for certain need no keys, otherwise a first page of one row measures their size
+			// rows that fit a page for certain need no keys, otherwise first pages of one row measure their size
 			vector<LogicalType> source_types(expected_types.begin(),
 			                                 expected_types.begin() + NumericCast<int64_t>(source_columns.size()));
 			fits_one_page = metadata_manager.InlinedDataFits(table_name, source_columns, source_types, page_bytes);
 			read_by_keys = !fits_one_page;
+			// an unread row counts as large as a page, a single small one says little about the others
+			row_bytes = page_bytes;
+			page.limit = 1;
 		}
 	}
 	if (read_by_keys && key_position == keys.size() && !ReadNextKeys()) {
@@ -402,18 +405,15 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		limit = 0;
 	} else if (!read_by_keys) {
 		limit = MaxValue<idx_t>(1, page_bytes / MaxValue<idx_t>(1, row_bytes));
-	} else if (row_bytes == 0) {
-		limit = 1;
-	} else if (key_page.offset <= page_bytes / largest_row_bytes) {
-		// every key read so far fits a page at the size of the largest rows, a range reads whole vectors of values
-		limit = keys.size() - key_position;
+	} else if (key_page.offset <= page_bytes / MaxValue(row_bytes, largest_row_bytes)) {
+		// every key read so far fits a page at the size of the rows read, but the next rows can be larger
+		limit = MinValue<idx_t>(keys.size() - key_position, page.limit * PAGE_GROWTH);
 	} else if (row_bytes > small_row_bytes) {
 		limit = 1;
 	} else {
 		limit = MinValue<idx_t>(page.limit * PAGE_GROWTH, page_bytes / row_bytes);
 	}
 	page.limit = limit;
-	bool measures_row = read_by_keys && row_bytes == 0;
 
 	unique_ptr<QueryResult> query_result;
 	DuckLakeInlinedDataPage rows_page;
@@ -476,11 +476,6 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 		largest_row_bytes = MaxValue(largest_row_bytes, page_row_bytes);
 		// a large row weighs on the next pages until rows of the measured size follow
 		row_bytes = MaxValue<idx_t>(page_row_bytes, row_bytes / PAGE_GROWTH);
-	}
-	if (measures_row && row_bytes <= small_row_bytes && key_position < keys.size()) {
-		// a small measured row is read again with the next rows instead of in a vector of its own
-		key_position--;
-		return LoadNextPage(context);
 	}
 	MapDeletedRows();
 	page.offset += row_count;

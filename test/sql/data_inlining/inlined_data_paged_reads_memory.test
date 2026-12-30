@@ -58,6 +58,16 @@ INSERT INTO dl.mixed SELECT {i}, repeat('A', 4194304);
 
 endloop
 
+# a small first row does not let the next page hold every remaining large row either
+statement ok
+CREATE TABLE dl.small_first (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 100);
+
+statement ok
+INSERT INTO dl.small_first VALUES (0, 'small');
+
+statement ok
+INSERT INTO dl.small_first SELECT i, repeat('A', 1048576) FROM range(1, 81) t(i);
+
 # the last rows of a table of large values are read one per query too, a range of them reads their whole vector
 statement ok
 CREATE TABLE dl.tail (id INTEGER, c VARCHAR);
@@ -92,6 +102,24 @@ query III
 SELECT count(*), sum(id), sum(length(c)) FROM dl.mixed
 ----
 17	136	67108869
+
+query III
+SELECT count(*), sum(id), sum(length(c)) FROM dl.small_first
+----
+81	3240	83886085
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'small_first');
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'small_first')
+----
+1
+
+query III
+SELECT count(*), sum(id), sum(length(c)) FROM dl.small_first
+----
+81	3240	83886085
 
 query III
 SELECT count(*), sum(id), sum(length(c)) FROM dl.tail

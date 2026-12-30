@@ -13,7 +13,7 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_data_paged_flush_row_groups', DATA_INLINING_ROW_LIMIT 200000)
 
-# the first row measures the size of the rows, and is read again with the rows after it
+# the catalog knows that the rows fit a page, so the flush reads them in whole vectors
 statement ok
 CREATE TABLE dl.t (id INTEGER, s VARCHAR);
 

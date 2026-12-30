@@ -200,3 +200,43 @@ query ITI
 SELECT id, s, len(s) FROM dl.own WHERE s > 'plain' ORDER BY id
 ----
 6	ü	1
+
+# another client creates the inlined data table of main behind this attachment, the merge reads its column types
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS files (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 0, METADATA_CATALOG 'files_meta')
+
+statement ok
+CREATE TABLE files.late (s VARCHAR)
+
+statement ok
+CALL ducklake_create_branch('files', 'late')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (DATA_PATH '{DATA_PATH}/quack_other_profile', DATA_INLINING_ROW_LIMIT 10, METADATA_CATALOG 'late_meta', BRANCH 'late')
+
+statement ok
+INSERT INTO late.late VALUES ('\x41')
+
+statement ok
+SET VARIABLE branch_table = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE branch_id > 0)
+
+set variable branch_table <variable:branch_table>
+
+statement ok
+SET VARIABLE main_table = regexp_replace('{branch_table}', '_[0-9]+$', '')
+
+set variable main_table <variable:main_table>
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'CREATE TABLE {main_table} AS SELECT * REPLACE (encode(s) AS s) FROM {branch_table} LIMIT 0')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'INSERT INTO ducklake_inlined_data_tables SELECT * REPLACE (''{main_table}'' AS table_name, 0 AS branch_id, 0 AS begin_snapshot) FROM ducklake_inlined_data_tables WHERE table_name = ''{branch_table}''')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'late')
+
+query I
+SELECT * FROM quack_query_by_name('__ducklake_metadata_dl', 'SELECT decode(s) FROM {main_table}')
+----
+\x41

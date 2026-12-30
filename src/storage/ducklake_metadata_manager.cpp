@@ -8287,8 +8287,17 @@ string DuckLakeMetadataManager::GetMergedInlinedObstacle(DuckLakeSnapshot snapsh
 			}
 		}
 	}
-	auto branch_types = GetInlinedColumnTypes(branch_table);
-	auto main_types = main_table.empty() ? nullptr : GetInlinedColumnTypes(main_table);
+	auto read_types = [&](const Identifier &inlined_table_name) {
+		auto types = GetInlinedColumnTypes(inlined_table_name);
+		if (!types && RegisteredInlinedTableExists(inlined_table_name)) {
+			// the Quack catalog of a client can miss a table that another client created
+			ClearCache();
+			types = GetInlinedColumnTypes(inlined_table_name);
+		}
+		return types;
+	};
+	auto branch_types = read_types(branch_table);
+	auto main_types = main_table.empty() ? nullptr : read_types(main_table);
 	for (auto &col : table.GetTableColumns()) {
 		auto branch_type = FindColumnType(branch_types, col.name);
 		if (!branch_type) {

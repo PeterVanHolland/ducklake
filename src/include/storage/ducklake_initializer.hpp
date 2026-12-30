@@ -23,6 +23,8 @@ public:
 
 public:
 	void Initialize();
+	//! Whether this database can be the metadata database of the DuckLake
+	static bool IsMetadataDatabase(const DuckLakeCatalog &catalog, AttachedDatabase &database);
 
 private:
 	void InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema);
@@ -31,9 +33,7 @@ private:
 	void LoadExistingDuckLakeWithRetries(DuckLakeTransaction &transaction);
 	void AttachMetadata(DuckLakeTransaction &transaction);
 	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
-	void CheckMetadataCatalogName(DuckLakeTransaction &transaction);
-	//! Whether this database, which has the name of the metadata catalog, can be the metadata database
-	bool IsMetadataDatabase(DuckLakeTransaction &transaction, AttachedDatabase &database);
+	void CheckMetadataCatalogName();
 	//! The database file that the ATTACH of the metadata catalog gives to the path manager of DuckDB, empty if it
 	//! gives none, and its access mode, which is read-write when the statement has several access options
 	string MetadataDatabaseFile(DuckLakeTransaction &transaction, const string &attach_query, AccessMode &access_mode);

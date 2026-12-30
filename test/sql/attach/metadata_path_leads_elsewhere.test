@@ -116,6 +116,16 @@ COMMIT
 statement ok
 ATTACH '~/meta.db' AS second (TYPE ducklake, METADATA_CATALOG 'meta')
 
+query I
+FROM second.t
+----
+100
+
+statement error
+FROM lake.t
+----
+The metadata database "meta" of DuckLake "lake" was detached
+
 statement ok con2
 BEGIN
 

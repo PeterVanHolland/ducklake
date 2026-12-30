@@ -267,3 +267,76 @@ SELECT (SELECT list(id ORDER BY id) FROM ducklake_table_deletions('x', 'main', '
        (SELECT list(id ORDER BY id) FROM x.t AT (VERSION => 4))
 ----
 [1]	[1, 2, 4]
+
+statement ok
+DETACH x
+
+# a pick of the last delete of the file deletes its row alone, and a branch made before that delete reads no row twice
+unzip data/old_ducklake/rewritten_late_deletes.db.gz {TEST_DIR}/v03_rewritten_late_deletes_branches.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_branches.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'branch_meta',
+ AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+CALL ducklake_create_branch('x', 'early', version => 3)
+
+statement ok
+CALL ducklake_create_branch('x', 'middle', version => 4)
+
+statement ok
+CALL ducklake_create_branch('x', 'middle_u', version => 12)
+
+statement ok
+CALL ducklake_create_branch('x', 'late')
+
+foreach branch early middle middle_u late
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_branches.db' AS {branch}
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes/', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'branch_meta',
+ BRANCH '{branch}', DATA_INLINING_ROW_LIMIT 10)
+
+endloop
+
+query IIIII
+CALL ducklake_cherry_pick('early', 'main', 5)
+----
+main	t	0	0	1
+
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM early.t),
+       (SELECT list(id ORDER BY id) FROM late.t AT (VERSION => 4)),
+       (SELECT list(id ORDER BY id) FROM middle.t AT (VERSION => 3)),
+       (SELECT count(*) - count(DISTINCT id) FROM middle.t)
+----
+[2, 3, 4]	[1, 2, 4]	[1, 2, 3, 4]	0
+
+# the sizes of a branch count neither the file that the rewritten one replaces nor its delete file
+query II
+SELECT file_count, delete_file_count FROM ducklake_table_info('middle_u') WHERE table_name = 'u'
+----
+2	0
+
+# a server of a branch looks at the branch behind all that it reads for a deletion feed, the late delete files too
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('late'))
+
+set variable served_late <variable:listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{served_late}' AS served (BRANCH 'late')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT list(id ORDER BY id) FROM ducklake_table_deletions('served', 'main', 't', 5, 5)
+----
+[1]
+
+query I
+SELECT last(contains(query, 'ducklake_branch;') ORDER BY timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true

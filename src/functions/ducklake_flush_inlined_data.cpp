@@ -376,17 +376,23 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 	// the reads of a scan of the branch, the deletions before the files and without local changes
 	auto files = transaction.GetMetadataManager().GetFilesForTable(table, snapshot, nullptr, false);
 	transaction.VerifyAttachedBranchRow();
-	for (auto &file_entry : files) {
+	for (idx_t file_idx = 0; file_idx < files.size(); file_idx++) {
+		auto &file_entry = files[file_idx];
 		auto &moved_deletions = file_entry.own_inlined_deletions;
 		if (moved_deletions.empty()) {
 			continue;
 		}
 		DuckLakeDeletesWithSnapshots deletions(context);
-		if (file_entry.delete_file_id.IsValid()) {
-			// the delete file of the view, the file of an ancestor up to the cap of the segment that wrote it
-			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(
-			    context, file_entry.delete_file, optional_idx(), file_entry.delete_snapshot_filter_max);
-			MergeDeletesWithSnapshots(existing_deletions, file_entry.delete_file_begin_snapshot.GetIndex(), deletions);
+		// a data file is listed once for each delete file of the view, the new one takes the rows of them all
+		for (idx_t entry_idx = file_idx; entry_idx < files.size(); entry_idx++) {
+			auto &entry = files[entry_idx];
+			if (entry.file_id.index != file_entry.file_id.index || !entry.delete_file_id.IsValid()) {
+				break;
+			}
+			// the file of an ancestor up to the cap of the segment that wrote it
+			auto existing_deletions = DuckLakeDeleteFilter::ScanDeleteFile(context, entry.delete_file, optional_idx(),
+			                                                               entry.delete_snapshot_filter_max);
+			MergeDeletesWithSnapshots(existing_deletions, entry.delete_file_begin_snapshot.GetIndex(), deletions);
 		}
 		MergeDatedDeletes(file_entry.inherited_inlined_deletions, deletions);
 		MergeDatedDeletes(moved_deletions, deletions);

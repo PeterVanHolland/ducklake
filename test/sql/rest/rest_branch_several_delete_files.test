@@ -1,0 +1,83 @@
+# name: test/sql/rest/rest_branch_several_delete_files.test
+# description: A REST client at a branch deletes from a data file with several delete files as a direct attach does
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 0)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT range AS i FROM range(200)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range FROM range(1000, 1200)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i >= 1100
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i < 20
+
+# an older release could leave a data file with two live delete files, here the delete file of the second data file
+# becomes one of the first, which then lacks the rows 100 to 199 since the snapshot 3 and 0 to 19 since the snapshot 4
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_delete_file SET data_file_id = 0
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'direct', version => 4)
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS direct (
+    METADATA_CATALOG '__ducklake_metadata_rest_lake', BRANCH 'direct')
+
+query I
+DELETE FROM dev.t WHERE i = 50
+----
+1
+
+statement ok rest_db:rest_server_con
+DELETE FROM direct.t WHERE i = 50
+
+# the new delete file holds the rows of both, each at the snapshot that deleted it
+query II
+SELECT snapshot_id, count(*) FROM dev.table_changes('t', 3, 5) WHERE change_type = 'delete' GROUP BY ALL ORDER BY ALL
+----
+3	100
+4	20
+5	1
+
+query II rest_db:rest_server_con
+SELECT snapshot_id, count(*) FROM direct.table_changes('t', 3, 5) WHERE change_type = 'delete' GROUP BY ALL ORDER BY ALL
+----
+3	100
+4	20
+5	1
+
+query IIIII rest_db:rest_server_con
+SELECT b.branch_name, v.snapshot_id, f.data_file_id, f.delete_count, f.partial_max
+FROM __ducklake_metadata_rest_lake.ducklake_delete_file f
+JOIN __ducklake_metadata_rest_lake.ducklake_delete_file_visibility v USING (delete_file_id)
+JOIN __ducklake_metadata_rest_lake.ducklake_branch b USING (branch_id)
+ORDER BY ALL
+----
+dev	5	0	121	5
+direct	5	0	121	5
+main	3	0	100	NULL
+main	4	0	20	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dev.t AT (VERSION => 4)),
+    (SELECT count(*) FROM dev.t AT (VERSION => 3)), (SELECT count(*) FROM dev.t AT (VERSION => 2))
+----
+279	280	300	400

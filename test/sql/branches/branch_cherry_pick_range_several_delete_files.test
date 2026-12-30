@@ -1,0 +1,131 @@
+# name: test/sql/branches/branch_cherry_pick_range_several_delete_files.test
+# description: a pick of a range takes each row once where DuckDB 1.5.6 left a data file with two live delete files
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the delete files of t hold its rows 9 to 19 without snapshots and 0 to 4 of snapshot 3
+unzip data/old_ducklake/deleted_and_flushed.db.gz {TEST_DIR}/{BASE_TEST_NAME}_t.db
+
+# those of few both hold the rows 0 to 4 of snapshot 2, one holds 20 to 39 of snapshot 4 too
+unzip data/old_ducklake/shared_deletions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_few.db
+
+# those of most hold 60 and 75 of its rows
+unzip data/old_ducklake/shared_deletions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_most.db
+
+foreach fixture,name,base,other deleted_and_flushed,t,2,2 shared_deletions,few,1,3 shared_deletions,most,5,6
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS main_{name} (AUTOMATIC_MIGRATION TRUE,
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{name}_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_{name}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+# the writes below go into the directory of the table, which an empty insert creates for copies of its files
+statement ok
+INSERT INTO main_{name}.{name} (id) SELECT 0 WHERE false
+
+loop i 0 3
+
+statement ok
+SET VARIABLE file = (
+    SELECT file FROM glob('data/old_ducklake/{fixture}/main/{name}/*.parquet') ORDER BY file LIMIT 1 OFFSET {i})
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('file')))
+    TO ('{TEST_DIR}/{BASE_TEST_NAME}_{name}_files/main/{name}/' || parse_filename(getvariable('file'))) (FORMAT BLOB)
+
+endloop
+
+# DuckDB 1.5.6 can delete a row again that only the other delete file names, as main does while that file is hidden
+statement ok
+UPDATE meta_{name}.ducklake_delete_file_visibility SET branch_id = 1 WHERE delete_file_id = {other}
+
+statement ok
+DELETE FROM main_{name}.{name} WHERE id IN (0, 5, 20)
+
+statement ok
+UPDATE meta_{name}.ducklake_delete_file_visibility SET branch_id = 0
+
+# a second delete takes all rows that are left and ends the data file of most
+statement ok
+DELETE FROM main_{name}.{name}
+
+statement ok
+CALL ducklake_create_branch('main_{name}', 'dev')
+
+statement ok
+CALL ducklake_create_branch('main_{name}', 'target', version => {base})
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{name}.db' AS target_{name} (BRANCH 'target',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{name}_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_{name}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+query I
+SELECT count(*) FROM target_t.t
+----
+20
+
+query I
+SELECT count(*) FROM target_few.few
+----
+100
+
+# a range deletes the rows that main read ahead of it and no longer at its end
+foreach source main dev
+
+foreach name,first,last t,4,4 t,4,5 t,4,6 t,5,5 t,5,6 t,6,6 few,3,4 few,4,4 few,18,18 few,18,19 few,19,19 most,18,18
+
+statement ok
+BEGIN
+
+query III
+SELECT rows_inserted, rows_updated, rows_deleted =
+    (SELECT count(*) FROM main_{name}.{name} AT (VERSION => {first} - 1)) -
+    (SELECT count(*) FROM main_{name}.{name} AT (VERSION => {last}))
+FROM ducklake_cherry_pick('target_{name}', '{source}', {first}, end_snapshot => {last})
+----
+0	0	true
+
+query I
+SELECT count(*) FROM target_{name}.{name}
+WHERE id IN (SELECT id FROM main_{name}.{name} AT (VERSION => {first} - 1))
+    AND id NOT IN (SELECT id FROM main_{name}.{name} AT (VERSION => {last}))
+----
+0
+
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+# a branch that takes the data file of t away deletes the four rows that it still read there
+statement ok
+CALL ducklake_create_branch('main_t', 'gone', version => 4)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_t.db' AS gone (BRANCH 'gone',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_t_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta_t',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE removed = (SELECT list(DISTINCT filename) FROM gone.t)
+
+statement ok
+CALL ducklake_remove_data_files('gone', 't', getvariable('removed'))
+
+query III
+SELECT rows_inserted, rows_updated, rows_deleted FROM ducklake_cherry_pick('target_t', 'gone', 5)
+----
+0	0	4
+
+query I
+SELECT count(*) FROM target_t.t WHERE id NOT BETWEEN 5 AND 8
+----
+16

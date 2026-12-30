@@ -433,18 +433,6 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 					delete_data_copy->TrimToSnapshot(copy_bound.GetIndex());
 				}
 			}
-			if (delete_map && txn->GetCatalog().OnBranch()) {
-				// a delete of a branch takes all it reads about the deletes of the file from one scan
-				DuckLakeScannedDeletes scanned_deletes;
-				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
-				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
-					scanned_deletes.delete_file = CommittedDeleteFile(file_entry);
-				}
-				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
-				                              std::move(delete_data_copy));
-			} else if (delete_data_copy) {
-				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
-			}
 			// Apply inlined file deletions (stored in metadata database instead of delete file)
 			if (!file_entry.inlined_file_deletions.empty()) {
 				DuckLakeInlinedDataDeletes inlined_deletes;
@@ -465,8 +453,25 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 				}
 				delete_filter->SetSnapshotFilter(filter_snapshot);
 			}
-			if (!file_entry.other_delete_files.empty()) {
-				delete_filter->AddDeleteFiles(context, file_entry.other_delete_files);
+			bool on_branch = txn->GetCatalog().OnBranch();
+			vector<pair<idx_t, idx_t>> other_deletes;
+			// the delete file a transaction wrote on a branch names the rows of every delete file it read
+			if (!file_entry.other_delete_files.empty() && !(on_branch && has_local_delete)) {
+				delete_filter->AddDeleteFiles(context, file_entry.other_delete_files,
+				                              delete_map && on_branch ? &other_deletes : nullptr);
+			}
+			if (delete_map && on_branch) {
+				// a delete of a branch takes all it reads about the deletes of the file from one scan
+				DuckLakeScannedDeletes scanned_deletes;
+				scanned_deletes.inherited_inlined_deletions = file_entry.inherited_inlined_deletions;
+				scanned_deletes.other_deletes = std::move(other_deletes);
+				if (!has_local_delete && file_entry.delete_file_id.IsValid()) {
+					scanned_deletes.delete_file = CommittedDeleteFile(file_entry);
+				}
+				delete_map->AddScannedDeletes(reader.GetFileName(), std::move(scanned_deletes),
+				                              std::move(delete_data_copy));
+			} else if (delete_data_copy) {
+				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
 			}
 			reader.deletion_filter = std::move(delete_filter);
 		}

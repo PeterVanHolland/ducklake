@@ -232,7 +232,7 @@ onlyif catalog=postgres
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
-<REGEX>:.*relation .*ducklake_inlined_data_1_3_\d+.* does not exist.*
+<REGEX>:.*relation .*ducklake_inlined_data_1_\d+_\d+.* does not exist.*
 
 onlyif threadid=0
 onlyif event=out

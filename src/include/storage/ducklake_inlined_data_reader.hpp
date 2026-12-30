@@ -92,6 +92,8 @@ private:
 	idx_t row_bytes = 0;
 	//! Largest observed average row size
 	idx_t largest_row_bytes = 0;
+	//! The size of the rows of the previous pages
+	idx_t read_bytes = 0;
 	//! Whether the rows are read by their keys, read ahead of their values, since a row can be large
 	bool read_by_keys = false;
 	bool fits_one_page = false;

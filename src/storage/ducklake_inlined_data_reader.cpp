@@ -364,8 +364,13 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 	// in ranges, larger ones one row at a time unless the read keys fit a page
 	static constexpr idx_t MIN_PAGE_BYTES = 1ULL << 20ULL;
 	static constexpr idx_t PAGE_GROWTH = 16;
+	static constexpr idx_t MEASURED_ROWS = 32;
 	auto page_bytes = MaxValue<idx_t>(MIN_PAGE_BYTES, BufferManager::GetBufferManager(context).GetMaxMemory() / 16);
 	auto small_row_bytes = page_bytes / STANDARD_VECTOR_SIZE;
+	if (page.offset >= MEASURED_ROWS && read_bytes / page.offset <= 4 * small_row_bytes) {
+		// a range reads whole vectors of values, by the rows read so far one takes at most a quarter of the memory
+		small_row_bytes *= 4;
+	}
 	auto &metadata_manager = read_info.GetTransaction()->GetMetadataManager();
 	bool constant_size = true;
 	idx_t constant_row_bytes = 0;
@@ -472,6 +477,7 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 				measured_bytes += ValueBytes(vector, chunk.size());
 			}
 		}
+		read_bytes += measured_bytes;
 		auto page_row_bytes = MaxValue<idx_t>(1, measured_bytes / row_count);
 		largest_row_bytes = MaxValue(largest_row_bytes, page_row_bytes);
 		// a large row weighs on the next pages until rows of the measured size follow

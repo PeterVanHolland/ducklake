@@ -31,6 +31,13 @@ INSERT INTO dl.large SELECT {i}, repeat('A', 1048576);
 
 endloop
 
+# a vector of these values takes less than a quarter of the limit
+statement ok
+CREATE TABLE dl.medium (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 2000);
+
+statement ok
+INSERT INTO dl.medium SELECT i, repeat('A', 4000) FROM range(2000) t(i);
+
 # a reattach checkpoints the inlined rows before the limit is set
 statement ok
 DETACH dl
@@ -75,5 +82,25 @@ CALL disable_logging()
 
 query I
 SELECT count(*) > 2 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), sum(length(c)) FROM dl.medium
+----
+2000	8000000
+
+statement ok
+CALL disable_logging()
+
+# the first rows are read one per statement, ranges follow
+query I
+SELECT count(*) < 100 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
 ----
 true

@@ -155,3 +155,69 @@ WHERE snapshot_id > 3 AND v NOT LIKE 'tres%' ORDER BY ALL
 5	2	insert	1	uno
 7	2	delete	1	uno
 8	1	insert	1	two
+
+# the connection of a filter query that begins the transaction is gone when the feed reads the file
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/lost_delete_filter_query.parquet'
+
+statement ok
+BEGIN
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/lost_delete_filter_query.parquet',
+    'filter_query': 'SELECT 0::BIGINT, 2::BIGINT, NULL::BIT FROM inlined.current_snapshot()'}])
+----
+2
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM inlined.table_changes('t', 3, 9)
+WHERE snapshot_id > 3 AND v NOT LIKE 'tres%' ORDER BY ALL
+----
+4	0	update_postimage	2	one
+4	0	update_preimage	1	one
+4	1	delete	1	two
+5	2	insert	1	uno
+7	2	delete	1	uno
+8	1	insert	1	two
+
+statement ok
+ROLLBACK
+
+# a shared transaction goes on when the connection that began it has left and when that one is closed
+statement ok
+BEGIN
+
+statement ok
+FROM inlined.current_snapshot()
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement ok
+COMMIT
+
+query IIIII con2
+SELECT snapshot_id, rowid, change_type, a, v FROM inlined.table_changes('t', 3, 9)
+WHERE snapshot_id > 3 AND v NOT LIKE 'tres%' ORDER BY ALL
+----
+4	0	update_postimage	2	one
+4	0	update_preimage	1	one
+4	1	delete	1	two
+5	2	insert	1	uno
+7	2	delete	1	uno
+8	1	insert	1	two
+
+reconnect
+
+query I con2
+SELECT count(*) FROM inlined.table_changes('t', 3, 9) WHERE snapshot_id > 3 AND v NOT LIKE 'tres%'
+----
+6
+
+statement ok con2
+ROLLBACK

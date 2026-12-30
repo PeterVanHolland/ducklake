@@ -270,8 +270,8 @@ public:
 	Connection &GetConnection();
 	//! Opens another metadata connection without starting a metadata transaction or reporting through DuckLakeMetadata
 	unique_ptr<Connection> NewMetadataConnection();
-	//! The connection that started the transaction, files are read with its settings
-	ClientContext &GetStartingContext() const;
+	//! The client that started the transaction, files are read with its settings while it holds the transaction
+	ClientContext &GetStartingContext();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 

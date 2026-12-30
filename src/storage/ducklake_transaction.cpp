@@ -867,13 +867,16 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 DuckLakeTransaction::~DuckLakeTransaction() {
 }
 
+//! The client while it is there and holds a transaction
+static shared_ptr<ClientContext> ClientInTransaction(const weak_ptr<ClientContext> &context) {
+	auto client = context.lock();
+	return client && client->transaction.HasActiveTransaction() ? client : nullptr;
+}
+
 //! The query a client runs, MAXIMUM_QUERY_ID while it runs none, holds no transaction or is gone
 static transaction_t RunningQuery(const weak_ptr<ClientContext> &context) {
-	auto client = context.lock();
-	if (!client || !client->transaction.HasActiveTransaction()) {
-		return MAXIMUM_QUERY_ID;
-	}
-	return client->transaction.GetActiveQuery();
+	auto client = ClientInTransaction(context);
+	return client ? client->transaction.GetActiveQuery() : MAXIMUM_QUERY_ID;
 }
 
 transaction_t DuckLakeTransaction::GetActiveQuery() const {
@@ -1071,14 +1074,14 @@ Connection &DuckLakeTransaction::GetConnection() {
 	return *connection;
 }
 
-ClientContext &DuckLakeTransaction::GetStartingContext() const {
-	auto client = starting_context.lock();
+ClientContext &DuckLakeTransaction::GetStartingContext() {
+	auto client = ClientInTransaction(starting_context);
 	if (!client) {
-		// LCOV_EXCL_START
-		throw InternalException("The connection that started the transaction is gone");
-		// LCOV_EXCL_STOP
+		// the connection of a filter query is gone while its base client goes on with the transaction
+		client = ClientInTransaction(base_context);
 	}
-	return *client;
+	// a shared transaction goes on when the client that began it has left
+	return client ? *client : *GetConnection().context;
 }
 
 void DuckLakeTransaction::BeginMetadataTransaction() {

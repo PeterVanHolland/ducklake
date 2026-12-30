@@ -1,0 +1,58 @@
+# name: test/sql/metadata/register_metadata_profile_column_type_branches.test
+# description: A switch of the branch and a cherry pick keep values that a profile's column type does not hold
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+# the profile of the issue, the lake is a DuckDB file in every configuration
+statement ok
+CALL ducklake_register_metadata_profile('duckdb',
+    '{"types": {"column_type_overrides": {"INTEGER": "BOOLEAN", "DOUBLE": "FLOAT"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, d DOUBLE)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+# a switch of the branch finds the registered profile again
+statement ok
+CALL ducklake_switch_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_switch_branch('dl', 'main')
+
+statement ok
+INSERT INTO dl.t VALUES (42, 0.1)
+
+query IRI
+SELECT i, d, (SELECT file_count FROM ducklake_table_info('dl')) FROM dl.t
+----
+42	0.1	1
+
+# a cherry pick onto main writes the rows of a small commit of the branch as an INSERT does
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (8, 2.5), (42, 0.1)
+
+statement ok
+SET VARIABLE picked = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 1)
+
+statement ok
+CALL ducklake_cherry_pick('dl', 'dev', getvariable('picked'))
+
+query IR
+SELECT i, d FROM dl.t ORDER BY i, d
+----
+8	2.5
+42	0.1
+42	0.1

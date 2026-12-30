@@ -1985,6 +1985,12 @@ void DuckLakeTransactionState::CheckMergedInlinedColumns(
 	}
 }
 
+void DuckLakeTransactionState::CheckMergedInlinedValues(const DuckLakeBranchMerge &merge, const string &obstacle) {
+	if (!obstacle.empty()) {
+		throw NotImplementedException("Cannot merge branch \"%s\" yet, %s", merge.branch.name, obstacle);
+	}
+}
+
 void DuckLakeTransactionState::ThrowMergeConflict(const DuckLakeBranchMerge &merge) {
 	for (auto &snapshot : merge.snapshots) {
 		if (snapshot.conflict.empty()) {
@@ -2871,13 +2877,13 @@ static void CountInlinedRows(const vector<Identifier> &inlined_table_names, Duck
 }
 
 //! The select list that counts the rows of an inlined data table and reads the bounds of each of its columns
-static string InlinedAggregatesSelectList(const vector<reference<const DuckLakeColumnSchemaEntry>> &sources,
+static string InlinedAggregatesSelectList(const Identifier &inlined_table_name,
+                                          const vector<reference<const DuckLakeColumnSchemaEntry>> &sources,
                                           const DuckLakeCommitContext &context) {
 	string select_list = "COUNT(*)";
 	for (auto &source : sources) {
 		auto &source_type = source.get().column_type;
-		auto col_expr =
-		    context.cast_inlined_column(SQLQuotedIdentifier::ToString(source.get().column_name), source_type);
+		auto col_expr = context.cast_inlined_column(inlined_table_name, source.get().column_name, source_type);
 		bool is_float = source_type.IsFloating();
 		string nan_expr =
 		    is_float ? StringUtil::Format("COALESCE(BOOL_OR(isnan(%s)), false)", col_expr) : string("false");
@@ -2963,7 +2969,7 @@ bool DuckLakeTransactionState::TryMergeInlinedStats(TableIndex table_id,
 			}
 		}
 		// one aggregate query with the row count and the bounds, count and NaN flag of every column
-		auto select_list = InlinedAggregatesSelectList(sources, context);
+		auto select_list = InlinedAggregatesSelectList(inlined_table_name, sources, context);
 		auto sql = DuckLakeMetadataManager::ReadInlinedDataAggregatesSql(
 		    inlined_table_name, select_list, context.InlinedColNames(), context.SupportsRowVisibility());
 		auto result = context.query_metadata_with_snapshot(snapshot, sql);
@@ -3570,7 +3576,8 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 				sources.assign(root_columns.begin(), root_columns.end());
 			}
 			auto aggregates = context.conflict_query_executor(DuckLakeMetadataManager::MergedInlinedAggregatesQuery(
-			    inlined_table.table_name, InlinedAggregatesSelectList(sources, context), merge.branch.branch_id));
+			    inlined_table.table_name, InlinedAggregatesSelectList(inlined_table.table_name, sources, context),
+			    merge.branch.branch_id));
 			aggregates->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 			for (const auto &row : *aggregates) {
 				added_rows +=
@@ -3618,18 +3625,28 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 		}
 		auto payload =
 		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, result);
+		// main can have a new table since the call
+		identifier_map_t<string> string_functions;
+		auto obstacle = context.merged_inlined_obstacle(table.table_id, table.table_name, payload, string_functions);
+		// the text of the refusal holds names
+		merge_refused = !obstacle.empty();
+		CheckMergedInlinedValues(merge, obstacle);
 		merged_inlined_targets[table.table_id].push_back(payload);
 		string column_list;
+		string value_list;
 		for (auto &column : table.columns) {
 			// an inlined data table holds a column for each top level column
 			column_list += StringUtil::Format("%s, ", column);
+			auto function = string_functions.find(column);
+			value_list += function == string_functions.end() ? StringUtil::Format("%s, ", column)
+			                                                 : StringUtil::Format("%s(%s), ", function->second, column);
 		}
 		// every version is a row, it lands as far above its snapshot as main has moved since the fork
 		result += StringUtil::Format("INSERT INTO {METADATA_CATALOG}.%s (%s, %s, %s%s) SELECT %s, %s%s, %s%llu FROM "
 		                             "{METADATA_CATALOG}.%s WHERE %s = %llu;\n",
 		                             payload, col_names.row_id, col_names.begin_snapshot, column_list,
 		                             col_names.branch_id, col_names.row_id, col_names.begin_snapshot, moved_snapshot,
-		                             column_list, target, table.table_name, col_names.branch_id, source);
+		                             value_list, target, table.table_name, col_names.branch_id, source);
 	}
 	return result;
 }

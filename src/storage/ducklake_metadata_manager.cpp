@@ -11700,7 +11700,41 @@ static optional_ptr<const DuckLakeMetadataManager::RowVisibilityKind> V2_0RowCom
 	return nullptr;
 }
 
-void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
+static constexpr idx_t ROW_CLEANUP_BATCH_TABLES = 200;
+
+void DuckLakeMetadataManager::DeleteUnreachableRowsByTableEnds(const map<idx_t, vector<Identifier>> &payloads,
+                                                               const std::function<void()> &next_transaction) {
+	// in the order of the table ids, the listing of the catalog has no order
+	vector<Identifier> tables;
+	for (auto &entry : payloads) {
+		tables.insert(tables.end(), entry.second.begin(), entry.second.end());
+	}
+	auto col_names = InlinedColNames();
+	for (idx_t batch_start = 0; batch_start < tables.size(); batch_start += ROW_CLEANUP_BATCH_TABLES) {
+		if (batch_start > 0 && next_transaction) {
+			// a catalog server holds a lock on every table until its transaction ends
+			next_transaction();
+		}
+		string batch;
+		auto batch_end = MinValue<idx_t>(batch_start + ROW_CLEANUP_BATCH_TABLES, tables.size());
+		for (idx_t table_idx = batch_start; table_idx < batch_end; table_idx++) {
+			batch += StringUtil::Format(R"(
+DELETE FROM {METADATA_CATALOG}.%s
+WHERE %s IS NOT NULL AND NOT EXISTS(
+    SELECT snapshot_id
+    FROM {METADATA_CATALOG}.ducklake_snapshot
+    WHERE snapshot_id >= %s AND snapshot_id < %s
+);)",
+			                            tables[table_idx], col_names.end_snapshot, col_names.begin_snapshot,
+			                            col_names.end_snapshot);
+		}
+		// one text, which a catalog server runs without a round trip per table
+		auto result = Execute(DuckLakeSnapshot(), batch);
+		result->ThrowIfError("Failed to delete unreachable inlined rows in DuckLake: ");
+	}
+}
+
+void DuckLakeMetadataManager::DeleteUnreachableInlinedRows(const std::function<void()> &next_transaction) {
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto branch_id = transaction.GetCatalog().AttachedBranchId();
 	auto snapshot_filter = AttachedSnapshotFilter();
@@ -11720,25 +11754,15 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 			// a table of a branch carries the branch and the schema version of its registration in its name
 			VerifyInlinedTableName(inlined_table_name, entry.first, entry.second.branch_id,
 			                       entry.second.schema_version);
-			table_payloads[entry.first.index].push_back(inlined_table_name);
 		}
-		unique_ptr<QueryResult> result;
-		if (row_visibility) {
-			// the versions of the branch no snapshot of it reads any more
-			result = Execute(StringUtil::Format(
-			    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
-			    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
-		} else {
-			result = Execute(StringUtil::Format(R"(
-DELETE FROM {METADATA_CATALOG}.%s
-WHERE %s IS NOT NULL AND NOT EXISTS(
-    SELECT snapshot_id
-    FROM {METADATA_CATALOG}.ducklake_snapshot
-    WHERE snapshot_id >= %s AND snapshot_id < %s
-);)",
-			                                    inlined_table_name, col_names.end_snapshot, col_names.begin_snapshot,
-			                                    col_names.end_snapshot));
+		table_payloads[entry.first.index].push_back(inlined_table_name);
+		if (!row_visibility) {
+			continue;
 		}
+		// the versions of the branch no snapshot of it reads any more
+		auto result = Execute(StringUtil::Format(
+		    "DELETE FROM {METADATA_CATALOG}.%s AS r WHERE %s;", inlined_table_name,
+		    UnreachableRowFilter(InlinedRowKind(inlined_table_name, col_names), "r", snapshot_filter, branch_id)));
 		result->ThrowIfError(StringUtil::Format("Failed to delete from %s in DuckLake: ", inlined_table_name));
 	}
 	if (row_visibility) {
@@ -11760,6 +11784,8 @@ WHERE e.branch_id = %llu AND e.row_branch_id = %llu AND NOT EXISTS (
 		// an end goes once its version left every payload of its table, an end beside its version stays
 		// a table without a listed payload is gone, a cleanup that failed midway left its ends behind
 		DeleteOrphanInlinedRowEnds(ended_tables, table_payloads, listed_snapshot, branch_id);
+	} else {
+		DeleteUnreachableRowsByTableEnds(table_payloads, next_transaction);
 	}
 }
 

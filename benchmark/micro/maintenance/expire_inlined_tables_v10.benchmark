@@ -1,0 +1,65 @@
+# name: benchmark/micro/maintenance/expire_inlined_tables_v10.benchmark
+# description: Expire the snapshots of a v1.0 lake of 2001 tables with an inlined row each, one holds a deleted row
+# group: [maintenance]
+
+name Expire Inlined Tables v1.0
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake expire_inlined_v10_v1
+
+argument work expire_inlined_v10_work
+
+cache_file ${lake}_ready.marker
+
+# The table created last has the largest id, its deleted row is the one version the expiry leaves unread
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+BEGIN;
+@for k in range(2000)
+CREATE TABLE lake.e@{k} (i INTEGER);
+@end
+COMMIT; BEGIN;
+@for k in range(2000)
+INSERT INTO lake.e@{k} VALUES (1);
+@end
+COMMIT;
+CREATE TABLE lake.ended (i INTEGER);
+INSERT INTO lake.ended VALUES (1), (2);
+DELETE FROM lake.ended WHERE i = 2;
+SELECT CASE WHEN (SELECT count(*) <> 2001 FROM __ducklake_metadata_lake.ducklake_inlined_data_tables)
+OR (SELECT count(*) <> 2 FROM __ducklake_metadata_lake.ducklake_inlined_data_2001_2)
+OR (SELECT count(*) <> 1 FROM lake.e1999)
+THEN error('unexpected expire inlined tables fixture') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The cleanup after the commit visits the inlined data table of each of the 2001 tables
+run
+SELECT count(*) AS expired FROM ducklake_expire_snapshots('lake', older_than => TIMESTAMPTZ '2999-01-01');
+
+# A missed reset changes the expired count, a cleanup that fails in any batch keeps the deleted row of the last one
+result_query II
+SELECT expired, (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_2001_2) FROM __answer
+----
+5	1

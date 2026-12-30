@@ -1,0 +1,43 @@
+# name: test/sql/data_inlining/expire_inlined_rows_table_batches.test
+# description: On a 1.0 catalog an expiry deletes the unreachable inlined rows of 200 tables per statement text
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/v10_inlined_tables.test_template
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+CALL disable_logging()
+
+# two statement texts delete from the 201 tables, one more than a batch holds
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE contains(query, 'DELETE FROM') AND regexp_matches(query, 'ducklake_inlined_data_\d+_\d+')
+----
+2
+
+loop k 1 202
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_{k}_1
+----
+2
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM dl.t0), (SELECT sum(i) FROM dl.t200)
+----
+2	3

@@ -176,18 +176,6 @@ constexpr ChangeType TABLE_WRITES[] = {ChangeType::INSERTED_INTO_TABLE,
 
 } // namespace
 
-string SnapshotChangeInformation::TableWriteFilter(const string &column) {
-	vector<string> names;
-	for (auto &write : TABLE_WRITES) {
-		names.push_back(StringUtil::EnumToString(CHANGE_TYPE_NAMES,
-		                                         sizeof(CHANGE_TYPE_NAMES) / sizeof(CHANGE_TYPE_NAMES[0]), "ChangeType",
-		                                         static_cast<uint32_t>(write)));
-	}
-	// a change starts the text or follows a comma outside of the quoted name of an object, its name has any case
-	return "regexp_matches(" + column + ", '(?i)^(?:(?:[^\",]|\"[^\"]*\")*,)*(?:" + StringUtil::Join(names, "|") +
-	       "):')";
-}
-
 bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, string &entry) {
 	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
 	idx_t pos = 0;
@@ -293,5 +281,17 @@ string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_
 		pos++;
 	}
 	return result;
+}
+
+string SnapshotChangeInformation::TableWriteFilter(const string &column) {
+	vector<string> names;
+	for (auto &write : TABLE_WRITES) {
+		names.push_back(StringUtil::EnumToString(CHANGE_TYPE_NAMES,
+		                                         sizeof(CHANGE_TYPE_NAMES) / sizeof(CHANGE_TYPE_NAMES[0]), "ChangeType",
+		                                         static_cast<uint32_t>(write)));
+	}
+	// a change starts the text or follows a comma outside of the quoted name of an object, its name has any case
+	return "regexp_matches(" + column + ", '(?i)^(?:(?:[^\",]|\"[^\"]*\")*,)*(?:" + StringUtil::Join(names, "|") +
+	       "):')";
 }
 } // namespace duckdb

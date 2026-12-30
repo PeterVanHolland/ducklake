@@ -26,7 +26,7 @@ INSERT INTO lake.t VALUES (1), (2)
 statement ok
 COPY (SELECT 1 AS k) TO '{DATA_PATH}/orphan_cleanup_write_period/main/t/orphan.parquet'
 
-# the time of the file in seconds, it has no fraction
+# the time of the file in seconds
 statement ok
 SET VARIABLE orphan_time = (SELECT epoch_us(last_modified) / 1000000
 FROM read_blob('{DATA_PATH}/orphan_cleanup_write_period/main/t/orphan.parquet'))

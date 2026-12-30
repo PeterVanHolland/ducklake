@@ -1,0 +1,116 @@
+# name: test/sql/settings/set_option_data_path_home_directory.test
+# description: set_option stores a new data path below ~ as it is given and finds the moved files in the session's home
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_home_directory.db
+
+# a COPY creates one level of directories
+foreach folder,directory 0,option_home 1,option_home/data 2,option_home/data/old 0,option_home_2 3,option_home_2/data
+
+statement ok
+COPY (SELECT range AS i, {folder} AS folder FROM range(2)) TO '{TEST_DIR}/{directory}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+# the database has another home directory than the session
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/option_home_global'
+
+statement ok
+SET home_directory = '{TEST_DIR}/option_home'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '~/data/old')
+
+statement ok
+DETACH lake
+
+# an added file is stored below the data path as the attach spells it
+foreach table,data_path given,~/data/old resolved,{TEST_DIR}/option_home/data/old
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{data_path}', OVERRIDE_DATA_PATH true)
+
+statement ok
+CREATE TABLE lake.{table} (i BIGINT, folder INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', '{table}', '{TEST_DIR}/option_home/data/old/data_0.parquet')
+
+statement ok
+DETACH lake
+
+endloop
+
+# the file is moved to the folder above
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '~/data', OVERRIDE_DATA_PATH true, DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+CALL lake.set_option('data_path', '{TEST_DIR}/option_home/data')
+----
+can only be set to the data path that the DuckLake is attached with, "~/data/"
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.given WHERE i = 0
+
+# the transaction finds its deletes by the path of the file
+statement error
+CALL lake.set_option('data_path', '~/data')
+----
+Commit the deletes first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_option('data_path', '~/data')
+
+# a cleanup of another connection keeps the file whose new path is not committed yet
+query I con2
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+COMMIT
+
+foreach table given resolved
+
+query II
+SELECT i, folder FROM lake.{table} ORDER BY i
+----
+0	1
+1	1
+
+endloop
+
+statement ok
+DETACH lake
+
+# the DuckLake moves with the home directory
+statement ok
+SET home_directory = '{TEST_DIR}/option_home_2'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+foreach table given resolved
+
+query II
+SELECT i, folder FROM lake.{table} ORDER BY i
+----
+0	3
+1	3
+
+endloop

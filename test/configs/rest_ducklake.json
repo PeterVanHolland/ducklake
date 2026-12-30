@@ -750,6 +750,7 @@
         "test/sql/settings/set_option_data_path_deletes.test",
         "test/sql/settings/set_option_data_path_dot_parts.test",
         "test/sql/settings/set_option_data_path_double_slash.test",
+        "test/sql/settings/set_option_data_path_home_directory.test",
         "test/sql/settings/set_option_data_path_moved_files.test",
         "test/sql/settings/set_option_data_path_other_file.test",
         "test/sql/settings/set_option_data_path_other_store.test",

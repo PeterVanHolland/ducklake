@@ -44,6 +44,13 @@ DELETE FROM chain.w WHERE id < 10
 statement ok
 DELETE FROM chain.w WHERE id BETWEEN 10 AND 19
 
+# main deletes from this one once before the branch begins, its delete file has no snapshots
+statement ok
+CREATE TABLE chain.x AS SELECT range AS id FROM range(100)
+
+statement ok
+DELETE FROM chain.x WHERE id < 10
+
 statement ok
 CALL ducklake_create_branch('chain', 'dev')
 
@@ -166,7 +173,14 @@ SELECT count(*) > 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE
 ----
 true
 
-# the data file of w has one delete file, so the feed asks for no earlier ones
+# the branch deletes from x, its delete file holds the rows of the one of main with their snapshot
+statement ok
+DELETE FROM dev.x WHERE id BETWEEN 20 AND 29
+
+statement ok
+SET VARIABLE branch_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+# the branch sees no replaced delete file without snapshots of w and x, so their feeds ask for no earlier ones
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -180,6 +194,13 @@ GROUP BY ALL ORDER BY ALL
 13	10	9
 14	10	19
 
+query III
+SELECT count(*), min(id), max(id) FROM ducklake_table_deletions('dev', 'main', 'x', 15, getvariable('branch_head'))
+GROUP BY snapshot_id ORDER BY snapshot_id
+----
+10	0	9
+10	20	29
+
 statement ok
 CALL disable_logging()
 
@@ -187,3 +208,30 @@ query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%earlier.begin_segment%'
 ----
 0
+
+# a delete file of main dates row 90 of t at 6 and ends there, so the row was never gone before the branch deletes it
+statement ok
+COPY (SELECT ''::VARCHAR AS file_path, 90::BIGINT AS pos, 6::BIGINT AS _ducklake_internal_snapshot_id)
+TO '{TEST_DIR}/chain_files/ended.parquet' (FORMAT PARQUET)
+
+statement ok
+INSERT INTO chain_meta.ducklake_delete_file (delete_file_id, table_id, data_file_id, path, path_is_relative, format,
+    delete_count, file_size_bytes, partial_max)
+SELECT 1000, 1, 0, '{TEST_DIR}/chain_files/ended.parquet', false, 'parquet', num_rows, file_size_bytes, 6
+FROM parquet_file_metadata('{TEST_DIR}/chain_files/ended.parquet')
+
+statement ok
+INSERT INTO chain_meta.ducklake_delete_file_visibility (branch_id, table_id, delete_file_id, snapshot_id, is_delete)
+VALUES (0, 1, 1000, 5, false), (0, 1, 1000, 6, true)
+
+statement ok
+DELETE FROM dev.t WHERE id = 90
+
+statement ok
+SET VARIABLE branch_head = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+query II
+SELECT snapshot_id = getvariable('branch_head'), id
+FROM ducklake_table_deletions('dev', 'main', 't', 2, getvariable('branch_head')) WHERE id >= 75
+----
+true	90

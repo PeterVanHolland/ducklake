@@ -499,7 +499,7 @@ public:
 	                                    const DuckLakeBranchChain &chain, const string &prefix,
 	                                    const string &file_ids = string());
 	//! For each data file the selected delete files of the segment nearest the leaf, or the newest one of each begin
-	//! count_undated adds undated_file_count, the number of selected files of the data file without snapshots
+	//! count_undated adds undated_file_count, the selected files of the data file that ended and have no snapshots
 	static string ChosenDeleteFiles(const DuckLakeBranchChain &chain, const string &source, const string &filter,
 	                                bool per_begin_snapshot = false, bool count_undated = false);
 	bool WritesFileVisibilityEvents() const;
@@ -610,9 +610,10 @@ public:
 	                  bool include_local_changes = true,
 	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
 	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
+	//! The earlier delete files of the view dating the rows the chosen files of the entries copied, for an entry
+	//! {position, true} those without snapshots that ended
 	void ReadEarlierDeleteFiles(DuckLakeTableEntry &table, DuckLakeSnapshot end_snapshot,
-	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
+	                            vector<DuckLakeDeleteScanEntry> &files, const vector<pair<idx_t, bool>> &copied_entries,
 	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
 	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,

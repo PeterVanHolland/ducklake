@@ -891,8 +891,8 @@ structure DeleteScanEntry {
     row_snapshot_max: UInt64
 
     /// The earlier delete files of the data file. They date the deleted rows that the delete file copied from
-    /// them. Set for a catalog at a branch when the delete file was added in the range and carries no snapshots, in a
-    /// range that starts on main also when another delete file of the data file carries none.
+    /// them. Set for a catalog at a branch when the delete file was added in the range and carries no snapshots. In a
+    /// range that starts on main a delete file with snapshots has the earlier ones that carry none and were replaced.
     earlier_delete_files: EarlierDeleteFileList
 
     /// The id of the data file.

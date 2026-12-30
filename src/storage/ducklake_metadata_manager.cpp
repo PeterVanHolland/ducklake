@@ -12383,7 +12383,7 @@ WHERE path IS NOT NULL AND old_path <> %s
 	unordered_set<string> remote_files;
 	if (DuckLakeUtil::IsRemotePath(new_folder)) {
 		// one request lists many files
-		for (auto &file : fs.GlobFiles(new_folder + "**", FileGlobOptions::ALLOW_EMPTY)) {
+		for (auto &file : fs.GlobFiles(DuckLakeUtil::EscapeGlob(new_folder) + "**", FileGlobOptions::ALLOW_EMPTY)) {
 			remote_files.insert(CanonicalFilePath(file.path));
 		}
 	}

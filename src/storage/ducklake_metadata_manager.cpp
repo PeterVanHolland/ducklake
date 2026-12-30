@@ -1346,7 +1346,7 @@ void DuckLakeMetadataManager::MigrateMergedPartialMax() {
 	// a migration to 2.0 that began has taken away tables or columns that tell when a file or a field was valid
 	vector<std::pair<string, string>> ranges {{"ducklake_data_file", "begin_snapshot"},
 	                                          {"ducklake_column", "end_snapshot"}};
-	if (!HasV1_1Layout() || Query(ColumnProbeSql(ranges))->HasError()) {
+	if (Query(ColumnProbeSql(ranges))->HasError()) {
 		return;
 	}
 	// a file that did not exist at a snapshot of its own was merged, a rewritten one holds fewer rows than its sources
@@ -1392,7 +1392,7 @@ WHERE data.data_file_id = merged.data_file_id;
 void DuckLakeMetadataManager::MigrateRewrittenFileEnds() {
 	vector<std::pair<string, string>> ranges {{"ducklake_data_file", "end_snapshot"},
 	                                          {"ducklake_delete_file", "begin_snapshot"}};
-	if (!HasV1_1Layout() || Query(ColumnProbeSql(ranges))->HasError()) {
+	if (Query(ColumnProbeSql(ranges))->HasError()) {
 		return;
 	}
 	// a data file holds rows until its late delete file begins
@@ -2580,8 +2580,10 @@ WHERE t.snapshot_branch_id = %llu AND (t.expires_at IS NULL OR t.expires_at::TIM
 }
 
 void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
-	MigrateMergedPartialMax();
-	MigrateRewrittenFileEnds();
+	if (HasV1_1Layout()) {
+		MigrateMergedPartialMax();
+		MigrateRewrittenFileEnds();
+	}
 	// the renames of the first batch commit before the copies, so the copies see every commit a rename waited for
 	string from_version = from_dev1 ? "2.0-dev1" : "1.1";
 	auto layout = ProbeV2_0Layout();

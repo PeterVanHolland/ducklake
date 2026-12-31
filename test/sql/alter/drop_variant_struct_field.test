@@ -1,0 +1,172 @@
+# name: test/sql/alter/drop_variant_struct_field.test
+# description: A VARIANT field of a struct can be renamed and dropped, a path that goes on below a VARIANT is refused
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# nested VARIANT values stay inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/drop_variant_struct_field',
+DATA_INLINING_ROW_LIMIT 100)
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, s STRUCT(v VARIANT, a INTEGER), l STRUCT(v VARIANT, a INTEGER)[], top VARIANT)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, {'v': 5, 'a': 1}, [{'v': 'x', 'a': 2}], {'k': 7})
+
+statement ok
+SET VARIABLE first_rows = (SELECT id FROM ducklake.current_snapshot())
+
+statement ok
+ALTER TABLE ducklake.t RENAME COLUMN s.v TO w
+
+query IIII
+SELECT id, s, l, top FROM ducklake.t
+----
+1	{'w': 5, 'a': 1}	[{'v': x, 'a': 2}]	{'k': 7}
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN s.w
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN IF EXISTS s.w
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN l.element.v
+
+statement ok
+INSERT INTO ducklake.t VALUES (2, {'a': 3}, [{'a': 4}, {'a': 5}], 'text')
+
+query IIII
+SELECT id, s, l, top FROM ducklake.t ORDER BY id
+----
+1	{'a': 1}	[{'a': 2}]	{'k': 7}
+2	{'a': 3}	[{'a': 4}, {'a': 5}]	text
+
+# the snapshot before the changes still has both fields
+query III
+SELECT id, s, l FROM ducklake.t AT (VERSION => getvariable('first_rows'))
+----
+1	{'v': 5, 'a': 1}	[{'v': x, 'a': 2}]
+
+# a field can be added again and dropped again
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN s.v VARIANT
+
+statement ok
+UPDATE ducklake.t SET s = {'a': 1, 'v': 'back'} WHERE id = 1
+
+query II
+SELECT id, s FROM ducklake.t ORDER BY id
+----
+1	{'a': 1, 'v': back}
+2	{'a': 3, 'v': NULL}
+
+statement ok
+ALTER TABLE ducklake.t DROP COLUMN s.v
+
+query II
+SELECT id, s FROM ducklake.t ORDER BY id
+----
+1	{'a': 1}
+2	{'a': 3}
+
+# a path below a VARIANT names no field of the table
+statement error
+ALTER TABLE ducklake.t DROP COLUMN top.k
+----
+points to child of variant column
+
+statement error
+ALTER TABLE ducklake.t RENAME COLUMN top.k TO z
+----
+points to child of variant column
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN s.v VARIANT
+
+statement error
+ALTER TABLE ducklake.t DROP COLUMN s.v.k
+----
+points to child of variant column
+
+statement error
+ALTER TABLE ducklake.t ADD COLUMN s.v.k INTEGER
+----
+Fields can only be added to structs
+
+# rows in a data file that was written before the struct had a VARIANT field
+statement ok
+CREATE TABLE ducklake.u (id INTEGER, s STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO ducklake.u SELECT range, {'a': range} FROM range(200)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'u')
+----
+1
+
+statement ok
+ALTER TABLE ducklake.u ADD COLUMN s.v VARIANT
+
+statement ok
+ALTER TABLE ducklake.u RENAME COLUMN s.v TO w
+
+query III
+SELECT count(*), sum(s.a), count(s.w) FROM ducklake.u
+----
+200	19900	0
+
+statement ok
+ALTER TABLE ducklake.u DROP COLUMN s.w
+
+query II
+SELECT count(*), sum(s.a) FROM ducklake.u
+----
+200	19900
+
+query I
+SELECT s FROM ducklake.u WHERE id = 7
+----
+{'a': 7}
+
+# a VARIANT that is the element of a list or the value of a map is no field
+statement ok
+CREATE TABLE ducklake.c (id INTEGER, s STRUCT(l VARIANT[], a INTEGER), m MAP(VARCHAR, VARIANT),
+n STRUCT(m MAP(VARCHAR, VARIANT)))
+
+statement error
+ALTER TABLE ducklake.c DROP COLUMN s.l.element
+----
+points to child of variant column
+
+statement error
+ALTER TABLE ducklake.c RENAME COLUMN s.l.element TO e
+----
+points to child of variant column
+
+statement error
+ALTER TABLE ducklake.c DROP COLUMN m.value
+----
+points to child of variant column
+
+statement error
+ALTER TABLE ducklake.c DROP COLUMN n.m.value
+----
+points to child of variant column
+
+statement ok
+ALTER TABLE ducklake.c DROP COLUMN s.l
+
+query I
+SELECT column_type FROM (DESCRIBE ducklake.c) WHERE column_name = 's'
+----
+STRUCT(a INTEGER)

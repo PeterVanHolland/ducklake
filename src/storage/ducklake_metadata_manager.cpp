@@ -5436,8 +5436,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 	if (!live_files.empty()) {
 		ctes.push_back("live_files AS (\n" + live_files + ")");
 	}
-	// a single stats join is planned well either way
-	auto cte_keyword = requirements.size() > 1 && MaterializeStatsCTEs() ? " AS MATERIALIZED (\n" : " AS (\n";
+	auto cte_keyword = MaterializeStatsCTEs(requirements.size()) ? " AS MATERIALIZED (\n" : " AS (\n";
 	for (const auto &entry : requirements) {
 		const auto &req = entry.second;
 		auto is_settled = partition_files.settled_columns.count(req.column_field_index) > 0;
@@ -5455,7 +5454,7 @@ string DuckLakeMetadataManager::GenerateCTESectionFromRequirements(const map<idx
 	return "WITH " + StringUtil::Join(ctes, ",\n") + "\n";
 }
 
-bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
+bool DuckLakeMetadataManager::MaterializeStatsCTEs(idx_t cte_count) const {
 	// each CTE is referenced by exactly one join, which DuckDB plans well when it inlines the CTE
 	return false;
 }

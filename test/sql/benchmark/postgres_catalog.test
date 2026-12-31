@@ -57,6 +57,41 @@ WHERE relnamespace = ''regression_seed''::regnamespace AND relkind = ''r''')
 ----
 true	true
 
+# A schema sealed without the analysis keeps autovacuum away as well, and the planner has no statistics of its rows
+statement ok
+SET VARIABLE unanalyzed_sql = getvariable('catalog_sql')
+|| ' SELECT pg_temp.ducklake_regression_seal(''regression_unanalyzed'', false)'
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS regression_unanalyzed CASCADE', prepare = false)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(METADATA_SCHEMA 'regression_unanalyzed', DATA_PATH '{TEST_DIR}/regression_unanalyzed_files')
+
+statement ok
+CREATE TABLE lake.files (id INTEGER)
+
+statement ok
+CALL postgres_execute('pg', getvariable('unanalyzed_sql'), prepare = false)
+
+statement ok
+INSERT INTO lake.files SELECT i FROM range(1000) t(i)
+
+statement ok
+DETACH lake
+
+query II
+SELECT bool_and(reloptions = '{autovacuum_enabled=false}'), sum(analyzed_columns) FROM postgres_query('pg',
+'SELECT c.reloptions::TEXT AS reloptions, (SELECT count(*) FROM pg_stats s
+WHERE s.schemaname = ''regression_unanalyzed'' AND s.tablename = c.relname) AS analyzed_columns FROM pg_class c
+WHERE c.relnamespace = ''regression_unanalyzed''::regnamespace AND c.relkind = ''r''')
+----
+true	0
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA regression_unanalyzed CASCADE', prepare = false)
+
 # Each copy has every table and storage option of the seed, and discards the commits made to the previous copy
 loop iteration 0 2
 

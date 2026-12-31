@@ -57,6 +57,8 @@ benchmark/micro/ingest/add_files_not_null.benchmark
 benchmark/tpch/q09.benchmark
 benchmark/micro/read/added_column_pruning.benchmark
 benchmark/micro/read/tz_pruning_many_files.benchmark
+benchmark/micro/read/file_pruning_partitioned_files.benchmark
+benchmark/micro/read/file_pruning_unanalyzed_catalog.benchmark
 benchmark/micro/read/join_fact_dim.benchmark
 benchmark/micro/read/join_fact_dim_local_insert.benchmark
 benchmark/micro/read/postgres_types_pruning_many_files.benchmark

@@ -614,6 +614,31 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDataFile &fi
 	return GetDeleteData(file.delete_files.back());
 }
 
+static void SetLocalDelete(DuckLakeFileListEntry &entry, const DuckLakeDeleteFile &local_delete,
+                           optional_idx commit_snapshot) {
+	if (!commit_snapshot.IsValid()) {
+		return;
+	}
+	if (!local_delete.AppliesAt(commit_snapshot.GetIndex())) {
+		entry.delete_file = DuckLakeFileData();
+	} else if (local_delete.DatesNewDeletes()) {
+		entry.new_delete_snapshot = local_delete.max_snapshot;
+	}
+}
+
+DuckLakeFileListEntry DuckLakeMultiFileList::GetLocalFileEntry(const DuckLakeDataFile &file, idx_t row_id_start,
+                                                               optional_idx commit_snapshot) {
+	DuckLakeFileListEntry file_entry;
+	file_entry.file = GetFileData(file);
+	file_entry.row_id_start = row_id_start;
+	file_entry.delete_file = GetDeleteData(file);
+	if (!file.delete_files.empty()) {
+		SetLocalDelete(file_entry, file.delete_files.back(), commit_snapshot);
+	}
+	file_entry.mapping_id = file.mapping_id;
+	return file_entry;
+}
+
 DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &delete_file) {
 	DuckLakeFileData result;
 	result.path = delete_file.file_name;
@@ -624,15 +649,13 @@ DuckLakeFileData DuckLakeMultiFileList::GetDeleteData(const DuckLakeDeleteFile &
 	return result;
 }
 
-static void SetDeleteBeginSnapshot(DuckLakeFileListEntry &entry, optional_idx begin_snapshot) {
-}
-
-static void SetDeleteBeginSnapshot(DuckLakeFileListExtendedEntry &entry, optional_idx begin_snapshot) {
-	entry.delete_file_begin_snapshot = begin_snapshot;
+static void SetLocalDelete(DuckLakeFileListExtendedEntry &entry, const DuckLakeDeleteFile &local_delete, optional_idx) {
+	entry.delete_file_begin_snapshot = local_delete.begin_snapshot;
 }
 
 template <class ENTRY>
-static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries) {
+static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex table_id, vector<ENTRY> &entries,
+                                  optional_idx commit_snapshot = optional_idx()) {
 	if (transaction.HasDroppedFiles()) {
 		entries.erase(std::remove_if(entries.begin(), entries.end(),
 		                             [&](const ENTRY &entry) { return transaction.FileIsDropped(entry.file_id); }),
@@ -641,10 +664,10 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 	// if the transaction has any local deletes - apply them to the file list
 	if (transaction.HasLocalDeletes(table_id)) {
 		for (auto &file_entry : entries) {
-			optional_idx begin_snapshot;
-			if (transaction.GetLocalDeleteForFile(table_id, file_entry.file.path, file_entry.delete_file,
-			                                      begin_snapshot)) {
-				SetDeleteBeginSnapshot(file_entry, begin_snapshot);
+			DuckLakeDeleteFile local_delete;
+			if (transaction.GetLocalDeleteFile(table_id, file_entry.file.path, local_delete)) {
+				file_entry.delete_file = DuckLakeMultiFileList::GetDeleteData(local_delete);
+				SetLocalDelete(file_entry, local_delete, commit_snapshot);
 			}
 		}
 	}
@@ -711,7 +734,7 @@ vector<DuckLakeFileListExtendedEntry> DuckLakeMultiFileList::GetFilesExtended() 
 }
 
 void DuckLakeMultiFileList::ApplyLocalChanges(DuckLakeTransaction &transaction) const {
-	ApplyLocalFileChanges(transaction, read_info.table_id, files);
+	ApplyLocalFileChanges(transaction, read_info.table_id, files, read_info.commit_snapshot);
 	if (transaction.HasLocalInlinedFileDeletes(read_info.table_id)) {
 		for (auto &file_entry : files) {
 			if (file_entry.file_id.IsValid()) {
@@ -810,13 +833,8 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 	}
 	idx_t transaction_row_start = DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START;
 	for (auto &file : transaction_local_files) {
-		DuckLakeFileListEntry file_entry;
-		file_entry.file = GetFileData(file);
-		file_entry.row_id_start = transaction_row_start;
-		file_entry.delete_file = GetDeleteData(file);
-		file_entry.mapping_id = file.mapping_id;
+		files.push_back(GetLocalFileEntry(file, transaction_row_start, read_info.commit_snapshot));
 		transaction_row_start += file.row_count;
-		files.emplace_back(std::move(file_entry));
 	}
 	for (auto &table : inlined_data_tables) {
 		auto file_entry = InlinedDataEntry(table);

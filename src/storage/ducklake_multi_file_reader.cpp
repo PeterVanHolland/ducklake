@@ -421,6 +421,11 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			if (!file_entry.delete_file.path.empty()) {
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
+			if (file_entry.new_delete_snapshot.IsValid()) {
+				auto &snapshot_ids = delete_filter->delete_data->snapshot_ids;
+				std::replace(snapshot_ids.begin(), snapshot_ids.end(), file_entry.new_delete_snapshot.GetIndex(),
+				             read_info.commit_snapshot.GetIndex());
+			}
 			auto txn = read_info.GetTransaction();
 			bool has_local_delete = read_info.include_local_changes && txn &&
 			                        txn->HasLocalDeleteForFile(read_info.table_id, reader.GetFileName());
@@ -454,6 +459,9 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 				// only the deletes of the snapshot that inserted the rows
 				delete_filter->SetSnapshotFilter(file_entry.snapshot_id.GetIndex());
+			} else if (read_info.commit_snapshot.IsValid()) {
+				// a request can date its deletes after its commit
+				delete_filter->SetSnapshotFilter(read_info.commit_snapshot.GetIndex());
 			} else if (!has_local_delete) {
 				// We only set snapshot filter if this file is not a current running transaction
 				// OW, we are guaranteed to be on the latest valid snapshot

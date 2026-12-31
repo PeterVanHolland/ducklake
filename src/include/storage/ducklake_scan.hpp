@@ -57,6 +57,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	vector<string> column_names;
 	vector<LogicalType> column_types;
 	DuckLakeSnapshot snapshot;
+	//! The snapshot of the commit, only set for a scan that applies the deletes of the transaction by their dates
+	optional_idx commit_snapshot;
 	TableIndex table_id;
 	DuckLakeScanType scan_type = DuckLakeScanType::SCAN_TABLE;
 	//! Start snapshot - only set for DuckLakeScanType::SCAN_INSERTIONS and DuckLakeScanType::SCAN_DELETIONS

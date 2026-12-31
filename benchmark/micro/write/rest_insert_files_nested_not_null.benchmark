@@ -1,0 +1,38 @@
+# name: benchmark/micro/write/rest_insert_files_nested_not_null.benchmark
+# description: Commit 100 files of ten rows and 2M rows with nested NOT NULL columns through a REST server
+# group: [write]
+
+name REST Insert Files Nested Not Null
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument lake rest_insert_files_nested_not_null
+
+argument work rest_insert_files_nested_not_null_work
+
+include benchmark/micro/fixtures/metadata_commit.benchmark.in
+
+# File statistics count no NULL values of these columns, the client declares a count of zero and the server reads none
+run
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+CREATE TABLE rest.n (p BIGINT, s STRUCT(a BIGINT, c VARCHAR) NOT NULL, l BIGINT[] NOT NULL, d INTERVAL NOT NULL);
+@for k in range(100)
+INSERT INTO rest.n SELECT @{k}, {'a': i, 'c': 'row-' || i}, [i, i + 1], to_seconds(i)
+FROM range(@{k * 10}, @{k * 10 + 10}) r(i);
+@end
+INSERT INTO rest.n SELECT 100, {'a': i, 'c': 'row-' || i}, [i, i + 1], to_seconds(i) FROM range(1000, 2001000) r(i);
+SELECT count(*) AS row_count, sum(s.a) AS a_sum, count(l) AS l_count, count(d) AS d_count FROM rest.n;
+DETACH rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+result_query IIII
+SELECT row_count, a_sum, l_count, d_count FROM __answer
+----
+2001000	2001999499500	2001000	2001000

@@ -751,6 +751,8 @@ struct DuckLakeFileListEntry {
 	DataFileIndex delete_file_id;
 	optional_idx delete_file_begin_snapshot;
 	idx_t delete_file_branch_id = 0;
+	//! The date of the new deletes of the transaction in the delete file, only set for a scan as of its commit
+	optional_idx new_delete_snapshot;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
 	//! The partitioning the file was written with and the values of its partition keys, only set by

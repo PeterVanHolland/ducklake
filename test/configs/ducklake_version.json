@@ -876,6 +876,7 @@
         "test/sql/branches/branch_merge_written_partitioned.test",
         "test/sql/branches/branch_merge_written_stats.test",
         "test/sql/branches/branch_merge_written_transaction.test",
+        "test/sql/branches/branch_options_set_by_other_attach.test",
         "test/sql/branches/branch_parallel.test",
         "test/sql/branches/branch_pending_fork_tags.test",
         "test/sql/branches/branch_read_only.test",

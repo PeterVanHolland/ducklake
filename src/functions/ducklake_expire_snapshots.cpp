@@ -26,8 +26,6 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 	auto result = make_uniq<ExpireSnapshotsBindData>(ducklake_catalog);
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
 
-	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("expire_older_than", {}, "");
-
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
 		DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
@@ -52,6 +50,14 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 		throw InvalidInputException(
 		    "ducklake_expire_snapshots: cannot specify both 'versions' and 'older_than' parameters at the "
 		    "same time. Please use only one criterion.");
+	}
+	string older_than_default;
+	if (!has_versions && !has_timestamp) {
+		if (!result->dry_run) {
+			// a dry run also lists on an attach whose head can no longer be read
+			ducklake_catalog.RefreshOptions(context);
+		}
+		older_than_default = ducklake_catalog.GetConfigOption<string>("expire_older_than", {}, "");
 	}
 	// an empty version set, or no criterion and no global default, expires no snapshots
 	if ((has_versions && filter.snapshot_ids.empty()) ||

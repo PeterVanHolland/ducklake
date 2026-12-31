@@ -256,7 +256,7 @@ SELECT list(kind ORDER BY timestamp) FROM (
 	            WHEN regexp_matches(query, 'SELECT table_id, table_name, schema_version, branch_id FROM ' ||
 	                                       '\S+ducklake_inlined_data_tables WHERE branch_id IN \(0, [1-9]\d*\);')
 	                THEN 'registrations'
-	            WHEN query LIKE '%(SELECT MAX(value) FROM %ducklake_metadata WHERE key = %' THEN 'head of main'
+	            WHEN query LIKE '%next_file_id,%ducklake_metadata), branch_id%' THEN 'head of main'
 	            WHEN query LIKE '%f.data_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'data files'
 	            WHEN query LIKE '%f.delete_file_id, f.table_id, f.path, f.path_is_relative%' THEN 'delete files'
 	            WHEN query LIKE '%s.path_is_relative AS s_path_is_relative%' THEN 'table paths'

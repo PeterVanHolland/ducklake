@@ -1032,14 +1032,16 @@ public:
 	string BranchLineageFilter(const DuckLakeBranchChain &chain, const string &prefix = "") const;
 	//! The filter of the schema version rows in the lineage, preceded by AND, empty before 2.0
 	string SchemaVersionsLineageFilter(const string &prefix) const;
-	//! The live snapshot tags, with the times of their snapshots if requested
-	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
-	//! The live snapshot tag with the name, if any
-	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name);
+	//! The snapshot tags the transaction sees, with the times of their snapshots if requested
+	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true);
+	//! The snapshot tags that are live at the snapshot, in the latest state without one
+	virtual vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsAt(optional_idx snapshot_id, bool with_snapshot_time = true);
+	//! The snapshot tag with the name that is live at the snapshot, in the latest state without one, if any
+	unique_ptr<DuckLakeSnapshotTagInfo> GetTaggedSnapshot(const string &name, optional_idx snapshot_id);
 	//! The snapshot id of a VERSION value, a snapshot id or the name of a live snapshot tag or a branch
 	idx_t ResolveSnapshotVersion(const Value &version, idx_t newest_snapshot_id);
-	//! The snapshot a live snapshot tag of the name reads, unset when no live tag has the name
-	optional_idx ResolveSnapshotTagName(const string &name);
+	//! The snapshot the tag of the name reads that is live at the snapshot, in the latest state without one, if any
+	optional_idx ResolveSnapshotTagName(const string &name, optional_idx snapshot_id);
 	//! The snapshot a branch or the attach of the name reads, a live tag found when ask_tags_again is set answers first
 	optional_idx ResolveBranchName(const string &name, idx_t newest_snapshot_id, bool ask_tags_again);
 	//! Whether the name is that of the attach, case ignored, while the rows hold the row of the attached branch

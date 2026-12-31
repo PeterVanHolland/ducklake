@@ -611,7 +611,10 @@ private:
 	//! The committed tag that matches the name and this transaction did not drop
 	optional_ptr<const DuckLakeSnapshotTagInfo> FindCommittedSnapshotTag(const string &name,
 	                                                                     vector<DuckLakeSnapshotTagInfo> &tags);
-	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
+	//! The tags live at the snapshot, in the latest state without one, with the changes of this transaction
+	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time, optional_idx snapshot_id);
+	//! The snapshot whose tags an expiry reads ahead of its commit, unset while the transaction read no snapshot
+	optional_idx GetExpiryTagSnapshot();
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
 	//! The plan a merge and a rebase share at the snapshot its caller read before the tag lock, queued for a call
@@ -663,8 +666,9 @@ private:
 	DuckLakeSnapshotTagInfo LiveSnapshotTag(const string &name);
 	//! Makes the changed tag the one the transaction commits for the live tag
 	void ChangeSnapshotTag(const DuckLakeSnapshotTagInfo &tag, DuckLakeSnapshotTagInfo changed);
-	set<idx_t> TaggedSnapshotsInternal();
-	vector<DuckLakeSnapshotInfo> ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter);
+	set<idx_t> TaggedSnapshotsInternal(optional_idx snapshot_id);
+	vector<DuckLakeSnapshotInfo> ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter,
+	                                                        optional_idx snapshot_id);
 	vector<DuckLakeSnapshotInfo> ExpireSnapshotsNow(const DuckLakeSnapshotFilter &filter);
 	//! Whether the expiry time of the tag has passed at the start of the transaction
 	bool SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const;
@@ -673,7 +677,7 @@ private:
 	//! Fails when a tag written on a branch names an inherited snapshot that an expiry can remove
 	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag);
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
-	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
+	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal(optional_idx snapshot_id);
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;

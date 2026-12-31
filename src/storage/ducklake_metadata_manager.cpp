@@ -11663,13 +11663,23 @@ string DuckLakeMetadataManager::CompactionBranchGuard(CompactionType type, Table
 }
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetSnapshotTags(bool with_snapshot_time) {
+	if (!transaction.GetCatalog().SupportsSnapshotTags()) {
+		return vector<DuckLakeSnapshotTagInfo>();
+	}
+	// the newest snapshot the transaction sees, resolving the snapshot of the attach could take the tag lock again
+	return GetSnapshotTagsAt(transaction.GetNewestVisibleSnapshotId(), with_snapshot_time);
+}
+
+vector<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetSnapshotTagsAt(optional_idx snapshot_id,
+                                                                           bool with_snapshot_time) {
 	auto &catalog = transaction.GetCatalog();
 	if (!catalog.SupportsSnapshotTags()) {
 		return vector<DuckLakeSnapshotTagInfo>();
 	}
 	// the tags born in the view of the attached chain, with the time of a target the view holds
 	auto &chain = catalog.AttachedChain();
-	auto live_tags = RowVisibility(chain, "tag", RowKind("snapshot_tag"), "");
+	auto read_snapshot = snapshot_id.IsValid() ? to_string(snapshot_id.GetIndex()) : string();
+	auto live_tags = RowVisibility(chain, "tag", RowKind("snapshot_tag"), read_snapshot);
 	string time_column = "NULL";
 	string time_join;
 	if (with_snapshot_time) {
@@ -11705,8 +11715,9 @@ ORDER BY tag.begin_snapshot ASC, tag.tag_name ASC;)",
 	return tags;
 }
 
-unique_ptr<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetTaggedSnapshot(const string &name) {
-	for (auto &tag : GetSnapshotTags()) {
+unique_ptr<DuckLakeSnapshotTagInfo> DuckLakeMetadataManager::GetTaggedSnapshot(const string &name,
+                                                                               optional_idx snapshot_id) {
+	for (auto &tag : GetSnapshotTagsAt(snapshot_id)) {
 		if (StringUtil::CIEquals(tag.name, name)) {
 			return make_uniq<DuckLakeSnapshotTagInfo>(tag);
 		}
@@ -11725,7 +11736,7 @@ idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version, idx_
 	}
 	auto &name = StringValue::Get(version);
 	// a live tag answers ahead of a branch of its name
-	auto resolved = ResolveSnapshotTagName(name);
+	auto resolved = ResolveSnapshotTagName(name, newest_snapshot_id);
 	if (!resolved.IsValid()) {
 		resolved = ResolveBranchName(name, newest_snapshot_id, true);
 	}
@@ -11735,8 +11746,8 @@ idx_t DuckLakeMetadataManager::ResolveSnapshotVersion(const Value &version, idx_
 	return resolved.GetIndex();
 }
 
-optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name) {
-	auto tagged = GetTaggedSnapshot(name);
+optional_idx DuckLakeMetadataManager::ResolveSnapshotTagName(const string &name, optional_idx snapshot_id) {
+	auto tagged = GetTaggedSnapshot(name, snapshot_id);
 	if (!tagged) {
 		return optional_idx();
 	}
@@ -11799,8 +11810,8 @@ optional_idx DuckLakeMetadataManager::ResolveBranchName(const string &name, idx_
 		// another branch answers its head when the attached chain reads that snapshot
 		auto head = GetHeadSnapshot(DuckLakeBranchChain::Resolve(branches, branch_id));
 		if (ask_tags_again) {
-			// a live tag listed between the two branch listings answers ahead of the branch
-			auto tagged = ResolveSnapshotTagName(name);
+			// the branches are those of the latest state, where a live tag answers ahead of the branch
+			auto tagged = ResolveSnapshotTagName(name, optional_idx());
 			if (tagged.IsValid()) {
 				return tagged;
 			}

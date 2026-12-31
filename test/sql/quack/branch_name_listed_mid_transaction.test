@@ -142,7 +142,7 @@ SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'shared')),
 statement ok con1
 ROLLBACK
 
-# a tag another connection creates answers ahead of a branch the transaction creates again under the name
+# a tag another connection creates does not answer for a branch the transaction drops and creates again
 statement ok con1
 BEGIN
 
@@ -160,19 +160,22 @@ CALL ducklake_create_tag('dl', 'again', version => 2)
 statement ok con1
 CALL ducklake_drop_branch('dl', 'again')
 
-# nothing of the transaction is under the name, the tag answers
-query I con1
-SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
-----
-[2]
-
 statement ok con1
 CALL ducklake_create_branch('dl', 'again', version => 3)
 
 query I con1
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
 ----
-[2]
+[2, 3]
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# nothing of the transaction is under the name
+statement error con1
+SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'again')
+----
+No snapshot tag with the name "again" exists, nor does a branch
 
 statement ok con1
 ROLLBACK
@@ -203,22 +206,22 @@ CALL ducklake_replace_tag('dl', 'reread', version => 3)
 statement ok con2
 CALL ducklake_replace_tag('dl', 'stays', version => 3)
 
-# the tag answers ahead of the branch of the transaction, as the other connection moved it
+# the tag answers ahead of the branch of the transaction, where the snapshot of the transaction has it
 query I con1
 SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')
 ----
-[2, 3]
+[2]
 
 statement ok con1
 CALL ducklake_drop_branch('dl', 'reread')
 
-# nothing of the transaction is under the name, both spellings read the moved tag, the other name what it read first
+# nothing of the transaction is under the name, every name reads the tag of the snapshot of the transaction
 query III con1
 SELECT (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'reread')),
     (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'REREAD')),
     (SELECT list(i ORDER BY i) FROM dl.t AT (VERSION => 'stays'))
 ----
-[2, 3]	[2, 3]	[2]
+[2]	[2]	[2]
 
 statement ok con1
 ROLLBACK

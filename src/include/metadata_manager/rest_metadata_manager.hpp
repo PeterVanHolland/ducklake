@@ -82,7 +82,8 @@ public:
 	                                        const vector<string> &columns_to_read) override;
 	vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {}) override;
 	void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) override;
-	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags(bool with_snapshot_time = true) override;
+	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsAt(optional_idx snapshot_id,
+	                                                  bool with_snapshot_time = true) override;
 	vector<DuckLakeBranchInfo> LoadBranches() override;
 	vector<DuckLakeFileForCleanup> GetOldFilesForCleanup(ClientContext &context, const string &older_than) override;
 	unique_ptr<QueryResult> ReadMetadataTable(const string &table_name) override;

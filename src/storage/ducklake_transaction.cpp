@@ -2453,7 +2453,7 @@ void DuckLakeTransaction::CreateSnapshotTag(const string &name, idx_t snapshot_i
 bool DuckLakeTransaction::ExpiredInTransaction(idx_t snapshot_id) {
 	auto expired = expired_in_transaction;
 	for (auto &filter : expiry_filters) {
-		auto selected = ExpirableSnapshotsInternal(filter);
+		auto selected = ExpirableSnapshotsInternal(filter, GetExpiryTagSnapshot());
 		expired.insert(expired.end(), selected.begin(), selected.end());
 	}
 	if (!expiry_filters.empty()) {
@@ -3385,13 +3385,14 @@ bool DuckLakeTransaction::ResetsBranch(const string &name) {
 
 vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTags() {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	return GetSnapshotTagsInternal();
+	return GetSnapshotTagsInternal(true, GetNewestVisibleSnapshotId());
 }
 
-vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(bool with_snapshot_time) {
+vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(bool with_snapshot_time,
+                                                                             optional_idx snapshot_id) {
 	auto &metadata_manager = GetMetadataManager();
 	vector<DuckLakeSnapshotTagInfo> result;
-	for (auto &tag : metadata_manager.GetSnapshotTags(with_snapshot_time)) {
+	for (auto &tag : metadata_manager.GetSnapshotTagsAt(snapshot_id, with_snapshot_time)) {
 		if (state->dropped_snapshot_tags.find(tag.name) == state->dropped_snapshot_tags.end() &&
 		    state->expired_snapshot_tags.find(tag.name) == state->expired_snapshot_tags.end()) {
 			result.push_back(std::move(tag));
@@ -3422,15 +3423,22 @@ vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::GetSnapshotTagsInternal(boo
 	return result;
 }
 
+optional_idx DuckLakeTransaction::GetExpiryTagSnapshot() {
+	// a snapshot read here would be the one the commit starts from, which takes the latest one by itself
+	lock_guard<mutex> guard(snapshot_lock);
+	return snapshot ? optional_idx(snapshot->snapshot_id) : optional_idx();
+}
+
 vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshots(const DuckLakeSnapshotFilter &filter) {
 	lock_guard<mutex> guard(snapshot_tag_lock);
-	auto selected = ExpirableSnapshotsInternal(filter);
+	auto selected = ExpirableSnapshotsInternal(filter, GetExpiryTagSnapshot());
 	VerifyAttachedBranchRow(true);
 	return selected;
 }
 
-vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter) {
-	auto protected_snapshots = TaggedSnapshotsInternal();
+vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(const DuckLakeSnapshotFilter &filter,
+                                                                             optional_idx snapshot_id) {
+	auto protected_snapshots = TaggedSnapshotsInternal(snapshot_id);
 	// a branch this transaction creates keeps the snapshot it continues from and the tags it reads there
 	auto &attached_chain = ducklake_catalog.AttachedChain();
 	set<idx_t> pending_forks;
@@ -3473,11 +3481,11 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 	return result;
 }
 
-set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
+set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal(optional_idx snapshot_id) {
 	// an expiry removes snapshots of the attached branch, so only the tags naming those protect
 	set<idx_t> result;
 	auto branch_id = ducklake_catalog.AttachedBranchId();
-	for (auto &tag : GetSnapshotTagsInternal(false)) {
+	for (auto &tag : GetSnapshotTagsInternal(false, snapshot_id)) {
 		if (!SnapshotTagExpired(tag) && tag.snapshot_branch_id == branch_id) {
 			result.insert(tag.snapshot_id);
 		}
@@ -3485,11 +3493,11 @@ set<idx_t> DuckLakeTransaction::TaggedSnapshotsInternal() {
 	return result;
 }
 
-vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal() {
+vector<DuckLakeSnapshotTagInfo> DuckLakeTransaction::ExpiredSnapshotTagsInternal(optional_idx snapshot_id) {
 	// an expiry ends the tags past their time that are rows of the attached branch
 	vector<DuckLakeSnapshotTagInfo> result;
 	auto branch_id = ducklake_catalog.AttachedBranchId();
-	for (auto &tag : GetSnapshotTagsInternal(false)) {
+	for (auto &tag : GetSnapshotTagsInternal(false, snapshot_id)) {
 		if (SnapshotTagExpired(tag) && tag.created_branch_id == branch_id) {
 			result.push_back(std::move(tag));
 		}
@@ -3506,7 +3514,7 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshots(const DuckLake
 	if (GetMetadataManager().CommitsEachStatement()) {
 		// expired when the transaction commits, so a rollback keeps the snapshots
 		expiry_filters.push_back(filter);
-		auto selected = ExpirableSnapshotsInternal(filter);
+		auto selected = ExpirableSnapshotsInternal(filter, GetExpiryTagSnapshot());
 		VerifyAttachedBranchRow(true);
 		return selected;
 	}
@@ -3539,14 +3547,14 @@ DuckLakeExpiry DuckLakeTransaction::ExpiredSnapshotsForCommit(idx_t attempt, idx
 	state->expired_snapshot_tags.clear();
 	map<idx_t, DuckLakeSnapshotInfo> expired;
 	for (auto &filter : expiry_filters) {
-		for (auto &snapshot : ExpirableSnapshotsInternal(filter)) {
+		for (auto &snapshot : ExpirableSnapshotsInternal(filter, latest_snapshot_id)) {
 			expired.emplace(snapshot.id, std::move(snapshot));
 		}
 	}
 	for (auto &entry : expired) {
 		result.snapshots.push_back(std::move(entry.second));
 	}
-	result.tags = ExpiredSnapshotTagsInternal();
+	result.tags = ExpiredSnapshotTagsInternal(latest_snapshot_id);
 	return result;
 }
 
@@ -3557,10 +3565,11 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 		// read before the snapshots, so a commit they miss is newer than the snapshot the commit checks for
 		latest_snapshot_id = metadata_manager.GetSnapshot()->snapshot_id;
 	}
-	auto expired = ExpirableSnapshotsInternal(filter);
+	// the tags of the snapshot the commit checks for, which a catalog without snapshot isolation reads newer
+	auto expired = ExpirableSnapshotsInternal(filter, latest_snapshot_id);
 	vector<DuckLakeSnapshotTagInfo> expired_tags;
 	if (latest_snapshot_id.IsValid()) {
-		expired_tags = ExpiredSnapshotTagsInternal();
+		expired_tags = ExpiredSnapshotTagsInternal(latest_snapshot_id);
 	}
 	if (expired.empty() && expired_tags.empty()) {
 		return expired;
@@ -3899,9 +3908,14 @@ optional_idx DuckLakeTransaction::ResolveChangedSnapshotName(const string &name)
 		// the committed answer is kept, a concurrent commit can change it
 		auto tag = committed_tag_names.find(name);
 		if (tag == committed_tag_names.end()) {
-			tag = committed_tag_names.emplace(name, metadata_manager->ResolveSnapshotTagName(name)).first;
+			auto tagged = metadata_manager->ResolveSnapshotTagName(name, GetNewestVisibleSnapshotId());
+			tag = committed_tag_names.emplace(name, tagged).first;
 		}
 		resolved = tag->second;
+		if (resolved.IsValid() && expired_snapshot_ids.find(resolved.GetIndex()) != expired_snapshot_ids.end()) {
+			// a concurrent commit dropped or moved the tag, otherwise the expiry had kept its snapshot
+			resolved = optional_idx();
+		}
 	}
 	if (!resolved.IsValid() && pending) {
 		// a new branch row can continue from a snapshot the attached chain does not read

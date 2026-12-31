@@ -401,9 +401,8 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 		                                              file_entry.file.path,
 		                                              deletions,
 		                                              DeleteFileSource::FLUSH,
-		                                              [&](const string &path) {
-			                                              tasks.AddFile(path);
-		                                              }};
+		                                              [&](const string &path) { tasks.AddFile(path); },
+		                                              true};
 		auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
 		delete_file.data_file_id = file_entry.file_id;
 		SetNewestSnapshot(delete_file, max_snapshot);
@@ -522,7 +521,8 @@ static DuckLakeDeleteFile FlushFileDeletions(ClientContext &context, DuckLakeTra
 	                                              file_info.file_path,
 	                                              deletions,
 	                                              source,
-	                                              on_create};
+	                                              on_create,
+	                                              true};
 	auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, table_info.use_deletion_vectors);
 	// the deletes of the other files are still in memory
 	file_info.deletions.reset();
@@ -565,6 +565,12 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 			if (file_info.local_delete_file) {
 				delete_count += file_info.local_delete_file->delete_count;
 				replaced_file_size += file_info.local_delete_file->file_size_bytes;
+			}
+			if (table_info.use_deletion_vectors && catalog.SupportsV1_1Metadata() &&
+			    (file_info.existing_delete_file_id.IsValid() ||
+			     file_info.deletions->HasMultipleSnapshots(snapshot.snapshot_id))) {
+				// ahead of the task, it runs on the async pool that the metadata query of a remote catalog needs
+				transaction.GetOldestSnapshotId();
 			}
 			tasks.Add(delete_count, replaced_file_size, [&]() {
 				delete_file = FlushFileDeletions(context, transaction, snapshot, table_info, entry.first, file_info,

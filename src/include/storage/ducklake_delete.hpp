@@ -63,6 +63,8 @@ struct WriteDeleteFileInputBase {
 	DeleteFileSource source;
 	//! Told the path of the file ahead of its creation, by a writer whose file no local change names
 	std::function<void(const string &)> on_create;
+	//! Whether the deletion vectors below the oldest snapshot are merged into the newest of them
+	bool merge_unread_snapshots = false;
 };
 
 //! Input for writing a delete file without per-position snapshot IDs, used for deletion

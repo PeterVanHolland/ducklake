@@ -1014,8 +1014,10 @@ public:
 	virtual vector<DuckLakeSnapshotInfo> GetAllSnapshots(const DuckLakeSnapshotFilter &filter = {});
 	//! When a snapshot of the branch was committed, zero for one that does not exist
 	timestamp_tz_t GetSnapshotTime(idx_t branch_id, idx_t snapshot_id);
+	//! The oldest snapshot of the catalog over every branch
+	virtual idx_t GetOldestSnapshotId();
 	//! The snapshots in the column order of ducklake_snapshots, then next_file_id
-	unique_ptr<QueryResult> ReadSnapshots(const string &filter);
+	unique_ptr<QueryResult> ReadSnapshots(const string &filter, optional_idx limit = optional_idx());
 	//! The chain predicate of the attached branch over the columns of the prefix, preceded by AND, empty before 2.0
 	string BranchLineageFilter(const string &prefix = "") const;
 	//! The same for the predicate of a given chain

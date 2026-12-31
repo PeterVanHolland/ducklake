@@ -1,0 +1,128 @@
+# name: test/sql/rest/rest_deletion_vector_expired_history.test
+# description: A delete of a REST client merges the deletion vectors below the oldest snapshot of the served DuckLake
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('write_deletion_vectors', true)
+
+statement ok con1
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+CREATE TABLE dl.t AS SELECT i FROM range(20) t(i)
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 0
+
+statement ok rest_db:rest_server_con
+SET VARIABLE d1 = (SELECT max(snapshot_id) FROM ducklake_snapshots('rest_lake'))
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 1
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 2
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 3
+
+# the snapshots of the vectors in the delete file, counted from the first delete
+statement ok rest_db:rest_server_con
+CREATE MACRO vectors() AS TABLE
+SELECT list_sort(list_transform(regexp_extract_all(content::VARCHAR, 'ducklake-snapshot-id.x22:.x22(\d+)', 1),
+                                lambda s: s::BIGINT - getvariable('d1') + 1)) AS vectors
+FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*-delete.puffin') b
+JOIN ducklake_list_files('rest_lake', 't') lf
+ON regexp_replace(b.filename, '\\', '/', 'g') =
+   regexp_replace(lf.delete_file, '\\', '/', 'g')
+
+query I rest_db:rest_server_con
+FROM vectors()
+----
+[1, 2, 3, 4]
+
+# the last delete becomes the oldest snapshot of the server
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query I rest_db:rest_server_con
+SELECT min(snapshot_id) - getvariable('d1') + 1 FROM ducklake_snapshots('rest_lake')
+----
+4
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 4
+
+query I rest_db:rest_server_con
+FROM vectors()
+----
+[3, 4, 6]
+
+query II con1
+SELECT count(*), min(i) FROM dl.t
+----
+15	5
+
+query II rest_db:rest_server_con
+SELECT count(*), min(i) FROM rest_lake.t AT (VERSION => getvariable('d1') + 3)
+----
+16	4
+
+query II rest_db:rest_server_con
+SELECT i, snapshot_id - getvariable('d1') + 1
+FROM ducklake_table_deletions('rest_lake', 'main', 't', getvariable('d1') + 3, getvariable('d1') + 5)
+ORDER BY i
+----
+3	4
+4	6
+
+# a transaction that started before an expiry keeps the vector of its own snapshot
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+15
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.other AS SELECT 1 AS x
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.other VALUES (2)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', older_than => now())
+
+query I rest_db:rest_server_con
+SELECT min(snapshot_id) - getvariable('d1') + 1 FROM ducklake_snapshots('rest_lake')
+----
+8
+
+statement ok con1
+DELETE FROM dl.t WHERE i = 5
+
+statement ok con1
+COMMIT
+
+query I rest_db:rest_server_con
+FROM vectors()
+----
+[4, 6, 10]
+
+query II rest_db:rest_server_con
+SELECT count(*), min(i) FROM rest_lake.t AT (VERSION => getvariable('d1') + 7)
+----
+15	5
+
+query II con1
+SELECT count(*), min(i) FROM dl.t
+----
+14	6
+
+statement ok con1
+DETACH dl
+
+include test/template/rest_teardown.test_template

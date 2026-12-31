@@ -431,3 +431,42 @@ FROM table_stats(getvariable('other_id'))
 ----
 1	5	5	false	NULL
 2	5	5	false	NULL
+
+# another writer can leave out the row count of a file, a drop beside such a file stores no bounds
+statement ok
+CREATE TABLE dl.uncounted (v INTEGER)
+
+statement ok
+INSERT INTO dl.uncounted VALUES (0)
+
+statement ok
+INSERT INTO dl.uncounted VALUES (1)
+
+statement ok
+INSERT INTO dl.uncounted VALUES (2)
+
+statement ok
+SET VARIABLE uncounted_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'uncounted')
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = NULL WHERE data_file_id =
+	(SELECT min(data_file_id) + 1 FROM meta.ducklake_data_file WHERE table_id = getvariable('uncounted_id'))
+
+statement ok
+DELETE FROM dl.uncounted WHERE v = 2
+
+query I
+SELECT record_count FROM meta.ducklake_table_stats WHERE table_id = getvariable('uncounted_id')
+----
+2
+
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats
+WHERE table_id = getvariable('uncounted_id') AND (min_value IS NOT NULL OR max_value IS NOT NULL)
+----
+0
+
+query III
+SELECT count(*), min(v), max(v) FROM dl.uncounted
+----
+2	0	1

@@ -37,6 +37,14 @@ DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
 DuckLakeMultiFileList::DuckLakeMultiFileList(DuckLakeFunctionInfo &read_info,
                                              vector<DuckLakeFileListEntry> files_to_scan)
     : read_info(read_info), files(std::move(files_to_scan)), read_file_list(true) {
+	idx_t row_count = 0;
+	for (auto &file : files) {
+		if (!file.file.row_count.IsValid()) {
+			return;
+		}
+		row_count += file.file.row_count.GetIndex();
+	}
+	file_row_count = row_count;
 }
 
 static DuckLakeFileListEntry InlinedDataEntry(const DuckLakeInlinedTableInfo &inlined_table) {
@@ -469,6 +477,10 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 }
 
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
+	if (file_row_count.IsValid()) {
+		// the scan of given files reads their rows, not the rows of the table
+		return make_uniq<NodeStatistics>(file_row_count.GetIndex());
+	}
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
 		if (!stats || stats->record_count_unknown) {
@@ -576,6 +588,7 @@ unique_ptr<MultiFileList> DuckLakeMultiFileList::Copy() const {
 	result->has_projection = has_projection;
 	result->projection = projection;
 	result->read_file_list = read_file_list;
+	result->file_row_count = file_row_count;
 	result->delete_scans = delete_scans;
 	result->inlined_data_tables = inlined_data_tables;
 	return std::move(result);

@@ -45,6 +45,12 @@
       ]
     },
     {
+      "reason": "Quack deletes the unreachable inlined rows in the commit of the expiry, so a batch that fails ends the statement with its error",
+      "paths": [
+        "test/sql/data_inlining/expire_inlined_rows_batch_commits.test"
+      ]
+    },
+    {
       "reason": "Quack commits each statement, so a cached timestamp is checked again for concurrent expiries",
       "paths": [
         "test/sql/time_travel/at_timestamp_cached_no_rescan.test"

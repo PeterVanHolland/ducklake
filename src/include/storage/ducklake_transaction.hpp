@@ -595,6 +595,7 @@ private:
 	bool ConfigOptionsWrittenByOthers();
 	//! Writes the options of the transaction again, after a failed commit attempt rolled them back
 	void RewriteConfigOptions();
+	void BeginPostCommitCleanup();
 	//! Runs a cleanup in a fresh transaction after the commit, a failure is logged and the commit stays
 	void RunPostCommitCleanup(const std::function<void()> &cleanup);
 	void ClearMaintenanceChanges();

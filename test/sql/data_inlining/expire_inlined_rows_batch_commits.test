@@ -1,0 +1,66 @@
+# name: test/sql/data_inlining/expire_inlined_rows_batch_commits.test
+# description: On a 1.0 catalog the cleanup after an expiry commits each batch of inlined data tables on its own
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/v10_inlined_tables.test_template
+
+# a registration without its table fails the second batch, which holds the two largest table ids
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables VALUES (202, 'ducklake_inlined_data_202_1', 1)
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'DuckLake post-commit cleanup failed%ducklake_inlined_data_202_1%'
+----
+1
+
+# the first batch of 200 tables is committed
+loop k 1 201
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_{k}_1
+----
+2
+
+endloop
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_201_1
+----
+3
+
+# the next expiry deletes the row the failed batch left
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_id = 202
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => TIMESTAMPTZ '2100-01-01 00:00:00+00')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_201_1
+----
+2
+
+query II
+SELECT (SELECT count(*) FROM dl.t0), (SELECT sum(i) FROM dl.t200)
+----
+2	3

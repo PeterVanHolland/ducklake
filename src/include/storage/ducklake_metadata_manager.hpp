@@ -1051,7 +1051,11 @@ public:
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
-	void DeleteUnreachableInlinedRows();
+	//! Before 2.0 the tables are deleted from in batches, with a call of next_transaction between two of them
+	void DeleteUnreachableInlinedRows(const std::function<void()> &next_transaction = nullptr);
+	//! Deletes the unreachable rows of payloads that hold the ends of their rows, one statement text per batch
+	void DeleteUnreachableRowsByTableEnds(const map<idx_t, vector<Identifier>> &payloads,
+	                                      const std::function<void()> &next_transaction);
 	//! Deletes the inlined deletions of unlisted files in the tables an expiry took files from, on a branch its own
 	void DeleteExpiredFileDeletions();
 	//! Whether DeleteExpiredFileDeletions has tables to visit

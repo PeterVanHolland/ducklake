@@ -1,0 +1,142 @@
+# name: test/sql/rest/rest_stop_during_serve.test
+# description: Connections that serve catalogs on an address while another connection stops or starts its server
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+# a server on a free port, the tests below use its address
+statement ok srv_con
+SET VARIABLE first_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake::memory:', prefix := 'first', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_first/'''))
+
+statement ok srv_con
+SET VARIABLE address = regexp_extract(getvariable('first_uri'), '^(.*://[^/]+)', 1)
+
+statement ok srv_con
+SET VARIABLE port = regexp_extract(getvariable('first_uri'), ':([0-9]+)/', 1)
+
+set variable address <variable:srv_con:address>
+
+set variable port <variable:srv_con:port>
+
+# the server is stopped while another connection attaches a DuckLake to serve it on the same address
+loop round 0 5
+
+concurrentloop threadid 0 2
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(20)
+
+onlyif threadid=1
+statement ok
+SELECT * FROM ducklake_rest_stop('{address}')
+
+onlyif threadid=0
+query I
+SELECT listen_uri = '{address}/srv' FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{round}.ducklake', port := {port}, prefix := 'srv', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files_{round}/''')
+----
+true
+
+endloop
+
+# either the stop came last and no server is left, or the serve started a server of its own
+statement ok
+SELECT * FROM ducklake_rest_stop('{address}')
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake::memory:', port := {port}, prefix := 'first', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_first/''')
+
+endloop
+
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+true
+
+# connections that serve on a free address at the same time share one server
+concurrentloop i 0 4
+
+query I
+SELECT listen_uri = '{address}/shared{i}' FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_shared{i}.ducklake', port := {port}, prefix := 'shared{i}', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_shared_files{i}/''')
+----
+true
+
+endloop
+
+loop i 0 4
+
+statement ok
+ATTACH 'ducklake:rest:{address}/shared{i}' AS shared{i}
+
+statement ok
+CREATE TABLE shared{i}.t AS SELECT {i} AS i
+
+query I
+SELECT i = {i} FROM shared{i}.t
+----
+true
+
+statement ok
+DETACH shared{i}
+
+endloop
+
+# a serve that waits for the end of its server returns when another connection stops the server
+# the two connections of this part need two threads of the test runner
+statement ok
+CREATE TABLE published(stopped BOOLEAN)
+
+statement ok
+CREATE TABLE returned(i INTEGER)
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT listen_uri = '{address}/waiting' FROM ducklake_rest_serve('ducklake::memory:', port := {port}, prefix := 'waiting', wait := true, attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_waiting/''')
+----
+true
+
+onlyif threadid=0
+statement ok
+INSERT INTO returned VALUES (1)
+
+# the other connection waits until the catalog of the waiting serve is on the server
+loop attempt 0 600
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(CASE WHEN (SELECT count(*) FROM published) > 0 THEN 0 ELSE 100 END)
+
+onlyif threadid=1
+statement ok
+INSERT INTO published SELECT stopped FROM ducklake_rest_stop('{address}/waiting') t(stopped) WHERE stopped
+
+endloop
+
+# the serve is still waiting
+onlyif threadid=1
+query I
+SELECT count(*) FROM returned
+----
+0
+
+onlyif threadid=1
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+true
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM published), (SELECT count(*) FROM returned)
+----
+1	1
+
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+false

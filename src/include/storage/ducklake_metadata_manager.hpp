@@ -323,6 +323,10 @@ public:
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
 	virtual bool IsRetryableCommitError(const string &message) const;
+	//! Whether the commit error names one of these inlined tables after another attach dropped it
+	virtual bool IsDroppedInlinedTableError(const string &, const map<TableIndex, vector<Identifier>> &) {
+		return false;
+	}
 	//! Locks out the commits of other processes until the transaction ends, null for a catalog without such a lock
 	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {
 		return nullptr;

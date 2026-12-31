@@ -390,6 +390,47 @@ string PostgresMetadataManager::CommitErrorHint(const string &message) const {
 	return DuckLakeMetadataManager::CommitErrorHint(message);
 }
 
+//! Whether the message names the identifier and not a longer one that contains it
+static bool MentionsIdentifier(const string &message, const string &identifier) {
+	auto is_identifier_char = [](char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '$';
+	};
+	for (auto pos = message.find(identifier); pos != string::npos; pos = message.find(identifier, pos + 1)) {
+		auto end = pos + identifier.size();
+		if ((pos == 0 || !is_identifier_char(message[pos - 1])) &&
+		    (end == message.size() || !is_identifier_char(message[end]))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool PostgresMetadataManager::IsDroppedInlinedTableError(const string &message,
+                                                         const map<TableIndex, vector<Identifier>> &inlined_tables) {
+	// the failed transaction still sees the registrations of its own snapshot
+	if (transaction.GetConnection().context->transaction.HasActiveTransaction()) {
+		return false;
+	}
+	// the lines after the primary message can quote the failed query
+	auto server_error = message.substr(0, message.find('\n'));
+	// a failing probe leaves the commit its own error
+	try {
+		for (auto &entry : inlined_tables) {
+			for (auto &table_name : entry.second) {
+				if (!MentionsIdentifier(server_error, table_name.GetIdentifierName())) {
+					continue;
+				}
+				auto registered = GetInlinedTableNames(entry.first);
+				if (registered.find(table_name) == registered.end()) {
+					return true;
+				}
+			}
+		}
+	} catch (std::exception &) { // NOLINT
+	}
+	return false;
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) {
 	// the long wait outlasts the default deadlock_timeout, after which an autovacuum of the table gives way
 	string lock = short_wait ? "SET LOCAL lock_timeout = '200ms';" : "SET LOCAL lock_timeout = '1500ms';";

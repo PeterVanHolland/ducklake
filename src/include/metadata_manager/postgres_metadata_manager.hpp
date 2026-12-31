@@ -54,6 +54,8 @@ public:
 	DuckLakeCommitOutcome ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
+	bool IsDroppedInlinedTableError(const string &message,
+	                                const map<TableIndex, vector<Identifier>> &inlined_tables) override;
 	string ConfigOptionLockSql() const override;
 	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;

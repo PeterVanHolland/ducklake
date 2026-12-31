@@ -1864,6 +1864,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
                                         const TransactionChangeInformation &transaction_changes,
                                         const DuckLakeRetryConfig &retry_config) {
 	vector<unique_ptr<SQLStatement>> inlined_inserts;
+	// inlined tables read at the transaction snapshot, which another attach can drop meanwhile
+	map<TableIndex, vector<Identifier>> read_inlined_tables;
 	DuckLakeCommitContext context;
 	context.conflict_query_executor = [&](string q) -> unique_ptr<QueryResult> {
 		auto result = metadata_manager->Query(transaction_snapshot, q);
@@ -1992,7 +1994,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	// what a check of the attached branch finds is final, no rule for metadata catalog errors applies to its text
 	bool branch_check_failed = false;
 	context.is_retryable_metadata_error = [&](const string &message) {
-		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
+		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message) ||
+		                                metadata_manager->IsDroppedInlinedTableError(message, read_inlined_tables));
 	};
 	context.is_lock_timeout = [&](const ErrorData &error) {
 		// a reader holds an inlined table while it stays open, so a commit that drops or renames one is not tried again
@@ -2077,6 +2080,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		drops_inlined_tables = false;
 		snapshots_locked = false;
 		inlined_inserts.clear();
+		read_inlined_tables.clear();
 		metadata_manager->ClearInlinedTableCaches();
 		connection->BeginTransaction();
 		snapshot.reset();
@@ -2193,6 +2197,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		for (auto &t : table->GetInlinedDataTables(*this, transaction_snapshot)) {
 			names.push_back(t.table_name);
 		}
+		read_inlined_tables[table_id] = names;
 		return names;
 	};
 	context.get_net_data_file_row_count = [&](TableIndex table_id) -> idx_t {

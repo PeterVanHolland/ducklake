@@ -1,0 +1,71 @@
+# name: test/sql/rest/rest_commit_relay_unconfirmed_once.test
+# description: A relay whose own commit request is not confirmed says once that the outcome is unknown
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# the lake of the relay is a client of the first server
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER)
+
+statement ok
+SET VARIABLE table_id = (
+	SELECT (j->>'$.table_id')::BIGINT
+	FROM (
+		SELECT unnest(from_json(response->'$.catalog.tables', '["JSON"]')) AS j
+		FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest?include_catalog=true', '')
+	)
+	WHERE j->>'$.table_name' = 't'
+)
+
+statement ok
+COPY (SELECT 42::INTEGER AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_file.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1})
+
+statement ok
+SET VARIABLE body = (
+	SELECT json_object('requests', [json_object('insert_files', json_object(
+		'table_id', getvariable('table_id'),
+		'files', [json_object('path', filename, 'record_count', 1, 'file_size_bytes', size)]))])
+	FROM read_blob('{TEST_DIR}/{BASE_TEST_NAME}_file.parquet')
+)
+
+# a first commit through the relay loads the catalog of the relay
+query I
+SELECT status FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('body'))
+----
+200
+
+# with its snapshot the next commit reads nothing from the first server before it is sent
+statement ok
+SET VARIABLE body = (
+	SELECT json_merge_patch(getvariable('body'), json_object('snapshot', response->'$.snapshot'))
+	FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/latest', '')
+)
+
+# the first server is gone when the relay sends the commit
+include test/template/rest_teardown.test_template
+
+# the relay answers with the sentence of its own client and adds none
+query ITII
+SELECT status, response->>'$.error.type',
+	len(regexp_extract_all(response->>'$.error.message', 'It is unknown whether the transaction was committed')),
+	contains(response->>'$.error.message', 'the server did not confirm or reject its commit: Failed to send')::INTEGER
+FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit', getvariable('body'))
+----
+500	IO	1	1
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay

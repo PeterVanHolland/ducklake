@@ -4710,10 +4710,11 @@ set<pair<idx_t, idx_t>> DuckLakeMetadataManager::GetNarrowTableBounds(DuckLakeSn
 	for (auto &bound : bounds) {
 		auto type_name = SQLString::ToString(bound.type.ToString());
 		columns.emplace(bound.table_id.index, bound.column_id.index);
-		rows += StringUtil::Format("%s(%d, %d, %s, CAST(%s AS VARCHAR), CAST(%s AS VARCHAR))", rows.empty() ? "" : ", ",
-		                           bound.table_id.index, bound.column_id.index, type_name,
+		rows += StringUtil::Format("%s(%d, %d, %s, CAST(%s AS VARCHAR), CAST(%s AS VARCHAR), %s)",
+		                           rows.empty() ? "" : ", ", bound.table_id.index, bound.column_id.index, type_name,
 		                           bound.has_min ? DuckLakeUtil::StatsToString(bound.min) : "NULL",
-		                           bound.has_max ? DuckLakeUtil::StatsToString(bound.max) : "NULL");
+		                           bound.has_max ? DuckLakeUtil::StatsToString(bound.max) : "NULL",
+		                           DuckLakeUtil::BoolLiteral(bound.no_null));
 		if (types.insert(type_name).second) {
 			exceeded += StringUtil::Format(" WHEN %s THEN %s OR %s", type_name, exceeds("min_value", "<", bound.type),
 			                               exceeds("max_value", ">", bound.type));
@@ -4724,11 +4725,12 @@ set<pair<idx_t, idx_t>> DuckLakeMetadataManager::GetNarrowTableBounds(DuckLakeSn
 		auto result = Query(snapshot, StringUtil::Format(R"(
 SELECT DISTINCT file_stats.table_id, file_stats.column_id
 FROM (%s) AS file_stats
-JOIN (VALUES %s) AS bounds(table_id, column_id, column_type, min_value, max_value)
+JOIN (VALUES %s) AS bounds(table_id, column_id, column_type, min_value, max_value, no_null)
 	ON bounds.table_id = file_stats.table_id AND bounds.column_id = file_stats.column_id
 WHERE (((bounds.min_value IS NOT NULL AND file_stats.min_value IS NULL)
 	OR (bounds.max_value IS NOT NULL AND file_stats.max_value IS NULL))
 	AND NOT COALESCE(file_stats.value_count = 0 AND file_stats.null_count > 0, FALSE))
+	OR (bounds.no_null AND file_stats.null_count > 0)
 	OR CASE bounds.column_type%s END)",
 		                                                 GetFileStatsQuery(snapshot, compared_columns, visible_files),
 		                                                 rows, exceeded));

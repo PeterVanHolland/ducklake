@@ -310,6 +310,8 @@ struct DuckLakeTableBounds {
 	bool has_min = false;
 	string max;
 	bool has_max = false;
+	//! Whether the statistics say that the column holds no NULL
+	bool no_null = false;
 	//! Whether the stored statistics of the table count bytes of data files
 	bool has_file_size = false;
 };

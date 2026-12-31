@@ -81,4 +81,22 @@ SELECT (SELECT list(id ORDER BY id) FROM dl.t WHERE s > 'c'), (SELECT list(id OR
 statement ok
 DETACH dl
 
+# a column with a NULL whose statistics rule out NULL
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.n AS SELECT i AS id, nullif(i, 7) AS d FROM range(20) r(i)
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET contains_null = false WHERE table_id = 2
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT (SELECT list(id) FROM dl.n WHERE d IS NULL), (SELECT count(d) FROM dl.n)
+----
+[7]	19
+
+statement ok
+DETACH dl
+
 include test/template/rest_teardown.test_template

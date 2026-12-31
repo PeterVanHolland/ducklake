@@ -377,14 +377,14 @@ public:
 	                                              unique_ptr<CreateIndexInfo> create_info,
 	                                              unique_ptr<AlterTableInfo> alter_info) override;
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;
-	//! The statistics for the readers of a table, without the bounds that a file of their snapshot exceeds
+	//! The statistics for the readers of a table, without those that a file of their snapshot contradicts
 	shared_ptr<DuckLakeTableStats> GetTableStats(DuckLakeTransaction &transaction, TableIndex table_id);
 	//! The statistics as stored, which a commit merges into
 	//! With load_tables, caches the stats of table_id and load_tables from one query instead of every table
 	shared_ptr<DuckLakeTableStats> GetStoredTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                   TableIndex table_id,
 	                                                   optional_ptr<const vector<TableIndex>> load_tables = nullptr);
-	//! Drops the bounds that a file of the snapshot exceeds, releases before 1.1 could store them too narrow
+	//! Drops the bounds and the NULL mark of a column that a file contradicts, releases before 1.1 could store them so
 	void DropNarrowBounds(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                      vector<DuckLakeGlobalStatsInfo> &stats);
 	//! Whether the server of the attached metadata database with this oid reported its isolation level, and which

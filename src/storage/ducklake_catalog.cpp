@@ -1221,7 +1221,7 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 
 //! Adds the bounds of a column whose statistics are built from them
 static void AddTableBounds(TableIndex table_id, FieldIndex column_id, const LogicalType &type, bool has_min,
-                           const string &min, bool has_max, const string &max, idx_t table_size_bytes,
+                           const string &min, bool has_max, const string &max, bool no_null, idx_t table_size_bytes,
                            vector<DuckLakeTableBounds> &bounds) {
 	if ((!has_min && !has_max) || !DuckLakeColumnStats::StatsFromBounds(type) ||
 	    !DuckLakeColumnStats::BoundsAreTrusted(type)) {
@@ -1235,6 +1235,7 @@ static void AddTableBounds(TableIndex table_id, FieldIndex column_id, const Logi
 	bound.min = min;
 	bound.has_max = has_max;
 	bound.max = max;
+	bound.no_null = no_null;
 	bound.has_file_size = table_size_bytes > 0;
 	bounds.push_back(std::move(bound));
 }
@@ -1244,7 +1245,7 @@ static void AddTableBounds(TableIndex table_id, const DuckLakeTableStats &stats,
 	for (auto &entry : stats.column_stats) {
 		auto &column = entry.second;
 		AddTableBounds(table_id, entry.first, column.type, column.has_min, column.min, column.has_max, column.max,
-		               stats.table_size_bytes, bounds);
+		               column.has_null_count && column.null_count == 0, stats.table_size_bytes, bounds);
 	}
 }
 
@@ -1295,12 +1296,13 @@ shared_ptr<DuckLakeTableStats> DuckLakeCatalog::GetTableStats(DuckLakeTransactio
 	auto narrow = GetNarrowBounds(transaction, snapshot, bounds);
 	shared_ptr<DuckLakeTableStats> without_narrow_bounds;
 	if (!narrow.empty()) {
-		// releases before 1.1 could store bounds that are too narrow, they are unknown
+		// releases before 1.1 could store bounds that are too narrow and a wrong NULL mark, both are unknown
 		without_narrow_bounds = make_shared_ptr<DuckLakeTableStats>(*stats);
 		for (auto &column : narrow) {
 			auto &column_stats = without_narrow_bounds->column_stats.find(FieldIndex(column.second))->second;
 			column_stats.ClearBounds();
 			column_stats.bounds_unknown = true;
+			column_stats.has_null_count = false;
 		}
 	}
 	UpdateComparedBounds(transaction, table_id, [&](DuckLakeComparedBoundsCacheEntry &entry) {
@@ -1352,11 +1354,11 @@ bool DuckLakeCatalog::ComparisonHolds(const DuckLakeComparedBounds &compared, co
 	}
 	bool later = ComparisonHoldsLater(compared.snapshot_id, snapshot);
 	if (kept.has_min == bounds.has_min && kept.min == bounds.min && kept.has_max == bounds.has_max &&
-	    kept.max == bounds.max) {
+	    kept.max == bounds.max && kept.no_null == bounds.no_null) {
 		return later || compared.snapshot_id == snapshot.snapshot_id;
 	}
 	// bounds that no file exceeded are not exceeded once they are wider
-	return later && !compared.narrow &&
+	return later && !compared.narrow && (!bounds.no_null || kept.no_null) &&
 	       BoundNotTighter(bounds.type, bounds.has_min, bounds.min, kept.has_min, kept.min, true) &&
 	       BoundNotTighter(bounds.type, bounds.has_max, bounds.max, kept.has_max, kept.max, false);
 }
@@ -1376,7 +1378,8 @@ void DuckLakeCatalog::DropNarrowBounds(DuckLakeTransaction &transaction, DuckLak
 			auto field = table.GetFieldId(column.column_id);
 			if (field) {
 				AddTableBounds(table_stats.table_id, column.column_id, field->Type(), column.has_min, column.min_val,
-				               column.has_max, column.max_val, table_stats.table_size_bytes, bounds);
+				               column.has_max, column.max_val, column.has_contains_null && !column.contains_null,
+				               table_stats.table_size_bytes, bounds);
 			}
 		}
 	}
@@ -1384,7 +1387,7 @@ void DuckLakeCatalog::DropNarrowBounds(DuckLakeTransaction &transaction, DuckLak
 	for (auto &table_stats : stats) {
 		for (auto &column : table_stats.column_stats) {
 			if (narrow.count(make_pair(table_stats.table_id.index, column.column_id.index))) {
-				column.has_min = column.has_max = false;
+				column.has_min = column.has_max = column.has_contains_null = false;
 			}
 		}
 	}

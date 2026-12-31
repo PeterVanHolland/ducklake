@@ -578,7 +578,7 @@ public:
 	                                  const string &data_files);
 	//! Whether the result contains a column with the given name
 	static bool ResultHasColumn(QueryResult &result, const string &name);
-	//! The table and column ids of the bounds that a file of the snapshot exceeds
+	//! The table and column ids of the bounds that a file of the snapshot exceeds, or whose NULL mark it contradicts
 	set<pair<idx_t, idx_t>> GetNarrowTableBounds(DuckLakeSnapshot snapshot, const vector<DuckLakeTableBounds> &bounds);
 	//! The tables that have a data file
 	set<TableIndex> GetTablesWithDataFiles();

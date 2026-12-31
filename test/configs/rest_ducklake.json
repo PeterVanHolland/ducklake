@@ -560,6 +560,7 @@
         "test/sql/stats/narrow_table_bounds.test",
         "test/sql/stats/narrow_table_bounds_cleanup.test",
         "test/sql/stats/narrow_table_bounds_compaction.test",
+        "test/sql/stats/narrow_table_bounds_null_mark.test",
         "test/sql/stats/narrow_table_bounds_snapshots.test",
         "test/sql/stats/narrow_table_bounds_types.test",
         "test/sql/stats/narrow_table_bounds_v10.test",

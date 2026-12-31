@@ -1,0 +1,73 @@
+# name: test/sql/settings/require_commit_message_stored_scope.test
+# description: A stored require_commit_message of a table or a schema is not read, the one of a table can be reset
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/require_commit_message_stored_scope.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/require_commit_message_stored_scope')
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.t (i INTEGER)
+
+# DuckLake 2.0 stored such values
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata (key, value, scope, scope_id)
+SELECT 'require_commit_message', 'true', 'table', table_id FROM ducklake_table_info('lake') WHERE table_name = 't'
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_metadata (key, value, scope, scope_id)
+SELECT 'require_commit_message', 'true', 'schema', schema_id FROM ducklake_table_info('lake') WHERE table_name = 't'
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/require_commit_message_stored_scope')
+
+query III
+SELECT value, scope, scope_entry FROM lake.options() WHERE option_name = 'require_commit_message' ORDER BY scope
+----
+true	SCHEMA	s
+true	TABLE	s.t
+
+statement ok
+INSERT INTO lake.s.t VALUES (1)
+
+statement ok
+ALTER TABLE lake.s.t RESET (require_commit_message)
+
+query III
+SELECT value, scope, scope_entry FROM lake.options() WHERE option_name = 'require_commit_message' ORDER BY scope
+----
+true	SCHEMA	s
+
+statement error
+ALTER TABLE lake.s.t RESET (require_commit_message)
+----
+can only be set globally
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/require_commit_message_stored_scope')
+
+query III
+SELECT value, scope, scope_entry FROM lake.options() WHERE option_name = 'require_commit_message' ORDER BY scope
+----
+true	SCHEMA	s
+
+query I
+SELECT count(*) FROM lake.s.t
+----
+1

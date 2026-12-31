@@ -1,0 +1,84 @@
+# name: test/sql/settings/require_commit_message_scope.test
+# description: require_commit_message can only be set globally, a commit has one message for the whole lake
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/require_commit_message_scope')
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement error
+CALL lake.set_option('require_commit_message', true, schema => 's')
+----
+can only be set globally
+
+statement error
+CALL lake.set_option('require_commit_message', true, table_name => 't')
+----
+can only be set globally
+
+statement error
+ALTER TABLE lake.t SET (require_commit_message = true)
+----
+can only be set globally
+
+statement error
+CREATE TABLE lake.s.u (i INTEGER) WITH (require_commit_message = true)
+----
+can only be set globally
+
+statement error
+ALTER TABLE lake.t RESET (require_commit_message)
+----
+can only be set globally
+
+query I
+SELECT count(*) FROM lake.options() WHERE option_name = 'require_commit_message'
+----
+0
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+# the global value decides for every commit
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement error
+INSERT INTO lake.t VALUES (2)
+----
+Commit Information for the snapshot is required
+
+statement ok
+BEGIN
+
+statement ok
+CALL lake.set_commit_message('me', 'insert')
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+COMMIT
+
+query III
+SELECT value, scope, scope_entry FROM lake.options() WHERE option_name = 'require_commit_message'
+----
+true	GLOBAL	NULL
+
+query I
+SELECT count(*) FROM lake.t
+----
+2

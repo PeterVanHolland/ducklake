@@ -658,7 +658,7 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
-//! The loads of a schema version that are limited to the asked tables, the next one loads the whole version
+//! Look-ups for this many tables each load a part of a schema version, one for a further table loads all of it
 static constexpr idx_t MAX_TABLE_LOADS = 3;
 
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLakeTransaction &transaction,
@@ -675,16 +675,19 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLak
 	if (cached) {
 		return cached;
 	}
-	bool load_version = IsREST();
-	if (!load_version) {
+	shared_ptr<set<TableIndex>> loads;
+	if (!IsREST()) {
 		lock_guard<mutex> guard(cache_entries_lock);
-		auto &loads = table_loads[schema_version];
-		load_version = loads.size() >= MAX_TABLE_LOADS && loads.find(table_id) == loads.end();
-		if (!load_version) {
-			loads.insert(table_id);
+		auto &version_loads = table_loads[schema_version];
+		if (!version_loads) {
+			version_loads = make_shared_ptr<set<TableIndex>>();
+		}
+		if (version_loads->size() < MAX_TABLE_LOADS || version_loads->find(table_id) != version_loads->end()) {
+			version_loads->insert(table_id);
+			loads = version_loads;
 		}
 	}
-	if (load_version) {
+	if (!loads) {
 		return GetSchemaCacheEntry(transaction, snapshot);
 	}
 	auto tables = load_tables;
@@ -694,9 +697,9 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLak
 	                                                   GetNewUncommittedCatalogVersion());
 	{
 		lock_guard<mutex> guard(cache_entries_lock);
-		auto loads = table_loads.find(schema_version);
+		auto version_loads = table_loads.find(schema_version);
 		// the version can be invalidated during the load
-		if (loads != table_loads.end() && loads->second.find(table_id) != loads->second.end()) {
+		if (version_loads != table_loads.end() && version_loads->second == loads) {
 			TrackCacheEntry(key, cached);
 			GetObjectCacheInstance().Put(std::move(key), cached);
 		}
@@ -726,7 +729,7 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::FindTableCacheEntry(DuckLa
 		lock_guard<mutex> guard(cache_entries_lock);
 		auto version_loads = table_loads.find(schema_version);
 		if (version_loads != table_loads.end()) {
-			loads = version_loads->second;
+			loads = *version_loads->second;
 		}
 	}
 	for (auto &loaded_table : loads) {
@@ -2056,7 +2059,7 @@ void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
 	if (loads == table_loads.end()) {
 		return;
 	}
-	for (auto &table_id : loads->second) {
+	for (auto &table_id : *loads->second) {
 		cache.Delete(TableCacheKey(schema_version, table_id));
 	}
 	table_loads.erase(loads);

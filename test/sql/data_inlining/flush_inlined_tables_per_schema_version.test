@@ -11,7 +11,8 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_per_schema_version', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_per_schema_version',
+    DATA_INLINING_ROW_LIMIT 10)
 
 # t1 to t6 are created in a schema version each
 loop i 1 7
@@ -104,7 +105,8 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_per_schema_version', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_per_schema_version',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -134,7 +136,8 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_per_schema_version', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_per_schema_version',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -155,8 +158,7 @@ u4	1
 v1	1
 v2	1
 
-# the flush loads the tables it needs of an old schema version together: t1 to t6 alone, v1 and v2 in one load and
-# u1 to u4 in one load, the whole catalog is loaded for the current version only
+# the flush loads the tables it needs of an old schema version together and only the current version whole
 query III
 SELECT count(*) FILTER (WHERE query NOT LIKE '%tbl.table_id IN (%'),
 	count(*) FILTER (WHERE query LIKE '%tbl.table_id IN (%'),
@@ -228,3 +230,58 @@ query I
 SELECT count(*) FROM ducklake_list_files('lake', 't3')
 ----
 2
+
+# u1 and u2 have inlined rows behind another ALTER
+statement ok
+INSERT INTO lake.u1 VALUES (3, 4)
+
+statement ok
+INSERT INTO lake.u2 VALUES (5, 6)
+
+statement ok
+BEGIN
+
+loop i 1 3
+
+statement ok
+ALTER TABLE lake.u{i} ADD COLUMN d INT
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+loop i 0 2
+
+query III
+SELECT * FROM lake.u1 WHERE c = 4
+----
+3	4	NULL
+
+endloop
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 'u2')
+----
+u2	1
+
+query III
+SELECT * FROM lake.u1 WHERE c = 4
+----
+3	4	NULL
+
+# the second read finds u1 loaded, the flush of u2 drops an inlined table and with it every loaded schema version
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%ducklake_table tbl%' AND query LIKE '%tbl.table_id IN (%'
+----
+3
+
+statement ok
+CALL disable_logging()

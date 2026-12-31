@@ -700,7 +700,7 @@ private:
 	//! The schema and record count entries this DuckLake put in the object cache, an expired one was evicted
 	unordered_map<string, weak_ptr<ObjectCacheEntry>> cache_entries;
 	//! The tables whose look-up loaded an entry without the rest of the schema version, also once it was evicted
-	unordered_map<idx_t, set<TableIndex>> table_loads;
+	unordered_map<idx_t, shared_ptr<set<TableIndex>>> table_loads;
 	vector<TrackedStatsEntry> stats_cache_entries;
 	//! The number of tracked entries at which the evicted ones are forgotten
 	idx_t cache_entries_prune_size = 64;

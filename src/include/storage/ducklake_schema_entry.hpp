@@ -82,8 +82,11 @@ public:
 
 private:
 	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);
+	//! Returns false if the CREATE does nothing. The entry that a CREATE OR REPLACE replaces is dropped here, unless
+	//! the caller drops it later with DropReplacedEntry
 	bool HandleCreateConflict(CatalogTransaction transaction, CatalogType type, const Identifier &name,
-	                          CreateInfo &info);
+	                          CreateInfo &info, bool drop_replaced = true);
+	void DropReplacedEntry(CatalogTransaction transaction, CatalogType type, const Identifier &name);
 
 	optional_ptr<CatalogEntry> TryLoadBuiltInFunction(const Identifier &entry_name);
 	optional_ptr<CatalogEntry> LoadBuiltInFunction(DefaultTableMacro macro);

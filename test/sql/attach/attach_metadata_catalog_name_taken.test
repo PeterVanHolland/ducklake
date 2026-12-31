@@ -179,10 +179,8 @@ CREATE TABLE lake_left.t AS SELECT 7 AS id
 statement ok con2
 USE left_meta
 
-statement error con2
+statement ok con2
 DETACH lake_left
-----
-Cannot detach database
 
 statement ok con2
 ATTACH 'ducklake:{TEST_DIR}/name_taken_left.db' AS lake_left (METADATA_CATALOG 'left_meta')

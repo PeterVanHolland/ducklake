@@ -41,10 +41,8 @@ CREATE TABLE lake_b.t AS SELECT 7 AS id
 statement ok con2
 USE quack_meta
 
-statement error con2
+statement ok con2
 DETACH lake_b
-----
-Cannot detach database
 
 statement ok con2
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake_b (

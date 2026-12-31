@@ -1416,6 +1416,10 @@ void DuckLakeCatalog::OnDetach(ClientContext &context) {
 	if (!UnregisterCatalog() || !OwnsMetadataDatabase()) {
 		return;
 	}
+	// and while it is the default database of the connection, which DuckDB does not detach
+	if (DatabaseManager::TryGetDefaultDatabase(context) == MetadataDatabaseName()) {
+		return;
+	}
 	auto &db_manager = DatabaseManager::Get(context);
 	db_manager.DetachDatabase(context, MetadataDatabaseName(), OnEntryNotFound::RETURN_NULL);
 }

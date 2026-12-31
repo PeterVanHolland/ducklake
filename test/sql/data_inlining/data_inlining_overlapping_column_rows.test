@@ -1,0 +1,142 @@
+# name: test/sql/data_inlining/data_inlining_overlapping_column_rows.test
+# description: rows of two table versions in one inlined table, around changes of a column whose rows overlap
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+# the first row of t is written between two changes of b
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN b SMALLINT
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN b TYPE INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.t ALTER COLUMN b TYPE BIGINT
+
+statement ok
+INSERT INTO dl.t VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.t RENAME COLUMN a TO c
+
+# the rows of u are written in front of the first and behind the last change of b
+statement ok
+CREATE TABLE dl.u (a INTEGER)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN b SMALLINT
+
+statement ok
+INSERT INTO dl.u VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.u ALTER COLUMN b TYPE INTEGER
+
+statement ok
+ALTER TABLE dl.u ALTER COLUMN b TYPE BIGINT
+
+statement ok
+INSERT INTO dl.u VALUES (2, 20)
+
+statement ok
+ALTER TABLE dl.u RENAME COLUMN a TO c
+
+# releases before DuckDB 1.5.2 could inline a later row into the inlined table of an earlier schema version
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_1_3 FROM __ducklake_metadata_dl.ducklake_inlined_data_1_4
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_2_7 FROM __ducklake_metadata_dl.ducklake_inlined_data_2_9
+
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE schema_version IN (4, 9)
+
+# DuckDB 1.3 ended every earlier row of a column at its last change
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_column SET end_snapshot = 5 WHERE end_snapshot = 3
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_column SET end_snapshot = 12 WHERE end_snapshot = 11
+
+# DuckDB 1.5.1 gave the last schema version of a lake of DuckDB 1.3 with expired snapshots the begin of its table
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_schema_versions WHERE schema_version IN (1, 2, 4, 6, 8, 9)
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 1 WHERE schema_version = 3
+
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_schema_versions SET begin_snapshot = 8 WHERE schema_version = 7
+
+query III
+SELECT table_id, begin_snapshot, schema_version FROM __ducklake_metadata_dl.ducklake_schema_versions ORDER BY ALL
+----
+1	1	3
+1	7	5
+2	8	7
+2	14	10
+
+query IIII
+SELECT table_id, column_type, begin_snapshot, end_snapshot FROM __ducklake_metadata_dl.ducklake_column
+WHERE column_name = 'b' ORDER BY ALL
+----
+1	int16	2	5
+1	int32	3	5
+1	int64	5	NULL
+2	int16	9	12
+2	int32	11	12
+2	int64	12	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+# the table of the first row of t does not load
+query I
+SELECT c FROM dl.t ORDER BY c
+----
+1
+2
+
+statement error
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+----
+the columns of its rows cannot be told
+
+# a table between the rows of u does not load
+query II
+SELECT c, b FROM dl.u ORDER BY c
+----
+1	10
+2	20
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('dl', table_name => 'u')
+----
+main	u	2
+
+query II
+SELECT c, b FROM dl.u ORDER BY c
+----
+1	10
+2	20

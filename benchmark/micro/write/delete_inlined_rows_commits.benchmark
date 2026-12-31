@@ -1,0 +1,30 @@
+# name: benchmark/micro/write/delete_inlined_rows_commits.benchmark
+# description: Commit 30 deletes and 30 updates of up to ten rows each on a table of 100k inlined rows
+# group: [write]
+
+name Delete Inlined Rows Commits
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_inlined_rows_work
+
+include benchmark/micro/fixtures/inlined_row_deletes.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+@for k in range(30)
+DELETE FROM lake.flat WHERE id >= @{1000 + 3000 * k} AND id < @{1010 + 3000 * k};
+UPDATE lake.flat SET v = 'w' WHERE id >= @{2000 + 3000 * k} AND id < @{2010 + 3000 * k};
+@end
+
+# The snapshot count detects a missed reset
+result_query III
+SELECT (SELECT count(*) FROM lake.flat), (SELECT count(*) FROM lake.flat WHERE v = 'w'),
+(SELECT count(*) FROM lake.snapshots())
+----
+93835	282	70

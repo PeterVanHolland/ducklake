@@ -147,6 +147,7 @@
       "paths": [
         "test/sql/add_files/add_files_cached_path_reused_compaction.test",
         "test/sql/add_files/add_files_iceberg_row_lineage_compaction.test",
+        "test/sql/sorted_table/merge_adjacent_sort_key_order.test",
         "test/sql/add_files/add_files_overlapping_globs.test",
         "test/sql/add_files/add_files_row_lineage_columns.test",
         "test/sql/add_files/add_removed_files.test",

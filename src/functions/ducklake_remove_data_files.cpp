@@ -20,6 +20,37 @@ static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &conte
 	return std::move(result);
 }
 
+// whether DuckDB makes a path canonical as the file system resolves it, which holds for plain local paths
+static bool HasCanonicalPath(FileSystem &fs, const string &path, bool is_file) {
+	if (path.find("://") != string::npos) {
+		return false;
+	}
+	// with a backslash as separator a path is only found as it is listed
+	if (fs.PathSeparator(path) != "/" || path.find('\\') != string::npos || path.find('\0') != string::npos) {
+		return false;
+	}
+	// a relative path is resolved with the working directory in front of it
+	if (!StringUtil::StartsWith(path, "/") && FileSystem::GetWorkingDirectory().find('\\') != string::npos) {
+		return false;
+	}
+	if (is_file && (path.empty() || path.back() == '/')) {
+		return false;
+	}
+	bool named = false;
+	string last;
+	for (auto &part : StringUtil::Split(path, '/')) {
+		if (part == "..") {
+			if (named) {
+				return false;
+			}
+		} else if (!part.empty() && part != ".") {
+			named = true;
+		}
+		last = part;
+	}
+	return !is_file || last != ".";
+}
+
 static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<DuckLakeDataFilesBindData>();
 	auto &transaction = DuckLakeTransaction::Get(context, bind_data.catalog);
@@ -53,8 +84,18 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	for (auto &input_path : bind_data.paths) {
 		auto path = normalize(input_path);
 		bool found = false;
-		bool removed = removed_paths.find(path) != removed_paths.end();
 		auto committed_entry = committed_by_path.find(path);
+		if (committed_entry == committed_by_path.end() && local_by_path.count(path) == 0 &&
+		    HasCanonicalPath(fs, fs.ExpandPath(input_path), true)) {
+			// a path that is not listed is looked up as ducklake_add_data_files stores it
+			auto canonical_path = fs.CanonicalizePath(input_path);
+			auto &catalog_data_path = bind_data.catalog.DataPath();
+			bool compare_data_path = HasCanonicalPath(fs, fs.ExpandPath(catalog_data_path), false);
+			auto data_path = compare_data_path ? catalog_data_path : string();
+			path = normalize(DuckLakeDataFilesBindData::GetPersistedPath(fs, data_path, canonical_path));
+			committed_entry = committed_by_path.find(path);
+		}
+		bool removed = removed_paths.find(path) != removed_paths.end();
 		if (!removed && committed_entry != committed_by_path.end()) {
 			for (auto file_idx : committed_entry->second) {
 				auto &file = committed_files[file_idx];

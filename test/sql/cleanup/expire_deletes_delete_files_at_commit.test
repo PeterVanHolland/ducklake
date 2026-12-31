@@ -28,6 +28,9 @@ CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
 statement ok
 INSERT INTO dl.t VALUES (100)
 
+statement ok
+CREATE SCHEMA dl.later
+
 query I
 SELECT count(*) FROM meta.ducklake_delete_file
 ----
@@ -50,8 +53,9 @@ CALL enable_logging('DuckLakeMetadata')
 statement ok
 BEGIN
 
+# the files of a rewrite stay until the snapshot of the rewrite has expired too
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [1, 2])
+CALL ducklake_expire_snapshots('dl', versions => [1, 2, 3])
 
 # the statement schedules the data file and its delete file and leaves the delete file to the commit
 query I
@@ -66,7 +70,7 @@ SELECT count(*) FROM delete_file_deletes()
 
 # a second expiry finds the delete file again and does not schedule it twice
 statement ok
-CALL ducklake_expire_snapshots('dl', versions => [3])
+CALL ducklake_expire_snapshots('dl', versions => [4])
 
 query I
 SELECT count(*) FROM ducklake_cleanup_old_files('dl', cleanup_all => true, dry_run => true)

@@ -1,0 +1,93 @@
+# name: test/sql/rest/rest_field_path_names.test
+# description: A remove_field or rename_field request needs the column and the field in its column_path
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (s STRUCT(a INTEGER, b INTEGER, c INTEGER), i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES ({'a': 1, 'b': 2, 'c': 3}, 4)
+
+statement ok
+SET VARIABLE table_id = (SELECT table_id FROM ducklake_table_info('dl') WHERE table_name = 't')
+
+statement ok
+SET VARIABLE snapshots = (SELECT count(*) FROM dl.snapshots())
+
+statement ok
+CREATE MACRO alter_request(alteration) AS TABLE
+SELECT status, response->>'$.error.message' AS message
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"alter": {"entry_id": ' || getvariable('table_id') || ', "alter": ' || alteration || '}}]}')
+
+# the name of the column alone
+query II
+FROM alter_request('{"remove_field": {"column_path": ["s"]}}')
+----
+400	remove_field requires the column and the field in column_path
+
+query II
+FROM alter_request('{"remove_field": {"column_path": ["i"], "if_exists": true}}')
+----
+400	remove_field requires the column and the field in column_path
+
+query II
+FROM alter_request('{"rename_field": {"column_path": ["s"], "new_name": "x"}}')
+----
+400	rename_field requires the column and the field in column_path
+
+# no name
+query II
+FROM alter_request('{"remove_field": {"column_path": []}}')
+----
+400	remove_field requires the column and the field in column_path
+
+query II
+FROM alter_request('{"rename_field": {"column_path": [], "new_name": "x"}}')
+----
+400	rename_field requires the column and the field in column_path
+
+# nothing was written and the server still answers
+query I
+SELECT count(*) = getvariable('snapshots') FROM dl.snapshots()
+----
+true
+
+query II
+SELECT s, i FROM dl.t
+----
+{'a': 1, 'b': 2, 'c': 3}	4
+
+# the column and the field
+query II
+FROM alter_request('{"remove_field": {"column_path": ["s", "b"]}}')
+----
+200	NULL
+
+query II
+FROM alter_request('{"rename_field": {"column_path": ["s", "a"], "new_name": "x"}}')
+----
+200	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT s, i FROM dl.t
+----
+{'x': 1, 'c': 3}	4
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

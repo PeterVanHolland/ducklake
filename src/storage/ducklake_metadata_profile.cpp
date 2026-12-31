@@ -183,6 +183,18 @@ private:
 
 } // namespace
 
+void DuckLakeMetadataProfiles::CopyFrom(DuckLakeMetadataProfiles &other) {
+	case_insensitive_map_t<shared_ptr<const DuckLakeMetadataProfile>> other_profiles;
+	{
+		lock_guard<mutex> guard(other.lock);
+		other_profiles = other.profiles;
+	}
+	lock_guard<mutex> guard(lock);
+	for (auto &entry : other_profiles) {
+		profiles[entry.first] = entry.second;
+	}
+}
+
 DuckLakeMetadataProfiles &DuckLakeMetadataProfiles::Get(DatabaseInstance &db) {
 	auto extension = StorageExtension::Find(DBConfig::GetConfig(db), "ducklake");
 	if (!extension) {

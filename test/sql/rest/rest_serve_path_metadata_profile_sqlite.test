@@ -1,0 +1,163 @@
+# name: test/sql/rest/rest_serve_path_metadata_profile_sqlite.test
+# description: A lake on SQLite that ducklake_rest_serve opens by its path is opened with the profile that the session registered for SQLite
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+require sqlite_scanner
+
+# with autoloading, require does not load the extension, which registers the base profile when it loads
+statement ok
+LOAD sqlite_scanner
+
+# the profile of the session replaces the one of the extension, strings are stored as bytes
+statement ok
+CALL ducklake_register_metadata_profile('sqlite', '{"base": "sqlite", "types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+# a second profile of the session, for a lake on a DuckDB file
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARCHAR"], "column_type_overrides": {"VARCHAR": "BLOB"}}}')
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS direct (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_duck.db' AS direct_duck (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_duck_files', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE direct.t (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO direct.t VALUES (1, 'it''s'), (2, 'plain'), (3, 'é')
+
+statement ok
+CREATE TABLE direct_duck.t (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO direct_duck.t VALUES (1, 'it''s'), (2, 'plain'), (3, 'é')
+
+statement ok
+DETACH direct
+
+statement ok
+DETACH direct_duck
+
+# the database of the server loads the extension, which does not replace the profile of the session
+statement ok
+SET VARIABLE served = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.sqlite',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'', DATA_INLINING_ROW_LIMIT 10'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('served') AS rest (DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT k, s, len(s) FROM rest.t ORDER BY k
+----
+1	it's	4
+2	plain	5
+3	é	1
+
+# both profiles of the session reach the databases of the servers
+statement ok
+SET VARIABLE served_duck = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_duck.db',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_duck_files'', DATA_INLINING_ROW_LIMIT 10'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('served_duck') AS rest_duck (DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT k, s, len(s) FROM rest_duck.t ORDER BY k
+----
+1	it's	4
+2	plain	5
+3	é	1
+
+statement ok
+DETACH rest_duck
+
+statement ok
+CALL ducklake_rest_stop(regexp_extract(getvariable('served_duck'), '^(.*://[^/]+)', 1))
+
+query T
+SELECT list(k ORDER BY k) FROM rest.t WHERE s <> 'it''s'
+----
+[2, 3]
+
+statement ok
+INSERT INTO rest.t VALUES (4, 'a\x41b'), (5, 'ü')
+
+statement ok
+DELETE FROM rest.t WHERE s <> 'it''s' AND k = 1
+
+statement ok
+DELETE FROM rest.t WHERE s = 'plain'
+
+statement ok
+DETACH rest
+
+statement ok
+CALL ducklake_rest_stop(regexp_extract(getvariable('served'), '^(.*://[^/]+)', 1))
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS direct (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+query ITI
+SELECT k, s, len(s) FROM direct.t ORDER BY k
+----
+1	it's	4
+3	é	1
+4	a\x41b	6
+5	ü	1
+
+# the rows of the client are in the inlined data table
+query I
+SELECT file_count FROM ducklake_table_info('direct') WHERE table_name = 't'
+----
+0
+
+statement ok
+DETACH direct
+
+# a session that has not loaded the extension has no profile for SQLite, the database of the server keeps its own
+restart no_extension_load
+
+statement ok
+LOAD ducklake
+
+statement ok
+LOAD parquet
+
+statement ok
+LOAD json
+
+statement ok
+CALL ducklake_register_metadata_profile('unrelated', '{}')
+
+statement ok
+SET VARIABLE served = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}_plain.sqlite',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_plain_files'', DATA_INLINING_ROW_LIMIT 10'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('served') AS rest (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE rest.t (x DOUBLE)
+
+statement ok
+INSERT INTO rest.t VALUES ('NaN'::DOUBLE)
+
+# the profile of the extension stores a NaN that SQLite does not keep in a DOUBLE column
+query II
+SELECT isnan(x), (SELECT file_count FROM ducklake_table_info('rest') WHERE table_name = 't') FROM rest.t
+----
+true	0
+
+statement ok
+DETACH rest
+
+statement ok
+CALL ducklake_rest_stop(regexp_extract(getvariable('served'), '^(.*://[^/]+)', 1))

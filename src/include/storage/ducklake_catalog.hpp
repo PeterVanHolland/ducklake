@@ -671,7 +671,7 @@ private:
 	DuckLakeOptions options;
 	//! The options of the ATTACH and the session, which the metadata catalog does not hold
 	option_map_t attach_config_options;
-	//! The hash of the metadata rows the options were loaded from, empty until a head read loads them again
+	//! The hash of the metadata rows the options were loaded from, empty when it is not known
 	string stored_options_hash;
 	//! The view of the metadata catalog the options were loaded in
 	idx_t stored_options_view = 0;

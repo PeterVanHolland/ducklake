@@ -567,7 +567,7 @@ public:
 	static string GlobalTableStatsQuery(bool include_exactness, const vector<TableIndex> &table_ids = {});
 	//! The filter that selects the head of the snapshots the predicate matches
 	static string HeadSnapshotFilter(const string &head_predicate);
-	//! The head of the snapshots the predicate selects with the catalog version and its branch
+	//! The head of the snapshots the predicate selects with the catalog version or the metadata hash, and its branch
 	static string HeadSnapshotQuery(const string &head_predicate, const string &metadata_hash = string());
 	//! Pure parsers for the results of the above queries.
 	static unique_ptr<DuckLakeSnapshot> ParseSnapshot(QueryResult &result,

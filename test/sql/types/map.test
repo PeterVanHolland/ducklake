@@ -58,15 +58,12 @@ NULL
 {i=4, j=5}
 {i=6}
 
-# map stats not supported yet
-mode skip
-
 query I
 SELECT stats(s.i) FROM ducklake.test LIMIT 1
 ----
-<REGEX>:.*Min.*1.*Max.*6.*Has Null.*true.*
+<REGEX>:.*'has_null': true.*'max': 6.*'min': 1.*
 
 query I
 SELECT stats(s) FROM ducklake.test ORDER BY all LIMIT 1
 ----
-<REGEX>:.*Min.*{i=1, j=2}.*Max.*{i=6}.*Has Null.*true.*
+<REGEX>:.*'key': \{.*'max': j, 'min': i\}, 'value': \{.*'max': 6, 'min': 1\}.*'has_null': true\}

@@ -51,7 +51,7 @@ static const StagedTableDef STAGED_TABLES[] = {
      "overwrite_delete_file_id BIGINT, overwrite_delete_file_path VARCHAR, "
      "attached_local_file_id BIGINT, row_group_count BIGINT"},
     {DuckLakeStagedTableType::INLINED_DATA, "ducklake_staged_inlined_data",
-     "table_id BIGINT, has_preserved_row_ids BOOLEAN"},
+     "table_id BIGINT, has_preserved_row_ids BOOLEAN, column_names VARCHAR"},
     {DuckLakeStagedTableType::INLINED_ROW, "ducklake_staged_inlined_row",
      "table_id BIGINT, row_order BIGINT, preserved_row_id BIGINT, value_literals VARCHAR"},
     {DuckLakeStagedTableType::INLINED_COLUMN_STATS, "ducklake_staged_inlined_column_stats",
@@ -228,7 +228,7 @@ static void StageDataFiles(StagedRows &staged, const LocalTableChanges &local_ch
 
 //! Stages the inlined rows as tuple literals, with their column stats
 static void StageInlinedData(ClientContext &context, StagedRows &staged, const LocalTableChanges &local_changes,
-                             DuckLakeTransaction &transaction) {
+                             DuckLakeTransaction &transaction, const DuckLakeSnapshot &transaction_snapshot) {
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = entry.first;
 		auto &table_changes = entry.second;
@@ -237,8 +237,10 @@ static void StageInlinedData(ClientContext &context, StagedRows &staged, const L
 		}
 		auto &inlined = *table_changes.new_inlined_data;
 		const bool has_preserved = inlined.HasPreservedRowIds();
+		auto column_names = transaction.GetMetadataManager().InlinedRowColumnNames(table_id, transaction_snapshot);
 		staged[DuckLakeStagedTableType::INLINED_DATA].push_back(
-		    StringUtil::Format("(%llu, %s)", table_id.index, DuckLakeUtil::BoolLiteral(has_preserved)));
+		    StringUtil::Format("(%llu, %s, %s)", table_id.index, DuckLakeUtil::BoolLiteral(has_preserved),
+		                       SQLString(DuckLakeUtil::ToQuotedList(column_names))));
 		auto rows = DuckLakeUtil::InlinedDataToSQL(context, transaction, *inlined.data);
 		for (idx_t row_order = 0; row_order < rows.size(); row_order++) {
 			string tuple = "(" + rows[row_order] + ")";
@@ -387,7 +389,7 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	idx_t local_file_id = 0;
 	StageDataFiles(staged, local_changes, local_file_id);
 	StageCompactions(staged, local_changes, local_file_id);
-	StageInlinedData(context, staged, local_changes, transaction);
+	StageInlinedData(context, staged, local_changes, transaction, transaction_snapshot);
 	StageInlinedDeletes(staged, local_changes);
 	StageDeleteFiles(staged, local_changes);
 	StageDroppedData(staged, transaction);

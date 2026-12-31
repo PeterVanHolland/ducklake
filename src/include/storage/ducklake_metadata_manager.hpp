@@ -771,16 +771,22 @@ public:
 	bool TryAppendDataFiles(DuckLakeSnapshot &commit_snapshot, const vector<DuckLakeFileInfo> &new_files,
 	                        const vector<DuckLakeTableInfo> &new_tables);
 	virtual string WriteNewInlinedData(ClientContext &context, DuckLakeSnapshot &commit_snapshot,
+	                                   const DuckLakeSnapshot &transaction_snapshot,
 	                                   const vector<DuckLakeInlinedDataInfo> &new_data,
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
 	                                   vector<unique_ptr<SQLStatement>> &inlined_inserts);
 	static string WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
 	                                     const DuckLakeInlinedColNames &col_names, bool row_visibility);
-	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.
+	//! The column names of an inlined row of the table in the order of its values
+	vector<Identifier> InlinedRowColumnNames(TableIndex table_id, DuckLakeSnapshot snapshot,
+	                                         optional_ptr<const DuckLakeTableInfo> new_table = nullptr,
+	                                         const vector<DuckLakeTableInfo> &new_tables = {});
+	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> [(columns)] VALUES (...) batch.
 	static string FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
 	                                      bool has_preserved_row_ids, const vector<int64_t> *row_ids,
-	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id);
+	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id,
+	                                      const string &column_list = string());
 	//! The prefix of the name of every inlined deletion table
 	static constexpr const char *INLINED_DELETION_TABLE_PREFIX = "ducklake_inlined_delete_";
 	//! Static deterministic name of the per-table inlined deletion table.

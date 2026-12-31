@@ -92,7 +92,7 @@ CREATE MACRO row_statements(table_name, snapshot, tuple) AS (
                WHEN 'postgres' THEN in_batch WHEN 'quack' THEN in_batch END
     FROM (SELECT count(*) FILTER (WHERE q LIKE 'INSERT INTO %' || table_name || ' SELECT %'
                                   AND q LIKE '%, ' || snapshot || ', col1, 1 FROM inlined_data /* %') AS behind_batch,
-                 count(*) FILTER (WHERE q LIKE '%INSERT INTO %' || table_name || ' VALUES ' || tuple || ';%')
+                 count(*) FILTER (WHERE q LIKE '%INSERT INTO %' || table_name || ' (%) VALUES ' || tuple || ';%')
                      AS in_batch
           FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
                 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')))

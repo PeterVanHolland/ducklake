@@ -1,5 +1,6 @@
 #include "storage/ducklake_inlined_data.hpp"
 
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -23,6 +24,30 @@ idx_t DuckLakeInlinedData::Count() const {
 
 bool DuckLakeInlinedData::HasPreservedRowIds() const {
 	return !row_ids.empty();
+}
+
+void DuckLakeInlinedData::CastTo(ClientContext &context, const vector<LogicalType> &new_types) {
+	auto &existing_types = data->Types();
+	if (existing_types == new_types) {
+		return;
+	}
+	auto casted_data = CreateCollection(context, new_types);
+	ColumnDataAppendState append_state;
+	casted_data->InitializeAppend(append_state);
+	for (auto &chunk : data->Chunks()) {
+		DataChunk casted_chunk;
+		casted_chunk.Initialize(context, new_types);
+		for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
+			if (existing_types[col_idx] != new_types[col_idx]) {
+				VectorOperations::Cast(context, chunk.data[col_idx], casted_chunk.data[col_idx], chunk.size());
+			} else {
+				casted_chunk.data[col_idx].Reference(chunk.data[col_idx]);
+			}
+		}
+		casted_chunk.SetChildCardinality(chunk.size());
+		casted_data->Append(append_state, casted_chunk);
+	}
+	data = std::move(casted_data);
 }
 
 int64_t DuckLakeInlinedData::GetOutputRowId(idx_t position) const {

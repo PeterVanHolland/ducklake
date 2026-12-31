@@ -1666,7 +1666,7 @@ How a timestamp finds a snapshot.
 | Value | Description |
 |-------|-------------|
 | `upper` | The last snapshot before the timestamp. |
-| `lower` | The first snapshot after the timestamp. |
+| `lower` | The snapshot that the changes from the timestamp on start with. After an expiry this can be the id behind the last snapshot that remains before the timestamp, which is no snapshot itself. |
 | `time_travel` | The last snapshot before the timestamp, for time travel: refuses timestamps before the newest snapshot that an expiry removed. |
 
 ### `SnapshotData`

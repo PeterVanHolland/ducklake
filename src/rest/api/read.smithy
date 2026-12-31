@@ -368,7 +368,8 @@ enum SnapshotBound {
     /// The last snapshot before the timestamp.
     UPPER = "upper"
 
-    /// The first snapshot after the timestamp.
+    /// The snapshot that the changes from the timestamp on start with. After an expiry this can be the id behind the
+    /// last snapshot that remains before the timestamp, which is no snapshot itself.
     LOWER = "lower"
 
     /// The last snapshot before the timestamp, for time travel: refuses timestamps before the newest snapshot that an

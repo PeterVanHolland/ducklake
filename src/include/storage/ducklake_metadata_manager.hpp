@@ -54,8 +54,8 @@ struct SnapshotAndStats;
 struct FlushedInlinedTableInfo;
 struct FlushedInlinedFileDeletions;
 
-//! How an AT clause picks a snapshot: the bounds of a change feed take the nearest snapshot after or before a
-//! timestamp, time travel takes the newest snapshot at or before it and refuses times before expired snapshots
+//! How an AT clause picks a snapshot: a change feed starts behind the last snapshot before a timestamp and ends with
+//! the newest one at or before it, time travel takes the latter too and refuses times before expired snapshots
 enum class SnapshotBound { LOWER_BOUND, UPPER_BOUND, TIME_TRAVEL };
 
 //! A check whether the live rows of an inlined data table hold a value of a column

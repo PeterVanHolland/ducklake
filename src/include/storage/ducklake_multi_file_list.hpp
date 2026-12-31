@@ -17,6 +17,14 @@
 
 namespace duckdb {
 
+//! Lower bounds of the selectivity DuckDB gives the filters of a scan
+struct DuckLakeFilterSelectivity {
+	//! Of the filters it rates in the scan, zero when unset
+	double scan = 0;
+	//! Of the filters it rates above the scan
+	double above = 1;
+};
+
 //! The DuckLakeMultiFileList implements the MultiFileList API to allow injecting it into the regular DuckDB parquet
 //! scan
 class DuckLakeMultiFileList : public MultiFileList {
@@ -124,6 +132,9 @@ private:
 	unique_ptr<DuckLakeFilterNode> BuildFilterTree(ClientContext &context, MultiFilePushdownInfo &info,
 	                                               const Expression &expr, FilterTreeState &state) const;
 
+	//! The rows of the committed files that the filters rule out
+	idx_t GetPrunedRecordCount(ClientContext &context) const;
+
 private:
 	mutable mutex file_lock;
 	DuckLakeFunctionInfo &read_info;
@@ -145,6 +156,10 @@ private:
 	mutable vector<DuckLakeDeleteScanEntry> delete_scans;
 	//! Filter pushdown information
 	unique_ptr<FilterPushdownInfo> filter_info;
+	//! The rows of the committed files that the filters rule out, read once for the estimate of the scan
+	mutable optional_idx pruned_record_count;
+	//! Set by the pushdowns of a scan that a join reads
+	mutable DuckLakeFilterSelectivity min_selectivity;
 };
 
 } // namespace duckdb

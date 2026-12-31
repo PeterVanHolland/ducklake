@@ -22,6 +22,10 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
 namespace duckdb {
@@ -306,6 +310,78 @@ TableFunction DuckLakeFunctions::GetDuckLakeScanFunction(DatabaseInstance &insta
 	return function;
 }
 
+static bool IsJoin(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! Whether the children of the operator pass their rows on to a join
+static bool FeedsJoin(const LogicalOperator &op, bool joined) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_WINDOW:
+	case LogicalOperatorType::LOGICAL_UNION:
+	case LogicalOperatorType::LOGICAL_EXCEPT:
+	case LogicalOperatorType::LOGICAL_INTERSECT:
+	case LogicalOperatorType::LOGICAL_LIMIT:
+	case LogicalOperatorType::LOGICAL_POSITIONAL_JOIN:
+		// a positional join pairs the rows of its children by position, no estimate decides its plan
+		return joined;
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		// the groups follow the estimate of the scan, an aggregate without groups returns one row
+		return joined && !op.Cast<LogicalAggregate>().groups.empty();
+	default:
+		// the rows that another operator returns do not follow the estimate of a scan below it
+		return IsJoin(op);
+	}
+}
+
+//! Marks the scans whose rows a join reads and collects the CTEs that a join reads through a reference
+static void MarkJoinedScans(LogicalOperator &op, bool joined, unordered_set<idx_t> &joined_ctes) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+		// the references tell whether a join reads the first child, a recursive CTE also returns its rows
+		MarkJoinedScans(*op.children[1], joined, joined_ctes);
+		auto cte_index = op.Cast<LogicalCTE>().table_index.index;
+		bool returned = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE && joined;
+		MarkJoinedScans(*op.children[0], returned || joined_ctes.count(cte_index) > 0, joined_ctes);
+		return;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		if (joined) {
+			joined_ctes.insert(op.Cast<LogicalCTERef>().cte_index.index);
+		}
+		return;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		if (joined && get.function.GetName() == "ducklake_scan") {
+			get.function.function_info->Cast<DuckLakeFunctionInfo>().feeds_join = true;
+		}
+	}
+	joined = FeedsJoin(op, joined);
+	for (auto &child : op.children) {
+		MarkJoinedScans(*child, joined, joined_ctes);
+	}
+}
+
+void DuckLakeFunctions::MarkJoinedScans(PlannerExtensionInput &, BoundStatement &statement) {
+	if (statement.plan) {
+		unordered_set<idx_t> joined_ctes;
+		duckdb::MarkJoinedScans(*statement.plan, false, joined_ctes);
+	}
+}
+
 void DuckLakeFunctions::RestrictLateMaterialization(BaseTableFunction &function, DuckLakeTransaction &transaction) {
 	// late materialization joins two listings of the table, a flush between them moves rows the branch reads
 	if (transaction.GetCatalog().OnBranch() && transaction.GetMetadataManager().CommitsEachStatement()) {
@@ -365,6 +441,7 @@ void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const Func
 	serializer.WriteProperty(107, "qualified_name",
 	                         func_info.table.ParentSchema().GetQualifiedName(func_info.table_name));
 	serializer.WritePropertyWithDefault<bool>(108, "include_local_changes", func_info.include_local_changes, true);
+	serializer.WritePropertyWithDefault<bool>(110, "feeds_join", func_info.feeds_join, false);
 }
 
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -389,6 +466,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 		// LCOV_EXCL_STOP
 	}
 	auto include_local_changes = deserializer.ReadPropertyWithExplicitDefault<bool>(108, "include_local_changes", true);
+	auto feeds_join = deserializer.ReadPropertyWithExplicitDefault<bool>(110, "feeds_join", false);
 
 	// If ducklake_scan was registered before parquet was loaded, it has no scan and we set it now
 	if (!function.function) {
@@ -413,6 +491,7 @@ unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, Bou
 	func_info.scan_type = scan_type;
 	func_info.start_snapshot = std::move(start_snapshot);
 	func_info.include_local_changes = include_local_changes;
+	func_info.feeds_join = feeds_join;
 
 	return DuckLakeFunctions::BindDuckLakeScan(context, function);
 }

@@ -1,0 +1,964 @@
+# name: test/sql/stats/scan_estimate_join_pruned_files.test
+# description: the count of a scan that a join reads is capped by the rows of the files that its filters leave
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.readings (series_id BIGINT, day INTEGER, v DOUBLE)
+
+statement ok
+ALTER TABLE lake.readings SET PARTITIONED BY (day)
+
+# ten files of 1000 rows, one per day, v numbers the rows, and 100 series
+statement ok
+INSERT INTO lake.readings SELECT i % 100, i // 1000, i FROM range(10000) t(i)
+
+statement ok
+CREATE TABLE lake.series AS SELECT range AS series_id, 'series ' || range AS name FROM range(100)
+
+# the statements that count the rows of the files a filter rules out
+statement ok
+CREATE MACRO count_statements() AS (
+    SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%SUM(CASE WHEN%')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# DuckDB takes a fifth of the table for a range on a DOUBLE column, a scan on its own keeps that and counts nothing
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+0
+
+# in a join the scan is rated at the 1000 rows of the one file that the range leaves, with one count statement
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# eight files stay, more rows than the fifth of the table that DuckDB takes, which stands
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 1000 AND r.v < 9000
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB takes a tenth for one of ten days, the 1000 rows of its file are no fewer
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.day = 3
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# the range leaves one file of 1000 rows, more than the 100 rows that DuckDB takes for one of 100 series
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND r.series_id = 7
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "100".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB rates IS NOT DISTINCT FROM like an equality, the count is capped by that rating though it prunes no file
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND r.series_id IS NOT DISTINCT FROM 7
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "100".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB takes one row for the equality on the 100 series, nothing is counted for an estimate that cannot fall
+# the join hands the equality to the other scan, which is counted
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE s.series_id = 7
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "100".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# an equality on an expression of the column is rated at a fifth like the range, the 1000 rows of the file stay
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND r.series_id % 10 = 7
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# so is an equality of the column with an expression
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND r.series_id = r.series_id % 10
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# and a disjunction on one column that DuckDB takes into the scan
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND (r.series_id % 10 = 7 OR r.series_id > 80)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB keeps a list on an expression above the scan for its rewrite into a join
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND (r.series_id % 10) IN (1, 3, 5, 7, 9)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# the filter above the scan takes a fifth of what the range leaves, the count is capped by both ratings
+# 25 times the 1000 rows of the file are more than the table, whose count stands
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND (r.day = 3 OR r.series_id = 7)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# the same for a comparison of two columns
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND r.v > r.day
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# for a filter that can raise an error
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND 10 // (r.series_id - 200) < 5
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# and for a filter that gives another answer per call
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.series s JOIN (SELECT * FROM lake.readings
+WHERE v >= 3000 AND v < 4000 AND v + random() >= 0) r USING (series_id)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# and for a disjunction on one column
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000 AND (r.day < 4 OR r.day > 8)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# a disjunction over two columns stays in a filter above the scan, which takes its fifth of the whole table
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.day < 1 OR r.v >= 9500
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "10000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB has no distinct values for a DOUBLE column, so the file that its equality leaves is counted
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v = 3500
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# a join reads one row of an aggregate without groups whatever its scan returns, nothing is counted below it
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT (SELECT count(*) FROM lake.readings WHERE v > 7999) + (SELECT count(*) FROM lake.readings WHERE v < 2000)
+
+query I
+SELECT count_statements()
+----
+0
+
+# every kind of join that reads the rows of the scan has it counted once
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id, v FROM lake.readings WHERE v >= 9000) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series WHERE series_id IN (SELECT series_id FROM lake.readings WHERE v < 1000)
+
+query I
+SELECT count_statements()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.readings r, lake.series s WHERE r.series_id = s.series_id AND r.v >= 3000 AND r.v < 4000
+
+query I
+SELECT count_statements()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.readings r JOIN lake.series s ON r.series_id = s.series_id OR r.v = s.series_id
+WHERE r.v >= 3000 AND r.v < 4000
+
+query I
+SELECT count_statements()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s ASOF JOIN (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000) r
+ON s.series_id = r.series_id AND s.series_id >= r.day
+
+query I
+SELECT count_statements()
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN lake.series t ON s.series_id = t.series_id
+AND s.series_id IN (SELECT series_id FROM lake.readings WHERE v >= 3000 AND v < 4000)
+
+query I
+SELECT count_statements()
+----
+1
+
+# the joins of a correlated subquery read the outer scan through a materialized CTE
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.readings r WHERE r.v >= 3000 AND r.v < 4000
+AND r.v > (SELECT avg(s.series_id) FROM lake.series s WHERE s.series_id = r.series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+# a positional join pairs rows by their position, no estimate decides its plan
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s POSITIONAL JOIN (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000) r
+
+query I
+SELECT count_statements()
+----
+0
+
+# a join above the positional join reads the rows of the scan
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM (SELECT r.series_id FROM lake.series s POSITIONAL JOIN
+(SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000) r) p JOIN lake.series t USING (series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+# a materialized CTE that no join reads keeps the rating of DuckDB
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000) SELECT count(*) FROM r
+
+query I
+SELECT count_statements()
+----
+0
+
+# a sort and a window pass every row of the scan on
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id, row_number() OVER (ORDER BY v) AS position
+FROM lake.readings WHERE v >= 3000 AND v < 4000) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+# the groups of an aggregate follow the estimate of its scan
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.series s JOIN (SELECT series_id, count(*) AS readings FROM lake.readings
+WHERE v >= 3000 AND v < 4000 GROUP BY series_id) r USING (series_id)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB plans a DISTINCT as such an aggregate
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.series s JOIN (SELECT DISTINCT series_id FROM lake.readings WHERE v >= 3000 AND v < 4000) r
+USING (series_id)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# a limit returns the rows of its scan when they are fewer
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.series s JOIN (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000 LIMIT 5000) r
+USING (series_id)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# a limit with a sort is planned as two scans of the table, the second is a copy of the first and shares its count
+# the copy has no filter that DuckDB rates
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.series s JOIN (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000 ORDER BY v LIMIT 10) r
+USING (series_id)
+----
+physical_plan	<REGEX>:.*readings"[^}]*"Estimated Cardinality": "5000".*readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# EXCEPT ALL passes the rows of both scans on, without ALL DuckDB plans it as a join
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id FROM lake.readings WHERE v >= 3000 AND v < 4000
+EXCEPT ALL SELECT series_id FROM lake.readings WHERE v >= 7000 AND v < 8000) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+2
+
+# the same for INTERSECT ALL
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id FROM lake.readings WHERE v >= 3000 AND v < 4000
+INTERSECT ALL SELECT series_id FROM lake.readings WHERE v >= 7000 AND v < 8000) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+2
+
+# a union passes the rows of both scans on
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (SELECT series_id FROM lake.readings WHERE v >= 3000 AND v < 4000
+UNION ALL SELECT series_id FROM lake.readings WHERE v >= 7000 AND v < 8000) r USING (series_id)
+
+query I
+SELECT count_statements()
+----
+2
+
+# the join inside a recursive CTE reads the rows of its first term
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH RECURSIVE r(series_id, n) AS (SELECT series_id, 0 FROM lake.readings WHERE v >= 3000 AND v < 4000
+UNION ALL SELECT r.series_id, r.n + 1 FROM r JOIN lake.series s USING (series_id) WHERE r.n < 1)
+SELECT count(*) FROM r
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# a recursive CTE without a join keeps the rating of DuckDB
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN WITH RECURSIVE r(series_id, n) AS (SELECT series_id, 0 FROM lake.readings WHERE v >= 3000 AND v < 4000
+UNION ALL SELECT r.series_id, r.n + 1 FROM r WHERE r.n < 1) SELECT count(*) FROM r
+
+query I
+SELECT count_statements()
+----
+0
+
+# a join that reads the result of a recursive CTE reads its first term, also when no join reads the reference
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (WITH RECURSIVE r(series_id, n) AS (SELECT series_id, 0 FROM lake.readings
+WHERE v >= 3000 AND v < 4000 UNION ALL SELECT max(r.series_id), max(r.n) + 1 FROM r HAVING max(r.n) < 1)
+SELECT * FROM r) q USING (series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+# the join reads the CTE below an aggregate without groups, which returns one row
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000)
+SELECT * FROM lake.series s JOIN (SELECT count(*) AS series_id FROM r) c USING (series_id)
+
+query I
+SELECT count_statements()
+----
+0
+
+# the same with the CTE inside the subquery that the join reads
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (WITH r AS MATERIALIZED (SELECT * FROM lake.readings
+WHERE v >= 3000 AND v < 4000) SELECT count(*) AS series_id FROM r) c USING (series_id)
+
+query I
+SELECT count_statements()
+----
+0
+
+# a CTE inside a subquery that a join reads
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN SELECT * FROM lake.series s JOIN (WITH r AS MATERIALIZED (SELECT * FROM lake.readings
+WHERE v >= 3000 AND v < 4000) SELECT * FROM r) q USING (series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+# of two CTEs the join reads the first, the second is read below an aggregate without groups
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN WITH a AS MATERIALIZED (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000),
+b AS MATERIALIZED (SELECT * FROM lake.readings WHERE v >= 7000 AND v < 8000)
+SELECT * FROM lake.series s JOIN a USING (series_id) WHERE s.series_id > (SELECT count(*) FROM b)
+
+query I
+SELECT count_statements()
+----
+1
+
+# a join reads the second CTE, which reads the first
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN WITH a AS MATERIALIZED (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000),
+b AS MATERIALIZED (SELECT * FROM a) SELECT * FROM lake.series s JOIN b USING (series_id)
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB copies a CTE with two references, both copies of the scan are counted
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+EXPLAIN WITH r AS NOT MATERIALIZED (SELECT * FROM lake.readings WHERE v >= 3000 AND v < 4000)
+SELECT * FROM r a JOIN r b USING (series_id, v)
+
+query I
+SELECT count_statements()
+----
+2
+
+# the range of the join reaches the scan of the CTE after its equality, whose rating stays
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE day = 3)
+SELECT * FROM r JOIN lake.series s USING (series_id) WHERE r.v >= 3000 AND r.v < 3500
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# the same with a filter inside the CTE that prunes no file
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE series_id IS NOT DISTINCT FROM 7)
+SELECT * FROM r JOIN lake.series s USING (series_id) WHERE r.v >= 3000 AND r.v < 4000
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "100".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# and with a filter inside the CTE that stays above the scan
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH r AS MATERIALIZED (SELECT * FROM lake.readings WHERE day = 3 OR series_id = 7)
+SELECT * FROM r JOIN lake.series s USING (series_id) WHERE r.v >= 3000 AND r.v < 4000
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "2000".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB rates an integer range by the part of the values it covers, nine tenths here
+# the two files that stay have a tenth of the rows, so the scan is rated at half of what the whole table gives
+statement ok
+CREATE TABLE lake.skewed (series_id BIGINT, day INTEGER)
+
+statement ok
+ALTER TABLE lake.skewed SET PARTITIONED BY (day)
+
+statement ok
+INSERT INTO lake.skewed SELECT i % 100, CASE WHEN i < 9000 THEN 0 WHEN i < 9950 THEN 5 ELSE 9 END
+FROM range(10000) t(i)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id) WHERE k.day >= 1
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "4500".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# the file of the last day has 50 rows, fewer than the tenth that DuckDB takes for one of ten days
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id) WHERE k.day = 9
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "50".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB turns a list of one value into an equality before it rates it
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id) WHERE k.day IN (9)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "50".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# of a longer list DuckDB pushes a filter that only prunes and rates the list above the scan
+# the 50 rows of the file are divided by the fifth for the list
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id) WHERE k.day IN (7, 9)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "250".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# beside a range the list above the scan takes a fifth more, the cap of 1250 rows is rated at half by the range
+# the join hands the range on its column to the other scan, which is counted too
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id)
+WHERE k.series_id >= 50 AND k.day IN (7, 9)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "625".*
+
+query I
+SELECT count_statements()
+----
+2
+
+# the 50 rows of the file over a fifth for the range and a fifth for the filter above the scan, rounded up
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id)
+WHERE k.day >= 9 AND (k.series_id = 7 OR k.day = 9)
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "250".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# DuckDB hands the filter above the scan of a CTE to both pushdowns, its fifth is taken once
+# the lists of the two pushdowns have other filters and are counted each
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH k AS MATERIALIZED (SELECT * FROM lake.skewed WHERE day >= 9 AND (series_id = 7 OR day = 9))
+SELECT * FROM k JOIN lake.series s USING (series_id) WHERE k.series_id >= 50
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "250".*
+
+query I
+SELECT count_statements()
+----
+2
+
+# of a column with NULLs DuckDB sets a fifth of the rows aside before it rates IS NOT DISTINCT FROM
+statement ok
+INSERT INTO lake.skewed VALUES (NULL, 0)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.skewed k JOIN lake.series s USING (series_id)
+WHERE k.day >= 9 AND k.series_id IS NOT DISTINCT FROM 7
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.skewed"[^}]*"Estimated Cardinality": "50".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# a filter on the field of a struct leaves one of three files of 1000 rows
+statement ok
+CREATE TABLE lake.nested (series_id BIGINT, st STRUCT(a INTEGER))
+
+loop a 0 3
+
+statement ok
+INSERT INTO lake.nested SELECT i % 100, {'a': {a}} FROM range(1000) t(i)
+
+endloop
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.nested n JOIN lake.series s USING (series_id) WHERE n.st.a = 1
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.nested"[^}]*"Estimated Cardinality": "600".*
+
+query I
+SELECT count_statements()
+----
+1
+
+# no filter rules out the 5 inlined rows and the 495 rows of the transaction, they stay with the 1000 of the file
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO lake.readings VALUES (1, 9, 0.5), (2, 9, 0.5), (3, 9, 0.5), (4, 9, 0.5), (5, 9, 0.5)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.readings SELECT 7, 9, i FROM range(495) t(i)
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.readings r JOIN lake.series s USING (series_id) WHERE r.v >= 3000 AND r.v < 4000
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.readings"[^}]*"Estimated Cardinality": "1500".*
+
+# a table of the transaction has no committed files to count
+statement ok
+CREATE TABLE lake.fresh AS SELECT i AS series_id, i::DOUBLE AS v FROM range(1000) t(i)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM lake.fresh f JOIN lake.series s USING (series_id) WHERE f.v >= 300 AND f.v < 400
+----
+physical_plan	<REGEX>:.*"Table": "lake\.main\.fresh"[^}]*"Estimated Cardinality": "200".*
+
+query I
+SELECT count_statements()
+----
+0
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+# the join returns the rows of the one file
+query II
+SELECT count(*), count(DISTINCT s.name) FROM lake.readings r JOIN lake.series s USING (series_id)
+WHERE r.v >= 3000 AND r.v < 4000
+----
+1000	100
+
+statement ok
+DETACH lake

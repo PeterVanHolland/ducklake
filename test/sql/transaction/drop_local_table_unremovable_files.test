@@ -1,0 +1,65 @@
+# name: test/sql/transaction/drop_local_table_unremovable_files.test
+# description: Dropping a table of the transaction succeeds when its files cannot be removed
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+# the catalog is in memory, so only the data files are on the file system that is disabled below
+statement ok
+ATTACH 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/drop_local_table_unremovable_files')
+
+statement ok
+CALL enable_logging(level => 'warning')
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1), (2)
+
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+statement ok
+SET disabled_filesystems = 'LocalFileSystem'
+
+statement ok
+DROP TABLE lake.t
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake'
+----
+keep
+
+# the table can be created again in the same transaction
+statement ok
+CREATE TABLE lake.t (j VARCHAR)
+
+statement ok
+COMMIT
+
+query II
+SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY table_name
+----
+keep	i
+t	j
+
+# the file that stays is reported in the log
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE message LIKE 'DuckLake could not remove all files of a dropped table (remaining files: 1)%'
+----
+1

@@ -1,0 +1,66 @@
+# name: test/sql/settings/set_option_rollback_shared_expiry.test
+# description: two rolled back set_option calls leave no expire_older_than behind for a CHECKPOINT
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_rollback_shared_expiry', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+INSERT INTO lake.t VALUES (4)
+
+statement ok a
+BEGIN
+
+statement ok a
+CALL lake.set_option('expire_older_than', '0 seconds')
+
+statement ok b
+BEGIN
+
+statement ok b
+CALL lake.set_option('expire_older_than', '10 years')
+
+statement ok a
+ROLLBACK
+
+statement ok b
+ROLLBACK
+
+query I
+SELECT count(*) FROM lake.options() WHERE option_name = 'expire_older_than'
+----
+0
+
+query I
+SELECT count(*) FROM lake.snapshots()
+----
+6
+
+statement ok
+CHECKPOINT lake
+
+# the CHECKPOINT expired none of the six snapshots
+query I
+SELECT count(*) FROM lake.snapshots() WHERE snapshot_id <= 5
+----
+6

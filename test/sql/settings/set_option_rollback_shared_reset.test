@@ -1,0 +1,53 @@
+# name: test/sql/settings/set_option_rollback_shared_reset.test
+# description: rolled back set_option calls keep a reset of the same option that committed before them
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/set_option_rollback_shared_reset', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL lake.set_option('parquet_compression', 'uncompressed')
+
+statement ok
+CREATE TABLE lake.r (i INTEGER)
+
+statement ok
+CALL lake.set_option('parquet_compression', 'snappy', table_name => 'r')
+
+statement ok
+ALTER TABLE lake.r RESET (parquet_compression)
+
+# two transactions set the option after the reset, the first one rolls back first
+statement ok a
+BEGIN
+
+statement ok a
+CALL lake.set_option('parquet_compression', 'zstd', table_name => 'r')
+
+statement ok b
+BEGIN
+
+statement ok b
+CALL lake.set_option('parquet_compression', 'gzip', table_name => 'r')
+
+statement ok a
+ROLLBACK
+
+statement ok b
+ROLLBACK
+
+statement ok
+INSERT INTO lake.r VALUES (1)
+
+query T
+SELECT DISTINCT compression FROM parquet_metadata('{DATA_PATH}/set_option_rollback_shared_reset/main/r/**')
+----
+UNCOMPRESSED

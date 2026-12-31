@@ -44,6 +44,7 @@ BEGIN
     IF sent = 1 THEN
         RAISE EXCEPTION ''conflict'';
     ELSIF sent = 2 THEN
+        PERFORM FROM pg_description LIMIT 1;
         PERFORM wait_for(''system_table_locks WHERE NOT granted'');
     END IF;
     RETURN NEW;

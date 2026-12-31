@@ -44,7 +44,9 @@ static DuckLakeTableEntry &GetTableEntry(DuckLakeRESTRequest &request, DuckLakeS
 		throw CatalogException("Table with id %llu does not exist at snapshot %llu", table_id.index,
 		                       snapshot.snapshot_id);
 	}
-	return entry->Cast<DuckLakeTableEntry>();
+	auto &table = entry->Cast<DuckLakeTableEntry>();
+	table.VerifyLoaded();
+	return table;
 }
 
 //! The most entries that a page has
@@ -1031,7 +1033,9 @@ DuckLakeTableEntry &DuckLakeRESTCommit::GetTable(TableIndex table_id) {
 	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
 		throw CatalogException("Table with id %llu does not exist", table_id.index);
 	}
-	return entry->Cast<DuckLakeTableEntry>();
+	auto &table = entry->Cast<DuckLakeTableEntry>();
+	table.VerifyLoaded();
+	return table;
 }
 
 void DuckLakeRESTCommit::CreateSchema(RESTCreateSchemaRequest &parameters) {

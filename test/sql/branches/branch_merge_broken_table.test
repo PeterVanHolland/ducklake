@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_merge_broken_table.test
+# description: A merge of a branch into a table whose columns cannot be loaded fails and leaves its stats
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.u AS SELECT 7 AS i
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, s INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.t VALUES (2, 20)
+
+statement ok
+DETACH dev
+
+# two columns of one name keep the table from loading
+statement ok
+UPDATE meta.ducklake_column SET column_name = 'k' WHERE column_name = 's'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+FROM dl.u
+----
+7
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+<REGEX>:.*Table entry "t": Column with name "k" already exists.*
+
+statement ok
+UPDATE meta.ducklake_column SET column_name = 's' WHERE table_id = 2 AND column_id = 2
+
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+query II
+FROM dl.t WHERE k = 1
+----
+1	10
+
+query II
+FROM dl.t WHERE k = 2
+----
+2	20

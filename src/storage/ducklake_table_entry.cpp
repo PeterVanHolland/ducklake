@@ -145,6 +145,16 @@ SchemaIndex DuckLakeTableEntry::GetSchemaId() const {
 	return ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
 }
 
+void DuckLakeTableEntry::SetLoadError(ErrorData error) {
+	load_error = std::move(error);
+}
+
+void DuckLakeTableEntry::VerifyLoaded() const {
+	if (HasLoadError()) {
+		load_error.Throw(StringUtil::Format("Failed to load DuckLake - Table entry %s: ", name));
+	}
+}
+
 bool DuckLakeTableEntry::IsCurrentInlinedDataTable(idx_t schema_version, optional_idx last_schema_change) {
 	return !last_schema_change.IsValid() || schema_version >= last_schema_change.GetIndex();
 }
@@ -1535,6 +1545,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 
 unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckLakeTransaction &transaction,
                                                    AlterInfo &info) {
+	VerifyLoaded();
 	if (info.type == AlterType::SET_COMMENT) {
 		return Alter(transaction, info.Cast<SetCommentInfo>());
 	}

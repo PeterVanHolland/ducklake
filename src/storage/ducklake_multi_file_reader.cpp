@@ -561,7 +561,13 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 			schema_table = entry->Cast<DuckLakeTableEntry>();
 		}
 	}
-	auto columns = DuckLakeMultiFileReader::ColumnsFromFieldData(schema_table.get().GetFieldData(), true);
+	vector<MultiFileColumnDefinition> columns;
+	bool later_version = inlined_table.schema_version != DConstants::INVALID_INDEX &&
+	                     inlined_table.schema_version > read_info.snapshot.schema_version;
+	if (!later_version || !schema_table.get().HasLoadError()) {
+		// a table of a later schema version that cannot be loaded has no rows at the snapshot of the scan
+		columns = DuckLakeMultiFileReader::ColumnsFromFieldData(schema_table.get().GetFieldData(), true);
+	}
 	columns.insert(columns.begin(), SnapshotIdColumn());
 	columns.insert(columns.begin(), RowIdColumn());
 	return columns;

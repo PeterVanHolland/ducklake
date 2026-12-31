@@ -596,6 +596,19 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	return &entry->Cast<DuckLakeTableEntry>();
 }
 
+static bool IsBrokenTable(const CatalogEntry &entry) {
+	return entry.type == CatalogType::TABLE_ENTRY && entry.Cast<DuckLakeTableEntry>().HasLoadError();
+}
+
+static bool HasBrokenTable(const DuckLakeCatalogSet &catalog_set) {
+	for (auto &entry : catalog_set.GetTableIdMap()) {
+		if (IsBrokenTable(entry.second.get())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
 	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
@@ -612,6 +625,12 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
+			if (HasBrokenTable(*catalog_set)) {
+				// a broken table can be repaired within the schema version, so this load is not shared
+				auto loaded = make_shared_ptr<DuckLakeSchemaCacheEntry>(std::move(catalog_set),
+				                                                        GetNewUncommittedCatalogVersion());
+				return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(loaded));
+			}
 			lock_guard<mutex> guard(cache_entries_lock);
 			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
 			                                                     GetNewUncommittedCatalogVersion());
@@ -659,6 +678,19 @@ static unique_ptr<DuckLakeFieldId> TransformColumnType(const DuckLakeColumnInfo 
 		child_fields.push_back(TransformColumnType(child_col, path));
 	}
 	return make_uniq<DuckLakeFieldId>(std::move(col_data), col.name, std::move(type), std::move(child_fields));
+}
+
+//! Whether a failure to read the column rows of a table stays with that table
+static bool IsColumnLoadError(const ErrorData &error) {
+	switch (error.Type()) {
+	case ExceptionType::INVALID_INPUT:
+	case ExceptionType::PARSER:
+	case ExceptionType::NOT_IMPLEMENTED:
+	case ExceptionType::CATALOG:
+		return true;
+	default:
+		return false;
+	}
 }
 
 static LogicalType ParseMacroParameterType(const string &type) {
@@ -980,23 +1012,39 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		// parse the columns
 		auto field_data = make_shared_ptr<DuckLakeFieldData>();
 		identifier_set_t not_null_columns;
-		for (auto &col_info : table.columns) {
-			auto field_id = TransformColumnType(col_info);
-			if (!col_info.nulls_allowed) {
-				not_null_columns.insert(col_info.name);
+		ErrorData load_error;
+		try {
+			for (auto &col_info : table.columns) {
+				auto field_id = TransformColumnType(col_info);
+				if (!col_info.nulls_allowed) {
+					not_null_columns.insert(col_info.name);
+				}
+				ColumnDefinition column(std::move(col_info.name), field_id->Type());
+				Value comment;
+				InsertionOrderPreservingMap<string> column_tags;
+				SplitTags(col_info.tags, comment, column_tags);
+				column.SetComment(comment);
+				column.SetTags(std::move(column_tags));
+				auto default_val = field_id->GetDefault();
+				if (default_val) {
+					column.SetDefaultValue(std::move(default_val));
+				}
+				create_table_info->columns.AddColumn(std::move(column));
+				field_data->Add(std::move(field_id));
 			}
-			ColumnDefinition column(std::move(col_info.name), field_id->Type());
-			Value comment;
-			InsertionOrderPreservingMap<string> column_tags;
-			SplitTags(col_info.tags, comment, column_tags);
-			column.SetComment(comment);
-			column.SetTags(std::move(column_tags));
-			auto default_val = field_id->GetDefault();
-			if (default_val) {
-				column.SetDefaultValue(std::move(default_val));
+		} catch (std::exception &ex) {
+			load_error = ErrorData(ex);
+			if (!IsColumnLoadError(load_error)) {
+				// LCOV_EXCL_START
+				throw;
+				// LCOV_EXCL_STOP
 			}
-			create_table_info->columns.AddColumn(std::move(column));
-			field_data->Add(std::move(field_id));
+		}
+		if (load_error.HasError()) {
+			// the other tables stay usable, and this one can still be dropped
+			create_table_info->columns = ColumnList();
+			field_data = make_shared_ptr<DuckLakeFieldData>();
+			not_null_columns.clear();
 		}
 		// create the NOT NULL constraints
 		for (auto &not_null_col : not_null_columns) {
@@ -1010,6 +1058,7 @@ unique_ptr<DuckLakeCatalogSet> DuckLakeCatalog::LoadSchemaForSnapshot(DuckLakeTr
 		    *this, schema_entry, *create_table_info, table.id, std::move(table.uuid), std::move(table.path),
 		    std::move(field_data), next_column_id, std::move(table.inlined_data_tables), LocalChangeType::NONE);
 		AssignStableOid(*table_entry, table.id.index);
+		table_entry->SetLoadError(std::move(load_error));
 		schema_set->AddEntry(schema_entry, table.id, std::move(table_entry));
 	}
 
@@ -1278,6 +1327,10 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;
+		}
+		if (IsBrokenTable(table_map.find(current_id)->second.get())) {
+			// these stats lack the columns, which a repair within the schema version brings back
+			continue;
 		}
 		cache_entries_to_put.emplace_back(current_id, std::move(entry));
 	}

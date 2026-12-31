@@ -1,0 +1,61 @@
+# name: test/sql/rest/rest_table_changes_lost_delete_row_dates.test
+# description: A REST server dates each row of a file that lost its deletes, the change feed of a client reads them
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+# written and expired by DuckDB 1.5.6, see test/sql/migration/table_changes_lost_delete_row_dates.test
+unzip data/old_ducklake/lost_delete_row_dates.db.gz {TEST_DIR}/rest_lost_delete_row_dates.db
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/rest_lost_delete_row_dates.db' AS expired
+(DATA_PATH 'data/old_ducklake/lost_delete_row_dates/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE expired_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('expired',
+	port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT))
+
+set variable expired_server <variable:rest_server_con:expired_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{expired_server}' AS dl
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM dl.table_changes('moved', 11, 31) WHERE snapshot_id > 11
+ORDER BY ALL
+----
+12	0	update_postimage	2	one
+12	0	update_preimage	1	one
+16	1	insert	1	uno
+23	1	update_postimage	1	uno
+23	1	update_preimage	1	uno
+27	2	insert	3	tres
+
+# the server sends the dates of the rows with the entry of their file
+query III
+SELECT entry->>'$.snapshot_id', entry->>'$.file_deleted', (
+	SELECT list((row_date->>'$.row_id') || ' at ' || (row_date->>'$.snapshot_id') ORDER BY ALL)
+	FROM (SELECT unnest(from_json(entry->'$.inlined_file_deletions', '["JSON"]')) AS row_date))
+FROM (SELECT unnest(from_json(response->'$.deletions', '["JSON"]')) AS entry
+	FROM ducklake_rest_request('{expired_server}', 'POST', '/v1/expired/tables/5/changes',
+		'{"start_snapshot_id": 11, "snapshot_id": 31, "changes": "deletions"}'))
+----
+12	true	[1 at 19, 2 at 24]
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM dl.table_changes('later_rows', 11, 31) WHERE snapshot_id > 11
+ORDER BY ALL
+----
+12	0	delete	1	one
+14	0	insert	2	one
+18	1	insert	1	uno
+19	1	delete	1	uno
+20	1	insert	3	uno
+21	2	insert	1	dos
+24	2	update_postimage	1	dos
+24	2	update_preimage	1	dos
+29	3	insert	4	tres
+
+include test/template/rest_teardown.test_template

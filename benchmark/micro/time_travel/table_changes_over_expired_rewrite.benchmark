@@ -1,0 +1,35 @@
+# name: benchmark/micro/time_travel/table_changes_over_expired_rewrite.benchmark
+# description: Three table_changes windows over a rewrite that is expired with the deletes before it, warm catalog
+# group: [time_travel]
+
+name Table Changes Over Expired Rewrite
+group micro
+subgroup time_travel
+
+require ducklake
+
+argument lake rewritten_history_expired_rewrite
+
+# The deletes before the rewrite and the rewrite of snapshot 22, the feed asks what the files that it ended lost
+argument expired 12,13,14,15,16,17,18,19,20,21,22
+
+include benchmark/micro/fixtures/rewritten_history.benchmark.in
+
+# The run only reads, so the catalog stays attached and warm between runs
+run
+SELECT w, change_type, count(*) AS cnt, sum(v) AS sum_v FROM (
+SELECT 'all' AS w, change_type, v FROM lake.table_changes('t', 2, 32)
+UNION ALL SELECT 'around', change_type, v FROM lake.table_changes('t', 11, 24)
+UNION ALL SELECT 'later', change_type, v FROM lake.table_changes('t', 23, 25)
+) GROUP BY ALL ORDER BY ALL;
+
+result IIII
+all	delete	20000	999590000
+all	insert	100000	4999950000
+all	update_postimage	90000	4500405000
+all	update_preimage	90000	4500405000
+around	delete	12000	599546000
+around	insert	10000	949995000
+around	update_postimage	90000	4500405000
+around	update_preimage	90000	4500405000
+later	delete	3000	150003000

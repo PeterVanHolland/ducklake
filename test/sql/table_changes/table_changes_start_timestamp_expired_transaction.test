@@ -41,15 +41,16 @@ SELECT list(i ORDER BY i) FROM ducklake_table_changes('lake', 'main', 't', getva
 ----
 [2, 3]
 
-# the time of snapshot 2 is gone, so the feed from the time of snapshot 3 starts after snapshot 1
+# snapshot 3 remains, so the feed from its time still starts with it
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [2])
 
 query I
 SELECT list(i ORDER BY i) FROM ducklake_table_changes('lake', 'main', 't', getvariable('t3'), getvariable('t4'))
 ----
-[1, 2, 3]
+[2, 3]
 
+# both times are gone, so the same feed starts after snapshot 1
 statement ok
 CALL ducklake_expire_snapshots('lake', versions => [3])
 

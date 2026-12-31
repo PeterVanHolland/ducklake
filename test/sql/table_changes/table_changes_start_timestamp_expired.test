@@ -71,6 +71,12 @@ SELECT change_type, id, v FROM ducklake_table_changes('lake', 'main', 't', getva
 insert	3	3
 insert	4	4
 
+# snapshot 7 remains and has the time itself, so the feed starts with it
+query III
+SELECT change_type, id, v FROM ducklake_table_changes('lake', 'main', 't', getvariable('t7'), getvariable('t7'))
+----
+insert	4	4
+
 query III
 SELECT change_type, id, v FROM ducklake_table_changes('lake', 'main', 't', getvariable('t4'), getvariable('t7')) ORDER BY snapshot_id, change_type
 ----

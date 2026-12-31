@@ -15,8 +15,10 @@ CREATE TABLE lake.w AS SELECT i::BIGINT AS id FROM range(5000000) t(i);
 DELETE FROM lake.w;
 CREATE TABLE lake.p AS SELECT i::BIGINT AS id FROM range(5000000) t(i);
 DELETE FROM lake.p WHERE id = 0;
-SELECT CASE WHEN (SELECT count(*) <> 1 OR max(record_count) <> 5000000 FROM __ducklake_metadata_lake.ducklake_data_file WHERE end_snapshot = 2)
-OR (SELECT count(*) <> 1 FROM __ducklake_metadata_lake.ducklake_delete_file WHERE end_snapshot IS NULL AND delete_count = 1)
+SELECT CASE WHEN (SELECT count(*) <> 2 OR min(record_count) <> 5000000 OR max(record_count) <> 5000000
+FROM __ducklake_metadata_lake.ducklake_data_file)
+OR (SELECT coalesce(sum(file_count), 0) <> 1 OR coalesce(sum(delete_file_count), 0) <> 1 FROM ducklake_table_info('lake'))
+OR (SELECT count(*) <> 1 OR sum(delete_count) <> 1 FROM __ducklake_metadata_lake.ducklake_delete_file)
 OR (SELECT count(*) <> 5 FROM lake.snapshots())
 THEN error('unexpected whole file delete fixture') END;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);

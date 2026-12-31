@@ -13,6 +13,10 @@
 
 namespace duckdb {
 
+DuckLakeCheckpointState::DuckLakeCheckpointState(const DuckLakeCatalog &catalog, const char *caller)
+    : catalog(catalog), name(catalog.GetName()), caller(caller) {
+}
+
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	// The maintenance connection does not inherit the caller's transaction.
 	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);

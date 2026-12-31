@@ -756,13 +756,13 @@ RESTCompactResponse DuckLakeRESTEndpoints::Compact(DuckLakeRESTRequest &request,
 		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
 	}
 	// the compaction runs in transactions of its own
-	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	auto &db = DatabaseInstance::GetDatabase(*request.connection.context);
 	// the transaction of the request keeps the DuckLake until here, the compaction finds it by its name
 	auto served = request.catalog->GetAttached().shared_from_this();
 	Connection con(db);
 	auto &registered_state = con.context->GetContext().GetRegisteredState();
 	registered_state.GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, *request.catalog, "compaction");
+	auto catalog_name = request.catalog->GetName().GetIdentifierName();
 	request.connection.Rollback();
 	bool flush = parameters.type == "flush_inlined_data";
 	const char *function = "ducklake_flush_inlined_data";

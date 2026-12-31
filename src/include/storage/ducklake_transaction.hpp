@@ -61,10 +61,11 @@ public:
 class DuckLakeCheckpointState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "ducklake_checkpoint";
-	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog, const char *caller = "CHECKPOINT")
-	    : catalog(catalog), caller(caller) {
-	}
+	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog, const char *caller = "CHECKPOINT");
+
 	const DuckLakeCatalog &catalog;
+	//! The name of the catalog at the call, a rename can leave it to another attach
+	const Identifier name;
 	const char *caller;
 };
 

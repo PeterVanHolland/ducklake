@@ -1625,7 +1625,7 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 		return;
 	}
 	// a step that reads another DuckLake finds it under that one's name
-	if (checkpoint->catalog.GetName() == GetName()) {
+	if (GetName() == checkpoint->name || GetName() == checkpoint->catalog.GetName()) {
 		throw InvalidInputException("%s no longer stands for the attach that this %s was called on", GetName(),
 		                            checkpoint->caller);
 	}

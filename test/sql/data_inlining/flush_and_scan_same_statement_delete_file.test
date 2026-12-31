@@ -1,0 +1,85 @@
+# name: test/sql/data_inlining/flush_and_scan_same_statement_delete_file.test
+# description: A DELETE that flushes the inlined deletions of its table in a transaction that holds a delete file
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+# the data path is a local one, the test names an error of the local file system
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+COPY (SELECT -1 - i AS k FROM range(60) t(i)) TO '{TEST_DIR}/{BASE_TEST_NAME}_keys.parquet'
+
+# the filter query of the file flushes the lake while the statement that reads the file executes
+statement ok
+CREATE MACRO keys() AS TABLE FROM read_parquet([{
+    'filename': '{TEST_DIR}/{BASE_TEST_NAME}_keys.parquet', 'filter_query':
+    'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT FROM (SELECT count(*) FROM ducklake_flush_inlined_data(''dl''))'}])
+
+statement ok
+CREATE TABLE dl.t (i BIGINT)
+
+statement ok
+INSERT INTO dl.t FROM range(1000)
+
+# the table holds an inlined deletion and the transaction a delete file of its own
+statement ok
+DELETE FROM dl.t WHERE i = 0
+
+# at one thread the scan of the subquery opens that delete file after the flush has replaced it
+statement ok
+SET threads = 1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 29
+
+statement error
+DELETE FROM dl.t WHERE i IN (SELECT i + 0 FROM dl.t WHERE i >= 900 UNION ALL SELECT k FROM keys())
+----
+Cannot open file
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET threads
+
+query I
+SELECT count(*) FROM dl.t
+----
+999
+
+# with more threads the scan can open that file first, the statement is then refused
+statement ok
+SET threads = 8
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i BETWEEN 10 AND 29
+
+statement error
+DELETE FROM dl.t WHERE i IN (SELECT i + 0 FROM dl.t WHERE i >= 900 UNION ALL SELECT k FROM keys())
+----
+<REGEX>:.*(in the statement that flushes its inlined data|Cannot open file).*
+
+statement ok
+ROLLBACK
+
+statement ok
+RESET threads
+
+query I
+SELECT count(*) FROM dl.t
+----
+999

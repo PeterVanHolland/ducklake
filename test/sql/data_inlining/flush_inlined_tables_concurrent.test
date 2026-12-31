@@ -11,7 +11,8 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_concurrent', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_concurrent',
+    DATA_INLINING_ROW_LIMIT 10)
 
 # t1 to t3 are created in a schema version each, t4 and t5 share one
 loop i 1 4
@@ -59,7 +60,8 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_concurrent', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_concurrent',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 CALL enable_logging('DuckLakeMetadata')
@@ -72,20 +74,22 @@ CALL ducklake_flush_inlined_data('lake')
 
 endloop
 
-# each flush loads the current version whole and the tables of the four old versions once at most
+# each flush loads the current version whole and the tables of each of the four old versions at most once
 query II
-SELECT count(*) FILTER (WHERE query NOT LIKE '%tbl.table_id IN (%') <= 2,
-	count(*) FILTER (WHERE query LIKE '%tbl.table_id IN (%') BETWEEN 4 AND 8
-FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_table tbl%'
+SELECT count(*), max(loads) <= 2 FROM (
+	SELECT count(*) AS loads FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
+	GROUP BY regexp_extract(query, 'tbl\.table_id IN \(([^)]*)\)', 1))
 ----
-true	true
+5	true
 
 statement ok
 CALL disable_logging()
 
-statement ok
-CALL ducklake_flush_inlined_data('lake')
+# one of the two flushed every row
+query I
+SELECT count(*) FROM ducklake_flush_inlined_data('lake')
+----
+0
 
 loop i 1 6
 

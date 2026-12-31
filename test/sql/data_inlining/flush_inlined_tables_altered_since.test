@@ -11,7 +11,8 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_altered_since', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_altered_since',
+    DATA_INLINING_ROW_LIMIT 10)
 
 # one schema version creates all tables
 statement ok
@@ -57,7 +58,7 @@ statement ok
 INSERT INTO lake.part VALUES (1, 10), (2, 20)
 
 statement ok
-INSERT INTO lake.sorted VALUES (1, 10), (2, 20)
+INSERT INTO lake.sorted VALUES (2, 20), (1, 10)
 
 query I
 SELECT max(snapshot_id) FROM ducklake_snapshots('lake')
@@ -97,7 +98,8 @@ statement ok
 DETACH lake
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_altered_since', DATA_INLINING_ROW_LIMIT 10)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_altered_since',
+    DATA_INLINING_ROW_LIMIT 10)
 
 statement ok
 BEGIN

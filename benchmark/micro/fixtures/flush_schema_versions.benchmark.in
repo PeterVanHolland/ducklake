@@ -12,7 +12,11 @@ load
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
 CALL lake.set_option('data_inlining_row_limit', 10);
 @for k in range(300)
-CREATE TABLE lake.s@{k} AS SELECT @{k} AS id, @{k} + 1 AS c1, @{k} + 2 AS c2, @{k} + 3 AS c3, @{k} + 4 AS c4, @{k} + 5 AS c5, @{k} + 6 AS c6, @{k} + 7 AS c7, @{k} + 8 AS c8, @{k} + 9 AS c9, @{k} + 10 AS c10, @{k} + 11 AS c11, @{k} + 12 AS c12, @{k} + 13 AS c13, @{k} + 14 AS c14, @{k} + 15 AS c15, @{k} + 16 AS c16, @{k} + 17 AS c17, @{k} + 18 AS c18, @{k} + 19 AS c19, @{k} + 20 AS c20, @{k} + 21 AS c21, @{k} + 22 AS c22, @{k} + 23 AS c23, @{k} + 24 AS c24;
+CREATE TABLE lake.s@{k} AS
+SELECT @{k} AS id, @{k} + 1 AS c1, @{k} + 2 AS c2, @{k} + 3 AS c3, @{k} + 4 AS c4, @{k} + 5 AS c5, @{k} + 6 AS c6,
+	@{k} + 7 AS c7, @{k} + 8 AS c8, @{k} + 9 AS c9, @{k} + 10 AS c10, @{k} + 11 AS c11, @{k} + 12 AS c12,
+	@{k} + 13 AS c13, @{k} + 14 AS c14, @{k} + 15 AS c15, @{k} + 16 AS c16, @{k} + 17 AS c17, @{k} + 18 AS c18,
+	@{k} + 19 AS c19, @{k} + 20 AS c20, @{k} + 21 AS c21, @{k} + 22 AS c22, @{k} + 23 AS c23, @{k} + 24 AS c24;
 @end
 BEGIN;
 @for k in range(300)

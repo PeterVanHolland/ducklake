@@ -1,0 +1,33 @@
+# name: benchmark/micro/fixtures/migrated_delete_files.benchmark.in
+# description: A lake at the 1.1 layout of 4000 files with a delete file each, and a copy that was just migrated
+# group: [fixtures]
+
+argument lake migrated_delete_files
+
+cache_file ${lake}_ready.marker
+
+# The catalog is analyzed before the migration, autovacuum is switched off for its new tables right after it
+load
+@create ${lake}_v11
+@attach ${lake}_v11 AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_data', DUCKLAKE_VERSION '1.1')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CALL lake.set_option('parquet_row_group_size', 2048);
+SET ducklake_target_file_size = '4KB';
+CREATE TABLE lake.t AS SELECT i AS id FROM range(4000 * 2048) t(i);
+DELETE FROM lake.t WHERE id % 2048 = 0;
+RESET ducklake_target_file_size;
+SELECT CASE WHEN (SELECT count(*) <> 4000 OR count(delete_file) <> 4000 FROM ducklake_list_files('lake', 't'))
+THEN error('t must consist of 4000 files with a delete file each') END;
+DETACH lake;
+@seal ${lake}_v11
+@copy ${lake}_v11 TO ${lake}_migrated
+@attach ${lake}_migrated AS lake (AUTOMATIC_MIGRATION TRUE)
+@unanalyzed ${lake}_migrated
+SELECT CASE WHEN (SELECT value FROM __ducklake_metadata_lake.ducklake_metadata WHERE key = 'version') = '1.1'
+THEN error('the copy must be migrated') END;
+DETACH lake;
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@attach ${lake}_${layout} AS lake (READ_ONLY)
+
+reload
+@attach ${lake}_${layout} AS lake (READ_ONLY)

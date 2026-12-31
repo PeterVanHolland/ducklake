@@ -1,0 +1,108 @@
+# name: test/sql/stats/postgres_stats_full_join_partition_lookup.test
+# description: On Postgres the full joins of the file list query read the statistics of the files of a partition only
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/postgres_stats_full_join_partition_lookup',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (shot BIGINT, stage VARCHAR, x INTEGER)
+
+# the files of an older partition spec keep the check of their statistics
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (shot)
+
+statement ok
+INSERT INTO lake.t SELECT 1000 + i, 's1', 1000 + i FROM range(3) r(i)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (shot, stage)
+
+statement ok
+INSERT INTO lake.t SELECT i, CASE WHEN i < 510 THEN 's0' ELSE 's1' END, i FROM range(520) r(i)
+
+query II
+SELECT count(*), sum(x) FROM lake.t WHERE stage = 's1' AND x >= 515
+----
+8	5588
+
+# the lookup is for a catalog with many files
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET next_file_id = 50000
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT count(*), sum(x) FROM lake.t WHERE stage = 's1' AND x >= 515
+----
+8	5588
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE file_list = (
+	SELECT query FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE query LIKE '%del ON del.data_file_id%' AND query LIKE '%col_3_stats%'
+)
+
+# the partition values settle the stage of ten files, the three files of the older spec keep its statistics
+query I
+SELECT regexp_matches(getvariable('file_list'),
+    'FULL JOIN \(\s+SELECT [^()]+ WHERE column_id = 2 AND table_id = [0-9]+ AND data_file_id IN ' ||
+    '\(([0-9]+, ){2}[0-9]+\)\s+\) col_2_stats ON')
+----
+true
+
+# the statistics of the other column are read for the thirteen listed files
+query I
+SELECT regexp_matches(getvariable('file_list'),
+    'FULL JOIN \(\s+SELECT [^()]+ WHERE column_id = 3 AND table_id = [0-9]+ AND data_file_id IN ' ||
+    '\(([0-9]+, ){12}[0-9]+\)\s+\) col_3_stats ON')
+----
+true
+
+query I
+SELECT getvariable('file_list') LIKE '%FULL JOIN (%) del ON del.data_file_id = data.data_file_id%' AND
+       getvariable('file_list') NOT LIKE '%LEFT JOIN%'
+----
+true
+
+# a settled file is not checked against its statistics
+statement ok
+SET VARIABLE settled_file = (
+	SELECT data_file_id FROM __ducklake_metadata_lake.ducklake_file_partition_value
+	WHERE partition_key_index = 0 AND partition_value = '519'
+)
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_file_column_stats SET min_value = 's0', max_value = 's0'
+WHERE column_id = 2 AND data_file_id = getvariable('settled_file')
+
+query II
+SELECT count(*), sum(x) FROM lake.t WHERE stage = 's1' AND x >= 515
+----
+8	5588
+
+# the files of a DELETE come from the same joins
+statement ok
+DELETE FROM lake.t WHERE stage = 's1' AND x >= 515
+
+query II
+SELECT count(*), sum(x) FROM lake.t WHERE stage = 's1'
+----
+5	2560

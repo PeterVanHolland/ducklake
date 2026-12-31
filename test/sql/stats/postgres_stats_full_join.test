@@ -1,0 +1,236 @@
+# name: test/sql/stats/postgres_stats_full_join.test
+# description: On Postgres the file list query joins the statistics and the delete files by full joins
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach version 2.0-dev1 1.1
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS "stats_full_join_{version}" CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/stats_full_join_{version}',
+    METADATA_SCHEMA 'stats_full_join_{version}', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1), (2)
+
+# the planner keeps the statistics of this small lake
+foreach catalog_table ducklake_data_file ducklake_delete_file ducklake_file_column_stats
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'ANALYZE "stats_full_join_{version}".{catalog_table}')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake',
+    'ALTER TABLE "stats_full_join_{version}".{catalog_table} SET (autovacuum_enabled = false)')
+
+endloop
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, s VARCHAR, ts TIMESTAMP)
+
+loop i 0 60
+
+statement ok
+INSERT INTO lake.t
+SELECT {i} * 10 + range, 'v' || ({i} * 10 + range + 1000), TIMESTAMP '2024-01-01' + INTERVAL ({i} * 10 + range) HOUR
+FROM range(5)
+
+endloop
+
+# a delete file for six of the data files
+statement ok
+DELETE FROM lake.t WHERE id % 100 = 1
+
+# the files so far have no statistics of the new column
+statement ok
+ALTER TABLE lake.t ADD COLUMN extra INTEGER
+
+statement ok
+INSERT INTO lake.t VALUES (100000, 'w', TIMESTAMP '2030-01-01', 7)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE ts < TIMESTAMP '2024-01-03' AND s >= 'v1020'
+----
+15	480
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SET VARIABLE file_list = (
+	SELECT query FROM duckdb_logs_parsed('DuckLakeMetadata')
+	WHERE query LIKE '%del ON del.data_file_id%' AND query LIKE '%col_2_stats%' AND query LIKE '%col_3_stats%'
+)
+
+# the statistics are derived tables, Postgres cannot read them again per file below a full join
+query I
+SELECT getvariable('file_list') LIKE '%FULL JOIN (%) col_2_stats ON col_2_stats.data_file_id = data.data_file_id%' AND
+       getvariable('file_list') LIKE '%FULL JOIN (%) col_3_stats ON col_3_stats.data_file_id = data.data_file_id%' AND
+       getvariable('file_list') LIKE '%FULL JOIN (%) del ON del.data_file_id = data.data_file_id%' AND
+       getvariable('file_list') NOT LIKE '%LEFT JOIN%' AND getvariable('file_list') NOT LIKE '%MATERIALIZED%'
+----
+true
+
+# a condition that rejects NULL would let Postgres turn a full join back into a left join
+query I
+SELECT getvariable('file_list') LIKE '%WHERE COALESCE((data.data_file_id IS NOT NULL%AND (col_%), FALSE))%' AND
+       getvariable('file_list') LIKE
+           '%del ON del.data_file_id = data.data_file_id%WHERE COALESCE(data.data_file_id IS NOT NULL, FALSE)%'
+----
+true
+
+# the text condition precedes the timestamp condition
+query I
+SELECT position('(col_2_stats.data_file_id IS NULL' IN getvariable('file_list')) <
+       position('(col_3_stats.data_file_id IS NULL' IN getvariable('file_list'))
+----
+true
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'CREATE TABLE "stats_full_join_{version}".file_list_plan (line TEXT)')
+
+statement ok
+SET VARIABLE remote_query = replace(
+	regexp_extract(getvariable('file_list'), 'postgres_query\(''[^'']*'', ''(.*)''\)', 1, 's'), '''''', ''''
+)
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake',
+    'DO $do$ DECLARE plan_line RECORD; BEGIN FOR plan_line IN EXECUTE ''EXPLAIN (COSTS OFF) '' || $query$' ||
+    getvariable('remote_query') || '$query$ LOOP INSERT INTO "stats_full_join_{version}".file_list_plan VALUES ' ||
+    '(plan_line."QUERY PLAN"); END LOOP; END $do$')
+
+# no join of the files with their statistics or their delete files is left to the estimates
+query II
+SELECT count(*) FILTER (WHERE line LIKE '%Full Join%'), count(*) FILTER (WHERE line LIKE '%Left Join%')
+FROM postgres_query('__ducklake_metadata_lake', 'SELECT line FROM "stats_full_join_{version}".file_list_plan')
+----
+3	0
+
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE id >= 500
+----
+50	126849
+
+# a file without statistics of a column stays
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE extra IS NULL AND id < 30
+----
+14	179
+
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE extra = 7
+----
+1	100000
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE id < 20 OR s = 'v1594'
+----
+10	663
+
+query II
+SELECT count(*), sum(id) FROM lake.t WHERE extra IS NULL AND ts > TIMESTAMP '2024-01-20'
+----
+69	36389
+
+query I
+SELECT count(*) FROM lake.t WHERE (id > 5 AND id < 3) OR (s > 'x' AND s < 'a')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+# a condition over two columns sits above the joins of both
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del ON del.data_file_id%' AND
+      query LIKE '%WHERE COALESCE((data.data_file_id IS NOT NULL%AND (((col_1_stats.data_file_id IS NULL OR %' ||
+                 ') OR ((col_2_stats.data_file_id IS NULL OR %), FALSE))%'
+----
+1
+
+# the condition on the added column precedes the timestamp condition
+query I
+SELECT position('(col_4_stats.data_file_id IS NULL' IN query) < position('(col_3_stats.data_file_id IS NULL' IN query)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del ON del.data_file_id%' AND query LIKE '%col_3_stats%' AND query LIKE '%col_4_stats%'
+----
+true
+
+# a condition that needs no statistics is kept
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%del ON del.data_file_id%' AND
+      query LIKE '%WHERE COALESCE((data.data_file_id IS NOT NULL%AND 1=0), FALSE))%'
+----
+1
+
+query I
+SELECT id FROM lake.t WHERE id < 300 ORDER BY ts DESC LIMIT 2
+----
+294
+293
+
+query II
+SELECT count(*), sum(t.id) FROM lake.t JOIN (VALUES (14), (594)) v(id) ON t.id = v.id
+----
+2	608
+
+query I
+SELECT count(*) FROM lake.t WHERE id = -5
+----
+0
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+295	187594
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA "stats_full_join_{version}" CASCADE')
+
+statement ok
+DETACH pg
+
+endloop

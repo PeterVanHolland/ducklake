@@ -1,0 +1,7 @@
+# name: benchmark/micro/read/read_delete_files_migrated.benchmark
+# description: The read of a table whose files each have a delete file, right after the migration of its 1.1 catalog
+# group: [read]
+
+template benchmark/micro/read/read_delete_files.benchmark.in
+title=Read Delete Files After Migration
+layout=migrated

@@ -100,10 +100,11 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
        AND query LIKE '%wheretable_id=1and%>=begin_snapshotand(%<end_snapshotorend_snapshotisnull)%'
        AND query LIKE '%wherecolumn_id=1andtable_id=1%'
        AND query LIKE '%wheretable_id=1andpartition_key_index=0andpartition_valuein(%'
-       AND query LIKE '%del.data_file_id=data.data_file_id%'
+       AND query LIKE '%fulljoin(%)delondel.data_file_id=data.data_file_id%'
+       AND query LIKE '%wherecoalesce(data.data_file_idisnotnull,false)%'
        AND query LIKE '%data.data_file_idin(selectdata_file_idfrom%ducklake_file_partition_value%'
        AND query LIKE '%2026-01-02%'
-       AND query LIKE '%orderby(casewhencol_1_stats.max_value~%descnullslast%'
+       AND query LIKE '%,(casewhencol_1_stats.max_value~%asfile_order_0%orderbydata.file_order_0descnullslast%'
        AND length(query) - length(replace(query, '2026-01-02', '')) = length('2026-01-02')
        AND length(query) - length(replace(query, 'ducklake_file_column_stats', '')) =
            2 * length('ducklake_file_column_stats')
@@ -111,8 +112,11 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
            length('wherecolumn_id=1andtable_id=1')
        AND length(query) - length(replace(query, 'wherecolumn_id=2andtable_id=1', '')) =
            length('wherecolumn_id=2andtable_id=1')
-       AND length(query) - length(replace(query, 'col_1_statsasmaterialized(', '')) =
-           length('col_1_statsasmaterialized('))
+       AND query LIKE '%fulljoin(selectdata_file_id,%)col_1_statsoncol_1_stats.data_file_id=data.data_file_id%'
+       AND query LIKE '%fulljoin(selectdata_file_id,%)col_2_statsoncol_2_stats.data_file_id=data.data_file_id%'
+       AND query LIKE '%wherecoalesce((data.data_file_idisnotnulland(col_%'
+       AND query NOT LIKE '%materialized%'
+       AND query NOT LIKE '%leftjoin%')
     ELSE true END
 ----
 true
@@ -130,6 +134,13 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
         OR query LIKE '%"__ducklake_metadata_%ducklake_file_column_stats%'
         OR query LIKE '%"__ducklake_metadata_%ducklake_file_partition_value%')
     ELSE true END
+----
+true
+
+# Only a PostgreSQL catalog joins by full joins.
+query I
+SELECT (SELECT catalog_type FROM settings()) = 'postgres' OR
+       (SELECT count(*) = 0 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query ILIKE '%FULL JOIN%')
 ----
 true
 
@@ -181,9 +192,9 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      ) logs
      WHERE query LIKE 'select*frompostgres_query(%'
        AND query LIKE '%wherecolumn_id=1andtable_id=3%'
-       AND query LIKE '%col_1_statsas(%'
+       AND query LIKE '%)col_1_statsoncol_1_stats.data_file_id=data.data_file_id%'
        AND query LIKE '%max_value::real>%'
-       AND query LIKE '%orderbycol_1_stats.max_value::realdescnullslast%')
+       AND query LIKE '%,col_1_stats.max_value::realasfile_order_0%orderbydata.file_order_0descnullslast%')
     ELSE true END
 ----
 true
@@ -231,7 +242,7 @@ ORDER BY p.score DESC LIMIT 1
 ----
 300
 
-# Both columns must be projected by the same remote statement, with one stats CTE per column.
+# Both columns must be projected by the same remote statement, with one statistics join per column.
 query I
 SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
     (SELECT count(*) = 1 FROM (
@@ -242,7 +253,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
        AND query LIKE '%wheredata.table_id=4and%'
        AND query LIKE '%col_1_stats.min_valueascol_1_stats_min_value,col_1_stats.max_valueascol_1_stats_max_value%'
        AND query LIKE '%col_2_stats.min_valueascol_2_stats_min_value,col_2_stats.max_valueascol_2_stats_max_value%'
-       AND query LIKE '%orderbycol_2_stats.max_value::bigintdescnullslast%'
+       AND query LIKE '%,col_2_stats.max_value::bigintasfile_order_0%orderbydata.file_order_0descnullslast%'
        AND length(query) - length(replace(query, 'postgres_query', '')) = length('postgres_query')
        AND length(query) - length(replace(query, 'wherecolumn_id=1andtable_id=4', '')) =
            length('wherecolumn_id=1andtable_id=4')

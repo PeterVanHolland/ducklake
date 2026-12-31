@@ -215,7 +215,7 @@ FROM (SELECT position,
                  AND query LIKE '% OR branch_id = 1) AND begin_snapshot <= 11%' AS deletion_rows,
              query LIKE '%data.begin_segment, del.begin_segment, del.delete_file_id, del.begin_snapshot FROM %'
                  AS file_listing,
-             query LIKE '%WHERE f.table_id = 1) data LEFT JOIN %' AS table_1
+             query LIKE '% WHERE f.table_id = 1) data %' AS table_1
       FROM attach_statements('dev'))
 ----
 1	3	1

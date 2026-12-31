@@ -1,0 +1,83 @@
+# name: test/sql/compaction/compaction_output_directory_check.test
+# description: Planning a compaction does not check the directory of a group that holds its source files
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+# the file system delay is not available on Windows
+require notwindows
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+    (DATA_PATH '{DATA_PATH}/compaction_output_directory_check', DATA_INLINING_ROW_LIMIT 0)
+
+# two data files in each of 64 partitions
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 64 FROM range(640) r(i)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 64 FROM range(640, 1280) r(i)
+
+# a directory check per partition takes 16 s when every file call waits 250 ms, the plan without them a few ms
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=250
+
+statement ok
+SET VARIABLE plan_start = epoch_ms(now()::TIMESTAMP)
+
+statement ok
+EXPLAIN CALL ducklake_merge_adjacent_files('lake', 't')
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0
+
+query I
+SELECT epoch_ms(now()::TIMESTAMP) - getvariable('plan_start') < 8000
+----
+true
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 't')
+
+query II
+SELECT count(*), count(DISTINCT regexp_extract(data_file, 'p=[0-9]+')) FROM ducklake_list_files('lake', 't')
+----
+64	64
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+1280	818560
+
+# files added from another directory are merged into the table directory, which the plan still creates
+statement ok
+COPY (SELECT i FROM range(10) r(i)) TO '{DATA_PATH}/compaction_output_directory_check_a.parquet'
+
+statement ok
+COPY (SELECT i FROM range(10, 20) r(i)) TO '{DATA_PATH}/compaction_output_directory_check_b.parquet'
+
+statement ok
+CREATE TABLE lake.added (i BIGINT)
+
+statement ok
+CALL ducklake_add_data_files('lake', 'added', '{DATA_PATH}/compaction_output_directory_check_*.parquet')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 'added')
+
+query III
+SELECT count(*), sum(i), (SELECT count(*) FROM ducklake_list_files('lake', 'added')) FROM lake.added
+----
+20	190	1

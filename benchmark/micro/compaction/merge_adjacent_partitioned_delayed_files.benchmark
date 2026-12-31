@@ -1,0 +1,31 @@
+# name: benchmark/micro/compaction/merge_adjacent_partitioned_delayed_files.benchmark
+# description: Merge 300 files across 100 identity partitions with 10 ms per file call, with commit
+# group: [compaction]
+
+name Merge Adjacent Partitioned Delayed Files
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument work partitioned_merge_delayed_work
+
+include benchmark/micro/fixtures/partitioned_compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Every open, read, write and directory check of a local file waits, the answer is read without the delay
+run
+SET GLOBAL debug_local_file_system_delay_ms = 10;
+SELECT sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_merge_adjacent_files('lake', 'events');
+SET GLOBAL debug_local_file_system_delay_ms = 0;
+
+result_query IIIII
+SELECT processed, created, (SELECT count(*) FROM ducklake_list_files('lake', 'events')),
+(SELECT count(*) FROM lake.events), (SELECT sum(id) FROM lake.events)
+FROM __answer
+----
+300	100	100	614400	188743372800

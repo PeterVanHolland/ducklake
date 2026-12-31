@@ -620,6 +620,16 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::PlanRewriteScan(
 	return root;
 }
 
+//! Whether the path of a source file starts with the directory, which then exists
+static bool HoldsSourceFile(const string &directory, const vector<DuckLakeCompactionFileEntry> &source_files) {
+	for (auto &source : source_files) {
+		if (StringUtil::StartsWith(source.file.data.path, directory)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<LogicalOperator>
 DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry> source_files,
                                              bool bind_to_latest_schema) {
@@ -722,6 +732,7 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 
 	bool write_snapshot_id = type == CompactionType::MERGE_ADJACENT_TABLES;
 	DuckLakeCopyInput copy_input(context, table, data_path);
+	copy_input.directory_exists = HoldsSourceFile(copy_input.data_path, actionable_source_files);
 	// merge_adjacent_files does not use partitioning information - instead we always merge within partitions
 	copy_input.partition_data = nullptr;
 	unique_ptr<LogicalCopyToFile> copy;

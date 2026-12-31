@@ -1,0 +1,35 @@
+# name: benchmark/micro/read/rest_file_lists.benchmark
+# description: List the ~4096 files of a table 20 times through a REST server, which sends every path as an absolute path
+# group: [read]
+
+name REST File Lists
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/many_files.benchmark.in
+
+# The data path of the fixture is relative, so the server maps the path of every file of every list
+run
+SELECT count(*) AS files FROM ducklake_list_files('lake', 'events');
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+ATTACH 'rest:' || getvariable('rest_uri') AS rest (TYPE ducklake);
+CREATE OR REPLACE TEMP TABLE rest_lists (files BIGINT);
+@for k in range(20)
+INSERT INTO rest_lists SELECT count(*) FROM ducklake_list_files('rest', 'events');
+@end
+
+cleanup
+DETACH DATABASE IF EXISTS rest;
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1));
+
+# Every list through the server has as many files as the list of the lake itself
+result_query III
+SELECT files >= 4000, (SELECT count(*) FROM rest_lists),
+(SELECT count(*) FROM rest_lists WHERE rest_lists.files = __answer.files)
+FROM __answer
+----
+true	20	20

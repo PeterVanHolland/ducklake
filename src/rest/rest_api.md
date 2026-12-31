@@ -89,7 +89,10 @@ The client reads the data path and the options of the DuckLake from the server. 
 client is the view of the client of the data path, e.g. when it has mounted the data path somewhere else: the client
 maps the paths between its data path and the data path of the server (`DataPath` fields below), so the server only ever
 sees its own data path. Paths outside of the data path are not mapped. Data files are read and written by the
-client directly, so the data path has to be accessible from both the client and the server.
+client directly, so the data path has to be accessible from both the client and the server. A client can have another
+working directory than the server: the server sends a relative data path as an absolute path, resolved in its working
+directory. It also sends every other relative path of such a DuckLake as an absolute path. A path in the home
+directory, such as `~/files/`, is sent as it is: the client resolves it in its own home directory.
 
 ### Branches
 

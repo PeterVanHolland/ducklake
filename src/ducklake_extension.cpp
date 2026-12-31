@@ -20,6 +20,8 @@ namespace duckdb {
 ScalarFunction DuckLakeUncallableMacroFunction();
 ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
+ScalarFunction DuckLakeEncodeInlinedVariantFunction();
+ScalarFunction DuckLakeDecodeInlinedVariantFunction();
 
 //! Refuses NULL for a setting that has a default value
 struct DuckLakeNotNullSetting : public ExtensionOptionInfo {
@@ -105,14 +107,23 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  "sent, for tests of a commit whose publication is unknown",
 	                  LogicalType::BOOLEAN, Value::BOOLEAN(false));
 
+	AddNotNullSetting(config, "ducklake_debug_commit_reply_error",
+	                  "DEBUG SETTING: the error that the commit of the metadata reports after it was carried out, for "
+	                  "tests of a commit whose reply is lost",
+	                  LogicalType::VARCHAR, Value(""));
+
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
 	loader.RegisterFunction(DuckLakeRESTRequestFunction());
 	loader.RegisterFunction(DuckLakeRESTRowsFunction());
 	loader.RegisterFunction(DuckLakeSnapshotsFunction());
+	loader.RegisterFunction(DuckLakeSnapshotsSinceFunction());
+	loader.RegisterFunction(DuckLakeTablesChangedSinceFunction());
 	loader.RegisterFunction(DuckLakeTableInfoFunction());
 	loader.RegisterFunction(DuckLakeTableInsertionsFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeTableDeletionsFunction::GetFunctions());
+	loader.RegisterFunction(DuckLakeTableInsertionsFunction::GetSinceFunction());
+	loader.RegisterFunction(DuckLakeTableDeletionsFunction::GetSinceFunction());
 	loader.RegisterFunction(DuckLakeMergeAdjacentFilesFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeRewriteDataFilesFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeCleanupOldFilesFunction());
@@ -137,11 +148,38 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeResetBranchFunction reset_branch;
 	loader.RegisterFunction(reset_branch);
 
+	DuckLakeMergeBranchFunction merge_branch;
+	loader.RegisterFunction(merge_branch);
+
+	DuckLakeMergeConflictsFunction merge_conflicts;
+	loader.RegisterFunction(merge_conflicts);
+	DuckLakeRebaseBranchFunction rebase_branch;
+	loader.RegisterFunction(rebase_branch);
+
+	DuckLakeSwitchBranchFunction switch_branch;
+	loader.RegisterFunction(switch_branch);
+
 	DuckLakeBranchesFunction branches;
 	loader.RegisterFunction(branches);
 
+	DuckLakeCherryPickFunction cherry_pick;
+	loader.RegisterFunction(cherry_pick);
+
+	DuckLakeRevertFunction revert;
+	loader.RegisterFunction(revert);
+
+	DuckLakeSharedSnapshotFunction shared_snapshot;
+	loader.RegisterFunction(shared_snapshot);
+
+	DuckLakeCurrentBranchFunction current_branch;
+	loader.RegisterFunction(current_branch);
+
 	auto table_changes = DuckLakeTableInsertionsFunction::GetDuckLakeTableChanges();
 	loader.RegisterFunction(*table_changes);
+	auto table_changes_since = DuckLakeTableInsertionsFunction::GetDuckLakeTableChangesSince();
+	loader.RegisterFunction(*table_changes_since);
+	auto table_net_changes_since = DuckLakeTableInsertionsFunction::GetDuckLakeTableNetChangesSince();
+	loader.RegisterFunction(*table_net_changes_since);
 	loader.RegisterFunction(DuckLakeListFilesFunction());
 	loader.RegisterFunction(DuckLakeAddDataFilesFunction::GetFunctions());
 	loader.RegisterFunction(DuckLakeRemoveDataFilesFunction::GetFunctions());
@@ -165,6 +203,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// Register murmur3_32 scalar function for Iceberg-compatible bucket partitioning
 	loader.RegisterFunction(DuckLakeMurmur3Function());
 	loader.RegisterFunction(DuckLakeUnreadableMacroDefaultFunction());
+
+	// the metadata queries call these for the VARIANT values of inlined rows
+	loader.RegisterFunction(DuckLakeEncodeInlinedVariantFunction());
+	loader.RegisterFunction(DuckLakeDecodeInlinedVariantFunction());
 }
 
 // LCOV_EXCL_START

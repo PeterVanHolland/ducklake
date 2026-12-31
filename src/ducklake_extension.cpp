@@ -21,6 +21,7 @@ ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
 ScalarFunction DuckLakeEncodeInlinedVariantFunction();
 ScalarFunction DuckLakeDecodeInlinedVariantFunction();
+ScalarFunction DuckLakeInlinedValueFunction();
 
 //! Refuses NULL for a setting that has a default value
 struct DuckLakeNotNullSetting : public ExtensionOptionInfo {
@@ -194,6 +195,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// the metadata queries call these for the VARIANT values of inlined rows
 	loader.RegisterFunction(DuckLakeEncodeInlinedVariantFunction());
 	loader.RegisterFunction(DuckLakeDecodeInlinedVariantFunction());
+
+	// reads nested values that the SQLite and Postgres catalogs store as text
+	loader.RegisterFunction(DuckLakeInlinedValueFunction());
 }
 
 // LCOV_EXCL_START

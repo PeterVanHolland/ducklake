@@ -1,0 +1,216 @@
+# name: test/sql/data_inlining/inlined_json_nested_exact.test
+# description: A JSON document in an inlined list keeps its text through UPDATE, filters, DELETE and a flush
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# at the default inlining limit 20 rows go to a data file and a single row is inlined
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lk (DATA_PATH '{DATA_PATH}/inlined_json_nested_exact')
+
+# a trailing zero and more digits than a DOUBLE holds
+statement ok
+CREATE MACRO doc() AS '{"price": 1.50, "ratio": 0.12345678901234567890123}'::JSON
+
+# every block runs on the lake and on a DuckDB table of the same rows
+# an UPDATE of another column inlines the row with its list
+foreach tbl lk.t1 plain_t1
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, j JSON[])
+
+statement ok
+INSERT INTO {tbl} SELECT i, [doc()] FROM range(20) r(i)
+
+statement ok
+UPDATE {tbl} SET k = 1005 WHERE k = 5
+
+query I
+SELECT j FROM {tbl} WHERE k = 1005
+----
+[{"price": 1.50, "ratio": 0.12345678901234567890123}]
+
+query I
+SELECT count(*) FROM {tbl} WHERE j = [doc()]
+----
+20
+
+endloop
+
+# a DELETE by the inserted value takes the inlined row too
+foreach tbl lk.t2 plain_t2
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, j JSON[])
+
+statement ok
+INSERT INTO {tbl} SELECT i, [doc()] FROM range(20) r(i)
+
+statement ok
+UPDATE {tbl} SET k = 1005 WHERE k = 5
+
+statement ok
+DELETE FROM {tbl} WHERE j = [doc()]
+
+query I
+SELECT count(*) FROM {tbl}
+----
+0
+
+endloop
+
+# the flush writes the inlined row to a data file as it was inserted
+foreach tbl lk.t3 plain_t3
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, j JSON[])
+
+statement ok
+INSERT INTO {tbl} SELECT i, [doc()] FROM range(20) r(i)
+
+statement ok
+UPDATE {tbl} SET k = 1005 WHERE k = 5
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('lk', table_name => 't3')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lk', 't3')
+----
+2
+
+foreach tbl lk.t3 plain_t3
+
+query I
+SELECT j FROM {tbl} WHERE k = 1005
+----
+[{"price": 1.50, "ratio": 0.12345678901234567890123}]
+
+query I
+SELECT count(*) FROM {tbl} WHERE j = [doc()]
+----
+20
+
+endloop
+
+# an INSERT of a few rows is inlined
+foreach tbl lk.t4 plain_t4
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, j JSON[])
+
+statement ok
+INSERT INTO {tbl} VALUES (1, [doc()]), (2, [doc(), doc()])
+
+query II
+SELECT k, j FROM {tbl} ORDER BY k
+----
+1	[{"price": 1.50, "ratio": 0.12345678901234567890123}]
+2	[{"price": 1.50, "ratio": 0.12345678901234567890123}, {"price": 1.50, "ratio": 0.12345678901234567890123}]
+
+query I
+SELECT k FROM {tbl} WHERE j = [doc()]
+----
+1
+
+endloop
+
+# a list of lists
+foreach tbl lk.t5 plain_t5
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, j JSON[][])
+
+statement ok
+INSERT INTO {tbl} VALUES (1, [[doc()], [doc(), doc()]])
+
+query I
+SELECT j FROM {tbl}
+----
+[[{"price": 1.50, "ratio": 0.12345678901234567890123}], [{"price": 1.50, "ratio": 0.12345678901234567890123}, {"price": 1.50, "ratio": 0.12345678901234567890123}]]
+
+query I
+SELECT count(*) FROM {tbl} WHERE j = [[doc()], [doc(), doc()]]
+----
+1
+
+endloop
+
+# a list in a struct
+foreach tbl lk.t6 plain_t6
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, s STRUCT(l JSON[]))
+
+statement ok
+INSERT INTO {tbl} VALUES (1, {'l': [doc()]})
+
+query I
+SELECT s.l FROM {tbl}
+----
+[{"price": 1.50, "ratio": 0.12345678901234567890123}]
+
+query I
+SELECT count(*) FROM {tbl} WHERE s = {'l': [doc()]}
+----
+1
+
+endloop
+
+# a list in a map
+foreach tbl lk.t7 plain_t7
+
+statement ok
+CREATE TABLE {tbl} (k INTEGER, m MAP(VARCHAR, JSON[]))
+
+statement ok
+INSERT INTO {tbl} VALUES (1, MAP {'a': [doc()]})
+
+query I
+SELECT m['a'] FROM {tbl}
+----
+[{"price": 1.50, "ratio": 0.12345678901234567890123}]
+
+query I
+SELECT count(*) FROM {tbl} WHERE m = MAP {'a': [doc()]}
+----
+1
+
+endloop
+
+# 101 rows of one INSERT are inlined when the table allows it, which is another write path on some catalogs
+statement ok
+CREATE TABLE lk.t8 (k INTEGER, j JSON[])
+
+statement ok
+CREATE TABLE plain_t8 (k INTEGER, j JSON[])
+
+statement ok
+CALL lk.set_option('data_inlining_row_limit', 1000, table_name => 't8')
+
+foreach tbl lk.t8 plain_t8
+
+statement ok
+INSERT INTO {tbl} SELECT i, [doc()] FROM range(101) r(i)
+
+query II
+SELECT count(*), count(*) FILTER (j = [doc()]) FROM {tbl}
+----
+101	101
+
+endloop
+
+query I
+SELECT count(*) FROM ducklake_list_files('lk', 't8')
+----
+0

@@ -1,0 +1,86 @@
+# name: test/sql/data_inlining/inlined_json_nested_versions.test
+# description: A catalog before 2.0 keeps the JSON itself as the text of an inlined JSON list
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require json
+
+require sqlite_scanner
+
+statement ok
+CREATE TABLE expected (id INTEGER, l JSON[], s STRUCT(j JSON, l JSON[]), m MAP(VARCHAR, JSON[]), n JSON[][])
+
+statement ok
+INSERT INTO expected VALUES
+	(1, ['{"price": 1.50}'], {'j': '{"k": "v"}', 'l': ['1', 'true']}, MAP {'a': ['{"x": [1, 2]}']}, [['{"id":1}'], []]),
+	(2, [NULL, 'null', '"NULL"'], {'j': NULL, 'l': [NULL, 'null']}, MAP {'b': [NULL]}, [[NULL], NULL]),
+	(3, ['"it''s, a \"quote\""', '""'], {'j': '"null"', 'l': []}, MAP {'c, d': ['"e=f"']}, [])
+
+# versions before 2.0 read the text of a JSON list as JSON, a catalog at 1.0 or 1.1 keeps that text
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_json_nested_v{version}.sqlite' AS lk
+	(DATA_PATH '{TEST_DIR}/inlined_json_nested_v{version}/', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE lk.t (id INTEGER, l JSON[], s STRUCT(j JSON, l JSON[]), m MAP(VARCHAR, JSON[]), n JSON[][])
+
+statement ok
+CREATE OR REPLACE MACRO differences() AS (
+	SELECT count(*) FROM ((SELECT * FROM lk.t EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM lk.t)))
+
+statement ok
+INSERT INTO lk.t FROM expected
+
+# the elements of a list are the JSON itself there, NULL is a missing element and null a JSON null
+query IIIII
+SELECT id, l, s, m, n FROM __ducklake_metadata_lk.ducklake_inlined_data_1_1 ORDER BY id
+----
+1	[{"price": 1.50}]	{'j': '{"k": "v"}', 'l': [1, true]}	{a=[{"x": [1, 2]}]}	[[{"id":1}], []]
+2	[NULL, null, "NULL"]	{'j': NULL, 'l': [NULL, null]}	{b=[NULL]}	[[NULL], NULL]
+3	["it's, a \"quote\"", ""]	{'j': '"null"', 'l': []}	{'c, d'=["e=f"]}	[]
+
+query II
+SELECT count(*), differences() FROM lk.t
+----
+3	0
+
+statement ok
+CALL ducklake_flush_inlined_data('lk')
+
+query III
+SELECT (SELECT count(*) FROM ducklake_list_files('lk', 't')), count(*), differences() FROM lk.t
+----
+1	3	0
+
+statement ok
+DETACH lk
+
+endloop
+
+# a migrated catalog is at 2.0, where the JSON leaves are strings that are quoted like any string
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/inlined_json_nested_v1.1.sqlite' AS lk
+	(DATA_PATH '{TEST_DIR}/inlined_json_nested_v1.1/', DATA_INLINING_ROW_LIMIT 10, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DELETE FROM lk.t
+
+statement ok
+INSERT INTO lk.t FROM expected
+
+query IIIII
+SELECT id, l, s, m, n FROM __ducklake_metadata_lk.ducklake_inlined_data_1_2 ORDER BY id
+----
+1	['{"price": 1.50}']	{'j': '{"k": "v"}', 'l': [1, true]}	{a=['{"x": [1, 2]}']}	[['{"id":1}'], []]
+2	[NULL, 'null', '"NULL"']	{'j': NULL, 'l': [NULL, 'null']}	{b=[NULL]}	[[NULL], NULL]
+3	['"it\'s, a \\"quote\\""', '""']	{'j': '"null"', 'l': []}	{'c, d'=['"e=f"']}	[]
+
+query II
+SELECT count(*), differences() FROM lk.t
+----
+3	0

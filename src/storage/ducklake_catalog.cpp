@@ -1563,7 +1563,21 @@ idx_t DuckLakeCatalog::GetTargetFileSize(ClientContext &context, const DuckLakeO
 	    !setting_val.ToString().empty()) {
 		return DBConfig::ParseMemoryLimitOrMaximum(setting_val.ToString());
 	}
-	return GetConfigOption<idx_t>("target_file_size", scope, DEFAULT_TARGET_FILE_SIZE);
+	string stored_size;
+	if (!TryGetConfigOption("target_file_size", stored_size, scope)) {
+		return DEFAULT_TARGET_FILE_SIZE;
+	}
+	// DuckLake stores a number of bytes, another writer can store the size with its unit
+	auto bytes = Value(stored_size).DefaultTryCastAs(LogicalType::UBIGINT);
+	if (bytes) {
+		return bytes->GetValue<idx_t>();
+	}
+	try {
+		return DBConfig::ParseMemoryLimitOrMaximum(stored_size);
+	} catch (std::exception &ex) {
+		throw InvalidInputException("The value \"%s\" of the option target_file_size is no size, %s", stored_size,
+		                            ErrorData(ex).RawMessage());
+	}
 }
 
 idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table) {

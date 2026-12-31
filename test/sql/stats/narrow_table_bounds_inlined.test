@@ -245,7 +245,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
 query I
 SELECT stats(s) FROM dl.c LIMIT 1
 ----
-{'has_no_null': true, 'has_null': false, 'has_unicode': true}
+{'has_no_null': true, 'has_null': true, 'has_unicode': true}
 
 statement ok
 RESET GLOBAL default_collation

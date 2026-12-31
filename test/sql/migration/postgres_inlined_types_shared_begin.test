@@ -329,8 +329,8 @@ SELECT a, b, c FROM dl.y
 ----
 x	y	NULL
 
-# the row of w is read and flushed with the table as created, which has no b, so its text is kept and its flush is
-# refused
+# the table at the begin of the version row that w has left below its row has no b, so its text is kept. The row tells
+# its table, and the flush reads the text with it
 query I
 SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query('__ducklake_metadata_dl',
 	'SELECT data_type, ordinal_position FROM information_schema.columns
@@ -338,10 +338,18 @@ SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) FROM postgres_query
 ----
 character varying, character varying
 
-statement error
-CALL ducklake_flush_inlined_data('dl', table_name => 'w')
+query III
+SELECT a, b, c FROM dl.w
 ----
-it stores other columns than its table has
+x	y	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'w')
+
+query III
+SELECT a, b, c FROM dl.w
+----
+x	y	NULL
 
 # the table at the begin of the first schema version that v has left has no b, so its text is kept too. Its row
 # tells its table, and the flush reads the text with it
@@ -373,3 +381,25 @@ query II
 SELECT a, b FROM dl.o WHERE a = 'p'
 ----
 p	q
+
+# an inlined table that stores a column more than its table has is not flushed
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_2 ADD COLUMN c INTEGER')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_inlined_types_shared_begin', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement error
+CALL ducklake_flush_inlined_data('dl', table_name => 'o')
+----
+it stores other columns than its table has
+
+query II
+SELECT a, b FROM dl.o ORDER BY a
+----
+p	q
+x	y

@@ -72,7 +72,8 @@ namespace {
 //! Appends to the puffin file, keeping count of where we are so blobs know their offsets
 struct PuffinFileWriter {
 	PuffinFileWriter(FileSystem &fs, const string &path)
-	    : handle(fs.OpenFile(path, FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW)) {
+	    : handle(fs.OpenFile(path, FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW |
+	                                   FileOpenFlags::FILE_FLAGS_NONFATAL_SYNC)) {
 	}
 
 	void Write(data_ptr_t data, idx_t size) {
@@ -132,7 +133,8 @@ static void WriteBlobs(ClientContext &context, PuffinFileWriter &file,
 // A single deletion vector is written as a bare deletion-vector-v1 blob (no puffin container/footer),
 // matching how Iceberg stores deletion vectors.
 DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(ClientContext &context, FileSystem &fs, const string &path,
-                                                      const string &data_file_path, const vector<BlobInput> &blobs) {
+                                                      const string &data_file_path, const vector<BlobInput> &blobs,
+                                                      bool fsync) {
 	bool has_footer = blobs.size() != 1;
 	AllocatedData bare_blob;
 	if (!has_footer) {
@@ -147,6 +149,9 @@ DuckLakePuffinWriteResult DuckLakePuffinWriter::Write(ClientContext &context, Fi
 		} else {
 			file.Write(bare_blob);
 			result.delete_count = blobs[0].positions->Count();
+		}
+		if (fsync) {
+			file.handle->Sync();
 		}
 		file.handle->Close();
 	} catch (...) {

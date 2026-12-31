@@ -41,8 +41,10 @@ struct DuckLakePuffinWriter {
 		optional_ptr<const DuckLakeDeletedRows> positions;
 	};
 
+	//! Writes the blobs to a new file, which is synced before it is closed when fsync is set
 	static DuckLakePuffinWriteResult Write(ClientContext &context, FileSystem &fs, const string &path,
-	                                       const string &data_file_path, const vector<BlobInput> &blobs);
+	                                       const string &data_file_path, const vector<BlobInput> &blobs,
+	                                       bool fsync = false);
 };
 
 //! Reads deletion vectors from an Iceberg puffin container

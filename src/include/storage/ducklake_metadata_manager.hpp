@@ -727,6 +727,16 @@ public:
 	                               const DuckLakeBranchChain &chain);
 	static string WriteDroppedColumns(const vector<DuckLakeDroppedColumn> &dropped_columns, bool row_visibility,
 	                                  const DuckLakeBranchChain &chain);
+	//! The columns that an older release left open after their transaction dropped them, a load leaves them out
+	static map<TableIndex, set<FieldIndex>>
+	GetShadowedColumns(DuckLakeSnapshot snapshot,
+	                   const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
+	                   const set<TableIndex> &tables, bool row_visibility, const DuckLakeBranchChain &chain);
+	//! Builds the SQL that deletes the shadowed column rows of the tables
+	static string
+	DeleteShadowedColumns(DuckLakeSnapshot snapshot,
+	                      const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
+	                      const set<TableIndex> &tables, bool row_visibility, const DuckLakeBranchChain &chain);
 	//! Formats a column set as a SQL list of (table_id, column_id) rows
 	static string WriteColumnIdPairs(const map<TableIndex, set<FieldIndex>> &columns);
 	//! Rewrite the bounds of committed files and tables written while a widened column was FLOAT

@@ -1,0 +1,46 @@
+# name: test/sql/rest/rest_column_rows_of_one_name.test
+# description: A REST server leaves the open row of a dropped column out of the columns that a commit reads
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER, j INTEGER)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t ADD COLUMN c VARCHAR
+
+# the open rows that DuckDB 1.5.2 and older left for a FLOAT c that was dropped and the VARCHAR c that followed it
+statement ok rest_db:rest_server_con
+INSERT INTO __ducklake_metadata_rest_lake.ducklake_column
+SELECT * REPLACE (4 AS column_id, 4 AS column_order) FROM __ducklake_metadata_rest_lake.ducklake_column
+WHERE column_name = 'c'
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column SET column_type = 'float32' WHERE column_id = 3
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 2)
+
+# a file and an inlined row
+statement ok
+INSERT INTO dl.t SELECT i, i, 'f' || i FROM range(5) r(i)
+
+statement ok
+INSERT INTO dl.t VALUES (100, 100, 'x')
+
+# the delete of the whole file merges the bounds of the inlined rows, by the columns that the server reads
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+query III
+SELECT * FROM dl.t
+----
+100	100	x
+
+query I
+SELECT count(*) FROM dl.t WHERE c = 'x'
+----
+1

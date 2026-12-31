@@ -62,11 +62,11 @@ SELECT list(i ORDER BY i) FROM dev.t AT (VERSION => 'own')
 ----
 [1, 10]
 
-# its commit ends with the text of the chain check, the row of its id stands without the name
+# its commit ends with the text of the reset, the row of its id stands without the name
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nBranch "dev" was dropped or changed since it was attached: detach and attach it again.*
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
 # every statement of the attach that begins behind the reset ends at its head read
 statement error
@@ -142,11 +142,11 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 0	main	NULL	NULL
 3	dev	0	3
 
-# the commit ends with the text of a branch whose row is gone
+# the commit ends with the text of the reset, the name stands under another id
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped.*
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again.*
 
 # the statements of the attach end at its head read as they do where the reset kept the row
 statement error
@@ -238,11 +238,15 @@ late	5	6
 statement ok
 CALL ducklake_drop_tag('dev', 'base')
 
-query II
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3),
-       (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dev'))
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 3
 ----
-[4, 5, 6, 7]	[late]
+[4, 5, 6, 7]
+
+query I
+SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dev')
+----
+[late]
 
 # bud continues from snapshot 6 of main and holds no snapshot, a transaction of main queues its reset to snapshot 3
 statement ok
@@ -275,11 +279,20 @@ SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM meta.duckl
 3	dev	0	3
 4	bud	0	6
 
-query III
-SELECT (SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 4),
-       (SELECT count(*) FROM ducklake_tags('bud')), (SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dl'))
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM meta.ducklake_snapshot WHERE branch_id = 4
 ----
-[7]	0	[base]
+[7]
+
+query I
+SELECT count(*) FROM ducklake_tags('bud')
+----
+0
+
+query I
+SELECT list(tag_name ORDER BY tag_name) FROM ducklake_tags('dl')
+----
+[base]
 
 # every snapshot of every lineage has its changes row
 query I

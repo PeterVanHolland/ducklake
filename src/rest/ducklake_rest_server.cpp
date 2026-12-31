@@ -171,7 +171,26 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapsh
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &reference) {
+	if (!reference.catalog_token.empty()) {
+		VerifyCatalogToken(reference.catalog_token);
+	}
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
+}
+
+void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
+	if (catalog_token != catalog->GetCatalogToken(*transaction)) {
+		throw InvalidInputException("The DuckLake REST server serves another DuckLake or branch under \"%s\" than the "
+		                            "one this client is attached to: detach the catalog and attach it again",
+		                            prefix);
+	}
+}
+
+void DuckLakeRESTRequest::VerifyAttachedBranch() {
+	if (!verified_branch && connection.HasActiveTransaction() && catalog->OnBranch() &&
+	    !transaction->HasLatestSnapshot()) {
+		catalog->VerifyAttachedBranch(GetMetadataManager().LoadBranches());
+		verified_branch = true;
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -397,11 +416,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	try {
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
-		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
-		    !request.transaction->HasLatestSnapshot()) {
-			auto &metadata_manager = request.GetMetadataManager();
-			metadata_manager.VerifyAttachedBranch(metadata_manager.LoadBranches());
-		}
+		request.VerifyAttachedBranch();
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
 		if (request.connection.HasActiveTransaction()) {
@@ -503,6 +518,15 @@ static string ListenAddress(const string &host) {
 idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 	server = make_uniq<duckdb_httplib::Server>();
 	server->set_tcp_nodelay(true);
+#ifdef _WIN32
+	// parking can delay requests here as its wake-up socket lacks TCP_NODELAY, so up to 1024 connections hold a thread
+	server->new_task_queue = []() {
+		return make_uniq<duckdb_httplib::ThreadPool>(CPPHTTPLIB_THREAD_POOL_COUNT, 1024).release();
+	};
+#else
+	// an idle connection does not hold a thread, so clients can keep more connections than the server has threads
+	server->set_keep_alive_parking(true);
+#endif
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {
 			if (with_prefix && route.no_prefix) {
@@ -597,7 +621,7 @@ static Value ResolveAttachBranchOption(ClientContext &context, AttachInfo &info)
 	if (expression != info.parsed_options.end()) {
 		auto binder = Binder::CreateBinder(context);
 		TableFunctionBinder option_binder(*binder, context, "Attach", "Attach parameter");
-		auto bound_expression = option_binder.Bind(expression->second);
+		auto bound_expression = option_binder.Bind(*expression->second);
 		auto branch = ExpressionExecutor::EvaluateScalar(context, *bound_expression, true);
 		if (branch.IsNull()) {
 			throw BinderException("ducklake_rest_serve: BRANCH cannot be NULL");
@@ -787,6 +811,9 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		throw BinderException("ducklake_rest_serve: files_per_page has to be larger than 0");
 	}
 
+	auto defaults = ToStringMap(defaults_val);
+	auto overrides = ToStringMap(overrides_val);
+
 	auto &registry = DuckLakeRESTServerRegistry::Get();
 	// a server that already listens on this address serves the catalog as well
 	optional_ptr<DuckLakeRESTServer> server;
@@ -833,7 +860,7 @@ static unique_ptr<FunctionData> DuckLakeRESTServeBind(ClientContext &context, Ta
 		server->SetFilesPerPage(files_per_page_val.GetValue<idx_t>());
 	}
 	if (!defaults_val.IsNull() || !overrides_val.IsNull()) {
-		server->SetClientProperties(ToStringMap(defaults_val), ToStringMap(overrides_val));
+		server->SetClientProperties(std::move(defaults), std::move(overrides));
 	}
 	server->AddCatalog(prefix, std::move(db), catalog_name, branch_id, std::move(inlined_data_path));
 	auto listen_uri = server->ListenURI() + "/" + prefix;
@@ -925,6 +952,12 @@ static unique_ptr<FunctionData> DuckLakeRESTRequestBind(ClientContext &context, 
 	auto status =
 	    SendRawRequest(context, input, "ducklake_rest_request",
 	                   accept.IsNull() ? "application/json" : StringValue::Get(accept), response, content_type);
+	if (response.size() > string_t::MAX_STRING_SIZE) { // LCOV_EXCL_START
+		// a test would need a response of more than 4 GiB
+		throw OutOfRangeException("ducklake_rest_request: the response has %d bytes, the maximum supported string size "
+		                          "is %d bytes",
+		                          response.size(), string_t::MAX_STRING_SIZE);
+	} // LCOV_EXCL_STOP
 	ValidateResponse(StringUtil::Upper(StringValue::Get(input.inputs[1])), StringValue::Get(input.inputs[2]), status,
 	                 content_type, response);
 	names.emplace_back("status");

@@ -1220,6 +1220,7 @@
         "test/sql/branches/branch_drop_written_call_order.test",
         "test/sql/branches/branch_drop_written_hand_rows.test",
         "test/sql/branches/branch_expire_delete_file_beside_dropped_branch.test",
+        "test/sql/branches/branch_flush_drop_table_same_transaction.test",
         "test/sql/branches/branch_expire_delete_file_behind_rebase.test",
         "test/sql/branches/branch_expire_delete_file_through_rebased_attach.test",
         "test/sql/branches/branch_expire_delete_file_of_ended_file.test",

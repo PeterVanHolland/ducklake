@@ -563,6 +563,9 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const Duc
 	}
 	// Always use native parquet geometry for writing
 	info.options["geoparquet_version"].emplace_back("NONE");
+	if (!ReadersKnowNaNCount(catalog.GetDuckLakeVersion())) {
+		info.options["write_min_max_with_nan"].emplace_back(false);
+	}
 }
 
 void DuckLakeInsert::GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,

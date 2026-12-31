@@ -32,6 +32,10 @@ static constexpr DuckLakeVersion DUCKLAKE_LATEST_VERSION = DuckLakeVersion::V2_0
 inline bool SupportsV1_1Metadata(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V1_1;
 }
+//! Whether the readers of the version account for the NaN count of a Parquet column chunk
+inline bool ReadersKnowNaNCount(DuckLakeVersion version) {
+	return version >= DuckLakeVersion::V1_1;
+}
 //! Whether the snapshot tables are keyed by branch and snapshot, the layout of 2.0
 inline bool SupportsBranching(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V2_0_DEV1;

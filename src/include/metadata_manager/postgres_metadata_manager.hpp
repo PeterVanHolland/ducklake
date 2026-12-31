@@ -21,7 +21,7 @@ public:
 	}
 
 	bool TypeIsNativelySupported(const LogicalType &type) override;
-	bool CanInlineValues(DataChunk &chunk) override;
+	bool CanInlineValues(DataChunk &chunk, idx_t column_count) override;
 	bool SupportsAppender() const override {
 		return false;
 	}
@@ -92,6 +92,10 @@ protected:
 private:
 	//! The raw error of the last query of Execute, empty where it succeeded
 	string executed_error;
+	//! Whether the text of a value tells its width in an inlined data table
+	bool WidthFromText(const LogicalType &type);
+	//! False when the least size of a row of the first columns of the chunk exceeds a page of the server
+	bool InlinedRowsCanFitPage(DataChunk &chunk, idx_t column_count);
 };
 
 } // namespace duckdb

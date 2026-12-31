@@ -565,7 +565,7 @@ static unique_ptr<LogicalOperator> ScanPickedSnapshots(ClientContext &context, B
 			mapping_ids.insert(file.mapping_id.index);
 		}
 	}
-	transaction.GetCatalog().AddNameMaps(transaction.GetMetadataManager().GetColumnMappings(mapping_ids));
+	transaction.GetCatalog().AddNameMaps(transaction, transaction.GetMetadataManager().GetColumnMappings(mapping_ids));
 	bind_data->Cast<MultiFileBindData>().file_list = std::move(file_list);
 	return PlanScan(binder, table, std::move(scan_function), std::move(bind_data), table_columns, virtual_columns);
 }

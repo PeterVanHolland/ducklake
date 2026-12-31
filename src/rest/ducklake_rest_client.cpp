@@ -138,6 +138,7 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 	for (auto &route : response.endpoints) {
 		endpoints.insert(route);
 	}
+	known_snapshot_token = std::move(response.snapshot_token);
 	prefix = GetProperty("prefix", prefix);
 	// a catalog at a branch returns its name, a catalog at main and a server that knows no branches return none
 	if (!StringUtil::CIEquals(response.branch_name, branch_name)) {

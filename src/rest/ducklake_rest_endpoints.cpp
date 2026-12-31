@@ -173,6 +173,8 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 		result.branch_name = served;
 		result.catalog_token = request.catalog->GetCatalogToken(*request.transaction);
 	}
+	auto &metadata_manager = request.GetMetadataManager();
+	result.snapshot_token = metadata_manager.GetSnapshotToken(request.transaction->GetSnapshot().snapshot_id);
 	return result;
 }
 
@@ -194,6 +196,16 @@ static void AddSnapshotData(DuckLakeRESTRequest &request, const RESTSnapshotIncl
 	auto &metadata_manager = request.GetMetadataManager();
 	auto &snapshot = result.snapshot;
 	result.catalog_token = includes.catalog_token;
+	// the versions of a client are versions of this catalog if it has a snapshot that the client has read
+	result.snapshot_token = metadata_manager.GetSnapshotToken(snapshot.snapshot_id);
+	vector<string> cached_tokens;
+	for (auto &cached_token : StringUtil::Split(includes.cached_snapshot_token, ',')) {
+		if (!cached_token.empty() && cached_token != result.snapshot_token) {
+			cached_tokens.push_back(cached_token);
+		}
+	}
+	// one answer for all the tokens: a server on another server asks that one about them together
+	result.cached_snapshot_unknown = !cached_tokens.empty() && !metadata_manager.HasSnapshotTokens(cached_tokens);
 	// clients that pass the versions they have loaded get the catalog and statistics if they changed
 	bool include_catalog =
 	    includes.include_catalog || (includes.cached_metadata_version.IsValid() &&
@@ -1486,17 +1498,31 @@ void DuckLakeRESTCommit::Configure(const RESTCommitTransactionRequest &parameter
 	}
 }
 
-void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
-	auto &requests = parameters.requests;
+//! Throws unless the client of a commit connected to the DuckLake and branch of the catalog
+static void VerifyCommitCatalog(DuckLakeRESTRequest &request, const RESTCommitTransactionRequest &parameters) {
 	// a commit to a branch names its token in a request, a commit without a token is one of a client of main
-	auto catalog_token = catalog.OnBranch() ? string() : parameters.catalog_token;
-	for (auto &commit_request : requests) {
+	auto catalog_token = request.catalog->OnBranch() ? string() : parameters.catalog_token;
+	for (auto &commit_request : parameters.requests) {
 		if (commit_request->type == RESTCommitRequestType::VERIFY_CATALOG) {
 			catalog_token = commit_request->Cast<RESTVerifyCatalogRequest>().catalog_token;
 			request.VerifyCatalogToken(catalog_token);
 		}
 	}
 	request.VerifyCatalogToken(catalog_token);
+}
+
+//! The snapshot that a commit starts from, a snapshot that the client sent is checked behind its catalog token
+static DuckLakeSnapshot GetCommitSnapshot(DuckLakeRESTRequest &request,
+                                          const RESTCommitTransactionRequest &parameters) {
+	if (!RESTIsNull(parameters.snapshot)) {
+		VerifyCommitCatalog(request, parameters);
+	}
+	return request.GetSnapshot(parameters);
+}
+
+void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &parameters) {
+	auto &requests = parameters.requests;
+	VerifyCommitCatalog(request, parameters);
 	auto fork_snapshot = catalog.AttachedChain().ForkSnapshot();
 	if (fork_snapshot.IsValid() && (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid())) {
 		// the conflicts of a branch are read from its own commits, so a commit starts at its fork or behind it
@@ -1527,7 +1553,7 @@ void DuckLakeRESTCommit::ApplyRequests(const RESTCommitTransactionRequest &param
 RESTCommitTransactionResponse DuckLakeRESTCommit::Run(const RESTCommitTransactionRequest &parameters) {
 	if (!RESTIsNull(parameters.snapshot) || parameters.snapshot_id.IsValid()) {
 		// conflicts are detected against the snapshot the client transaction started from
-		transaction.SetSnapshot(request.GetSnapshot(parameters));
+		transaction.SetSnapshot(GetCommitSnapshot(request, parameters));
 	}
 	Configure(parameters);
 	ApplyRequests(parameters);
@@ -1635,7 +1661,7 @@ string DuckLakeRESTCommitGroup::Commit(DuckLakeRESTRequest &request,
 		if (RESTIsNull(parameters.snapshot) && !parameters.snapshot_id.IsValid()) {
 			continue;
 		}
-		auto snapshot = request.GetSnapshot(parameters);
+		auto snapshot = GetCommitSnapshot(request, parameters);
 		if (!has_snapshot || snapshot.snapshot_id < oldest.snapshot_id) {
 			oldest = snapshot;
 			has_snapshot = true;

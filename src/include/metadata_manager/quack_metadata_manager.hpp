@@ -50,6 +50,7 @@ public:
 		return true;
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
+	identifier_set_t GetLegacyNamedInlinedTables() override;
 
 protected:
 	string MetadataExistsQuery() const override;

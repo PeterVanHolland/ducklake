@@ -20,6 +20,8 @@ class DuckLakeTypes {
 public:
 	static LogicalType FromString(const string &str);
 	static LogicalType FromColumnInfo(const DuckLakeColumnInfo &col);
+	//! The name a list or map gives its child at an index, row_name for any other parent
+	static const Identifier &ChildName(const LogicalType &parent_type, idx_t child_index, const Identifier &row_name);
 	//! Binds a DuckDB type string without catalog lookups, the types that are not built in are DuckLake types
 	static LogicalType FromDuckDBString(const string &type);
 	//! Binds a DuckDB type string in the context, child types it leaves unbound are DuckLake types

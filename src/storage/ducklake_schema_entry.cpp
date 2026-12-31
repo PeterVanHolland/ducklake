@@ -8,6 +8,8 @@
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/macro_database_qualifier.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "common/ducklake_types.hpp"
@@ -224,6 +226,12 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateFunction(CatalogTransactio
 			throw InvalidInputException("Macro %s cannot mix scalar and table implementations",
 			                            SQLIdentifier::ToString(info.GetFunctionName()));
 		}
+	}
+	// every session attaches the lake under a name of its own, the body is stored without the name of this one
+	auto binder = Binder::CreateBinder(transaction.GetContext());
+	MacroDatabaseQualifier database_qualifier(*binder, ParentCatalog());
+	for (auto &macro : create_macro_info.macros) {
+		database_qualifier.DropDatabase(*macro);
 	}
 	auto macro_entry = MacroCatalogEntry::Create(ParentCatalog(), *this, create_macro_info);
 	// We check if there is a conflict, as multi-macro implementations are only supported if they do not exist yet

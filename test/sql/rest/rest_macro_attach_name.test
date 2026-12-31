@@ -1,0 +1,49 @@
+# name: test/sql/rest/rest_macro_attach_name.test
+# description: A REST client sends a macro without its attachment name, a client under another name reads the lake
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE MACRO dl.tm() AS TABLE SELECT * FROM dl.t
+
+statement ok
+CREATE MACRO dl.sm() AS (SELECT count(*) FROM dl.main.t)
+
+# the server stores the bodies without the name of the client's attachment
+query I rest_db:rest_server_con
+SELECT macro_definition FROM duckdb_functions() WHERE database_name = 'rest_lake' AND NOT internal ORDER BY ALL
+----
+(SELECT count_star() FROM main.t)
+SELECT * FROM main.t
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake2
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM lake2.tm()), lake2.sm()
+----
+[1, 2]	2
+
+# the lake of the server reads its own table through the macros
+query II rest_db:rest_server_con
+SELECT (SELECT list(id ORDER BY id) FROM rest_lake.tm()), rest_lake.sm()
+----
+[1, 2]	2
+
+statement ok
+DETACH lake2
+
+include test/template/rest_teardown.test_template

@@ -1,0 +1,84 @@
+# name: test/sql/branches/branch_macro_attach_name.test
+# description: a macro whose body names the lake reads the rows of the branch through an attachment at the branch
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE VIEW dl.v AS SELECT * FROM dl.t
+
+statement ok
+CREATE MACRO dl.tm() AS TABLE SELECT * FROM dl.t
+
+statement ok
+CREATE MACRO dl.sm() AS (SELECT count(*) FROM dl.t)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS br (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev')
+
+statement ok
+INSERT INTO br.t VALUES (3)
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+# the view reads main and the branch, a Quack catalog serves one attachment in a statement
+query I
+SELECT list(id ORDER BY id) FROM dl.v
+----
+[1, 2, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM br.v
+----
+[1, 2, 3]
+
+# the macros read the same rows
+query I
+SELECT list(id ORDER BY id) FROM dl.tm()
+----
+[1, 2, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM br.tm()
+----
+[1, 2, 3]
+
+query I
+SELECT dl.sm()
+----
+3
+
+query I
+SELECT br.sm()
+----
+3
+
+# a delete on the branch follows the rows of the branch
+statement ok
+DELETE FROM br.t WHERE id NOT IN (SELECT id FROM br.tm())
+
+query I
+SELECT list(id ORDER BY id) FROM br.t
+----
+[1, 2, 3]

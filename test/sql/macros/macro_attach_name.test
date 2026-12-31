@@ -1,0 +1,130 @@
+# name: test/sql/macros/macro_attach_name.test
+# description: a macro whose body names the lake reads the attachment it is called through, as a view does
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CREATE VIEW dl.v AS SELECT * FROM dl.t
+
+statement ok
+CREATE MACRO dl.tm() AS TABLE SELECT * FROM dl.t
+
+statement ok
+CREATE MACRO dl.sm() AS (SELECT count(*) FROM dl.main.t)
+
+# the bodies are kept without the name of the attachment
+query II
+SELECT function_name, macro_definition FROM duckdb_functions() WHERE database_name = 'dl' AND NOT internal
+ORDER BY ALL
+----
+sm	(SELECT count_star() FROM main.t)
+tm	SELECT * FROM main.t
+
+query I
+SELECT max(snapshot_id) FROM dl.snapshots()
+----
+5
+
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS before (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', SNAPSHOT_VERSION 5)
+
+# the view reads main and the snapshot, a Quack catalog serves one attachment in a statement
+query I
+SELECT list(id ORDER BY id) FROM dl.v
+----
+[1, 2, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM before.v
+----
+[1, 2]
+
+# the macros read the same rows
+query I
+SELECT list(id ORDER BY id) FROM dl.tm()
+----
+[1, 2, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM before.tm()
+----
+[1, 2]
+
+query I
+SELECT dl.sm()
+----
+3
+
+query I
+SELECT before.sm()
+----
+2
+
+statement ok
+DETACH before
+
+statement ok
+DETACH dl
+
+# another session attaches the lake under another name
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake2 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta2')
+
+query II
+SELECT function_name, macro_definition FROM duckdb_functions() WHERE database_name = 'lake2' AND NOT internal
+ORDER BY ALL
+----
+sm	(SELECT count_star() FROM main.t)
+tm	SELECT * FROM main.t
+
+query I
+SELECT list(id ORDER BY id) FROM lake2.tm()
+----
+[1, 2, 4]
+
+query I
+SELECT lake2.sm()
+----
+3
+
+# another lake under the first name is not read
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (99)
+
+query I
+SELECT list(id ORDER BY id) FROM lake2.tm()
+----
+[1, 2, 4]
+
+query I
+SELECT lake2.sm()
+----
+3

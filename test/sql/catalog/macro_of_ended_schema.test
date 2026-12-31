@@ -80,6 +80,40 @@ SELECT macro_name, begin_snapshot, end_snapshot FROM meta.ducklake_macro ORDER B
 m1	4	6
 m2	5	7
 
+# a macro of the transaction that dropped its schema begins where the schema ended
+statement ok
+CREATE SCHEMA dl.s3
+
+statement ok
+CREATE MACRO dl.s3.m3(x) AS x + 3
+
+statement ok
+DROP SCHEMA dl.s3 CASCADE
+
+statement ok
+UPDATE meta.ducklake_macro SET begin_snapshot = end_snapshot, end_snapshot = NULL WHERE macro_name = 'm3'
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+query II
+SELECT (SELECT count(*) FROM duckdb_functions() WHERE database_name = 'dl'), (SELECT count(*) FROM dl.keep)
+----
+0	3
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [10, 11])
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_macro WHERE macro_name = 'm3'),
+       (SELECT count(*) FROM meta.ducklake_schema WHERE schema_name = 's3')
+----
+0	0
+
 statement ok
 DETACH dl
 

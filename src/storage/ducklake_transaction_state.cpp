@@ -3081,6 +3081,7 @@ static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const 
 	}
 	col_stats.has_min = TryReadValue(row, 6, col_stats.min);
 	col_stats.has_max = TryReadValue(row, 7, col_stats.max);
+	col_stats.DropTextBlobBounds();
 	col_stats.has_contains_nan = TryReadValue(row, 8, col_stats.contains_nan);
 	if (!row.IsNull(9) && col_stats.extra_stats) {
 		col_stats.extra_stats->Deserialize(row.GetValue<string>(9));

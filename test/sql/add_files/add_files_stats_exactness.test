@@ -192,7 +192,7 @@ SELECT count(*) FROM ducklake.literal WHERE s = 'TREL\xC3'
 ----
 1
 
-# the text of a blob is the bound of a BLOB column
+# the hexadecimal form of a blob is the bound of a BLOB column
 statement ok
 COPY (SELECT unnest(['\xE6'::BLOB, '\xE7'::BLOB]) AS b) TO '{TEST_DIR}/add_files_stats_exactness_blob.parquet'
 
@@ -208,4 +208,4 @@ FROM metadata.ducklake_file_column_stats s
 JOIN metadata.ducklake_table t USING (table_id)
 WHERE t.table_name = 'blobs'
 ----
-\xE6	\xE7
+E6	E7

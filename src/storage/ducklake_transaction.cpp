@@ -1000,6 +1000,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 		}
 		rewrote_config_options = false;
 	}
+	DropOrphanedInlinedTables();
 	FlushNameMapCacheInvalidations();
 	connection.reset();
 	state->local_changes.Clear();
@@ -1100,6 +1101,15 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	lock_guard<mutex> lock(connection_lock);
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
+		metadata_transaction_released = true;
+		metadata_transaction_ever_released = true;
+	}
+}
+
+void DuckLakeTransaction::RollbackMetadataTransaction() {
+	lock_guard<mutex> lock(connection_lock);
+	if (connection && connection->HasActiveTransaction()) {
+		connection->Rollback();
 		metadata_transaction_released = true;
 		metadata_transaction_ever_released = true;
 	}
@@ -1827,6 +1837,14 @@ void DuckLakeTransaction::DropEmptySupersededInlinedTablesClientSide() {
 	};
 	try {
 		DuckLakeTransactionState::DropEmptySupersededInlinedTables(context);
+	} catch (std::exception &ex) {
+		ReportPostCommitError(ErrorData(ex).Message());
+	}
+}
+
+void DuckLakeTransaction::DropOrphanedInlinedTables() {
+	try {
+		metadata_manager->DropOrphanedInlinedTables();
 	} catch (std::exception &ex) {
 		ReportPostCommitError(ErrorData(ex).Message());
 	}

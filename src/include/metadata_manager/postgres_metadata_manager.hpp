@@ -63,6 +63,12 @@ public:
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
+	unique_ptr<QueryResult> DropTablesInTransaction(string &drops) override;
+	vector<Identifier> ListOrphanedInlinedTables() override;
+	//! A dropped table holds entries of the lock table of the server until its transaction ends
+	idx_t MaxDropsPerTransaction() const override {
+		return 100;
+	}
 	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 

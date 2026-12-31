@@ -1,0 +1,163 @@
+# name: test/sql/migration/postgres_inlined_step_failed_drop.test
+# description: the migration to 2.0-dev1 drops 100 inlined data tables per transaction, a failed drop is left to a retry
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_failed_drop CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_failed_drop_shape CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_failed_drop',
+    METADATA_SCHEMA 'inlined_failed_drop', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+loop i 0 201
+
+statement ok
+CREATE TABLE dl.t{i} (i INTEGER)
+
+statement ok
+INSERT INTO dl.t{i} VALUES ({i})
+
+endloop
+
+statement ok
+COMMIT
+
+# the migration converts no inlined rows, the flush writes them to files
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+# the step drops the tables in the order of their names, a view on the 151st makes the second batch of 100 fail
+statement ok
+SET VARIABLE blocked_table = (SELECT table_name FROM postgres_query('pg',
+    'SELECT table_name FROM inlined_failed_drop.ducklake_inlined_data_tables ORDER BY table_name OFFSET 150 LIMIT 1'))
+
+statement ok
+CALL postgres_execute('pg', 'CREATE VIEW inlined_failed_drop.blocker AS SELECT * FROM inlined_failed_drop.' ||
+    getvariable('blocked_table'))
+
+# a failed migration is tried again for a few seconds, one attempt is enough here
+statement ok
+SET ducklake_max_retry_count = 0
+
+# with the companion of the step in place nothing would tell that drops are left, so the step stays one batch
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shape (DATA_PATH '{DATA_PATH}/inlined_failed_drop_shape',
+    METADATA_SCHEMA 'inlined_failed_drop_shape')
+
+statement ok
+DETACH shape
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE inlined_failed_drop.ducklake_inlined_data_visibility
+    (LIKE inlined_failed_drop_shape.ducklake_inlined_data_visibility)')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'inlined_failed_drop', AUTOMATIC_MIGRATION TRUE)
+----
+other objects depend on it
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT value FROM inlined_failed_drop.ducklake_metadata
+    WHERE key = ''version''), (SELECT count(*) FROM inlined_failed_drop.ducklake_inlined_data_tables)')
+----
+1.1	201
+
+statement ok
+CALL postgres_execute('pg', 'DROP TABLE inlined_failed_drop.ducklake_inlined_data_visibility')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_failed_drop_shape CASCADE')
+
+# without the companion the other steps are committed first, then the first 100 drops, the second batch fails
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'inlined_failed_drop', AUTOMATIC_MIGRATION TRUE)
+----
+other objects depend on it
+
+statement ok
+RESET ducklake_max_retry_count
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT (SELECT value FROM inlined_failed_drop.ducklake_metadata
+    WHERE key = ''version''), (SELECT count(*) FROM inlined_failed_drop.ducklake_inlined_data_tables)')
+----
+2.0-dev1	101
+
+# the catalog waits for the rest of its inlined step
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'inlined_failed_drop')
+----
+but the catalog lacks the inlined data visibility
+
+statement ok
+CALL postgres_execute('pg', 'DROP VIEW inlined_failed_drop.blocker')
+
+# the next migrating attach drops the 101 tables that are left in two batches and ends the step
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'inlined_failed_drop', AUTOMATIC_MIGRATION TRUE,
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL disable_logging()
+
+# no statement of the two attaches drops more than 100 tables
+query II
+SELECT count(*), max(drops) FROM (
+    SELECT (len(query) - len(replace(query, 'DROP TABLE', ''))) // len('DROP TABLE') AS drops
+    FROM duckdb_logs_parsed('DuckLakeMetadata')) WHERE drops >= 50
+----
+3	100
+
+query II
+SELECT (SELECT value FROM dl.options() WHERE option_name = 'version'), * FROM postgres_query('pg',
+    'SELECT count(*) FROM inlined_failed_drop.ducklake_inlined_data_tables')
+----
+2.0-dev1	0
+
+query II
+SELECT count(*), sum(i) FROM (SELECT i FROM dl.t0 UNION ALL SELECT i FROM dl.t50 UNION ALL SELECT i FROM dl.t200)
+----
+3	250
+
+# a writer creates the inlined data table it needs in the shape of 2.0
+statement ok
+INSERT INTO dl.t0 VALUES (1000)
+
+query I
+SELECT i FROM dl.t0 ORDER BY i
+----
+0
+1000
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_failed_drop CASCADE')

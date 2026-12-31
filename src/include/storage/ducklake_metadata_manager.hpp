@@ -539,6 +539,12 @@ public:
 	virtual unique_ptr<QueryResult> ExecuteInTransaction(string &query);
 	//! Runs statements that drop metadata tables atomically, failing where the drop would wait for their readers
 	virtual unique_ptr<QueryResult> ExecuteDropInTransaction(string &query);
+	//! Runs the drops of metadata tables in a transaction of their own
+	virtual unique_ptr<QueryResult> DropTablesInTransaction(string &drops);
+	//! The tables one transaction may drop, 0 for a catalog without a limit
+	virtual idx_t MaxDropsPerTransaction() const {
+		return 0;
+	}
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
@@ -1060,6 +1066,10 @@ public:
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
 	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
+	//! Drops the inlined tables an expiry left without a table, called once the expiry is committed
+	void DropOrphanedInlinedTables();
+	//! The inlined tables in the metadata schema whose table the catalog no longer has
+	virtual vector<Identifier> ListOrphanedInlinedTables();
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
 	//! Deletes the inlined deletions of unlisted files in the tables an expiry took files from, on a branch its own
@@ -1405,7 +1415,9 @@ public:
 		bool Incomplete() const;
 	};
 	V2_0InlinedCompanion ProbeV2_0InlinedCompanion();
-	//! The step: the empty payloads and deletion tables of the previous shape go, the companion comes last
+	//! The drops of the step, one entry per empty payload or deletion table of the previous shape
+	vector<string> V2_0InlinedDropsSql(const V2_0InlinedCompanion &inlined) const;
+	//! The statement of the companion, which comes last in the step
 	string V2_0InlinedCompanionSql(const V2_0InlinedCompanion &inlined) const;
 	//! The lineage columns of the schema versions, the tagged snapshots and the inlined data tables, probed to resume
 	struct V2_0LineageColumns {
@@ -1460,8 +1472,13 @@ public:
 	bool HasListedFileDeletions(const string &deletion_table);
 	//! The renames that move the tables of the first batch back, while nothing else of the migration ran
 	string V2_0RenameUndoSql(const V2_0Layout &layout);
+	//! Moves the first batch back and commits, so the catalog attaches at its version
+	void UndoV2_0Renames(const V2_0Layout &layout, const string &from_version);
 	//! Verifies the steps that refuse rows, a refused catalog gets its first batch moved back and keeps its version
 	void VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version);
+	//! Drops the tables of the inlined step in batches and creates the companion last
+	void DropV2_0InlinedTables(const vector<string> &drops, idx_t limit, const V2_0InlinedCompanion &inlined,
+	                           const string &from_version);
 	//! The first step of 2.0 the catalog lacks, empty for a complete layout
 	string MissingV2_0Step();
 	bool HasMetadataColumn(const string &table, const string &column);
@@ -1706,6 +1723,8 @@ protected:
 	mutex paths_lock;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
+	//! Whether an expiry of this transaction left inlined tables to drop after the commit
+	bool orphaned_inlined_tables = false;
 	//! The columns of the metadata tables probed in the current pass, a missing table has none
 	unordered_map<string, vector<Identifier>> probed_columns;
 	//! Whether the pass scanned the metadata schema, a scan that listed no tables leaves the probes in the memo

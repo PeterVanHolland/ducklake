@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_expiry_retry_dropped_branch.test
-# description: The retry of an expiry that drops a branch locks no commit out while it waits for a reader of a table it drops
+# description: The retry of an expiry that drops a branch commits beside a reader of a table it drops
 # group: [concurrent]
 
 require ducklake
@@ -94,9 +94,10 @@ onlyif threadid=1
 statement ok
 INSERT INTO dev.t VALUES (2)
 
+# the expiry commits while this transaction still reads the table
 onlyif threadid=1
 query I
-FROM postgres_query('meta', 'SELECT wait_for(''pg_locks WHERE relation::regclass::text = ''''ducklake_inlined_data_2_2'''' AND NOT granted'')', use_transaction = false)
+FROM postgres_query('meta', 'SELECT wait_for(''ducklake_branch WHERE NOT EXISTS (SELECT FROM ducklake_inlined_data_tables WHERE table_id = 2)'')', use_transaction = false)
 ----
 true
 

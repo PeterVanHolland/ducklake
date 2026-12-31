@@ -532,6 +532,10 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+static string PostgresExecute(const string &catalog_literal, const string &statements) {
+	return StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(statements));
+}
+
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
 	// a drop or a rename behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
 	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
@@ -565,8 +569,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	auto catalog_literal = SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
 	// casts of float bounds to text keep their exact value
 	query = "SET LOCAL extra_float_digits = 3;" + query;
-	auto result = transaction.ExecuteRaw(
-	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
+	auto result = transaction.ExecuteRaw(PostgresExecute(catalog_literal, query));
 	executed_error = result->HasError() ? result->GetErrorObject().RawMessage() : string();
 	if (!result->HasError()) {
 		// DuckDB does not know that the batch writes, and large tables are read over other connections until it does
@@ -590,6 +593,13 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 	// gives up instead and leaves the table to a later cleanup
 	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::DropTablesInTransaction(string &drops) {
+	// the server runs the drops as one text, the scanner would look every table up in its cache
+	SubstituteCatalogPlaceholders(drops, SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	auto batch = PostgresExecute("{METADATA_CATALOG_NAME_LITERAL}", drops) + ";";
+	return ExecuteDropInTransaction(batch);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
@@ -649,6 +659,29 @@ WHERE n.nspname = %s AND c.relkind IN ('r', 'v', 'm', 'f', 'p') AND a.attnum > 0
 ORDER BY c.relname, a.attnum)",
 	                                       schema);
 	return ProbeMetadataColumnsFromListing(PostgresQuery(remote_query));
+}
+
+vector<Identifier> PostgresMetadataManager::ListOrphanedInlinedTables() {
+	// one statement of the server compares its tables with the catalog, a table of a later commit has its row in it
+	auto &schema_name = transaction.GetCatalog().MetadataSchemaName();
+	auto schema = SQLQuotedIdentifier::ToString(schema_name);
+	auto remote_query = StringUtil::Format(R"(
+SELECT c.relname
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = %s AND c.relkind = 'r'
+  AND c.relname ~ '^ducklake_inlined_(data_[0-9]+_[0-9]+(_[0-9]+)?|delete_[0-9]+)$'
+  AND NOT EXISTS (SELECT 1 FROM %s.ducklake_table t WHERE t.table_id = split_part(c.relname, '_', 4)::NUMERIC)
+  AND NOT EXISTS (SELECT 1 FROM %s.ducklake_inlined_data_tables r WHERE r.table_name = c.relname)
+ORDER BY c.relname)",
+	                                       SQLString::ToString(schema_name.GetIdentifierName()), schema, schema);
+	auto result = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
+	result->ThrowIfError("Failed to list the inlined-data tables of expired tables in DuckLake: ");
+	vector<Identifier> tables;
+	for (auto &row : *result) {
+		tables.push_back(row.GetValue<Identifier>(0));
+	}
+	return tables;
 }
 
 DuckLakeCommitOutcome PostgresMetadataManager::ReadCommitOutcome(const DuckLakeSnapshot &commit_snapshot,

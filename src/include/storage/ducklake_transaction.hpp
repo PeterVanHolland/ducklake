@@ -278,6 +278,8 @@ public:
 	unique_ptr<Connection> NewMetadataConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
+	//! Rolls the metadata transaction back, the next metadata access begins a new one
+	void RollbackMetadataTransaction();
 
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
@@ -561,6 +563,8 @@ public:
 	void CleanupFiles();
 	//! Post-commit cleanup of empty inlined-data tables superseded by later schema versions.
 	void DropEmptySupersededInlinedTablesClientSide();
+	//! Drops the inlined tables of expired tables after the commit
+	void DropOrphanedInlinedTables();
 	//! Uses a fresh transaction to observe committed flushes
 	void DeleteUnreachableInlinedRowsAfterCommit();
 	void ReportPostCommitError(const string &message);

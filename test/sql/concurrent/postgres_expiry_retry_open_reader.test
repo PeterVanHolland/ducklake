@@ -1,5 +1,5 @@
 # name: test/sql/concurrent/postgres_expiry_retry_open_reader.test
-# description: The retry of an expiry locks no other branch out while it waits for a reader of a table it drops
+# description: The retry of an expiry commits beside a reader of a table it drops and locks no other branch out
 # group: [concurrent]
 
 require ducklake
@@ -41,11 +41,10 @@ statement ok
 CALL postgres_execute('meta', 'CREATE VIEW dropped_locks AS
     SELECT * FROM pg_locks WHERE relation::regclass::text = ''ducklake_inlined_data_2_2''')
 
-# a backend waits to drop them and does not lock the snapshots
+# the expiry has committed
 statement ok
-CALL postgres_execute('meta', 'CREATE VIEW drop_waits AS SELECT FROM dropped_locks waiting
-    WHERE NOT granted AND NOT EXISTS (
-        SELECT FROM pg_locks WHERE pid = waiting.pid AND mode = ''ShareRowExclusiveLock'')')
+CALL postgres_execute('meta', 'CREATE VIEW expiry_committed AS SELECT 1
+    WHERE NOT EXISTS (SELECT FROM ducklake_inlined_data_tables WHERE table_id = 2)')
 
 # one retry is enough
 statement ok
@@ -90,10 +89,10 @@ onlyif threadid=1
 statement ok
 COMMIT
 
-# the INSERT commits while the expiry waits for the end of its transaction
+# the expiry commits while this transaction still reads the table, the INSERT commits after it
 onlyif threadid=0
 query I
-FROM postgres_query('meta', 'SELECT wait_for(''drop_waits'')', use_transaction = false)
+FROM postgres_query('meta', 'SELECT wait_for(''expiry_committed'')', use_transaction = false)
 ----
 true
 
@@ -114,7 +113,7 @@ SELECT count(*) FROM meta.ducklake_inlined_data_tables WHERE table_name LIKE 'du
 0
 
 statement ok
-CALL postgres_execute('meta', 'DROP VIEW drop_waits, dropped_locks')
+CALL postgres_execute('meta', 'DROP VIEW expiry_committed, dropped_locks')
 
 statement ok
 CALL postgres_execute('meta', 'DROP FUNCTION wait_for(VARCHAR)')

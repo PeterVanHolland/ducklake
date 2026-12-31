@@ -1,0 +1,56 @@
+# name: benchmark/micro/maintenance/expire_dropped_inlined_tables.benchmark
+# description: Expire the snapshots of 400 dropped tables with an inlined table each and commit, which drops the tables
+# group: [maintenance]
+
+name Expire Dropped Inlined Tables
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+argument lake expire_dropped_inlined_v1
+
+argument work expire_dropped_inlined_work
+
+cache_file ${lake}_ready.marker
+
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DATA_INLINING_ROW_LIMIT 100)
+CREATE TABLE lake.keep AS SELECT range AS id FROM range(1000);
+CREATE SCHEMA lake.s;
+BEGIN;
+@for k in range(400)
+CREATE TABLE lake.s.t@{k} (id INTEGER, v VARCHAR);
+INSERT INTO lake.s.t@{k} VALUES (1, 'a');
+@end
+COMMIT;
+DROP SCHEMA lake.s CASCADE;
+SELECT CASE WHEN (SELECT count(*) < 400 FROM __ducklake_metadata_lake.ducklake_inlined_data_tables)
+THEN error('unexpected expiry fixture') END;
+DETACH lake;
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+@copy ${lake}_pristine TO ${work}
+
+reload
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+cleanup
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+
+# The expiry is not rolled back, the tables are dropped with or after its commit
+run
+@attach ${work} AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+SELECT count(*) > 0 FROM ducklake_expire_snapshots('lake', older_than => now());
+
+result_query III
+SELECT (SELECT count(*) FROM lake.snapshots()),
+(SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_tables WHERE table_id > 1), count(*)
+FROM lake.keep
+----
+2	0	1000

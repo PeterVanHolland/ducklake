@@ -6,12 +6,12 @@ require ducklake
 
 require parquet
 
-test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/dv_expired_history',
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/dv_expired_history', METADATA_CATALOG 'meta',
     WRITE_DELETION_VECTORS true, DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
@@ -22,11 +22,11 @@ CREATE TABLE test AS SELECT i id FROM range(20) t(i);
 
 # the snapshots of the vectors in the delete file of a table, counted from its first delete
 statement ok
-CREATE MACRO memory.vectors(tbl, first_delete) AS TABLE
+CREATE MACRO memory.vectors(tbl, first_delete, lake := 'dl') AS TABLE
 SELECT list_sort(list_transform(regexp_extract_all(content::VARCHAR, 'ducklake-snapshot-id.x22:.x22(\d+)', 1),
                                 lambda s: s::BIGINT - first_delete + 1)) AS vectors
 FROM read_blob('{DATA_PATH}/dv_expired_history/**/*-delete.puffin') b
-JOIN ducklake_list_files('dl', tbl) lf
+JOIN ducklake_list_files(lake, tbl) lf
 ON regexp_replace(b.filename, '\\', '/', 'g') =
    regexp_replace(lf.delete_file, '\\', '/', 'g')
 
@@ -303,6 +303,76 @@ query II
 SELECT COUNT(*), MIN(id) FROM flushed_two
 ----
 19	2
+
+# a flush at a branch merges below the oldest snapshot of the catalog, which is the fork here
+statement ok
+USE memory
+
+statement ok
+CREATE TABLE dl.forked AS SELECT i id FROM range(20) t(i);
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'forked')
+
+statement ok
+DELETE FROM dl.forked WHERE id = 0
+
+statement ok
+SET VARIABLE h_d1 = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'));
+
+statement ok
+DELETE FROM dl.forked WHERE id = 1
+
+statement ok
+DELETE FROM dl.forked WHERE id = 2
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/dv_expired_history', METADATA_CATALOG 'meta',
+    BRANCH 'dev', WRITE_DELETION_VECTORS true, DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+DELETE FROM dev.forked WHERE id = 3
+
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 'forked')
+
+query I
+FROM memory.vectors('forked', getvariable('h_d1'), lake := 'dev')
+----
+[2, 3, 4]
+
+query II
+SELECT COUNT(*), MIN(id) FROM dev.forked
+----
+16	4
+
+# the fork and main read their rows
+query II
+SELECT COUNT(*), MIN(id) FROM dev.forked AT (VERSION => getvariable('h_d1') + 2)
+----
+17	3
+
+query II
+SELECT COUNT(*), MIN(id) FROM dl.forked
+----
+17	3
+
+query II
+SELECT id, snapshot_id - getvariable('h_d1') + 1
+FROM ducklake_table_deletions('dev', 'main', 'forked', getvariable('h_d1') + 2, getvariable('h_d1') + 3)
+ORDER BY id
+----
+2	3
+3	4
+
+statement ok
+USE dl
 
 # a table without deletion vectors keeps the snapshot of every deleted row
 statement ok

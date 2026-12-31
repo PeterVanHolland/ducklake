@@ -159,6 +159,8 @@ public:
 	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! The pinned entry whose catalog set holds the table, nullptr if no pinned set does
+	shared_ptr<DuckLakeSchemaCacheEntry> GetOwner(const DuckLakeTableEntry &table);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 

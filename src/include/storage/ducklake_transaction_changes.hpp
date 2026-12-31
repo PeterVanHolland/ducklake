@@ -73,11 +73,11 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit only writes files, ends them, compacts them, expires snapshots or changes snapshot tags
-	bool OnlyWritesFiles() const {
+	//! Whether the commit only writes data or snapshot tags, compacts or expires, or flushes where admitted
+	bool OnlyWritesData(bool admits_flush = false) const {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
-		       tables_set_not_null.empty() && tables_inserted_inlined.empty() && tables_deleted_inlined.empty() &&
-		       tables_flushed_inlined.empty() && merged_branches.empty();
+		       merged_branches.empty() && tables_set_not_null.empty() &&
+		       (admits_flush || tables_flushed_inlined.empty());
 	}
 
 	//! The tables whose data or schema the transaction changes
@@ -123,8 +123,10 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t merged_branches;
 	set<idx_t> expired_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! The change list with every expired snapshot above the given one moved by the offset
-	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	//! Whether a change list holds an entry that a cherry pick does not take, the first such entry is returned
+	static bool FindChangeNotPicked(const string &changes_made, string &entry);
+	//! The change list without created branches and without the expired snapshots above the given one
+	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
 };
 
 } // namespace duckdb

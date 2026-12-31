@@ -126,3 +126,26 @@ statement error
 CREATE VIEW lake.v_new AS SELECT list_transform(l, x -> x + 1) AS l2 FROM lake.t
 ----
 Deprecated lambda arrow
+
+# also in the USING KEY list of a recursive CTE
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW'
+
+statement ok
+CREATE VIEW lake.v_key AS
+WITH RECURSIVE c(k, v) USING KEY (k, max(list_max(list_filter([v, 0], x -> x > 1))) AS v) AS
+(SELECT 1, 2 UNION ALL SELECT k, v FROM c WHERE false) SELECT k, v FROM c
+
+statement ok
+RESET lambda_syntax
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/stored_single_arrow_lambdas')
+
+query II
+SELECT * FROM lake.v_key
+----
+1	2

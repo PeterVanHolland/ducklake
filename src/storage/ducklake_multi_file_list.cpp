@@ -769,6 +769,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLake
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			result.emplace_back(std::move(file_entry));
 		}
+		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);
 		return result;
 	}
 	case DuckLakeScanType::SCAN_TABLE:

@@ -3436,9 +3436,9 @@ bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	return expired_in_metadata_transaction;
 }
 
-bool DuckLakeTransaction::HasMaintenanceChanges() {
+bool DuckLakeTransaction::HasFileCleanup() {
 	lock_guard<mutex> guard(maintenance_lock);
-	return expired_in_metadata_transaction || !cleaned_up_files.empty();
+	return !cleaned_up_files.empty();
 }
 
 bool DuckLakeTransaction::WroteMetadata() {

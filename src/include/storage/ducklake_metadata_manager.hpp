@@ -1052,6 +1052,8 @@ public:
 	bool HasExpiredFileTables() const {
 		return !expired_file_tables.empty();
 	}
+	//! Whether a flush would merge inlined deletions with a delete file that an expiry of this transaction removed
+	bool HasExpiredFileDeletions();
 	//! Deletes the inlined deletions of unlisted files in the tables
 	void DeleteUnlistedFileDeletions(const set<TableIndex> &table_ids);
 	//! Deletes the ends of a kind whose version row is gone
@@ -1659,6 +1661,8 @@ private:
 	unique_ptr<unordered_set<string>> committed_inlined_deletion_tables;
 	//! The tables whose data files an expiry of this transaction removed from the catalog
 	set<TableIndex> expired_file_tables;
+	//! The tables whose delete files an expiry of this transaction removed from the catalog
+	set<TableIndex> expired_delete_file_tables;
 
 protected:
 	DuckLakeTransaction &transaction;

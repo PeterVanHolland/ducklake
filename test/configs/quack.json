@@ -469,6 +469,7 @@
     {
       "reason": "Quack expires snapshots when the transaction commits, so the transaction holds nothing a checkpoint would wait for",
       "paths": [
+        "test/sql/checkpoint/checkpoint_after_expiry_in_transaction.test",
         "test/sql/checkpoint/checkpoint_in_maintenance_transaction.test"
       ]
     },

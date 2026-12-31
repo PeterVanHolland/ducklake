@@ -11784,6 +11784,30 @@ void DuckLakeMetadataManager::DeleteUnlistedFileDeletions(const set<TableIndex> 
 	result->ThrowIfError("Failed to delete old inlined file deletions in DuckLake: ");
 }
 
+bool DuckLakeMetadataManager::HasExpiredFileDeletions() {
+	// the flush of a branch leaves the deletions of ended data files inlined
+	if (expired_delete_file_tables.empty() || transaction.GetCatalog().OnBranch()) {
+		return false;
+	}
+	auto deletion_tables = ListInlinedDeletionTables();
+	for (auto &table_id : expired_delete_file_tables) {
+		auto deletion_table = InlinedFileDeletionTableName(table_id);
+		if (deletion_tables.count(deletion_table.GetIdentifierName()) == 0) {
+			continue;
+		}
+		auto result =
+		    Query(StringUtil::Format("SELECT 1 FROM {METADATA_CATALOG}.%s AS d WHERE NOT EXISTS (SELECT 1 FROM "
+		                             "{METADATA_CATALOG}.ducklake_data_file f WHERE f.data_file_id = d.file_id) "
+		                             "LIMIT 1;",
+		                             deletion_table));
+		result->ThrowIfError("Failed to read the inlined deletions of expired files from DuckLake: ");
+		if (result->begin() != result->end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void DuckLakeMetadataManager::DeleteExpiredFileDeletions() {
 	if (expired_file_tables.empty()) {
 		return;
@@ -11948,6 +11972,7 @@ WHERE data_file_id IN (%s);
 	                                snapshot_filter, file_id_filter));
 	vector<TableIndex> delete_file_tables;
 	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
+	expired_delete_file_tables.insert(delete_file_tables.begin(), delete_file_tables.end());
 	if (!cleanup_deletes.empty()) {
 		result = Execute(DeleteDeleteFilesSql(GenerateIDList(cleanup_deletes), file_events));
 		result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");

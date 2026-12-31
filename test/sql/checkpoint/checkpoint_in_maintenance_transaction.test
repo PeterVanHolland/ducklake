@@ -1,5 +1,5 @@
 # name: test/sql/checkpoint/checkpoint_in_maintenance_transaction.test
-# description: CHECKPOINT is refused in a transaction that expired snapshots or cleaned up files
+# description: CHECKPOINT is refused in a transaction whose expiry or file cleanup its steps would wait for
 # group: [checkpoint]
 
 require ducklake
@@ -26,7 +26,10 @@ UPDATE dl.t SET v = v + 10 WHERE id = 1
 statement ok
 DELETE FROM dl.t WHERE id = 2
 
-# the steps of the checkpoint would wait for the expiry of their own transaction
+# the checkpoint expires snapshots as well and would wait for the expiry of its own transaction
+statement ok
+CALL dl.set_option('expire_older_than', '1 millisecond')
+
 statement ok
 BEGIN
 
@@ -57,6 +60,9 @@ query II
 SELECT count(*), sum(v) FROM dl.t
 ----
 2	14
+
+statement ok
+CALL dl.set_option('expire_older_than', '')
 
 # a cleanup holds the rows of the files it removed
 statement ok

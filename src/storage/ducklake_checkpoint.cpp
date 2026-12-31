@@ -17,11 +17,18 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 	// The maintenance connection does not inherit the caller's transaction.
 	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
 	auto transaction = Transaction::TryGet(context, db);
-	if (transaction && transaction->Cast<DuckLakeTransaction>().HasMaintenanceChanges()) {
-		// the steps commit through a connection of their own, which waits for the rows this transaction changed
-		throw InvalidInputException("CHECKPOINT cannot run in a transaction that expired snapshots or cleaned up "
-		                            "files, since its steps commit on their own and wait for that transaction. "
-		                            "Run the expiry or cleanup in a transaction of its own first");
+	if (transaction) {
+		auto &local = transaction->Cast<DuckLakeTransaction>();
+		// without the option the expiry of the checkpoint deletes no snapshot, only its flush can meet expired files
+		bool expires = !ducklake_catalog.GetConfigOption<string>("expire_older_than", {}, "").empty();
+		bool waits_for_expiry = local.ExpiredSnapshotsInMetadataTransaction() &&
+		                        (expires || local.GetMetadataManager().HasExpiredFileDeletions());
+		if (waits_for_expiry || local.HasFileCleanup()) {
+			// the steps commit through a connection of their own, which waits for the rows this transaction changed
+			throw InvalidInputException("CHECKPOINT cannot run in a transaction that expired snapshots or cleaned up "
+			                            "files, since its steps commit on their own and wait for that transaction. "
+			                            "Run the expiry or cleanup in a transaction of its own first");
+		}
 	}
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
 	// the steps name the catalog, and its name can come to stand for another attach while they run

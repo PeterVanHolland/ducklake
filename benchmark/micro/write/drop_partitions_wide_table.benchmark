@@ -1,0 +1,36 @@
+# name: benchmark/micro/write/drop_partitions_wide_table.benchmark
+# description: Five DELETEs and an UPDATE of a whole partition each, which drop its files, in a wide table of 4000 files
+# group: [write]
+
+name Drop Partitions Wide Table
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work partitioned_wide_work
+
+argument warm_table lake.p
+
+include benchmark/micro/fixtures/partitioned_wide.benchmark.in
+
+# Partitions 0 and 199 hold a bound of every column, the other ones hold none
+run
+DELETE FROM lake.p WHERE k = 100;
+DELETE FROM lake.p WHERE k = 101;
+DELETE FROM lake.p WHERE k = 102;
+UPDATE lake.p SET v = 'u' WHERE k = 103;
+DELETE FROM lake.p WHERE k = 0;
+DELETE FROM lake.p WHERE k = 199;
+
+include benchmark/micro/fixtures/restore_cleanup_warm.benchmark.in
+
+# A missed reset leaves nothing for the last DELETE
+result_query IIIII
+SELECT Count, (SELECT count(*) FROM lake.p), (SELECT count(*) FROM ducklake_list_files('lake', 'p')),
+(SELECT min(c0) FROM lake.p), (SELECT max(c26) FROM lake.p)
+FROM __answer
+----
+100	19500	3881	1	1024

@@ -1,0 +1,40 @@
+# name: benchmark/micro/fixtures/partitioned_wide.benchmark.in
+# description: Lake with a 30-column table of 200 identity partitions and twenty 5-row files per partition
+# group: [fixtures]
+
+argument lake partitioned_wide_v1
+
+cache_file ${lake}_ready.marker
+
+# One INSERT writes a file per partition, and the files of a partition have the same c columns
+load
+SET VARIABLE wide_rows_sql = (SELECT 'SELECT r AS id, CAST(r % 200 AS INTEGER) AS k, ''v'' || r AS v, ' ||
+string_agg('CAST(r + ' || j || ' AS INTEGER) AS c' || j, ', ' ORDER BY j) || ' FROM range(1000) t(r)'
+FROM range(27) t(j));
+CREATE TEMP TABLE wide_rows AS FROM query(getvariable('wide_rows_sql'));
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.p AS FROM wide_rows WHERE false;
+ALTER TABLE lake.p SET PARTITIONED BY (k);
+@for i in range(20)
+INSERT INTO lake.p SELECT * REPLACE (id + @{i} * 1000000 AS id) FROM wide_rows;
+@end
+SELECT CASE WHEN (SELECT count(*) <> 4000 FROM ducklake_list_files('lake', 'p'))
+OR (SELECT count(*) <> 20000 OR count(DISTINCT k) <> 200 FROM lake.p)
+THEN error('expected twenty 5-row files in each of 200 partitions') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in

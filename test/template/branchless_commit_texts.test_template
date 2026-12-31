@@ -68,10 +68,10 @@ FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'INSERT 
 ----
 1	0
 
-# the delete that dropped a file read the file statistics and the net row count below the file counter of its head
+# the delete that dropped a file read the file totals and the net row count below the file counter of its head
 query III
 SELECT count(*),
-    count(*) FILTER (WHERE query LIKE '%ducklake^_file^_column^_stats stats%AND data.data^_file^_id < 4%' ESCAPE '^'),
+    count(*) FILTER (WHERE query LIKE '%COALESCE(SUM(data.record^_count), 0)%AND data.data^_file^_id < 4%' ESCAPE '^'),
     count(*) FILTER (WHERE query LIKE '%COALESCE(SUM(record^_count), 0)%AND data^_file^_id < 4%' ESCAPE '^')
 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'data_file_id < ')
 ----

@@ -94,6 +94,7 @@ struct FlushedInlinedFileDeletions {
 struct DroppedDataFileStats {
 	idx_t row_count = 0;
 	idx_t file_size_bytes = 0;
+	idx_t file_count = 0;
 };
 
 //! The result of dropping a transaction-local data file of a table

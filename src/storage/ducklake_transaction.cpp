@@ -1784,16 +1784,8 @@ void DuckLakeTransaction::ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 }
 
 idx_t DuckLakeTransaction::CommittedNextFileId(idx_t committed_snapshot_id) {
-	auto query = StringUtil::Format(
-	    "SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id = %d;", committed_snapshot_id);
-	auto result = metadata_manager->Query(query);
-	result->ThrowIfError("Failed to read the committed snapshot from DuckLake: ");
-	for (auto &row : *result) {
-		return row.GetValue<idx_t>(0);
-	}
-	// LCOV_EXCL_START
-	throw InternalException("The committed DuckLake snapshot %d was not found", committed_snapshot_id);
-	// LCOV_EXCL_STOP
+	BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(committed_snapshot_id));
+	return metadata_manager->GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, committed_snapshot_id)->next_file_id;
 }
 
 void DuckLakeTransaction::ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id) {

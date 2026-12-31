@@ -1,0 +1,43 @@
+# name: test/sql/attach/attach_after_rolled_back_attach.test
+# description: an ATTACH waits at most a second for a DuckLake whose ATTACH was rolled back and that someone holds
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/after_rolled_back.db' AS lake (DATA_PATH '{TEST_DIR}/after_rolled_back/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH lake
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH 'ducklake:{TEST_DIR}/after_rolled_back.db' AS lake
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT i FROM lake.t
+----
+1
+
+# the rollback takes the name away, the transaction of the other connection keeps the DuckLake
+statement ok con1
+ROLLBACK
+
+# its metadata database is still open until that transaction ends
+statement maybe con3
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/after_rolled_back.db' AS lake
+----
+Unique file handle conflict
+
+statement ok con2
+COMMIT

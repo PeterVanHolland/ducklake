@@ -632,8 +632,15 @@ private:
 	void TrackCacheEntry(const string &key, const shared_ptr<ObjectCacheEntry> &entry);
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
-	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
+	//! Registers this DuckLake, waits while one with the same metadata catalog is still attaching
 	void RegisterCatalog(ClientContext &context, bool switches_branch);
+	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
+	void CheckAttachConflicts(ClientContext &context, bool switches_branch,
+	                          vector<shared_ptr<AttachedDatabase>> &lookups);
+	//! Whether a DuckLake with the same metadata catalog is still attaching, requires the registry lock
+	bool WaitsForOtherCatalog(bool switches_branch, vector<shared_ptr<AttachedDatabase>> &lookups);
+	//! Ends the load that began with the registration
+	void FinishLoad(bool success);
 	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
 	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
 	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
@@ -730,6 +737,10 @@ private:
 	pair<optional_idx, optional_idx> metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;
 	weak_ptr<DuckLakeTransaction> attaching_transaction;
+	//! Set from the registration to the end of the load, guarded by the registry lock
+	bool loading = false;
+	//! The monotonic time in milliseconds at which the load succeeded, guarded by the registry lock
+	optional_idx loaded_at_ms;
 };
 
 } // namespace duckdb

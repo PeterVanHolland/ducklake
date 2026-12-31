@@ -1,0 +1,36 @@
+# name: test/sql/attach/attach_replace_after_failed_attach.test
+# description: an ATTACH does not wait for a DuckLake whose ATTACH failed in a transaction that is still open
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_after_failed.db' AS other (DATA_PATH '{TEST_DIR}/replace_after_failed/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+statement ok con1
+BEGIN
+
+# the DuckLake is registered when its metadata database fails to attach, and the transaction keeps it
+statement error con1
+ATTACH 'ducklake:{TEST_DIR}/replace_after_failed.db' AS lake (META_nonexistent_option 1)
+----
+nonexistent_option
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_after_failed.db' AS lake
+
+query I con2
+SELECT i FROM lake.t
+----
+2
+
+statement ok con1
+ROLLBACK

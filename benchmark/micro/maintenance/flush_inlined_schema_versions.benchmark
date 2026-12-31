@@ -1,5 +1,5 @@
 # name: benchmark/micro/maintenance/flush_inlined_schema_versions.benchmark
-# description: Flush 300 inlined tables whose rows each sit in a schema version of their own, with commit
+# description: Flush 300 altered tables whose inlined rows each sit in a schema version of their own, with commit
 # group: [maintenance]
 
 name Flush Inlined Schema Versions

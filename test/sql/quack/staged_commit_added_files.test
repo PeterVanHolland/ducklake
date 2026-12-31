@@ -49,13 +49,28 @@ SELECT * FROM lake.events
 ----
 1	2	x	NULL
 
-# an older client stages no created_by_ducklake column, an added file is the one with a name map
 statement ok
 CREATE TABLE lake.old_client (channel INTEGER, seq BIGINT, payload VARCHAR)
 
 statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO lake.old_client VALUES (1, 1, 'a')
+
+statement ok
 ALTER TABLE lake.old_client ADD COLUMN note VARCHAR
 
+# the session of this connection gets the staging tables that the commit of the insert created
+statement ok
+SET VARIABLE staging_tables = (SELECT string_agg(DISTINCT regexp_extract(part, 'CREATE TEMPORARY TABLE.*'), ';')
+    FROM (SELECT unnest(string_split(query, ';')) AS part FROM duckdb_logs_parsed('DuckLakeMetadata'))
+    WHERE part LIKE '%CREATE TEMPORARY TABLE%')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', getvariable('staging_tables'))
+
+# an older client stages no created_by_ducklake column, an added file is the one with a name map
 statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 DROP TABLE ducklake_staged_data_file;

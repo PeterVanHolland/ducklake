@@ -25,6 +25,9 @@ statement ok
 CALL postgres_execute('pg_setup', 'DROP SCHEMA IF EXISTS scoped_meta_1064 CASCADE')
 
 statement ok
+CALL postgres_execute('pg_setup', 'DROP SCHEMA IF EXISTS unseen_meta_1064 CASCADE')
+
+statement ok
 CALL postgres_execute('pg_setup', 'CREATE SCHEMA junk_1064')
 
 statement ok
@@ -96,9 +99,37 @@ SELECT COUNT(*) FROM duckdb_schemas() WHERE database_name='pgmeta3' AND schema_n
 statement ok
 DETACH lake3
 
+# a DuckLake is not created in a schema that the metadata database does not show
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake4
+(DATA_PATH '{DATA_PATH}/scoped_files', METADATA_SCHEMA 'unseen_meta_1064', META_SCHEMA 'junk_1064')
+----
+Cannot create a DuckLake in schema "unseen_meta_1064" because the metadata database does not show this schema
+
+# an attached metadata database keeps the schemas that it is limited to
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pgmeta5 (SCHEMA 'junk_1064')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake5
+(DATA_PATH '{DATA_PATH}/scoped_files', METADATA_SCHEMA 'unseen_meta_1064', METADATA_CATALOG 'pgmeta5')
+----
+Cannot create a DuckLake in schema "unseen_meta_1064" because the metadata database does not show this schema
+
+statement ok
+DETACH DATABASE IF EXISTS pgmeta5
+
 # the metadata database is shared between tests - leave no schemas behind
 statement ok
 ATTACH '{DUCKLAKE_CONNECTION}' AS pg_cleanup
+
+query I
+SELECT count(*) FROM postgres_query('pg_cleanup', 'SELECT 1 FROM pg_namespace WHERE nspname = ''unseen_meta_1064''')
+----
+0
+
+statement ok
+CALL postgres_execute('pg_cleanup', 'DROP SCHEMA IF EXISTS unseen_meta_1064 CASCADE')
 
 statement ok
 CALL postgres_execute('pg_cleanup', 'DROP SCHEMA IF EXISTS junk_1064 CASCADE')

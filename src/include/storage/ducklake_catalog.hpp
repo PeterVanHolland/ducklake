@@ -223,6 +223,20 @@ public:
 	const string &DataPath() const {
 		return options.data_path;
 	}
+	//! The data path as the ATTACH gives it, in the form in which the catalog stores it
+	const string &GivenDataPath() const {
+		return options.given_data_path;
+	}
+	//! Resolves a stored whole path in the data path as given, table_path turns an added file's path back for storage
+	string RespellPath(const string &path, optional_ptr<const string> table_path = nullptr) const {
+		auto &from = table_path ? options.data_path : options.given_data_path;
+		auto &to = table_path ? options.given_data_path : options.data_path;
+		auto keep = !StringUtil::StartsWith(path, from) || (table_path && StringUtil::StartsWith(path, *table_path));
+		return keep ? path : to + path.substr(from.size());
+	}
+	const string &HomeDirectory() const {
+		return options.home_directory;
+	}
 	const case_insensitive_map_t<Value> &MetadataParameters() const {
 		return options.metadata_parameters;
 	}
@@ -272,6 +286,12 @@ public:
 	bool VerifySwitchBranch(ClientContext &context);
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
+	//! Throws when a relative data path or one below ~ has files with relative paths and the file system finds none
+	void VerifyDataPath(DuckLakeTransaction &transaction, FileSystem &fs);
+	//! The same before a commit of files with relative paths, returns the working and home directory of the session
+	pair<string, string> VerifyWrittenDataPath(ClientContext &context, DuckLakeTransaction &transaction);
+	//! Later commits of sessions with these directories skip the lookup of the catalog's files
+	void ConfirmDataPath(const pair<string, string> &directories);
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
@@ -730,6 +750,13 @@ private:
 	pair<optional_idx, optional_idx> metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;
 	weak_ptr<DuckLakeTransaction> attaching_transaction;
+	//! Whether the data path is checked: a relative path or one below ~ that was not given with OVERRIDE_DATA_PATH
+	bool ChecksDataPath() const;
+	//! A file with a relative path or below the data path that the transaction wrote or added, empty without a check
+	string WrittenRelativeFile(DuckLakeTransaction &transaction) const;
+	//! The working directory and the home directory with which a transaction committed a file with a relative path
+	mutex verified_directories_lock;
+	pair<string, string> verified_directories;
 };
 
 } // namespace duckdb

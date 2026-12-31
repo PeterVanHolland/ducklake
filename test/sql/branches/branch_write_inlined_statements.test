@@ -352,8 +352,9 @@ statement ok
 CALL disable_logging()
 
 # the attempt reads the branch rows, the id counter row and the row counter of t, then sends its batch
+# an attach with a relative data path also looks for a file of the lake once, the count leaves that statement out
 query IIIII
-SELECT count(*),
+SELECT count(*) FILTER (WHERE query NOT LIKE '%inherits_data_path%'),
        count(*) FILTER (WHERE query LIKE '%SELECT branch_id, branch_name, parent_id, parent_branch_snapshot FROM %'),
        count(*) FILTER (WHERE query LIKE '%SELECT next_catalog_id, next_file_id FROM %ducklake_id_counter;%'),
        count(*) FILTER (WHERE query LIKE '%SELECT table_id, next_row_id FROM %ducklake_table_stats WHERE %'

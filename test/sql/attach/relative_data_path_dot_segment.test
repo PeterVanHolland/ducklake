@@ -1,0 +1,95 @@
+# name: test/sql/attach/relative_data_path_dot_segment.test
+# description: A relative data path with a dot segment is checked like any other relative data path
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require notwindows
+
+# the test directory as a path relative to the working directory
+statement ok
+SET VARIABLE relative_test_dir = CASE WHEN '{TEST_DIR}'[1] = '/'
+	THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1) || '{TEST_DIR}'[2:]
+	ELSE '{TEST_DIR}' END
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/dot_segment.db' AS lake (DATA_PATH getvariable('relative_test_dir') || '/./dot_segment_files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id BIGINT)
+
+# more files with an absolute path than a lookup reads
+loop i 0 11
+
+statement ok
+COPY (SELECT {i}::BIGINT AS id) TO '{TEST_DIR}/dot_segment_added_{i}.parquet'
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/dot_segment_added_*.parquet')
+
+# the files that such a DuckLake writes are stored with their whole path, which is relative to the working directory
+statement ok
+INSERT INTO lake.t SELECT range FROM range(100, 110)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/dot_segment.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (110)
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+22	1210
+
+statement ok
+DETACH lake
+
+# for a process in another working directory the data path and the paths of these files lead elsewhere
+statement ok
+ATTACH '{TEST_DIR}/dot_segment.db' AS metadata
+
+statement ok
+UPDATE metadata.ducklake_metadata SET value = replace(value, 'dot_segment_files', 'dot_segment_elsewhere') WHERE key = 'data_path'
+
+statement ok
+UPDATE metadata.ducklake_data_file SET path = replace(path, 'dot_segment_files', 'dot_segment_elsewhere')
+
+statement ok
+DETACH metadata
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/dot_segment.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO lake.t VALUES (111)
+----
+is relative and does not lead to its data file
+
+statement ok
+DETACH lake
+
+# one character and :// in front is no scheme, such a path is relative as well
+statement ok
+ATTACH '{TEST_DIR}/dot_segment.db' AS metadata
+
+statement ok
+UPDATE metadata.ducklake_data_file SET path = '1://dot_segment/' || data_file_id || '.parquet' WHERE path LIKE '%dot_segment_elsewhere%'
+
+statement ok
+DETACH metadata
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/dot_segment.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement error
+INSERT INTO lake.t VALUES (111)
+----
+is relative and does not lead to its data file

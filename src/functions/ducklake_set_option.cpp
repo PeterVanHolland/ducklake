@@ -51,7 +51,7 @@ static string ValidateDataPath(DuckLakeCatalog &catalog, const string &value) {
 		                              "DuckLake that the server serves");
 	}
 	auto &separator = catalog.Separator();
-	auto attached_path = DuckLakeMetadataManager::StorePath(catalog.DataPath(), separator);
+	auto &attached_path = catalog.GivenDataPath();
 	auto data_path = DuckLakeMetadataManager::StorePath(DuckLakeUtil::NormalizeDataPath(value, separator), separator);
 	if (data_path != attached_path) {
 		throw InvalidInputException(

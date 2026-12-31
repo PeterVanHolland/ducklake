@@ -1450,6 +1450,7 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	for (auto &file : parameters.files) {
 		RemapNameMap(file);
 		RemapPartition(table, file);
+		file.stored_name = catalog.RespellPath(file.file_name, table.DataPath());
 	}
 	transaction.AppendFiles(table.GetTableId(), std::move(parameters.files));
 }

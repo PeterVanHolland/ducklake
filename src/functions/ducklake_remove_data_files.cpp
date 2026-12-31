@@ -37,7 +37,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	// paths are matched with the separators of the platform, a registered path keeps the separators it was given
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto normalize = [&](const string &p) {
-		return fs.ConvertSeparators(p);
+		return fs.ConvertSeparators(transaction.GetCatalog().RespellPath(p));
 	};
 	// the files of each path in list order
 	unordered_map<string, vector<idx_t>> committed_by_path;

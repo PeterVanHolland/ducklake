@@ -1,0 +1,40 @@
+# name: test/sql/quack/relative_data_path_branch_commit.test
+# description: On Quack a commit through a branch attach looks a relative data path up between its two branch listings
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0,
+	DATA_PATH CASE WHEN '{TEST_DIR}'[1] = '/' THEN repeat('../', len(string_split('{WORKING_DIRECTORY}', '/')) - 1)
+	|| '{TEST_DIR}'[2:] ELSE '{TEST_DIR}' END || '/{BASE_TEST_NAME}_files/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SELECT count(*) FROM dev.t
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO dev.t SELECT range FROM range(100)
+
+query I
+SELECT list(CASE WHEN query LIKE '%inherits_data_path%' THEN 'data files' ELSE 'branch rows' END ORDER BY timestamp)
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%inherits_data_path%' OR query LIKE '%ducklake_branch;%'
+----
+[branch rows, data files, branch rows]

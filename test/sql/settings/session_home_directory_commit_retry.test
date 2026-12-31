@@ -1,0 +1,66 @@
+# name: test/sql/settings/session_home_directory_commit_retry.test
+# description: A commit that is retried rewrites its delete file in a data path below the home directory of the session
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+# the database has another home directory, so whatever misses the setting of the session shows up there
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/home_commit_retry_global'
+
+statement ok
+SET home_directory = '{TEST_DIR}'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '~/home_commit_retry/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+USE ducklake
+
+statement ok
+CREATE TABLE t (i INTEGER)
+
+statement ok
+INSERT INTO t SELECT range FROM range(100)
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/home_commit_retry/**')
+----
+1
+
+# a commit that is retried writes its delete file again below the home directory of the session
+statement ok
+CREATE TABLE other (x INTEGER)
+
+statement ok
+DELETE FROM t WHERE i >= 60 AND i < 80
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM t WHERE i >= 80 AND i < 100
+
+statement ok con2
+SET home_directory = '{TEST_DIR}'
+
+statement ok con2
+INSERT INTO ducklake.other VALUES (1)
+
+statement ok
+COMMIT
+
+query II
+SELECT count(*), sum(i) FROM t
+----
+60	1770
+
+query II
+SELECT (SELECT count(*) FROM glob('{TEST_DIR}/home_commit_retry/**')),
+       (SELECT count(*) FROM glob('{TEST_DIR}/home_commit_retry_global/**'))
+----
+3	0

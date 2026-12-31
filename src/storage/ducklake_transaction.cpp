@@ -940,6 +940,13 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	if (connection) {
 		GetConnection();
 	}
+	for (auto &entry : created_table_calls) {
+		// a table that the transaction dropped again is not refused
+		if (!entry.second.error.empty() && GetLocalEntryById(entry.first)) {
+			Rollback();
+			throw BinderException("%s", entry.second.error);
+		}
+	}
 	if (!expiry_filters.empty() && !ExpiresSnapshotsOnCommit()) {
 		try {
 			lock_guard<mutex> guard(snapshot_tag_lock);
@@ -4179,6 +4186,35 @@ void DuckLakeTransaction::CreateEntry(unique_ptr<CatalogEntry> entry) {
 	set.CreateEntry(std::move(entry));
 }
 
+void DuckLakeTransaction::TrackExpressionCalls(ClientContext &context, DuckLakeTableEntry &table) {
+	auto &tracked = created_table_calls[table.GetTableId()];
+	// a name that no longer resolves can resolve again
+	tracked.unbound = false;
+	tracked.error.clear();
+	for (auto &calls : table.GetExpressionCalls(context)) {
+		tracked.names.insert(calls.names.begin(), calls.names.end());
+		tracked.unbound = tracked.unbound || calls.unbound;
+		if (tracked.error.empty()) {
+			tracked.error = calls.error;
+		}
+	}
+}
+
+void DuckLakeTransaction::RetrackExpressionCalls(ClientContext &context, const Identifier &name) {
+	vector<TableIndex> tables;
+	for (auto &entry : created_table_calls) {
+		if (entry.second.CanResolve(name)) {
+			tables.push_back(entry.first);
+		}
+	}
+	for (auto &table_id : tables) {
+		auto table = GetLocalEntryById(table_id);
+		if (table) {
+			TrackExpressionCalls(context, table->Cast<DuckLakeTableEntry>());
+		}
+	}
+}
+
 void DuckLakeTransaction::DropSchema(DuckLakeSchemaEntry &schema) {
 	auto &new_schemas = state->new_schemas;
 	auto schema_id = schema.GetSchemaId();
@@ -4314,6 +4350,7 @@ void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry)
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY: {
 		auto macro_schema_id = entry.ParentSchema().Cast<DuckLakeSchemaEntry>().GetSchemaId();
+		auto macro_name = entry.name;
 		auto local_entry = GetTransactionLocalEntry(entry.type, macro_schema_id, entry.name);
 		if (local_entry) {
 			DropLocalEntry(GetNewMacroMap(entry.type), macro_schema_id, entry.name);
@@ -4322,6 +4359,8 @@ void DuckLakeTransaction::DropEntry(ClientContext &context, CatalogEntry &entry)
 		} else {
 			DropTableMacro(entry.Cast<DuckLakeTableMacroEntry>());
 		}
+		// what called the macro can resolve in another database now
+		RetrackExpressionCalls(context, macro_name);
 		break;
 	}
 	case CatalogType::SCHEMA_ENTRY:
@@ -4381,7 +4420,7 @@ bool DuckLakeTransaction::IsRenamed(CatalogEntry &entry) {
 	}
 }
 
-void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
+void DuckLakeTransaction::AlterEntry(ClientContext &context, CatalogEntry &entry, unique_ptr<CatalogEntry> new_entry) {
 	if (ducklake_catalog.OnBranch()) {
 		ducklake_catalog.ThrowUnsupportedOnBranch("schema changes");
 	}
@@ -4392,7 +4431,7 @@ void DuckLakeTransaction::AlterEntry(CatalogEntry &entry, unique_ptr<CatalogEntr
 	metadata_manager->OnEntryChanged(*new_entry);
 	switch (entry.type) {
 	case CatalogType::TABLE_ENTRY:
-		AlterEntryInternal(entry.Cast<DuckLakeTableEntry>(), std::move(new_entry));
+		AlterEntryInternal(context, entry.Cast<DuckLakeTableEntry>(), std::move(new_entry));
 		break;
 	case CatalogType::VIEW_ENTRY:
 		AlterEntryInternal(entry.Cast<DuckLakeViewEntry>(), std::move(new_entry));
@@ -4427,11 +4466,15 @@ static void HandleRenameOldEntry(DuckLakeCatalogSet &entries, const Identifier &
 	}
 }
 
-void DuckLakeTransaction::AlterEntryInternal(DuckLakeTableEntry &table, unique_ptr<CatalogEntry> new_entry) {
+void DuckLakeTransaction::AlterEntryInternal(ClientContext &context, DuckLakeTableEntry &table,
+                                             unique_ptr<CatalogEntry> new_entry) {
 	auto &new_table = new_entry->Cast<DuckLakeTableEntry>();
 	state->local_changes.SetOutdatedStatsTable(table.GetTableId(), new_table);
 	auto &entries = GetOrCreateTransactionLocalEntries(table);
 	entries.CreateEntry(std::move(new_entry));
+	if (duckdb::IsTransactionLocal(table.GetTableId())) {
+		TrackExpressionCalls(context, new_table);
+	}
 	switch (new_table.GetLocalChange().type) {
 	case LocalChangeType::RENAMED: {
 		HandleRenameOldEntry(entries, table.name, new_table.name, table.GetTableId(), table.IsTransactionLocal(),

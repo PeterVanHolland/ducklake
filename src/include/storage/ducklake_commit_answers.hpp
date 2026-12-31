@@ -51,7 +51,7 @@ public:
 				continue;
 			}
 			try {
-				context->BlockingInterruptCheck();
+				context->InterruptCheck();
 			} catch (std::exception &ex) {
 				// the request that runs the commit goes on
 				ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, ErrorData(ex)).Throw();

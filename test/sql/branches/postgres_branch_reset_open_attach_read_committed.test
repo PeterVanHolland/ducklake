@@ -24,26 +24,26 @@ SELECT * FROM postgres_query('meta', 'SELECT current_setting(''transaction_isola
 ----
 read committed
 
-# a statement reads the branch rows that stand when it runs, the dry run of an open transaction lists by the reset rows
+# a transaction of the attach keeps one snapshot, its dry run of an expiry lists by the rows before the reset
 statement ok
-SET VARIABLE open_dry_run = '[3, 6]'
+SET VARIABLE open_dry_run = '[3, 4, 6]'
 
 set variable open_dry_run <variable:open_dry_run>
 
-# a scan lists the branches at its head read and again behind its file list
+# a scan lists the branches at its head read alone
 statement ok
-SET VARIABLE scan_reads = 3
+SET VARIABLE scan_reads = 2
 
 set variable scan_reads <variable:scan_reads>
 
 include test/template/branch_reset_open_attach_own_snapshot.test_template
 
-# a statement reads what is committed when it runs, the row of the branch id is gone and the statement is refused
-statement error con1
+# the open transaction reads the dropped commit on to its end, also by the name
+query IIII con1
 SELECT (SELECT id FROM at_new.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_new.t),
     (SELECT list(snapshot_id ORDER BY snapshot_id) FROM at_new.snapshots()),
     (SELECT list(i ORDER BY i) FROM at_new.t AT (VERSION => 'dev'))
 ----
-The branch "dev" that DuckLake "at_new" is attached at was reset: detach and attach it again
+5	[1, 2, 3, 4, 30, 40, 55]	[0, 1, 2, 3, 4, 5]	[1, 2, 3, 4, 30, 40, 55]
 
 include test/template/branch_reset_open_attach_fork.test_template

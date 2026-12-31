@@ -72,6 +72,12 @@ set variable reader_sib at_sib
 
 include test/template/branch_merge_into_parent_open_readers.test_template
 
+# the read of the transaction of kid is refused as its next transaction is, the row of kid is gone
+statement error con_kid
+SELECT (SELECT id FROM at_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM at_kid.t)
+----
+The branch "kid" that DuckLake "at_kid" is attached at was dropped
+
 # a delete of the row kid inserted is refused before it scans, its commit rolls back
 statement error con_kid
 DELETE FROM at_kid.t WHERE i = 20

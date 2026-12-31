@@ -162,6 +162,12 @@ set variable reader_sib read_sib
 
 include test/template/branch_merge_into_parent_open_readers.test_template
 
+# the transaction of kid reads the server as it was ahead of the merge
+query II con_kid
+SELECT (SELECT id FROM read_kid.current_snapshot()), (SELECT list(i ORDER BY i) FROM read_kid.t)
+----
+6	[1, 2, 3, 12, 20]
+
 statement ok con_kid
 COMMIT
 

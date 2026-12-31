@@ -29,6 +29,7 @@ public:
 		return false;
 	}
 	bool ShowsConcurrentCommits() const override;
+	void StartBranchTransaction(Connection &connection) override;
 	bool InsertsInlinedRowsAfterBatch(idx_t row_count) const override;
 	idx_t MaxIdentifierLength() const override {
 		return 63;

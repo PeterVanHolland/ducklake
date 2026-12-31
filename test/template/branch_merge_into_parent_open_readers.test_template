@@ -53,9 +53,3 @@ query II con_sib
 SELECT (SELECT id FROM {reader_sib}.current_snapshot()), (SELECT list(i ORDER BY i) FROM {reader_sib}.t)
 ----
 5	[1, 2, 3, 11, 12]
-
-# the read of the transaction of kid is refused as its next transaction is, the row of kid is gone
-statement error con_kid
-SELECT (SELECT id FROM {reader_kid}.current_snapshot()), (SELECT list(i ORDER BY i) FROM {reader_kid}.t)
-----
-The branch "kid" that DuckLake "{reader_kid}" is attached at was dropped

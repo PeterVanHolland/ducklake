@@ -164,6 +164,7 @@ endloop
 # the flush in autocommit waits at its read of the inlined data tables, a reset to the fork and a rebase leave the name
 onlyif threadid=0
 onlyif event=fork
+onlyif catalog=quack
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
@@ -171,6 +172,7 @@ The branch "b_fork" that DuckLake "held" is attached at was reset: detach and at
 
 onlyif threadid=0
 onlyif event=rebase
+onlyif catalog=quack
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
@@ -178,6 +180,7 @@ The branch "b_rebase" that DuckLake "held" is attached at was reset: detach and 
 
 onlyif threadid=0
 onlyif event=out
+onlyif catalog=quack
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
@@ -186,6 +189,7 @@ The branch "b_out" that DuckLake "held" is attached at was reset: detach and att
 # a drop and a merge leave no row of the name
 onlyif threadid=0
 onlyif event=drop
+onlyif catalog=quack
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
@@ -193,6 +197,7 @@ The branch "b_drop" that DuckLake "held" is attached at was dropped
 
 onlyif threadid=0
 onlyif event=merge
+onlyif catalog=quack
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
@@ -207,14 +212,34 @@ SELECT * FROM ducklake_flush_inlined_data('held')
 ----
 <REGEX>:.*transaction\.\nThe branch "b_own" that DuckLake "held" is attached at was reset: detach and attach it again.*
 
-# on PostgreSQL the commit of a branch whose catalog reads at READ COMMITTED is refused before that
+# on PostgreSQL the flush holds one snapshot: its commit is refused at READ COMMITTED, a dropped table ends its read
 onlyif threadid=0
-onlyif event=own
+skipif event=fork
+skipif event=drop
+skipif event=out
 onlyif catalog=postgres
 statement error
 SELECT * FROM ducklake_flush_inlined_data('held')
 ----
 <REGEX>:.*transaction\.\nA DuckLake attached at a branch does not support writes while .* READ COMMITTED yet.*
+
+onlyif threadid=0
+skipif event=own
+skipif event=rebase
+skipif event=merge
+skipif event=out
+onlyif catalog=postgres
+statement error
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
+<REGEX>:.*relation .*ducklake_inlined_data_1_\d+_\d+.* does not exist.*
+
+onlyif threadid=0
+onlyif event=out
+onlyif catalog=postgres
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('held')
+----
 
 loop wait 0 60
 
@@ -279,6 +304,7 @@ CALL disable_logging()
 
 # behind the event the refused flush listed the branches behind its last read, the last statement it sent
 skipif event=own
+onlyif catalog=quack
 query T
 SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THEN 'branches' ELSE 'read' END
     ORDER BY timestamp)[-2:] FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'held'
@@ -287,6 +313,7 @@ SELECT list(CASE WHEN query LIKE '%parent_branch_snapshot%ducklake_branch;%' THE
 
 # the flush that went on listed the branches behind its files and once more at the end of its plan, its row stands
 onlyif event=own
+onlyif catalog=quack
 query II
 SELECT count(*) FILTER (WHERE previous LIKE '%data_path_is_relative%'),
        count(*) FILTER (WHERE previous LIKE '%parent_branch_snapshot%ducklake_branch;%')
@@ -295,6 +322,13 @@ FROM (SELECT query, lag(query) OVER (ORDER BY timestamp) AS previous
 WHERE query LIKE '%parent_branch_snapshot%ducklake_branch;%'
 ----
 1	1
+
+onlyif catalog=postgres
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog = 'held' AND query LIKE '%parent_branch_snapshot%ducklake_branch;%'
+----
+1
 
 # the flush of the table that is left out read no file list, the listing in its plan refused it
 onlyif event=out

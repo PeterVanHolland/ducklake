@@ -882,8 +882,8 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	if (read_info.chain) {
 		// the table entry lists the inlined data tables of the attached chain
 		files = ListCommittedFiles(transaction);
-	} else if (transaction.GetMetadataManager().IsRemote()) {
-		// a remote list returns the inlined rows with it, so the tables are listed from its response
+	} else if (transaction.GetMetadataManager().IsRemote() || read_info.dated_by_earlier_files) {
+		// a remote list returns the inlined rows with it, a revert refuses inlined rows that a flush could move
 		files = ListCommittedFiles(transaction);
 		inlined_data_tables =
 		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);

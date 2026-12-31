@@ -1,0 +1,137 @@
+# name: test/sql/data_inlining/postgres_inlined_row_probe_failure.test
+# description: A question to the PostgreSQL server that fails with its connection or waits for a lock has no answer
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/pg_inlined_row_probe_failure', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CREATE MACRO probe_statements() AS (
+	SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_inlined_row_probe%'
+)
+
+# the server compresses 40 equal bytes, so only it can tell that 400 such values fit a page and 508 do not
+statement ok
+CREATE TABLE run_400 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(400) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE run_508 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(508) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.run_400 AS FROM run_400
+
+statement ok
+CREATE TABLE dl.run_508 AS FROM run_508
+
+# a short row is inlined without a question, which creates the table of the inlined rows
+statement ok
+INSERT INTO dl.run_508 ("0") VALUES ('short')
+
+# with an answer the row of 400 values is inlined and the row of 508 goes to a file
+query III
+SELECT probe_statements(), (SELECT count(*) FROM ducklake_list_files('dl', 'run_400')),
+       (SELECT count(*) FROM ducklake_list_files('dl', 'run_508'))
+----
+4	0	1
+
+# the pool of the metadata catalog keeps one connection, which the insert holds, so the question gets none
+statement ok
+SELECT * FROM postgres_configure_pool(catalog_name='__ducklake_metadata_dl', max_connections=1, acquire_mode='try')
+
+statement ok
+INSERT INTO dl.run_400 FROM run_400
+
+# without an answer the row that is too wide is inlined as before, and the server refuses it at the commit
+statement error
+INSERT INTO dl.run_508 FROM run_508
+----
+row is too big
+
+query II
+SELECT probe_statements(), try_failures FROM postgres_configure_pool() WHERE catalog_name = '__ducklake_metadata_dl'
+----
+6	2
+
+# with this setting a new connection takes its server connection at its BEGIN, which waits for the pool in vain
+statement ok
+SELECT * FROM postgres_configure_pool(
+	catalog_name='__ducklake_metadata_dl', max_connections=1, acquire_mode='wait', wait_timeout_millis=100
+)
+
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok
+INSERT INTO dl.run_400 FROM run_400
+
+statement ok
+SET immediate_transaction_mode = false
+
+query I
+SELECT probe_statements()
+----
+6
+
+statement ok
+SELECT * FROM postgres_configure_pool(
+	catalog_name='__ducklake_metadata_dl', max_connections=64, acquire_mode='force', wait_timeout_millis=30000
+)
+
+# the question gives up while another session holds a lock that its table needs
+statement ok holder
+BEGIN
+
+statement ok holder
+CALL postgres_execute('pg', 'LOCK TABLE pg_catalog.pg_attribute IN SHARE MODE')
+
+statement ok
+INSERT INTO dl.run_400 FROM run_400
+
+statement error
+INSERT INTO dl.run_508 FROM run_508
+----
+row is too big
+
+# both statements returned while the other session held its lock, and the row that fits is inlined
+query III
+SELECT (SELECT * FROM postgres_query('pg', 'SELECT count(*) FROM pg_locks
+            WHERE relation = ''pg_catalog.pg_attribute''::regclass AND mode = ''ShareLock'' AND granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())')),
+       (SELECT count(*) FROM dl.run_400), (SELECT count(*) FROM ducklake_list_files('dl', 'run_400'))
+----
+1	4	0
+
+statement ok holder
+ROLLBACK
+
+query I
+SELECT probe_statements()
+----
+10
+
+# every row that fits is inlined, with an answer or without one
+query IIII
+SELECT (SELECT count(*) FROM dl.run_400), (SELECT count(*) FROM ducklake_list_files('dl', 'run_400')),
+       (SELECT count(*) FROM dl.run_508), (SELECT count(*) FROM ducklake_list_files('dl', 'run_508'))
+----
+4	0	2	1

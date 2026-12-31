@@ -1,0 +1,41 @@
+# name: benchmark/micro/write/insert_inlined_probed_rows.benchmark
+# description: 300 inlined single-row INSERTs into a table of 400 VARCHAR columns, each value 40 bytes that compress
+# group: [write]
+
+name Insert Inlined Probed Rows
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument lake probed_inlined_v1
+
+argument work probed_inlined_work
+
+argument wide_columns 400
+
+argument wide_types ['VARCHAR']
+
+argument wide_rows 1
+
+argument wide_inlining 10
+
+include benchmark/micro/fixtures/wide_table.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# A PostgreSQL catalog cannot tell whether such a row fits a page and asks the server with each INSERT
+run
+@for n in range(300)
+INSERT INTO lake.wide SELECT rpad(COLUMNS(*), 40, 'x') FROM wide_source;
+@end
+
+# A data file means a row was not inlined
+result_query IIII
+SELECT (SELECT count(*) FROM lake.wide), (SELECT sum(length(c0)) + sum(length(c399)) FROM lake.wide),
+(SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'wide'),
+(SELECT count(*) FROM ducklake_list_files('lake', 'wide'))
+----
+300	24000	400	0

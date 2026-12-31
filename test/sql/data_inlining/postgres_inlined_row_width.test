@@ -1,0 +1,379 @@
+# name: test/sql/data_inlining/postgres_inlined_row_width.test
+# description: A PostgreSQL catalog inlines a row that can fit a page and writes the rows to files when one cannot
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/pg_inlined_row_width', DATA_INLINING_ROW_LIMIT 10)
+
+# a row has 8160 bytes, the header takes 24 of them and the internal columns three times 8, which leaves 8112
+statement ok
+CREATE TABLE dl.bigint_1014 AS PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.bigint_1015 AS PIVOT (SELECT i, i AS v FROM range(1015) t(i)) ON i USING first(v)
+
+# a NULL adds a mask to the header of a row that fills the page without it
+statement ok
+CREATE TABLE dl.null_in_1014 AS SELECT * REPLACE (NULL::BIGINT AS "0") FROM dl.bigint_1014
+
+# an update carries the row id behind the values
+statement ok
+UPDATE dl.bigint_1014 SET "0" = 7
+
+statement ok
+INSERT INTO dl.bigint_1014 SELECT b.* FROM dl.bigint_1014 b, range(9)
+
+# one row that is too wide sends all rows of the insert to a file
+statement ok
+CREATE TABLE dl.one_wide_row AS FROM dl.bigint_1015 LIMIT 0
+
+statement ok
+INSERT INTO dl.one_wide_row
+SELECT CASE WHEN r = 1 THEN COLUMNS(* EXCLUDE (r)) END FROM (SELECT * FROM dl.bigint_1015, range(2) x(r) ORDER BY r)
+
+# the types of a fixed size in 78 groups of 104 bytes, only the INTERVAL is aligned by a padding
+statement ok
+CREATE TABLE dl.fixed_78 AS PIVOT (
+	SELECT i, true AS a, false AS b, uuid() AS c, 1::TINYINT AS d, 2::SMALLINT AS e, true AS f, false AS g,
+	       3::UTINYINT AS h, 4::USMALLINT AS j, 5 AS k, 6::FLOAT AS l, 7::UINTEGER AS m, i AS n, 8::DOUBLE AS o,
+	       TIME '12:34:56' AS p, TIMETZ '12:34:56+00' AS q, INTERVAL 1 DAY AS s
+	FROM range(78) t(i)
+) ON i USING first(a) AS a, first(b) AS b, first(c) AS c, first(d) AS d, first(e) AS e, first(f) AS f, first(g) AS g,
+	first(h) AS h, first(j) AS j, first(k) AS k, first(l) AS l, first(m) AS m, first(n) AS n, first(o) AS o,
+	first(p) AS p, first(q) AS q, first(s) AS s
+
+statement ok
+CREATE TABLE dl.fixed_78_and_1 AS SELECT *, true AS z FROM dl.fixed_78
+
+# a TIME WITH TIME ZONE takes 12 bytes, a REAL fills the 16
+statement ok
+CREATE TABLE dl.timetz_507 AS PIVOT (
+	SELECT i, TIMETZ '12:34:56+00' AS q, 9::FLOAT AS r FROM range(507) t(i)
+) ON i USING first(q) AS q, first(r) AS r
+
+statement ok
+CREATE TABLE dl.timetz_507_and_1 AS SELECT *, true AS z FROM dl.timetz_507
+
+# the types of 8, of 4 and of 2 bytes, each in a row of its own that is too wide by 24, 16 and 8 bytes
+statement ok
+CREATE TABLE dl.eight_bytes_1017 AS SELECT * FROM
+	(PIVOT (SELECT i, 7::UINTEGER AS v FROM range(339) t(i)) ON i USING first(v) AS m),
+	(PIVOT (SELECT i, 8::DOUBLE AS v FROM range(339) t(i)) ON i USING first(v) AS o),
+	(PIVOT (SELECT i, TIME '12:34:56' AS v FROM range(339) t(i)) ON i USING first(v) AS p)
+
+statement ok
+CREATE TABLE dl.four_bytes_1432 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(600) t(i)) ON i USING first(v) AS n),
+	(PIVOT (SELECT i, 3::UTINYINT AS v FROM range(208) t(i)) ON i USING first(v) AS h),
+	(PIVOT (SELECT i, 4::USMALLINT AS v FROM range(208) t(i)) ON i USING first(v) AS j),
+	(PIVOT (SELECT i, 5 AS v FROM range(208) t(i)) ON i USING first(v) AS k),
+	(PIVOT (SELECT i, 6::FLOAT AS v FROM range(208) t(i)) ON i USING first(v) AS l)
+
+statement ok
+CREATE TABLE dl.two_bytes_1060 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS n),
+	(PIVOT (SELECT i, 1::TINYINT AS v FROM range(30) t(i)) ON i USING first(v) AS d),
+	(PIVOT (SELECT i, 2::SMALLINT AS v FROM range(30) t(i)) ON i USING first(v) AS e)
+
+# a value of 23 bytes stays in the row behind a header of one byte, one of 24 bytes leaves a pointer of 18 bytes
+statement ok
+CREATE TABLE dl.short_122 AS PIVOT (
+	SELECT i, 'abcdefghijklmnopqrstuvw' AS v, 'abcdefghijklmnopqrstuvw'::BLOB AS w, 'abcdefghijklmnopqrstuvwx' AS x
+	FROM range(122) t(i)
+) ON i USING first(v) AS v, first(w) AS w, first(x) AS x
+
+statement ok
+CREATE TABLE dl.short_123 AS PIVOT (
+	SELECT i, 'abcdefghijklmnopqrstuvw' AS v, 'abcdefghijklmnopqrstuvw'::BLOB AS w, 'abcdefghijklmnopqrstuvwx' AS x
+	FROM range(123) t(i)
+) ON i USING first(v) AS v, first(w) AS w, first(x) AS x
+
+# a value under 32 bytes is not compressed below the pointer, whatever it holds
+statement ok
+CREATE TABLE dl.run_31_450 AS PIVOT (SELECT i, repeat('x', 31) AS v FROM range(450) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.run_31_451 AS PIVOT (SELECT i, repeat('x', 31) AS v FROM range(451) t(i)) ON i USING first(v)
+
+# a longer value counts 12 bytes and its bytes that are no copies, here one, the server needs 16
+statement ok
+CREATE TABLE dl.run_506 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(506) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.run_625 AS PIVOT (SELECT i, repeat('x', 40) AS v FROM range(625) t(i)) ON i USING first(v)
+
+# five such bytes count 17 bytes, the server needs 20
+statement ok
+CREATE TABLE dl.literals_5_405 AS
+PIVOT (SELECT i, 'abcd' || repeat('x', 30) AS v FROM range(405) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.literals_5_478 AS
+PIVOT (SELECT i, 'abcd' || repeat('x', 30) AS v FROM range(478) t(i)) ON i USING first(v)
+
+# six count like the pointer
+statement ok
+CREATE TABLE dl.literals_6_451 AS
+PIVOT (SELECT i, 'abcde' || repeat('x', 30) AS v FROM range(451) t(i)) ON i USING first(v)
+
+# a repeated sequence of two bytes is no copy
+statement ok
+CREATE TABLE dl.pairs_450 AS
+PIVOT (SELECT i, 'ab0ab1ab2ab3ab4ab5ab6ab7ab8ab9ab' AS v FROM range(450) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.pairs_451 AS
+PIVOT (SELECT i, 'ab0ab1ab2ab3ab4ab5ab6ab7ab8ab9ab' AS v FROM range(451) t(i)) ON i USING first(v)
+
+# decimals of 5, 2, 0, 1, 1, 3, 3, 2, 5 and 2 digits of base 10000 in 104 groups of 78 bytes
+statement ok
+CREATE TABLE dl.decimals_104 AS PIVOT (
+	SELECT i, 123456789012345.678::DECIMAL(18,3) AS a, -1234.567::DECIMAL(18,3) AS b, 0::DECIMAL(18,3) AS c,
+	       0.001::DECIMAL(18,3) AS d, 1000000::DECIMAL(18,3) AS e, 12345.6::DECIMAL(38,1) AS g,
+	       99999999.9::DECIMAL(38,1) AS h, 1.0001::DECIMAL(18,6) AS j, 987654321098765.432::DECIMAL(18,3) AS k,
+	       5678.123::DECIMAL(18,3) AS l
+	FROM range(104) t(i)
+) ON i USING first(a) AS a, first(b) AS b, first(c) AS c, first(d) AS d, first(e) AS e, first(g) AS g, first(h) AS h,
+	first(j) AS j, first(k) AS k, first(l) AS l
+
+statement ok
+CREATE TABLE dl.decimals_104_and_1 AS SELECT *, true AS z FROM dl.decimals_104
+
+# a decimal of 11 digits takes 25 bytes and leaves the pointer
+statement ok
+CREATE TABLE dl.decimal_wide_450 AS PIVOT (
+	SELECT i, 1234567890123456789012345678901234567.8::DECIMAL(38,1) AS v FROM range(450) t(i)
+) ON i USING first(v)
+
+statement ok
+CREATE TABLE dl.decimal_wide_451 AS PIVOT (
+	SELECT i, 1234567890123456789012345678901234567.8::DECIMAL(38,1) AS v FROM range(451) t(i)
+) ON i USING first(v)
+
+# the types that are stored as text in 52 groups of 156 bytes
+statement ok
+CREATE TABLE dl.text_52 AS PIVOT (
+	SELECT i, 12345678901234::UBIGINT AS a, -7::HUGEINT AS b, 123456789012345::UHUGEINT AS c,
+	       '12:34:56'::TIME_NS AS d, DATE '2024-03-17' AS e, TIMESTAMP '2024-03-17 12:45:09' AS f,
+	       TIMESTAMP_S '2024-03-17 12:45:09' AS j, TIMESTAMP_MS '2024-03-17 12:45:09' AS k,
+	       TIMESTAMP_NS '2024-03-17 12:45:09' AS l, [1, 2] AS m, {'a': 1} AS n, MAP {'k': 1} AS o
+	FROM range(52) t(i)
+) ON i USING first(a) AS a, first(b) AS b, first(c) AS c, first(d) AS d, first(e) AS e, first(f) AS f, first(j) AS j,
+	first(k) AS k, first(l) AS l, first(m) AS m, first(n) AS n, first(o) AS o
+
+statement ok
+CREATE TABLE dl.text_52_and_1 AS SELECT *, true AS z FROM dl.text_52
+
+# a nested value with a VARIANT or with a TIMESTAMP WITH TIME ZONE counts one byte, its text is not known
+statement ok
+CREATE TABLE dl.unknown_1008 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, i::INTEGER::VARIANT AS v FROM range(5) t(i)) ON i USING first(v) AS v),
+	(SELECT [1::VARIANT] AS w, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS t, [TIMESTAMPTZ '2024-03-17 12:45:09+00'] AS u)
+
+statement ok
+CREATE TABLE dl.unknown_1113 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, i::INTEGER::VARIANT AS v FROM range(113) t(i)) ON i USING first(v) AS v)
+
+# a TIMESTAMP WITH TIME ZONE counts the pointer, the text of another session can be longer than the 22 bytes here
+statement ok
+CREATE TABLE dl.zoned_1004 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS v FROM range(4) t(i)) ON i USING first(v) AS t)
+
+statement ok
+CREATE TABLE dl.zoned_1007 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, TIMESTAMPTZ '2024-03-17 12:45:09+00' AS v FROM range(4) t(i)) ON i USING first(v) AS t),
+	(PIVOT (SELECT i, '2024-03-17 12:45:09+00'::TIMESTAMPTZ_NS AS v FROM range(3) t(i)) ON i USING first(v) AS u)
+
+# a NULL adds a mask of a bit per column to the header, which takes 144 bytes with 968 columns and 152 with 969
+statement ok
+CREATE TABLE dl.null_965 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(929) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, INTERVAL 1 DAY AS v FROM range(35) t(i)) ON i USING first(v) AS n),
+	(SELECT NULL::INTEGER AS z)
+
+statement ok
+CREATE TABLE dl.null_966 AS SELECT * FROM
+	(PIVOT (SELECT i, i AS v FROM range(932) t(i)) ON i USING first(v) AS b),
+	(PIVOT (SELECT i, INTERVAL 1 DAY AS v FROM range(33) t(i)) ON i USING first(v) AS n),
+	(SELECT NULL::INTEGER AS z)
+
+statement ok
+CREATE TABLE dl.null_966_and_8 AS SELECT * REPLACE (INTERVAL 1 DAY AS "0_b") FROM dl.null_966
+
+query II
+SELECT t.table_name, count(f.data_file_id)
+FROM __ducklake_metadata_dl.ducklake_table t
+LEFT JOIN __ducklake_metadata_dl.ducklake_data_file f USING (table_id)
+GROUP BY ALL ORDER BY ALL
+----
+bigint_1014	0
+bigint_1015	1
+decimal_wide_450	0
+decimal_wide_451	1
+decimals_104	0
+decimals_104_and_1	1
+eight_bytes_1017	1
+fixed_78	0
+fixed_78_and_1	1
+four_bytes_1432	1
+literals_5_405	0
+literals_5_478	1
+literals_6_451	1
+null_965	0
+null_966	0
+null_966_and_8	1
+null_in_1014	1
+one_wide_row	1
+pairs_450	0
+pairs_451	1
+run_31_450	0
+run_31_451	1
+run_506	0
+run_625	1
+short_122	0
+short_123	1
+text_52	0
+text_52_and_1	1
+timetz_507	0
+timetz_507_and_1	1
+two_bytes_1060	1
+unknown_1008	0
+unknown_1113	1
+zoned_1004	0
+zoned_1007	1
+
+query III
+SELECT count(*), sum("0"), sum("1013") FROM dl.bigint_1014
+----
+10	70	10130
+
+query II
+SELECT count(*), sum("1014") FROM dl.bigint_1015
+----
+1	1014
+
+query III
+SELECT count(*), count("0"), sum("1014") FROM dl.one_wide_row
+----
+2	1	1014
+
+query II
+SELECT "77_n", "77_s" FROM dl.fixed_78_and_1
+----
+77	1 day
+
+query III
+SELECT "0_a", "103_j", (SELECT "0" FROM dl.decimal_wide_451) FROM dl.decimals_104_and_1
+----
+123456789012345.678	1.000100	1234567890123456789012345678901234567.8
+
+query II
+SELECT "51_f", "51_o" FROM dl.text_52_and_1
+----
+2024-03-17 12:45:09	{k=1}
+
+query IIII
+SELECT "4_v", w, epoch(t), (SELECT "112_v" FROM dl.unknown_1113) FROM dl.unknown_1008
+----
+4	[1]	1710679509.0	112
+
+query III
+SELECT length("450"), (SELECT length("624") FROM dl.run_625), (SELECT length("477") FROM dl.literals_5_478)
+FROM dl.pairs_451
+----
+32	40	34
+
+query IIII
+SELECT (SELECT "338_p" FROM dl.eight_bytes_1017), (SELECT "207_l" FROM dl.four_bytes_1432),
+       (SELECT "29_e" FROM dl.two_bytes_1060), (SELECT "506_q" FROM dl.timetz_507_and_1)
+----
+12:34:56	6.0	2	12:34:56+00
+
+query II
+SELECT epoch("3_t"), "2_u" = '2024-03-17 12:45:09+00'::TIMESTAMPTZ_NS FROM dl.zoned_1007
+----
+1710679509.0	true
+
+query II
+SELECT "0_b", "0_n" FROM dl.null_966_and_8
+----
+1 day	1 day
+
+# before 2.0 a row has an end snapshot, which is NULL until the delete of the row sets it
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_row_width_old CASCADE')
+
+statement ok
+DETACH pg
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (
+	DATA_PATH '{DATA_PATH}/pg_inlined_row_width_old', METADATA_SCHEMA 'inlined_row_width_old',
+	DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10
+)
+
+# the header of a new row has the mask, 152 bytes with 1002 columns
+statement ok
+CREATE TABLE old.bigint_999 AS PIVOT (SELECT i, i AS v FROM range(999) t(i)) ON i USING first(v)
+
+statement ok
+CREATE TABLE old.bigint_1000 AS PIVOT (SELECT i, i AS v FROM range(1000) t(i)) ON i USING first(v)
+
+# the row of a NULL value keeps the mask when it is deleted
+statement ok
+CREATE TABLE old.null_998 AS
+SELECT *, NULL::INTEGER AS z FROM (PIVOT (SELECT i, i AS v FROM range(998) t(i)) ON i USING first(v))
+
+statement ok
+CREATE TABLE old.null_999 AS SELECT *, NULL::INTEGER AS z FROM old.bigint_999
+
+query IIII
+SELECT (SELECT count(*) FROM ducklake_list_files('old', 'bigint_999')),
+       (SELECT count(*) FROM ducklake_list_files('old', 'bigint_1000')),
+       (SELECT count(*) FROM ducklake_list_files('old', 'null_998')),
+       (SELECT count(*) FROM ducklake_list_files('old', 'null_999'))
+----
+0	1	0	1
+
+statement ok
+DELETE FROM old.null_998
+
+statement ok
+DELETE FROM old.null_999
+
+statement ok
+UPDATE old.bigint_999 SET "0" = 7
+
+query IIII
+SELECT (SELECT count(*) FROM old.null_998), (SELECT count(*) FROM old.null_999), sum("0"), sum("998")
+FROM old.bigint_999
+----
+0	0	7	998
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA inlined_row_width_old CASCADE')

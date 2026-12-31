@@ -258,8 +258,8 @@ public:
 	virtual bool TypeIsNativelySupported(const LogicalType &type);
 	//! Check if a type supports data inlining on this metadata backend
 	virtual bool SupportsInlining(const LogicalType &type);
-	//! Check if the inlined data tables of this metadata backend can store the values of the chunk
-	virtual bool CanInlineValues(DataChunk &chunk);
+	//! Check if the inlined data tables of this metadata backend can store the first column_count columns of the chunk
+	virtual bool CanInlineValues(ClientContext &context, DataChunk &chunk, idx_t column_count);
 	//! Check if this metadata manager supports the DuckDB Appender API for fast inserts
 	//! Returns true for DuckDB and SQLite metadata, false for Postgres and Quack
 	virtual bool SupportsAppender() const {
@@ -770,6 +770,10 @@ public:
 	static string FormatInlinedDataInsert(const Identifier &inlined_table_name, idx_t row_id_start,
 	                                      bool has_preserved_row_ids, const vector<int64_t> *row_ids,
 	                                      const vector<string> &cells_per_row, bool row_visibility, idx_t branch_id);
+	//! The tuples of inlined rows with their internal columns, before 2.0 as new or as ended rows
+	static vector<string> InlinedDataTuples(idx_t row_id_start, bool has_preserved_row_ids,
+	                                        const vector<int64_t> *row_ids, const vector<string> &cells_per_row,
+	                                        bool row_visibility, idx_t branch_id, bool ended = false);
 	//! The prefix of the name of every inlined deletion table
 	static constexpr const char *INLINED_DELETION_TABLE_PREFIX = "ducklake_inlined_delete_";
 	//! Static deterministic name of the per-table inlined deletion table.
@@ -839,6 +843,9 @@ public:
 	static optional_idx ParseInlinedTableName(const string &name, idx_t &schema_version, optional_idx &branch_id);
 	static string InlinedTableDdlSql(const Identifier &table_name, const string &column_defs,
 	                                 const DuckLakeInlinedColNames &col_names, bool row_visibility);
+	//! The column definitions of an inlined data table, the columns of the table between its internal columns
+	static string InlinedTableColumnsSql(const string &column_defs, const DuckLakeInlinedColNames &col_names,
+	                                     bool row_visibility);
 	DuckLakeInlinedColNames InlinedColNames() const;
 	static string InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name, idx_t schema_version,
 	                                            bool row_visibility, idx_t branch_id);
@@ -1534,6 +1541,7 @@ protected:
 	bool CanInlineColumn(const Identifier &name, const LogicalType &type);
 	string GetInliningObstacle(const Identifier &name, const LogicalType &type);
 	string GetColumnType(const DuckLakeColumnInfo &col);
+	string GetColumnType(const LogicalType &column_type);
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories

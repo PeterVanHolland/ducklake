@@ -206,7 +206,7 @@ bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
 	return true;
 }
 
-bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
+bool DuckLakeMetadataManager::CanInlineValues(ClientContext &context, DataChunk &chunk, idx_t column_count) {
 	return true;
 }
 
@@ -7213,7 +7213,10 @@ string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) 
 }
 
 string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
-	auto column_type = DuckLakeTypes::FromColumnInfo(col);
+	return GetColumnType(DuckLakeTypes::FromColumnInfo(col));
+}
+
+string DuckLakeMetadataManager::GetColumnType(const LogicalType &column_type) {
 	if (!TypeIsNativelySupported(column_type)) {
 		// scalars including VARIANT get a backend type, nested types are stored as text
 		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
@@ -7298,16 +7301,19 @@ DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
 
 string DuckLakeMetadataManager::InlinedTableDdlSql(const Identifier &table_name, const string &column_defs,
                                                    const DuckLakeInlinedColNames &col_names, bool row_visibility) {
+	return StringUtil::Format("CREATE TABLE IF NOT EXISTS {METADATA_CATALOG}.%s(%s);", table_name,
+	                          InlinedTableColumnsSql(column_defs, col_names, row_visibility));
+}
+
+string DuckLakeMetadataManager::InlinedTableColumnsSql(const string &column_defs,
+                                                       const DuckLakeInlinedColNames &col_names, bool row_visibility) {
 	if (!row_visibility) {
-		return StringUtil::Format("CREATE TABLE IF NOT EXISTS {METADATA_CATALOG}.%s(%s BIGINT, %s BIGINT, "
-		                          "%s BIGINT, %s);",
-		                          table_name, col_names.row_id, col_names.begin_snapshot, col_names.end_snapshot,
-		                          column_defs);
+		return StringUtil::Format("%s BIGINT, %s BIGINT, %s BIGINT, %s", col_names.row_id, col_names.begin_snapshot,
+		                          col_names.end_snapshot, column_defs);
 	}
 	// the branch column comes last with a default, so a migrated table and a fresh one coincide
-	return StringUtil::Format("CREATE TABLE IF NOT EXISTS {METADATA_CATALOG}.%s(%s BIGINT, %s BIGINT, %s, %s BIGINT "
-	                          "DEFAULT 0);",
-	                          table_name, col_names.row_id, col_names.begin_snapshot, column_defs, col_names.branch_id);
+	return StringUtil::Format("%s BIGINT, %s BIGINT, %s, %s BIGINT DEFAULT 0", col_names.row_id,
+	                          col_names.begin_snapshot, column_defs, col_names.branch_id);
 }
 
 string DuckLakeMetadataManager::InlinedTableRegistrationTuple(idx_t table_id, const Identifier &table_name,
@@ -7768,9 +7774,8 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	if (!row_visibility) {
 		projections.push_back("NULL");
 	}
-	for (idx_t c = 0; c < data.ColumnCount(); c++) {
-		projections.push_back(
-		    DuckLakeUtil::InlinedStorageExpression(metadata_manager, "col" + to_string(c + 1), data.Types()[c]));
+	for (auto &expression : DuckLakeUtil::InlinedStorageExpressions(metadata_manager, data.Types())) {
+		projections.push_back(expression);
 	}
 	if (row_visibility) {
 		projections.push_back(to_string(snapshot.branch_id));
@@ -7948,6 +7953,16 @@ string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inline
 	if (cells_per_row.empty()) {
 		return string();
 	}
+	auto tuples =
+	    InlinedDataTuples(row_id_start, has_preserved_row_ids, row_ids, cells_per_row, row_visibility, branch_id);
+	return InsertValuesSql(SQLIdentifier::ToString(inlined_table_name), tuples);
+}
+
+vector<string> DuckLakeMetadataManager::InlinedDataTuples(idx_t row_id_start, bool has_preserved_row_ids,
+                                                          const vector<int64_t> *row_ids,
+                                                          const vector<string> &cells_per_row, bool row_visibility,
+                                                          idx_t branch_id, bool ended) {
+	const string end_snapshot = ended ? "{SNAPSHOT_ID}" : "NULL";
 	idx_t row_id = row_id_start;
 	vector<string> tuples;
 	tuples.reserve(cells_per_row.size());
@@ -7960,15 +7975,13 @@ string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inline
 		} else {
 			emit_rid = static_cast<int64_t>(row_id++);
 		}
-		// the birth branch follows the cells from 2.0 on, the NULL end precedes them before
-		if (row_visibility) {
-			tuples.push_back(
-			    StringUtil::Format("(%lld, {SNAPSHOT_ID}, %s, %d)", emit_rid, cells_per_row[i], branch_id));
-		} else {
-			tuples.push_back(StringUtil::Format("(%lld, {SNAPSHOT_ID}, NULL, %s)", emit_rid, cells_per_row[i]));
-		}
+		// the birth branch follows the cells from 2.0 on, the end snapshot precedes them before
+		tuples.push_back(
+		    row_visibility
+		        ? StringUtil::Format("(%lld, {SNAPSHOT_ID}, %s, %d)", emit_rid, cells_per_row[i], branch_id)
+		        : StringUtil::Format("(%lld, {SNAPSHOT_ID}, %s, %s)", emit_rid, end_snapshot, cells_per_row[i]));
 	}
-	return InsertValuesSql(SQLIdentifier::ToString(inlined_table_name), tuples);
+	return tuples;
 }
 
 //! Ends the latest version each deleted row id has on the branch of the commit before it, with no companion probe since

@@ -7,3 +7,4 @@ lake_prefix=add_files_small
 title=DuckLake Add Small Files
 constraint=NULL
 files=1000
+paths=getvariable('source') || '/**/*.parquet'

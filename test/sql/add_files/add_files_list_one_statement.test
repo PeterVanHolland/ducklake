@@ -1,0 +1,70 @@
+# name: test/sql/add_files/add_files_list_one_statement.test
+# description: ducklake_add_data_files reads the files of a list of paths with one metadata statement
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+# the insert and the flush create the directory of the table
+statement ok
+INSERT INTO lake.t VALUES (0)
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+loop k 1 5
+
+statement ok
+COPY (SELECT {k} AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/f{k}.parquet'
+
+endloop
+
+# an empty list adds nothing
+statement ok
+CALL ducklake_add_data_files('lake', 't', []::VARCHAR[])
+
+query I
+SELECT count(*) FROM lake.t
+----
+1
+
+statement ok
+CALL enable_logging('QueryLog')
+
+# two paths, a glob over the four files and a path that the glob gave already
+statement ok
+CALL ducklake_add_data_files('lake', 't', [
+    '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/f3.parquet',
+    '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/f1.parquet',
+    '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/f*.parquet',
+    '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/f2.parquet'
+])
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND contains(message, 'parquet_full_metadata(')
+----
+1
+
+# every file once, in the order of the list
+query I
+SELECT i FROM lake.t ORDER BY rowid
+----
+0
+3
+1
+2
+4

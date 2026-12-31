@@ -1,0 +1,11 @@
+# name: benchmark/micro/ingest/add_files_path_list.benchmark
+# description: Add 1000 small parquet files with one ducklake_add_data_files call that lists their paths
+# group: [ingest]
+
+# chr(61) is the equals sign of a hive directory, a template parameter can hold only one
+template benchmark/ingest/add_files_small_files.benchmark.in
+lake_prefix=add_files_path_list
+title=DuckLake Add Files Path List
+constraint=NULL
+files=1000
+paths=list_transform(range(getvariable('file_count')), lambda i: concat(getvariable('source'), '/col_long_name_001', chr(61), i, '/data_0.parquet'))

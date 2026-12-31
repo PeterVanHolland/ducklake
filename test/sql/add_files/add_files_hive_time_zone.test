@@ -1,0 +1,119 @@
+# name: test/sql/add_files/add_files_hive_time_zone.test
+# description: a hive value of a time zone column has to name its UTC offset, every scan parses it in its own session
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_time_zone')
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, ts TIMESTAMPTZ)
+
+# a time stamp and a date without an offset are another instant in every time zone
+statement ok
+COPY (SELECT 1 AS id, '2024-01-01 00:00:00' AS ts) TO '{DATA_PATH}/hive_tz_add_none' (FORMAT parquet, PARTITION_BY (ts))
+
+statement error
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_tz_add_none/*/*.parquet', hive_partitioning => true)
+----
+value "2024-01-01 00:00:00", but this value has no UTC offset, which the column type "TIMESTAMP WITH TIME ZONE" needs
+
+statement ok
+COPY (SELECT 1 AS id, '2024-01-01' AS ts) TO '{DATA_PATH}/hive_tz_add_date' (FORMAT parquet, PARTITION_BY (ts))
+
+statement error
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_tz_add_date/*/*.parquet', hive_partitioning => true)
+----
+value "2024-01-01", but this value has no UTC offset, which the column type "TIMESTAMP WITH TIME ZONE" needs
+
+# the hive value also replaces a column that the file holds
+statement ok
+COPY (SELECT 1 AS id, '2024-01-01 00:00:00' AS ts) TO '{DATA_PATH}/hive_tz_add_held'
+(FORMAT parquet, PARTITION_BY (ts), WRITE_PARTITION_COLUMNS true)
+
+statement error
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_tz_add_held/*/*.parquet',
+hive_partitioning => true)
+----
+value "2024-01-01 00:00:00", but this value has no UTC offset, which the column type "TIMESTAMP WITH TIME ZONE" needs
+
+query I
+SELECT count(*) FROM ducklake.t
+----
+0
+
+# an offset, a time zone name, an infinity and NULL are the same in every time zone
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		(1, '2024-01-01 00:00:00+00'),
+		(2, '2024-01-01 00:00:00 Asia/Tokyo'),
+		(3, 'infinity'),
+		(4, NULL)
+	) v(id, ts)
+) TO '{DATA_PATH}/hive_tz_add_named' (FORMAT parquet, PARTITION_BY (ts))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_tz_add_named/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	2023-12-31 16:00:00-08
+2	2023-12-31 07:00:00-08
+3	infinity
+4	NULL
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+query II
+SELECT id, ts::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	2024-01-01 09:00:00+09
+2	2024-01-01 00:00:00+09
+3	infinity
+4	NULL
+
+# a time with time zone
+statement ok
+CREATE TABLE ducklake.tt (id INTEGER, t TIMETZ)
+
+statement ok
+COPY (SELECT 1 AS id, '10:00:00' AS t) TO '{DATA_PATH}/hive_tz_add_time' (FORMAT parquet, PARTITION_BY (t))
+
+statement error
+CALL ducklake_add_data_files('ducklake', 'tt', '{DATA_PATH}/hive_tz_add_time/*/*.parquet', hive_partitioning => true)
+----
+value "10:00:00", but this value has no UTC offset, which the column type "TIME WITH TIME ZONE" needs
+
+statement ok
+COPY (SELECT 1 AS id, '10:00:00+00' AS t) TO '{DATA_PATH}/hive_tz_add_timez' (FORMAT parquet, PARTITION_BY (t))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'tt', '{DATA_PATH}/hive_tz_add_timez/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, t::VARCHAR FROM ducklake.tt
+----
+1	10:00:00+00
+
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+query II
+SELECT id, t::VARCHAR FROM ducklake.tt
+----
+1	10:00:00+00

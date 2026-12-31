@@ -191,7 +191,8 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
 FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, 4, 401, 1)')
                  AS in_batch,
              min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, %')
-                 < min(position) FILTER (WHERE statement LIKE '%deleted_row_list%') AS before_end
+                 < min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_visibility %')
+                     AS before_end
       FROM batch_statements('dev', 2)),
      (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'
                               AND query LIKE '%, 4, col1, 1 FROM inlined_data /* 1 rows */') AS behind_batch
@@ -202,11 +203,11 @@ true
 # the end names the version the update replaced and the branch in its three places
 query I
 SELECT count(*) FROM batch_statements('dev', 2)
-WHERE statement LIKE 'WITH deleted_row_list(deleted_row_id) AS ( VALUES (20) ) INSERT INTO %'
-  AND statement LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
-  AND statement LIKE '%t._ducklake_begin_snapshot, 4 FROM %ducklake_inlined_data_1_2_1 t JOIN ( SELECT %'
-  AND statement LIKE '%AND v._ducklake_branch_id = 1 AND v._ducklake_begin_snapshot < 4 GROUP BY %'
-  AND statement LIKE '%WHERE t._ducklake_branch_id = 1'
+WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_visibility %'
+  AND statement LIKE '%end_snapshot) SELECT 1, 1, v._ducklake_row_id, 1, %'
+  AND statement LIKE '%, 1, MAX(v._ducklake_begin_snapshot), 4 FROM %ducklake_inlined_data_1_2_1 v WHERE %'
+  AND statement LIKE '%WHERE v.%_ducklake_row_id% IN ((20)) AND v._ducklake_branch_id = 1 AND %'
+  AND statement LIKE '%AND v._ducklake_begin_snapshot < 4 GROUP BY %'
 ----
 1
 

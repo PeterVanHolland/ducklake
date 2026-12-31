@@ -1,0 +1,55 @@
+# name: test/sql/data_inlining/inlined_time_zone_text_rows.test
+# description: Inlined values with a time zone keep their instant in a session time zone, also in more rows than a batch of VALUES text takes
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the offset of this zone had seconds in 1800, and the local time of the largest value lies beyond the range
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_time_zone_text_rows', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.r (k INTEGER, v TIMESTAMPTZ, l TIMESTAMPTZ[])
+
+statement ok
+INSERT INTO dl.r SELECT i, t, [t] FROM (SELECT i, CASE WHEN i = 0 THEN TIMESTAMPTZ '294247-01-10 04:00:54.775806+00' ELSE TIMESTAMPTZ '1800-01-01 00:00:00+00' + INTERVAL (i) HOUR END AS t FROM range(150) r(i))
+
+query I
+SELECT file_count FROM ducklake_table_info('dl')
+----
+0
+
+query II
+SELECT epoch_us(v), epoch_us(l[1]) FROM dl.r WHERE k = 0
+----
+9223372036854775806	9223372036854775806
+
+query III
+SELECT count(*), sum(epoch_us(v) - (-5364662400000000 + k * 3600000000::BIGINT)), sum(epoch_us(l[1]) - (-5364662400000000 + k * 3600000000::BIGINT)) FROM dl.r WHERE k > 0
+----
+149	0	0
+
+# another session zone reads the same instants
+statement ok
+SET TimeZone = 'America/New_York'
+
+query II
+SELECT epoch_us(v), epoch_us(l[1]) FROM dl.r WHERE k = 0
+----
+9223372036854775806	9223372036854775806
+
+query III
+SELECT count(*), sum(epoch_us(v) - (-5364662400000000 + k * 3600000000::BIGINT)), sum(epoch_us(l[1]) - (-5364662400000000 + k * 3600000000::BIGINT)) FROM dl.r WHERE k > 0
+----
+149	0	0

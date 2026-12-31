@@ -3788,8 +3788,10 @@ static string InlinedAggregatesSelectList(const vector<reference<const DuckLakeC
 			// COLLATE takes VARCHAR itself, a type over it like JSON is cast first
 			bound_expr = DuckLakeUtil::WithBinaryCollation(source_type.HasAlias() ? col_expr + "::VARCHAR" : col_expr);
 		}
-		select_list += StringUtil::Format(", MIN(%s)::VARCHAR, MAX(%s)::VARCHAR, COUNT(%s), %s", bound_expr, bound_expr,
-		                                  col_expr, nan_expr);
+		// the text of a bound must not follow the time zone and calendar of the session
+		select_list += StringUtil::Format(
+		    ", %s, %s, COUNT(%s), %s", DuckLakeUtil::TimeZoneTextExpression("MIN(" + bound_expr + ")", source_type),
+		    DuckLakeUtil::TimeZoneTextExpression("MAX(" + bound_expr + ")", source_type), col_expr, nan_expr);
 	}
 	return select_list;
 }

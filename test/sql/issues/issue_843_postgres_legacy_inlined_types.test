@@ -10,6 +10,8 @@ require json
 
 require postgres_scanner
 
+require icu
+
 require-env DUCKLAKE_CI
 
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
@@ -37,6 +39,12 @@ CREATE TABLE dl.nested (id INTEGER, s VARCHAR, l INTEGER[], m MAP(VARCHAR, INTEG
 statement ok
 INSERT INTO dl.nested VALUES (1, 'x', [1, 2], MAP {'a': 1}, {'a': 5})
 
+statement ok
+CREATE TABLE dl.zoned (id INTEGER, tz TIMESTAMPTZ)
+
+statement ok
+INSERT INTO dl.zoned VALUES (1, TIMESTAMPTZ '294247-01-10 04:00:54.775806+00'), (2, TIMESTAMPTZ '1800-01-01 00:00:00+00'), (3, NULL)
+
 # DuckLake 0.3 created these columns with their native Postgres types
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_1_1 ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8''), ALTER COLUMN j TYPE JSON USING convert_from(j, ''UTF8'')::JSON, ALTER COLUMN d TYPE DATE USING d::DATE, ALTER COLUMN ts TYPE TIMESTAMP USING ts::TIMESTAMP, ALTER COLUMN tz TYPE TIMESTAMPTZ USING tz::TIMESTAMPTZ, ALTER COLUMN f TYPE DOUBLE PRECISION USING f::DOUBLE PRECISION')
@@ -48,7 +56,14 @@ statement ok
 CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_2_3 ALTER COLUMN s TYPE VARCHAR USING convert_from(s, ''UTF8'')')
 
 statement ok
+CALL postgres_execute('__ducklake_metadata_dl', 'ALTER TABLE ducklake_inlined_data_3_4 ALTER COLUMN tz TYPE TIMESTAMPTZ USING tz::TIMESTAMPTZ')
+
+statement ok
 DETACH dl
+
+# the local time of the largest TIMESTAMPTZ is beyond the range in this zone, whose offset had seconds in 1800
+statement ok
+SET TimeZone = 'Asia/Tokyo'
 
 # the migration to 1.1 converts the column types, the migration to 2.0 follows the flush below
 statement ok
@@ -65,6 +80,13 @@ query IIIII
 SELECT id, s, l, m, st FROM dl.nested ORDER BY id
 ----
 1	x	[1, 2]	{a=1}	{'a': 5}
+
+query II
+SELECT id, epoch_us(tz) FROM dl.zoned ORDER BY id
+----
+1	9223372036854775806
+2	-5364662400000000
+3	NULL
 
 query I
 SELECT * FROM postgres_query('__ducklake_metadata_dl', 'SELECT pg_typeof(s)::TEXT FROM ducklake_inlined_data_2_3')
@@ -104,3 +126,10 @@ query IIIII
 SELECT id, s, l, m, st FROM dl.nested ORDER BY id
 ----
 1	x	[1, 2]	{a=1}	{'a': 5}
+
+query II
+SELECT id, epoch_us(tz) FROM dl.zoned ORDER BY id
+----
+1	9223372036854775806
+2	-5364662400000000
+3	NULL

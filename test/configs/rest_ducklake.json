@@ -36,7 +36,9 @@
         "test/sql/compaction/merge_adjacent_empty_tables.test",
         "test/sql/compaction/compaction_candidate_tables.test",
         "test/sql/compaction/merge_adjacent_inlined_deletion_lookup.test",
+        "test/sql/compaction/merge_adjacent_old_schema_versions.test",
         "test/sql/data_inlining/inlined_commit_append.test",
+        "test/sql/data_inlining/flush_inlined_tables_concurrent.test",
         "test/sql/data_inlining/flush_inlined_tables_per_schema_version.test",
         "test/sql/data_inlining/flush_inlined_tables_shared_schema_version.test",
         "test/sql/data_inlining/expire_deletes_inlined_rows_at_commit.test",
@@ -265,6 +267,7 @@
       "paths": [
         "test/sql/alter/multi_alter_same_column_transaction.test",
         "test/sql/data_inlining/data_inlining_flush_transaction_delete.test",
+        "test/sql/data_inlining/flush_inlined_tables_failed_alter.test",
         "test/sql/data_inlining/flush_renamed_in_transaction.test",
         "test/sql/data_inlining/flush_replaced_delete_file.test",
         "test/sql/transaction/scan_estimate_flushed_rows.test",

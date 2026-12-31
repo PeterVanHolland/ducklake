@@ -896,17 +896,19 @@ transaction_t DuckLakeTransaction::GetActiveQuery() const {
 }
 
 shared_ptr<DuckLakeSchemaCacheEntry>
-DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+DuckLakeTransaction::PinSchemaCacheEntry(idx_t schema_version, shared_ptr<DuckLakeSchemaCacheEntry> entry,
+                                         TableIndex table_id) {
 	if (!entry) {
 		// LCOV_EXCL_START
 		return entry;
 		// LCOV_EXCL_STOP
 	}
-	return schema_pins->Pin(GetActiveQuery(), schema_version, std::move(entry));
+	return schema_pins->Pin(GetActiveQuery(), schema_version, std::move(entry), table_id);
 }
 
-shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEntry(idx_t schema_version) {
-	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEntry(idx_t schema_version,
+                                                                                   TableIndex table_id) {
+	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version, table_id);
 }
 
 void DuckLakeTransaction::ClearSchemaCachePins() {

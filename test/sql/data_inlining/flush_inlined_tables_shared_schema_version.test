@@ -1,5 +1,5 @@
 # name: test/sql/data_inlining/flush_inlined_tables_shared_schema_version.test
-# description: flushing the tables of one schema version one call at a time in a transaction loads the version once
+# description: flushing altered tables of one schema version one call at a time in a transaction loads the version once
 # group: [data_inlining]
 
 require ducklake
@@ -13,16 +13,16 @@ test-env DATA_PATH {TEST_DIR}
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_shared_schema_version', DATA_INLINING_ROW_LIMIT 10)
 
-# two schema versions create four tables each
+# two schema versions create five tables each
 loop v 1 3
 
 statement ok
 BEGIN
 
-loop i 1 5
+loop i 1 6
 
 statement ok
-CREATE TABLE lake.t${v}_${i}(a INT)
+CREATE TABLE lake.t{v}_{i}(a INT)
 
 endloop
 
@@ -46,10 +46,10 @@ COMMIT
 
 loop v 1 3
 
-loop i 1 5
+loop i 1 6
 
 statement ok
-INSERT INTO lake.t${v}_${i} VALUES (${v} * 10 + ${i})
+INSERT INTO lake.t{v}_{i} VALUES ({v} * 10 + {i})
 
 endloop
 
@@ -61,9 +61,29 @@ INSERT INTO lake.s1 VALUES (1)
 statement ok
 INSERT INTO lake.s2 VALUES (2)
 
-# a later schema version makes the three versions historical
+# one commit alters every table behind its inlined row
 statement ok
-CREATE TABLE lake.current(a INT)
+BEGIN
+
+loop v 1 3
+
+loop i 1 6
+
+statement ok
+ALTER TABLE lake.t{v}_{i} ADD COLUMN b INT
+
+endloop
+
+endloop
+
+statement ok
+ALTER TABLE lake.s1 ADD COLUMN b INT
+
+statement ok
+ALTER TABLE lake.s2 ADD COLUMN b INT
+
+statement ok
+COMMIT
 
 # attach again so that no catalog of an old schema version is cached
 statement ok
@@ -80,10 +100,10 @@ BEGIN
 
 loop v 1 3
 
-loop i 1 5
+loop i 1 6
 
 query I
-SELECT rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 't${v}_${i}')
+SELECT rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 't{v}_{i}')
 ----
 1
 
@@ -104,40 +124,37 @@ SELECT rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 's2')
 statement ok
 COMMIT
 
-# the first call of a version that created four tables loads the version whole, so the later calls find their table,
-# the current version is loaded whole once, and the two tables of the small version load alone
+# of a version with five tables the first three load alone and the fourth loads the version whole, which the fifth
+# finds, the two tables of the small version load alone and the current version is loaded whole once
 query II
 SELECT count(*) FILTER (WHERE query NOT LIKE '%tbl.table_id IN (%'),
 	count(*) FILTER (WHERE query LIKE '%tbl.table_id IN (%')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 WHERE query LIKE '%ducklake_table tbl%'
 ----
-3	2
-
-# every version is counted once, at the first call that loads it
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%COUNT(DISTINCT table_id)%'
-----
-3
+3	8
 
 statement ok
 CALL disable_logging()
 
-query I
-SELECT * FROM lake.t1_1
-----
-11
+loop v 1 3
 
-query I
-SELECT * FROM lake.t2_4
-----
-24
+loop i 1 6
 
-query I
+query II
+SELECT a - {v} * 10 - {i}, b FROM lake.t{v}_{i}
+----
+0	NULL
+
+endloop
+
+endloop
+
+query II
 SELECT * FROM lake.s1 UNION ALL SELECT * FROM lake.s2 ORDER BY ALL
 ----
-1
-2
+1	NULL
+2	NULL
 
 query I
 SELECT count(*) FROM ducklake_list_files('lake', 't2_4')

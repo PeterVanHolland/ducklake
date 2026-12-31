@@ -154,11 +154,11 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
 class DuckLakeSchemaPinState {
 public:
-	//! The entry that the query reads for the schema version, if it has pinned one
-	shared_ptr<DuckLakeSchemaCacheEntry> GetQueryEntry(transaction_t query, idx_t schema_version);
-	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
+	//! The entry that the query reads for the schema version, or for a table loaded alone, if it has pinned one
+	shared_ptr<DuckLakeSchemaCacheEntry> GetQueryEntry(transaction_t query, idx_t schema_version, TableIndex table_id);
+	//! Pins the entry and returns the entry that the query reads for the version or the table, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
-	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry, TableIndex table_id);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 
@@ -172,8 +172,8 @@ private:
 	unordered_map<DuckLakeSchemaCacheEntry *, shared_ptr<DuckLakeSchemaCacheEntry>> pins;
 	//! The query of query_entries
 	transaction_t entries_query = MAXIMUM_QUERY_ID;
-	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
-	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
+	//! One entry per schema version, or per table of one that was loaded alone, so that a query reads one set
+	map<pair<idx_t, TableIndex>, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -583,9 +583,16 @@ private:
 	//! The inlining limit of the options and the setting
 	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	unique_ptr<DuckLakeCatalogSet> BuildCatalogSet(DuckLakeTransaction &transaction, DuckLakeCatalogInfo catalog);
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	//! Look up (or load) an entry with the table at a given snapshot, the other tables can be missing in it
+	shared_ptr<DuckLakeSchemaCacheEntry> GetTableCacheEntry(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                                        TableIndex table_id);
+	//! The entry that answers for the table at a schema version without a load, nullptr if there is none
+	shared_ptr<DuckLakeSchemaCacheEntry> FindTableCacheEntry(DuckLakeTransaction &transaction, idx_t schema_version,
+	                                                         TableIndex table_id);
 	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
 	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
@@ -599,6 +606,8 @@ private:
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
 	string SchemaCacheKey(idx_t schema_version) const;
+	//! The key of an entry that was loaded for the table without the rest of its schema version
+	string TableCacheKey(idx_t schema_version, TableIndex table_id) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for
 	struct SharedLoad {
@@ -680,6 +689,8 @@ private:
 	mutex cache_entries_lock;
 	//! The schema and record count entries this DuckLake put in the object cache, an expired one was evicted
 	unordered_map<string, weak_ptr<ObjectCacheEntry>> cache_entries;
+	//! The tables that were loaded without the rest of their schema version, also once their entry was evicted
+	unordered_map<idx_t, set<TableIndex>> table_loads;
 	vector<TrackedStatsEntry> stats_cache_entries;
 	//! The number of tracked entries at which the evicted ones are forgotten
 	idx_t cache_entries_prune_size = 64;

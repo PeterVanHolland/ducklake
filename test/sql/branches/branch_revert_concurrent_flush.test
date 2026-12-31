@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_concurrent_flush.test
-# description: a revert behind a flush that its transaction misses is refused and lands whole in a new transaction
+# description: a revert behind a flush that its transaction misses reads the inlined data tables the flush has kept
 # group: [branches]
 
 require ducklake

@@ -19,10 +19,10 @@ statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl
 
 statement ok
-CREATE TABLE dl.t (v INTEGER, s VARCHAR)
+CREATE TABLE dl.t (v INTEGER, s VARCHAR, w INTEGER)
 
 statement ok
-INSERT INTO dl.t VALUES (5, 'bbb'), (7, 'ccc')
+INSERT INTO dl.t VALUES (5, 'bbb', 5), (7, 'ccc', 7)
 
 statement ok
 DETACH dl
@@ -33,8 +33,8 @@ UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET min_value =
 WHERE column_id = 1
 
 statement ok rest_db:rest_server_con
-UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET max_value = 'd', max_is_exact = false
-WHERE column_id = 2
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats
+SET max_value = CASE column_id WHEN 2 THEN 'd' ELSE '9' END, max_is_exact = false WHERE column_id IN (2, 3)
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl
@@ -43,6 +43,11 @@ query II
 SELECT min(v), max(v) FROM dl.t
 ----
 5	7
+
+query I
+SELECT max(w) FROM dl.t
+----
+7
 
 # the inexact bound of a string is still sent
 query II

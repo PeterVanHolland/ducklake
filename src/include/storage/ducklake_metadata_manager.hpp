@@ -1359,6 +1359,8 @@ public:
 		Identifier table;
 		idx_t table_id = 0;
 		bool present = false;
+		//! Whether the table still has the metadata column names of 1.0
+		bool has_v1_0_names = false;
 		bool has_branch_column = false;
 		bool has_end_column = false;
 		//! Whether a user column of the previous layout carries the name of the branch column
@@ -1376,6 +1378,7 @@ public:
 		vector<V2_0InlinedDeletionTable> deletion_tables;
 		bool has_companion = false;
 		bool Incomplete() const;
+		bool HasV1_0Names() const;
 	};
 	V2_0InlinedCompanion ProbeV2_0InlinedCompanion();
 	//! The step: the empty payloads and deletion tables of the previous shape go, the companion comes last

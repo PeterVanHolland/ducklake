@@ -1,0 +1,144 @@
+# name: test/sql/migration/v20_inlined_legacy_names.test
+# description: the migration to 2.0-dev1 renames the columns of inlined tables that a client of 1.0 created meanwhile
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.filled (i INTEGER)
+
+statement ok
+INSERT INTO dl.filled VALUES (7)
+
+statement ok
+CREATE TABLE dl.no_rows (i INTEGER)
+
+# a column of the user has one of the old names, the inlined table has the names of 1.1
+statement ok
+CREATE TABLE dl.old_name (i INTEGER, begin_snapshot INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.filled ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO dl.filled VALUES (8, 9)
+
+statement ok
+COMMIT
+
+# a commit of a client of 1.0 can record a later schema version than that of the inlined table it creates
+statement ok
+UPDATE meta.ducklake_schema_versions SET schema_version = 5 WHERE schema_version = 4
+
+statement ok
+UPDATE meta.ducklake_snapshot SET schema_version = 5 WHERE schema_version = 4
+
+# such a client can commit until the first batch of the migration has renamed the snapshot and file tables
+foreach first_batch no yes
+
+statement ok
+DELETE FROM meta.ducklake_schema_versions WHERE schema_version = 4
+
+foreach table,suffix snapshot,old snapshot_changes,old data_file,ranges delete_file,ranges
+
+onlyif first_batch=yes
+statement ok
+ALTER TABLE meta.ducklake_{table} RENAME TO ducklake_{table}_{suffix}
+
+endloop
+
+# a client of 1.0 gives the metadata columns of its inlined tables these names
+foreach inlined ducklake_inlined_data_1_1 ducklake_inlined_data_1_4 ducklake_inlined_data_2_2
+
+statement ok
+ALTER TABLE meta.{inlined} RENAME COLUMN _ducklake_row_id TO row_id
+
+statement ok
+ALTER TABLE meta.{inlined} RENAME COLUMN _ducklake_begin_snapshot TO begin_snapshot
+
+statement ok
+ALTER TABLE meta.{inlined} RENAME COLUMN _ducklake_end_snapshot TO end_snapshot
+
+endloop
+
+statement ok
+DETACH dl
+
+# the rows are found under the old names too, the flush that the refusal asks for names the catalog as a string
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS "it's" (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', AUTOMATIC_MIGRATION TRUE)
+----
+<REGEX>:.*inlined data table ducklake_inlined_data_1_1 holds rows.*run CALL ducklake_flush_inlined_data\('it''s'\).*
+
+# the refused catalog stays at 1.1 with the names of 1.1, so the flush finds the row
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.1')
+
+query III
+SELECT (SELECT value FROM dl.options() WHERE option_name = 'version'), (SELECT list((i, w) ORDER BY i) FROM dl.filled),
+    (SELECT count(*) FROM dl.no_rows)
+----
+1.1	[(7, NULL), (8, 9)]	0
+
+endloop
+
+statement ok
+INSERT INTO dl.old_name VALUES (3, 4)
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+# an empty table with the old names goes as it is, also with reserved names and beside a registration without its table
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN _ducklake_row_id TO row_id;
+ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN _ducklake_begin_snapshot TO begin_snapshot;
+ALTER TABLE meta.ducklake_inlined_data_2_2 RENAME COLUMN _ducklake_end_snapshot TO end_snapshot;
+ALTER TABLE meta.ducklake_inlined_data_2_2 ADD COLUMN _ducklake_end_snapshot INTEGER;
+ALTER TABLE meta.ducklake_inlined_data_2_2 ADD COLUMN _ducklake_branch_id INTEGER;
+DROP TABLE meta.ducklake_inlined_data_3_3;
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+query IIII
+SELECT (SELECT value FROM dl.options() WHERE option_name = 'version'), (SELECT list((i, w) ORDER BY i) FROM dl.filled),
+    (SELECT count(*) FROM dl.no_rows), (SELECT begin_snapshot FROM dl.old_name)
+----
+2.0-dev1	[(7, NULL), (8, 9)]	0	4
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_tables
+----
+0
+
+statement error
+SELECT * FROM meta.ducklake_inlined_data_2_2
+----
+Table with name ducklake_inlined_data_2_2 does not exist
+
+statement ok
+INSERT INTO dl.no_rows VALUES (8)
+
+query I
+SELECT i FROM dl.no_rows
+----
+8

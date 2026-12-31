@@ -1,0 +1,190 @@
+# name: test/sql/rest/rest_inlining_limits_postgres.test
+# description: A REST client writes rows to files that the PostgreSQL catalog of its server cannot inline
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a client connects to a catalog without limits, which the PostgreSQL catalog then replaces under its address
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rest_inlining_limits_first.db' AS first (DATA_PATH '{TEST_DIR}/rest_inlining_limits_first')
+
+statement ok
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('first', prefix := 'lake'))
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS unaware (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS srv (DATA_PATH '{DATA_PATH}/rest_inlining_limits_postgres')
+
+query I
+SELECT listen_uri = getvariable('rest_uri')
+FROM ducklake_rest_serve(
+	'srv', prefix := 'lake', port := regexp_extract(getvariable('rest_uri'), ':(\d+)/', 1)::INTEGER
+)
+----
+true
+
+query IIIII
+SELECT limits->>'$.max_identifier_length', limits->>'$.max_column_count', limits->>'$.system_column_names',
+       limits->>'$.unsupported_types', limits->>'$.nested_text_holds_nul'
+FROM (
+	SELECT response->'$.inlining_limits' AS limits
+	FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/config', '')
+)
+----
+63	1600	["tableoid","xmin","cmin","xmax","cmax","ctid"]	[{"id":"geometry"}]	false
+
+statement ok
+ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# the name of a system column
+statement ok
+CREATE TABLE dl.system_name (k INTEGER, xmin INTEGER)
+
+statement ok
+INSERT INTO dl.system_name VALUES (1, 5)
+
+# 1597 columns and the three of an inlined data table are the 1600 columns of a table
+statement ok
+CREATE TABLE dl.fits AS
+SELECT * FROM (PIVOT (SELECT 'c' || i AS k, 1 AS v FROM range(1597) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+CREATE TABLE dl.wide AS
+SELECT * FROM (PIVOT (SELECT 'c' || i AS k, 1 AS v FROM range(1598) r(i)) ON k USING first(v)) LIMIT 0
+
+statement ok
+INSERT INTO dl.fits (c0) VALUES (1)
+
+statement ok
+INSERT INTO dl.wide (c0) VALUES (1)
+
+# a nested value is stored as text, which cannot hold a NUL byte
+statement ok
+CREATE TABLE dl.nested (k INTEGER, v STRUCT(s VARCHAR))
+
+statement ok
+INSERT INTO dl.nested VALUES (1, {'s': 'a' || chr(0) || 'b'})
+
+statement ok
+INSERT INTO dl.nested VALUES (2, {'s': 'ab'})
+
+# names at the limit of 63 bytes, over it, and two that share their first 63 bytes
+statement ok
+CREATE TABLE dl.name_fits (k INTEGER, a_column_name_of_exactly_the_sixty_three_bytes_of_postgres_name INTEGER)
+
+statement ok
+INSERT INTO dl.name_fits VALUES (1, 5)
+
+statement ok
+CREATE TABLE dl.long_name (k INTEGER, a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam INTEGER)
+
+statement ok
+INSERT INTO dl.long_name VALUES (1, 5)
+
+statement ok
+CREATE TABLE dl.long_names (
+	k INTEGER,
+	a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam_a INTEGER,
+	a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam_b INTEGER
+)
+
+statement ok
+INSERT INTO dl.long_names VALUES (1, 5, 6)
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('srv') ORDER BY table_name
+----
+fits	0
+long_name	1
+long_names	1
+name_fits	0
+nested	1
+system_name	1
+wide	1
+
+query IIII
+SELECT (SELECT xmin FROM dl.system_name), (SELECT c0 FROM dl.wide),
+       (SELECT a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam FROM dl.long_name),
+       (
+           SELECT a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam_a +
+                  a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam_b
+           FROM dl.long_names
+       )
+----
+5	1	5	11
+
+query II
+SELECT k, v.s = 'a' || chr(0) || 'b' FROM dl.nested ORDER BY k
+----
+1	true
+2	false
+
+# the server refuses the rows of the client that does not know the limits
+statement error
+INSERT INTO unaware.system_name VALUES (2, 6)
+----
+cannot be inlined, because column "xmin" has the name of a system column of the metadata database
+
+statement error
+INSERT INTO unaware.wide (c0) VALUES (2)
+----
+The rows of table "wide" cannot be inlined, because it has more columns than an inlined data table can hold
+
+statement error
+INSERT INTO unaware.nested VALUES (3, {'s': 'c' || chr(0)})
+----
+The rows of table "nested" cannot be inlined, because the metadata database cannot store their values
+
+statement error
+INSERT INTO unaware.long_name VALUES (2, 6)
+----
+is longer than 63 bytes. Write them to data files, or set the data_inlining_row_limit of the table to 0
+
+# rows that the catalog can inline are accepted
+statement ok
+INSERT INTO unaware.nested VALUES (4, {'s': 'd'})
+
+query IIII
+SELECT (SELECT count(*) FROM srv.system_name), (SELECT count(*) FROM srv.wide),
+       (SELECT sum(a_column_name_of_one_byte_more_than_the_63_bytes_of_postgres_nam) FROM srv.long_name),
+       (SELECT list(k ORDER BY k) FROM srv.nested)
+----
+1	1	5	[1, 2, 4]
+
+# every table can be flushed
+statement ok
+CALL ducklake_flush_inlined_data('srv')
+
+query II
+SELECT table_name, file_count FROM ducklake_table_info('srv') ORDER BY table_name
+----
+fits	1
+long_name	1
+long_names	1
+name_fits	1
+nested	2
+system_name	1
+wide	1
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH unaware
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_uri'), '^(.*://[^/]+)', 1))

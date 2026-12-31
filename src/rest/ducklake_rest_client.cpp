@@ -134,6 +134,9 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 	auto response = Config(request);
 	defaults = std::move(response.defaults);
 	overrides = std::move(response.overrides);
+	if (response.inlining_limits) {
+		inlining_limits = std::move(*response.inlining_limits);
+	}
 	endpoints.clear();
 	for (auto &route : response.endpoints) {
 		endpoints.insert(route);

@@ -1,0 +1,259 @@
+# name: test/sql/rest/rest_inlining_limits.test
+# description: A REST client writes rows to files that the metadata database of its server cannot inline
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+# the metadata database of the server has limits for its inlined data tables
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"max_column_count": 8, "system_column_names": ["reserved"]}')
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+query IIIII
+SELECT limits->>'$.max_identifier_length', limits->>'$.max_column_count', limits->>'$.system_column_names',
+       limits->>'$.unsupported_types', limits->>'$.nested_text_holds_nul'
+FROM (
+	SELECT response->'$.inlining_limits' AS limits FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
+)
+----
+NULL	8	["reserved"]	[{"id":"geometry"}]	true
+
+# a server in front of the server passes the limits on
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+query IIIII
+SELECT limits->>'$.max_identifier_length', limits->>'$.max_column_count', limits->>'$.system_column_names',
+       limits->>'$.unsupported_types', limits->>'$.nested_text_holds_nul'
+FROM (
+	SELECT response->'$.inlining_limits' AS limits FROM ducklake_rest_request('{relay_server}', 'GET', '/v1/config', '')
+)
+----
+NULL	8	["reserved"]	[{"id":"geometry"}]	true
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# a column with the name of a system column
+statement ok
+CREATE TABLE dl.named (k INTEGER, reserved INTEGER)
+
+statement ok
+INSERT INTO dl.named VALUES (1, 10), (2, 20)
+
+# five columns and the three of an inlined data table reach the limit
+statement ok
+CREATE TABLE dl.five (a INTEGER, b INTEGER, c INTEGER, d INTEGER, e INTEGER)
+
+statement ok
+CREATE TABLE dl.six (a INTEGER, b INTEGER, c INTEGER, d INTEGER, e INTEGER, f INTEGER)
+
+statement ok
+INSERT INTO dl.five VALUES (1, 2, 3, 4, 5)
+
+statement ok
+INSERT INTO dl.six VALUES (1, 2, 3, 4, 5, 6)
+
+# a table that is created with its rows, in a statement and in a transaction
+statement ok
+CREATE TABLE dl.created AS SELECT 1 AS reserved
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.created_in_transaction (reserved INTEGER)
+
+statement ok
+INSERT INTO dl.created_in_transaction VALUES (1)
+
+statement ok
+COMMIT
+
+query II rest_db:rest_server_con
+SELECT table_name, file_count FROM ducklake_table_info('rest_lake') ORDER BY table_name
+----
+created	1
+created_in_transaction	1
+five	0
+named	1
+six	1
+
+# an updated row keeps its row id in the file
+statement ok
+UPDATE dl.named SET reserved = 21 WHERE k = 2
+
+query III
+SELECT k, reserved, rowid FROM dl.named ORDER BY k
+----
+1	10	0
+2	21	1
+
+query IIII
+SELECT (SELECT sum(reserved) FROM dl.created), (SELECT sum(reserved) FROM dl.created_in_transaction),
+       (SELECT sum(e) FROM dl.five), (SELECT sum(f) FROM dl.six)
+----
+1	1	5	6
+
+# rows inlined in the transaction cannot follow the table past a limit
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.five VALUES (6, 7, 8, 9, 10)
+
+statement error
+ALTER TABLE dl.five RENAME a TO reserved
+----
+not supported when column "reserved" has the name of a system column of the metadata database, commit the rows first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.five VALUES (6, 7, 8, 9, 10)
+
+statement error
+ALTER TABLE dl.five ADD COLUMN f INTEGER
+----
+the inlined data table would exceed the column limit of the metadata catalog
+
+statement ok
+ROLLBACK
+
+# the server refuses the rows of a client that does not know the limits of its metadata database
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"system_column_names": ["k"]}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (
+	DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files'
+)
+
+statement ok
+CREATE TABLE dl.late (k INTEGER)
+
+statement error
+INSERT INTO dl.late VALUES (1)
+----
+The rows of table "late" cannot be inlined, because column "k" has the name of a system column of the metadata database
+
+# the columns that the transaction of the client gives the table count
+statement ok
+CREATE TABLE dl.renamed (c INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.renamed RENAME c TO k
+
+statement ok
+INSERT INTO dl.renamed VALUES (1)
+
+statement error
+COMMIT
+----
+The rows of table "renamed" cannot be inlined, because column "k" has the name of a system column
+
+statement ok
+INSERT INTO dl.renamed VALUES (1)
+
+# rows that the client writes to a file are accepted
+statement ok
+INSERT INTO dl.late SELECT range FROM range(20)
+
+# a client that connects now knows the limits
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl_late
+
+statement ok
+INSERT INTO dl_late.late VALUES (100)
+
+query III rest_db:rest_server_con
+SELECT count(*), sum(k), (SELECT file_count FROM ducklake_table_info('rest_lake') WHERE table_name = 'late')
+FROM rest_lake.late
+----
+21	290	2
+
+# a catalog of version 1.0 that stores a VARIANT as bytes does not inline it
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"]}}')
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake (
+	DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files', DUCKLAKE_VERSION '1.0'
+)
+
+statement ok rest_db:rest_server_con
+CALL old_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE old_uri = (SELECT listen_uri FROM ducklake_rest_serve('old_lake'))
+
+set variable old_server <variable:rest_server_con:old_uri>
+
+query I
+SELECT response->>'$.inlining_limits.unsupported_types'
+FROM ducklake_rest_request('{old_server}', 'GET', '/v1/config', '')
+----
+[{"id":"variant"},{"id":"geometry"}]
+
+statement ok
+ATTACH 'ducklake:rest:{old_server}' AS old
+
+statement ok
+CREATE TABLE old.v (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO old.v VALUES (1, 42::INTEGER::VARIANT)
+
+query III
+SELECT id, v, variant_typeof(v) FROM old.v
+----
+1	42	INT32
+
+query II rest_db:rest_server_con
+SELECT (SELECT count(*) FROM ducklake_list_files('old_lake', 'v')),
+       (SELECT count(*) FROM __ducklake_metadata_old_lake.ducklake_inlined_data_tables)
+----
+1	0
+
+statement ok
+DETACH old
+
+statement ok
+DETACH dl_late
+
+statement ok
+DETACH dl
+
+statement ok rest_db:rest_server_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('old_uri'), '^(.*://[^/]+)', 1))
+
+include test/template/rest_teardown.test_template

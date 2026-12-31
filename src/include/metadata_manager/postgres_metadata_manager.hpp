@@ -21,7 +21,6 @@ public:
 	}
 
 	bool TypeIsNativelySupported(const LogicalType &type) override;
-	bool CanInlineValues(DataChunk &chunk) override;
 	bool SupportsAppender() const override {
 		return false;
 	}
@@ -38,6 +37,9 @@ public:
 	}
 	vector<string> SystemColumnNames() const override {
 		return {"tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"};
+	}
+	bool NestedTextHoldsNulByte() const override {
+		return false;
 	}
 
 	string GetColumnTypeInternal(const LogicalType &type) override;

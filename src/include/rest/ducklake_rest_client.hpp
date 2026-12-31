@@ -47,6 +47,10 @@ public:
 	}
 	//! The server does not know the token of a branch, so it answers for whatever it serves
 	[[noreturn]] static void ThrowOlderServer(const string &branch_name);
+	//! What the metadata database of the server cannot hold as inlined rows, no limits before Discover
+	const RESTInliningLimits &InliningLimits() const {
+		return inlining_limits;
+	}
 
 	//! The client has another view of the data path than the server: paths are mapped between the two
 	void SetPathMapping(string client_path, string server_path);
@@ -83,6 +87,7 @@ private:
 	unordered_set<string> endpoints;
 	map<string, string> defaults;
 	map<string, string> overrides;
+	RESTInliningLimits inlining_limits;
 	//! The URL of the server and the prefix of the catalog on the server, which is the path of the URL
 	string server_url;
 	string prefix;

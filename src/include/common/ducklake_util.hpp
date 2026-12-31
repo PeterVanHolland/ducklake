@@ -87,6 +87,8 @@ public:
 	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
 	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
 	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
+	//! The open options of a file that is never modified
+	static vector<pair<string, Value>> UnmodifiedFileOptions();
 
 	//! Replace occurrences of `from` with `to`, skipping content inside
 	//! single-quoted string literals and double-quoted identifiers.

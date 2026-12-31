@@ -1,0 +1,46 @@
+# name: benchmark/micro/read/scan_deletion_vector_files.benchmark
+# description: Run 20 full scans of a table of 256 files that each have a deletion vector file
+# group: [read]
+
+name Scan Deletion Vector Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file scan_deletion_vector_files_ready.marker
+
+# Every scan opens the deletion vector file of each of the 256 data files
+load
+@create scan_deletion_vector_files
+@attach scan_deletion_vector_files AS lake (DATA_PATH '${BENCHMARK_DIR}/scan_deletion_vector_files_data')
+CREATE TABLE lake.events (id BIGINT, val DOUBLE);
+CALL lake.set_option('parquet_row_group_size', 2048, table_name => 'events');
+CALL lake.set_option('write_deletion_vectors', true, table_name => 'events');
+SET ducklake_target_file_size = '4KB';
+INSERT INTO lake.events SELECT i, i * 0.5 FROM range(256 * 2048) t(i);
+RESET ducklake_target_file_size;
+DELETE FROM lake.events WHERE id % 2048 < 20;
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'events')) <> 256
+OR (SELECT count(*) FROM ducklake_list_files('lake', 'events') WHERE delete_file LIKE '%.puffin') <> 256
+THEN error('events must consist of 256 files, each with a deletion vector file') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal scan_deletion_vector_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/scan_deletion_vector_files_ready.marker' (FORMAT CSV);
+@attach scan_deletion_vector_files AS lake (READ_ONLY)
+
+reload
+@attach scan_deletion_vector_files AS lake (READ_ONLY)
+
+run
+@for i in range(20)
+SELECT sum(id) FROM lake.events;
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+136101708288

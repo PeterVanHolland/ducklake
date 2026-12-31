@@ -1,4 +1,5 @@
 #include "common/parquet_file_scanner.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
@@ -24,10 +25,10 @@ ParquetFileScanner::ParquetFileScanner(ClientContext &context, const DuckLakeFil
 		if (file.file_size_bytes > 0) {
 			file_entry.emplace_back("file_size", Value::UBIGINT(file.file_size_bytes));
 		}
-		file_entry.emplace_back("etag", Value(""));
-		file_entry.emplace_back("last_modified", Value::TIMESTAMP(timestamp_t(0)));
 		// files managed by DuckLake are never modified - we can keep them cached
-		file_entry.emplace_back("validate_external_file_cache", Value::BOOLEAN(false));
+		for (auto &option : DuckLakeUtil::UnmodifiedFileOptions()) {
+			file_entry.emplace_back(option.first, std::move(option.second));
+		}
 		if (!file.encryption_key.empty()) {
 			file_entry.emplace_back("encryption_key", Value::BLOB_RAW(file.encryption_key));
 		}

@@ -174,6 +174,9 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	if (!reference.catalog_token.empty()) {
 		VerifyCatalogToken(reference.catalog_token);
 	}
+	if (!RESTIsNull(reference.snapshot)) {
+		CheckSentSnapshot(reference.snapshot);
+	}
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
 }
 
@@ -191,6 +194,26 @@ void DuckLakeRESTRequest::VerifyAttachedBranch() {
 		catalog->VerifyAttachedBranch(GetMetadataManager().LoadBranches());
 		verified_branch = true;
 	}
+}
+
+void DuckLakeRESTRequest::CheckSentSnapshot(const DuckLakeSnapshot &snapshot) {
+	if (catalog->RemembersSnapshot(snapshot)) {
+		return;
+	}
+	if (catalog->OnBranch()) {
+		auto branches = GetMetadataManager().LoadBranches();
+		auto branch = DuckLakeBranchChain::FindBranch(branches, catalog->AttachedBranchId());
+		if (!branch || !StringUtil::CIEquals(branch->name, catalog->AttachedBranchName())) {
+			// a request at a branch that was dropped or reset fails behind its reads
+			return;
+		}
+	}
+	auto latest = transaction->GetSnapshot();
+	auto stored = snapshot.snapshot_id == latest.snapshot_id ? latest : GetSnapshotById(snapshot.snapshot_id);
+	if (stored != snapshot) {
+		throw InvalidInputException("Snapshot %llu of the request does not match the catalog", snapshot.snapshot_id);
+	}
+	catalog->RememberSnapshot(snapshot);
 }
 
 //===--------------------------------------------------------------------===//

@@ -117,6 +117,8 @@ public:
 	void VerifyCatalogToken(const string &catalog_token);
 	//! Checks the branch of the catalog once, unless the transaction read its head
 	void VerifyAttachedBranch();
+	//! Fails for a snapshot that the catalog neither has nor remembers, as the fields of a snapshot key its caches
+	void CheckSentSnapshot(const DuckLakeSnapshot &snapshot);
 
 	Connection connection;
 	DuckLakeCatalog *catalog;

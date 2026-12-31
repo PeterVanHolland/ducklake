@@ -356,6 +356,8 @@ public:
 
 	virtual void ClearCache() {
 	}
+	//! The canonical text of a DuckDB default expression, or the text as it is when it cannot be parsed
+	static string NormalizeDefaultExpression(const string &expression);
 	//! Whether a table that a commit creates is only found once the cache is cleared
 	virtual bool NewTablesRequireCacheClear() const {
 		return true;

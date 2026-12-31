@@ -64,31 +64,39 @@ class CatalogOperationTest(unittest.TestCase):
             expand(catalog, "attach", "warm AS lake (DATA_PATH '${BENCHMARK_DIR}/warm_files', READ_ONLY)"),
             [
                 "ATTACH 'ducklake:postgres:dbname=${pg_database}' AS lake "
-                "(METADATA_SCHEMA 'warm', DATA_PATH '${BENCHMARK_DIR}/warm_files', READ_ONLY);"
+                "(METADATA_SCHEMA '${pg_schema_prefix}warm', DATA_PATH '${BENCHMARK_DIR}/warm_files', READ_ONLY);"
             ],
         )
         self.assertEqual(
             expand(catalog, "create", "warm")[1],
-            """CALL postgres_execute('pg_admin', 'DROP SCHEMA IF EXISTS "warm" CASCADE', prepare = false);""",
+            "CALL postgres_execute('pg_admin', "
+            """'DROP SCHEMA IF EXISTS "${pg_schema_prefix}warm" CASCADE', prepare = false);""",
         )
         copy = expand(catalog, "copy", "${lake}_pristine TO ${work}")
         self.assertEqual(copy[0], "ATTACH 'dbname=${pg_database}' AS pg_admin (TYPE postgres);")
         self.assertEqual(copy[2], "DETACH pg_admin;")
         self.assertTrue(
             copy[1].endswith(
-                "SELECT pg_temp.ducklake_regression_copy(''${lake}_pristine'', ''${work}'')', prepare = false);"
+                "SELECT pg_temp.ducklake_regression_copy(''${pg_schema_prefix}${lake}_pristine'', "
+                "''${pg_schema_prefix}${work}'')', prepare = false);"
             )
         )
         self.assertNotIn("\n", copy[1])
         self.assertNotIn("--", copy[1])
-        self.assertIn("pg_temp.ducklake_regression_seal(''warm'')", expand(catalog, "seal", "warm")[1])
+        seal = expand(catalog, "seal", "warm")[1]
+        self.assertIn("pg_temp.ducklake_regression_seal(''${pg_schema_prefix}warm'')", seal)
         self.assertEqual(expand(catalog, "rollback", "${lake}_pristine TO ${work}"), ["ROLLBACK;"] + copy)
-        self.assertEqual(catalog.header(), ["require postgres_scanner", "", "argument pg_database bench", ""])
+        arguments = ["argument pg_database bench", "argument pg_schema_prefix run_"]
+        self.assertEqual(catalog.header(), ["require postgres_scanner", "", *arguments, ""])
+        self.assertEqual(PostgresCatalog("bench", "old_").header()[3], "argument pg_schema_prefix old_")
 
     def test_postgres_database_survives_the_runner_lowercasing_it(self):
         for database in ("MixedCase", "two words", "quote'"):
             with self.subTest(database=database), self.assertRaisesRegex(ValueError, "invalid PostgreSQL database"):
                 PostgresCatalog(database)
+        for prefix in ("Mixed_", "two words", "dash-", ""):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "invalid PostgreSQL schema prefix"):
+                PostgresCatalog("bench", prefix)
 
     def test_rest_client_attach_renders_verbatim(self):
         line = "ATTACH 'ducklake:rest:' || getvariable('rest_uri') AS remote;"
@@ -178,7 +186,8 @@ class RenderRootTest(unittest.TestCase):
         self.write("benchmark/a.benchmark", "include benchmark/common.inc\n")
         self.render("benchmark/a.benchmark")
         self.assertFalse((self.root / "benchmark" / "common.inc").is_symlink())
-        self.assertIn("METADATA_SCHEMA 'seed'", (self.root / "benchmark" / "common.inc").read_text())
+        rendered = (self.root / "benchmark" / "common.inc").read_text()
+        self.assertIn("METADATA_SCHEMA '${pg_schema_prefix}seed'", rendered)
         self.assertEqual((self.repository / "shared" / "outside.benchmark.in").read_text(), source)
         self.assertEqual((self.repository / "benchmark" / "common.inc").read_text(), source)
 
@@ -237,7 +246,8 @@ class RenderRootTest(unittest.TestCase):
             self.assertTrue((root / "benchmark" / "a.benchmark").read_text().startswith("require postgres_scanner\n"))
             self.assertEqual(
                 (root / "benchmark" / "fixture.benchmark.in").read_text(),
-                "reload\nATTACH 'ducklake:postgres:dbname=${pg_database}' AS lake (METADATA_SCHEMA 'seed');\n",
+                "reload\nATTACH 'ducklake:postgres:dbname=${pg_database}' AS lake "
+                "(METADATA_SCHEMA '${pg_schema_prefix}seed');\n",
             )
 
 

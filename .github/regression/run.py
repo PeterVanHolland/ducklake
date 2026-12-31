@@ -27,6 +27,8 @@ SLOW_BENCHMARKS = Path(__file__).resolve().with_name("slow_benchmarks.csv")
 DEFAULT_SECONDS = 28
 # Rendered benchmarks name a database that never exists, so a runner without its wrapper fails instead
 UNSET_DATABASE = "pg_database_not_set"
+# The runners share a database, so both read the same system catalogs, each in schemas with a prefix of its own
+SCHEMA_PREFIXES = ("old_", "new_")
 # These retry fixtures' shared metadata attach is unsupported on SQLite.
 SQLITE_UNSUPPORTED = {
     "benchmark/micro/maintenance/expire_snapshots_retry.benchmark",
@@ -112,12 +114,11 @@ def drop_database(name):
     print(f"Warning: failed to drop the PostgreSQL database {name}: {error}", file=sys.stderr, flush=True)
 
 
-def postgres_database_names(prefix):
+def postgres_database_name(prefix):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", prefix):
         raise SystemExit("--postgres-database must contain only ASCII letters, digits, underscores or hyphens")
-    # Keep the UUID and role suffix within PostgreSQL's 63-byte identifier limit.
-    namespace = f"{prefix[:25]}_{uuid4().hex}"
-    return f"{namespace}_base", f"{namespace}_pr"
+    # Keep the UUID within PostgreSQL's 63-byte identifier limit.
+    return f"{prefix[:25]}_{uuid4().hex}"
 
 
 def postgres_extensions(runner):
@@ -143,15 +144,16 @@ def check_executable(directory):
         raise SystemExit(message) from None
 
 
-def postgres_runner(directory, runner, database):
-    """Wraps a runner so that it loads its own build's extensions and keeps its metadata in its own database"""
+def postgres_runner(directory, runner, database, prefix):
+    """Wraps a runner so that it loads its own build's extensions and keeps its metadata in its own schemas"""
     extensions = postgres_extensions(runner)
-    wrapper = directory / database
-    # The runner keeps the first value of a repeated argument, so later arguments cannot change the database
+    wrapper = directory / f"{prefix}runner"
+    # The runner keeps the first value of a repeated argument, so later arguments cannot change these two
+    arguments = f"--pg_database {shlex.quote(database)} --pg_schema_prefix {shlex.quote(prefix)}"
     wrapper.write_text(
         "#!/bin/sh\n"
         f"export {EXTENSION_DIRECTORY_ENV}={shlex.quote(extensions)}\n"
-        f'exec {shlex.quote(runner)} --pg_database {shlex.quote(database)} "$@"\n',
+        f'exec {shlex.quote(runner)} {arguments} "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
@@ -159,17 +161,21 @@ def postgres_runner(directory, runner, database):
 
 
 def postgres_runners(directory, cleanup, old, new, prefix):
-    """Wraps both runners to use new databases of their own, which are dropped on cleanup"""
-    databases = postgres_database_names(prefix)
+    """Wraps both runners to use schemas of their own in one new database, which is dropped on cleanup"""
+    database = postgres_database_name(prefix)
     # test_runner.py looks for extensions two levels above each runner, where the wrappers have none
     runners = directory / "runners"
     runners.mkdir()
     check_executable(runners)
-    wrappers = [postgres_runner(runners, runner, database) for runner, database in zip((old, new), databases)]
-    print(f"PostgreSQL databases: {databases[0]} (base) and {databases[1]} (PR)", flush=True)
-    for database in databases:
-        create_database(database)
-        cleanup.callback(drop_database, database)
+    wrappers = [
+        postgres_runner(runners, runner, database, schemas) for runner, schemas in zip((old, new), SCHEMA_PREFIXES)
+    ]
+    print(
+        f"PostgreSQL database: {database}, schemas {SCHEMA_PREFIXES[0]}* (base) and {SCHEMA_PREFIXES[1]}* (PR)",
+        flush=True,
+    )
+    create_database(database)
+    cleanup.callback(drop_database, database)
     return wrappers
 
 
@@ -188,8 +194,9 @@ def main(argv=None):
     parser.add_argument("--shard", type=parse_shard, default=(0, 1), help="1/2 is half of the benchmarks by their duration, 2/2 the rest")
     known, passthrough = parser.parse_known_args(argv)
     for argument in known.benchmark_argument:
-        if argument.split("=", 1)[0] == "pg_database":
-            raise SystemExit("run.py selects the pg_database of each runner; do not pass it as a benchmark argument")
+        name = argument.split("=", 1)[0]
+        if name in ("pg_database", "pg_schema_prefix"):
+            raise SystemExit(f"run.py selects the {name} of each runner; do not pass it as a benchmark argument")
         passthrough += ["--benchmark-argument", argument]
 
     old, new = os.path.abspath(known.old), os.path.abspath(known.new)

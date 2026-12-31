@@ -103,6 +103,7 @@ public:
 	                                               const ColumnList &columns, const Identifier &table_name,
 	                                               TableIndex table_index, const vector<OrderByNode> &pre_bound_orders);
 	static DuckLakeTableEntry &GetLatestTableEntry(DuckLakeTransaction &transaction, const DuckLakeTableEntry &table);
+	static DuckLakeTableEntry &GetLatestTableEntry(ClientContext &context, DuckLakeTableEntry &table);
 	static unique_ptr<LogicalOperator>
 	PlanRewriteScan(ClientContext &context, Binder &binder, DuckLakeTableEntry &table, DuckLakeCopyInput &copy_input,
 	                bool write_snapshot_id,

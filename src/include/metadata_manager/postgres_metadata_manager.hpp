@@ -65,6 +65,7 @@ public:
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
+	string GetChangesSinceQuery(idx_t snapshot_id) const override;
 
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached

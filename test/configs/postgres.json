@@ -37,6 +37,7 @@
         "test/sql/branches/branch_merge_conflicts_failed_listing.test",
         "test/sql/branches/branch_merge_failed_listing.test",
         "test/sql/branches/branch_merge_inlined_rows_left.test",
+        "test/sql/stats/read_after_commit_table_stats_stalled_load.test",
         "test/sql/branches/branch_merge_failed_read.test",
         "test/sql/branches/branch_revert_range_failed_read.test"
       ]

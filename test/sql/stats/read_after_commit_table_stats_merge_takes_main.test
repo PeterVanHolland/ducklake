@@ -1,0 +1,100 @@
+# name: test/sql/stats/read_after_commit_table_stats_merge_takes_main.test
+# description: an insert behind a merge that leaves out the rows of a branch keeps one stats row per column
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# the table that takes main has the id 1
+statement ok
+CREATE TABLE lk.t (i INTEGER)
+
+statement ok
+CREATE TABLE lk.other AS SELECT 1::INTEGER AS i
+
+# a lake with fewer tables reads the stats of every table after a commit
+statement ok
+BEGIN
+
+loop i 0 80
+
+statement ok
+CREATE TABLE lk.f{i}(i INTEGER)
+
+endloop
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('lk', 'dev')
+
+# main changes t without a row, so the merge has a conflict to answer
+statement ok
+ALTER TABLE lk.t ADD COLUMN k INTEGER
+
+# this read loads the stats of every table, t has no stats row yet
+query I
+SELECT count(*) FROM lk.other WHERE i > 1
+----
+0
+
+# the commit of the branch writes the stats row of t as a row counter alone
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (10), (20)
+
+# the merged snapshot keeps the tag, one without any change makes every table load its stats
+statement ok
+CALL ducklake_create_tag('dev', 'mix')
+
+statement ok
+COMMIT
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('lk', 'dev', resolve_tables => MAP {1: 'main'})
+
+# t holds no row on main, the merge wrote a stats row for each of its columns
+query I
+SELECT count(*) FROM meta.ducklake_table_column_stats WHERE table_id = 1
+----
+2
+
+# this read asks the change log which tables changed
+query I
+SELECT count(*) FROM lk.other WHERE i > 1
+----
+0
+
+statement ok
+INSERT INTO lk.t VALUES (NULL, 1)
+
+query ITTT
+SELECT column_id, CAST(contains_null AS BOOLEAN), min_value, max_value
+FROM meta.ducklake_table_column_stats WHERE table_id = 1 ORDER BY ALL
+----
+1	true	NULL	NULL
+2	false	1	1
+
+query I
+SELECT count(*) FROM lk.t WHERE i IS NULL
+----
+1

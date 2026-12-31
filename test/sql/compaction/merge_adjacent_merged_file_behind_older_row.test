@@ -1,0 +1,48 @@
+# name: test/sql/compaction/merge_adjacent_merged_file_behind_older_row.test
+# description: A merge keeps the snapshot of each row of a merged file that it reads behind an older file
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_file_behind_older_row.db' AS lake (
+	DATA_PATH '{TEST_DIR}/merged_file_behind_older_row', DATA_INLINING_ROW_LIMIT 1
+)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2), (3)
+
+statement ok
+INSERT INTO lake.t VALUES (4), (5)
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+# the row of snapshot 2 was inlined, its file goes in front of the merged file
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+query II
+SELECT id, snapshot_id FROM lake.t ORDER BY id
+----
+1	2
+2	3
+3	3
+4	4
+5	4

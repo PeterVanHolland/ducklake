@@ -12,7 +12,7 @@ unzip data/old_ducklake/merged_inserts.db.gz {TEST_DIR}/merged_inserts.db
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/merged_inserts.db' AS lake (
 	DATA_PATH '{TEST_DIR}/merged_inserts', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
-	DATA_INLINING_ROW_LIMIT 0
+	DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1'
 )
 
 # the insert creates the table directory for a copy of the merged file

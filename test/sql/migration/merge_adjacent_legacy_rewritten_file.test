@@ -11,7 +11,8 @@ unzip data/old_ducklake/rewritten_file_merge.db.gz {TEST_DIR}/rewritten_file_mer
 
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/rewritten_file_merge.db' AS lake
-	(DATA_PATH '{TEST_DIR}/rewritten_file_merge', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+	(DATA_PATH '{TEST_DIR}/rewritten_file_merge', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	DUCKLAKE_VERSION '1.1')
 
 # the merge writes into the table directory, which an empty insert creates for copies of the data files
 statement ok

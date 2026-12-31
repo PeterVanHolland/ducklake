@@ -384,6 +384,8 @@
         "test/sql/remove_orphans/orphan_cleanup_commit_after_listing.test",
         "test/sql/remove_orphans/orphan_cleanup_other_process.test",
         "test/sql/remove_orphans/orphan_cleanup_schedule.test",
+        "test/sql/branches/branch_write_orphans_open_transaction.test",
+        "test/sql/settings/set_option_data_path_added_files.test",
         "test/sql/branches/branch_create_beside_flush.test",
         "test/sql/branches/branch_create_beside_merge.test",
         "test/sql/branches/branch_create_from_branch_beside_maintenance.test",

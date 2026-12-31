@@ -150,6 +150,7 @@ ducklake_branch
 ducklake_snapshot_changes
 ducklake_branch
 ducklake_id_counter
+ducklake_metadata
 ducklake_snapshot
 
 statement ok rest_db:rest_server_con

@@ -69,7 +69,7 @@ SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
 5
 
-# in the transaction of the flush the removal through main takes the orphan and no file of the flush
+# in the transaction of the flush the removal through main takes the orphan and no file of the flush, behind the COMMIT
 query II
 SELECT count(*), count(*) FILTER (WHERE path LIKE '%orphan_1.parquet')
 FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
@@ -79,10 +79,15 @@ FROM ducklake_delete_orphaned_files('dl', cleanup_all => true)
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
 ----
-4
+5
 
 statement ok
 COMMIT
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+4
 
 query II
 SELECT count(*), sum(i) FROM dev.t

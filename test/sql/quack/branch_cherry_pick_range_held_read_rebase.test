@@ -128,6 +128,7 @@ CREATE MACRO kind_of(query) AS CASE
     WHEN contains(query, 'SELECT table_id, next_row_id') THEN 'row ids'
     WHEN regexp_matches(query, 'SELECT\s+snapshot_id,\s+schema_version,') THEN 'head'
     WHEN contains(query, '''ROLLBACK;''') THEN 'rollback'
+    WHEN contains(query, 'WHERE key = ''''cleanup_version''''') THEN 'cleanup version'
     WHEN regexp_matches(query, 'FROM duckdb_tables\(\)|SELECT DISTINCT table_name') THEN 'table names' ELSE 'unknown' END
 
 # the statements of the log, each is logged when it returns, its span begins where the one before of its attach ends
@@ -367,19 +368,19 @@ onlyif round=3
 query TT
 FROM beside_rebase('r3')
 ----
-id counter 1	[row ids, batch, rollback, head, snapshot rows, branch rows]
+id counter 1	[row ids, cleanup version, batch, rollback, head, snapshot rows, branch rows]
 
 onlyif round=4
 query TT
 FROM beside_rebase('r4')
 ----
-snapshot rows 1	[branch rows, id counter, row ids, batch]
+snapshot rows 1	[branch rows, id counter, row ids, cleanup version, batch]
 
 onlyif round=5
 query TT
 FROM beside_rebase('r5')
 ----
-id counter 1	[row ids, batch, rollback, head, snapshot rows]
+id counter 1	[row ids, cleanup version, batch, rollback, head, snapshot rows]
 
 # the reads that belong to a listing are left out in round 6
 onlyif round=6
@@ -399,7 +400,7 @@ onlyif round=8
 query TT
 FROM beside_rebase('r8')
 ----
-id counter 1	[row ids, batch, rollback, head, snapshot rows, branch rows, id counter, row ids, batch]
+id counter 1	[row ids, cleanup version, batch, rollback, head, snapshot rows, branch rows, id counter, row ids, cleanup version, batch]
 
 onlyif round=9
 query TT

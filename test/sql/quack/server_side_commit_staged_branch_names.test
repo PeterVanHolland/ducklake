@@ -28,7 +28,7 @@ CALL quack_query_by_name('__ducklake_metadata_lake',
 # stage the commits by hand in the staging tables of the session, like the client does before it calls ducklake_commit
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_lake', '
-CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT);
+CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_commit(commit_author VARCHAR, commit_message VARCHAR, commit_extra_info VARCHAR, transaction_snapshot_id BIGINT, data_path VARCHAR, path_separator VARCHAR, transaction_next_catalog_id UBIGINT, transaction_next_file_id UBIGINT, transaction_cleanup_version UBIGINT);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file(data_file_id BIGINT, table_id BIGINT, file_order BIGINT, path VARCHAR, path_is_relative BOOLEAN, file_format VARCHAR, record_count BIGINT, file_size_bytes BIGINT, footer_size BIGINT, row_id_start BIGINT, partition_id BIGINT, encryption_key VARCHAR, mapping_id UBIGINT, partial_max BIGINT, begin_snapshot BIGINT, compaction_id BIGINT, row_group_count BIGINT);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_column_stats(data_file_id BIGINT, table_id BIGINT, column_id BIGINT, column_size_bytes BIGINT, has_num_values BOOLEAN, num_values BIGINT, has_null_count BOOLEAN, null_count BIGINT, has_min BOOLEAN, min_value VARCHAR, has_max BOOLEAN, max_value VARCHAR, has_contains_nan BOOLEAN, contains_nan BOOLEAN, any_valid BOOLEAN, extra_stats VARCHAR, min_is_exact BOOLEAN, max_is_exact BOOLEAN);
 CREATE TEMPORARY TABLE IF NOT EXISTS ducklake_staged_data_file_partition(local_file_id BIGINT, partition_column_idx BIGINT, partition_value VARCHAR);
@@ -69,7 +69,7 @@ TRUNCATE ducklake_staged_name_map_entry;
 # a staged inlined delete that names the table of a branch fails the commit, the pattern holds the whole message
 statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
-INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, NULL
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1_7'', 0);
 INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
@@ -83,7 +83,7 @@ CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
 TRUNCATE ducklake_staged_inlined_delete;
 TRUNCATE ducklake_staged_tables_deleted_from;
-INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, NULL
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
 SELECT * FROM ducklake_commit(''main'', 1)')
@@ -95,7 +95,7 @@ statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
 TRUNCATE ducklake_staged_flushed_inlined;
-INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, NULL
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_0'', 1, 2);
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
@@ -108,7 +108,7 @@ statement error
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
 TRUNCATE ducklake_staged_flushed_inlined;
-INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, NULL
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1'', 1, 2);
 INSERT INTO ducklake_staged_flushed_inlined VALUES (''ducklake_inlined_data_1_1_7'', 1, 2);
@@ -131,7 +131,7 @@ query III
 CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
 TRUNCATE ducklake_staged_flushed_inlined;
-INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, NULL
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 0);
 INSERT INTO ducklake_staged_tables_deleted_from VALUES (1);
@@ -153,7 +153,7 @@ CALL quack_query_by_name('__ducklake_metadata_lake', '
 TRUNCATE ducklake_staged_commit;
 TRUNCATE ducklake_staged_inlined_delete;
 TRUNCATE ducklake_staged_tables_deleted_from;
-INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id
+INSERT INTO ducklake_staged_commit SELECT NULL, NULL, NULL, snapshot_id, NULL, NULL, next_catalog_id, next_file_id, NULL
 FROM main.ducklake_snapshot ORDER BY snapshot_id DESC LIMIT 1;
 INSERT INTO ducklake_staged_inlined_delete VALUES (1, ''ducklake_inlined_data_1_1'', 1);
 INSERT INTO ducklake_staged_inlined_delete VALUES (2, ''ducklake_inlined_data_1_1_7'', 0);

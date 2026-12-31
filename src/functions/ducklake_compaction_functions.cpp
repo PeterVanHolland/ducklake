@@ -13,6 +13,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "storage/ducklake_compaction.hpp"
+#include "common/ducklake_types.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "storage/ducklake_multi_file_list.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -195,10 +196,11 @@ string DuckLakeCompaction::GetName() const {
 }
 
 DuckLakeCompactor::DuckLakeCompactor(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-                                     Binder &binder, TableIndex table_id, CompactionType type, uint64_t max_files,
-                                     DuckLakeMergeAdjacentOptions options, double delete_threshold)
+                                     Binder &binder, TableIndex table_id, bool table_named, CompactionType type,
+                                     uint64_t max_files, DuckLakeMergeAdjacentOptions options, double delete_threshold)
     : context(context), catalog(catalog), transaction(transaction), binder(binder), table_id(table_id),
-      max_files(max_files), delete_threshold(delete_threshold), options(std::move(options)), type(type) {
+      table_named(table_named), max_files(max_files), delete_threshold(delete_threshold), options(std::move(options)),
+      type(type) {
 }
 
 struct DuckLakeCompactionGroup {
@@ -297,6 +299,8 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	auto &latest_table = latest_entry ? latest_entry->Cast<DuckLakeTableEntry>() : table;
 	auto &latest_field_data = latest_table.GetFieldData();
 	const idx_t latest_schema_version = snapshot.schema_version;
+	// the Parquet writer cannot write a VARIANT nested in another type yet, not even as NULL
+	const bool latest_has_nested_variant = DuckLakeTypes::GetNestedVariantColumn(latest_table.GetColumns());
 	// how the fields of a schema version read in the latest schema
 	struct SchemaVersionChanges {
 		bool fields_preserved = false;
@@ -328,6 +332,9 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		}
 		if (schema_version == latest_schema_version) {
 			return true;
+		}
+		if (latest_has_nested_variant) {
+			return false;
 		}
 		if (!catalog.SupportsV1_1Metadata()) {
 			// DuckLake 1.0 compaction derives the schema of a file from its begin snapshot
@@ -386,6 +393,7 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		// groups with an unset schema_version contain files that must be rewritten under the latest schema
 		const bool bind_to_latest = !entry.first.schema_version.IsValid();
 		for (idx_t start_idx = 0; start_idx < candidate_list.size(); start_idx++) {
+			const idx_t planned = compactions.size();
 			// check if we can merge this file with subsequent files
 			idx_t current_file_size = 0;
 			idx_t compaction_idx;
@@ -422,6 +430,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 					compactions.push_back(std::move(command));
 				}
 				start_idx += compaction_file_count - 1;
+				if (compactions.size() == planned) {
+					// skipped files do not count towards the limit
+					continue;
+				}
 			}
 			compacted_files++;
 			if (compacted_files >= max_files) {
@@ -637,6 +649,16 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		throw InternalException("DuckLakeCompactor: failed to find table entry for given snapshot id");
 	}
 	auto &table = *entry;
+	auto unwritable_column = DuckLakeTypes::GetNestedVariantColumn(table.GetColumns());
+	if (unwritable_column) {
+		if (!table_named) {
+			// the files stay as they are, so that they do not keep the other tables from being compacted
+			return nullptr;
+		}
+		auto action = type == CompactionType::REWRITE_DELETES ? "rewrite the files" : "merge the files";
+		auto &table_name = GetLatestTableEntry(transaction, table).name;
+		throw DuckLakeTypes::NestedVariantWriteError(action, table_name, *unwritable_column);
+	}
 
 	auto partition_id = source_files[0].file.partition_id;
 	auto partition_values = source_files[0].file.partition_values;
@@ -959,7 +981,8 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 
 	auto schema = DuckLakeTableFunctionUtil::GetStringOption(input, "schema");
 	vector<reference<DuckLakeTableEntry>> tables;
-	if (input.inputs.size() == 2) {
+	const bool table_named = input.inputs.size() == 2;
+	if (table_named) {
 		auto table = DuckLakeTableFunctionUtil::GetTableName(input.inputs[1]);
 		tables.push_back(DuckLakeBaseMetadataFunction::GetTableEntry(context, ducklake_catalog, schema, table));
 	} else {
@@ -987,8 +1010,8 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		if (skip_tables_without_files && !tables_with_files.count(cur_table.GetTableId().index)) {
 			continue;
 		}
-		DuckLakeCompactor compactor(context, ducklake_catalog, transaction, *input.binder, cur_table.GetTableId(), type,
-		                            max_files, merge_options, delete_threshold);
+		DuckLakeCompactor compactor(context, ducklake_catalog, transaction, *input.binder, cur_table.GetTableId(),
+		                            table_named, type, max_files, merge_options, delete_threshold);
 		compactor.GenerateCompactions(cur_table, compactions);
 	}
 	transaction.VerifyAttachedBranchRow();

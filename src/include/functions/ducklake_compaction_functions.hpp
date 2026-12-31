@@ -88,7 +88,7 @@ public:
 class DuckLakeCompactor {
 public:
 	DuckLakeCompactor(ClientContext &context, DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
-	                  Binder &binder, TableIndex table_id, CompactionType type, uint64_t max_files,
+	                  Binder &binder, TableIndex table_id, bool table_named, CompactionType type, uint64_t max_files,
 	                  DuckLakeMergeAdjacentOptions options, double delete_threshold);
 	void GenerateCompactions(DuckLakeTableEntry &table, vector<unique_ptr<LogicalOperator>> &compactions);
 	unique_ptr<LogicalOperator> GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry> source_files,
@@ -119,6 +119,8 @@ private:
 	DuckLakeTransaction &transaction;
 	Binder &binder;
 	TableIndex table_id;
+	//! Whether the caller named the table, which then fails instead of skipping files it cannot write
+	bool table_named;
 	uint64_t max_files;
 	double delete_threshold;
 	DuckLakeMergeAdjacentOptions options;

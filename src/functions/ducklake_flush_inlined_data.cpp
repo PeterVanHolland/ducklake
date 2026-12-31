@@ -36,6 +36,7 @@
 #include "common/ducklake_row_helpers.hpp"
 #include "functions/ducklake_compaction_functions.hpp"
 #include "storage/ducklake_sort_data.hpp"
+#include "common/ducklake_types.hpp"
 #include "common/parquet_file_scanner.hpp"
 
 namespace duckdb {
@@ -293,9 +294,16 @@ static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &
 	return DuckLakeSort::BuildSortOrderSQL(context, bound_orders, latest_table, table);
 }
 
+//! Whether an inlined data table holds any rows, including deleted ones
+static bool InlinedTableHasRows(DuckLakeTransaction &transaction, const Identifier &table_name) {
+	auto result = transaction.GetMetadataManager().Query(DuckLakeMetadataManager::InlinedTableHasRowsQuery(table_name));
+	result->ThrowIfError("Failed to check emptiness of an inlined data table in DuckLake: ");
+	return result->begin() != result->end();
+}
+
 static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, DuckLakeCatalog &catalog,
                                                         DuckLakeTransaction &transaction, Binder &binder,
-                                                        TableIndex table_id,
+                                                        TableIndex table_id, bool table_named,
                                                         const DuckLakeInlinedTableInfo &inlined_table) {
 	auto table_entry =
 	    catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version, inlined_table.branch_id);
@@ -303,6 +311,15 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
 	}
 	auto &table = *table_entry;
+	auto unwritable_column = DuckLakeTypes::GetNestedVariantColumn(table.GetColumns());
+	if (unwritable_column) {
+		if (!table_named || !InlinedTableHasRows(transaction, inlined_table.table_name)) {
+			// the rows stay inlined, so that they do not keep the other tables from being flushed
+			return nullptr;
+		}
+		auto &table_name = DuckLakeCompactor::GetLatestTableEntry(transaction, table).name;
+		throw DuckLakeTypes::NestedVariantWriteError("flush the inlined data", table_name, *unwritable_column);
+	}
 
 	auto sort_order_sql = GetFlushSortOrderSQL(context, transaction, binder, table);
 	optional_idx partition_id;
@@ -673,8 +690,11 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 				// the rows of a table another branch registered leave by a flush of that branch
 				continue;
 			}
-			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
-			                                       table_entry.GetTableId(), inlined_table));
+			auto flush = GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
+			                                  table_entry.GetTableId(), !table.empty(), inlined_table);
+			if (flush) {
+				flushes.push_back(std::move(flush));
+			}
 		}
 		tables.push_back(table_entry);
 	}

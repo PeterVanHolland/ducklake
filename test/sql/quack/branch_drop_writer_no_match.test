@@ -238,7 +238,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con_early
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped: detach it\s*
 
 statement ok
 CALL disable_logging()
@@ -468,7 +468,7 @@ onlyif threadid=0
 statement error
 DELETE FROM late.t WHERE i >= 0 AND i IN (SELECT 20 WHERE sleep_ms(5000) IS NULL)
 ----
-<REGEX>:Invalid Input Error: The branch "late" that DuckLake "late" is attached at was dropped\s*
+<REGEX>:Invalid Input Error: The branch "late" that DuckLake "late" is attached at was dropped: detach it\s*
 
 onlyif threadid=1
 statement ok
@@ -500,7 +500,7 @@ DELETE FROM stall.t WHERE (WITH RECURSIVE gate(done, i) AS (
         FROM gate WHERE NOT done AND i < 2400 AND sleep_ms(25) IS NULL)
     SELECT CASE WHEN bool_or(done) THEN false ELSE error('no signal of the drop of stall') END FROM gate)
 ----
-<REGEX>:.*Failed to commit: The branch "stall" that DuckLake "stall" is attached at was dropped\s*
+<REGEX>:.*Failed to commit: The branch "stall" that DuckLake "stall" is attached at was dropped: detach it\s*
 
 onlyif threadid=1
 statement ok
@@ -671,12 +671,12 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error early_to_main
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "to_main" that DuckLake "to_main" is attached at was dropped\s*
+<REGEX>:.*Failed to commit: The branch "to_main" that DuckLake "to_main" is attached at was dropped: detach it\s*
 
 statement error early_to_fork
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was (dropped|reset: detach and attach it again)\s*
+<REGEX>:.*Failed to commit: The branch "to_fork" that DuckLake "to_fork" is attached at was (dropped: detach it|reset: detach and attach it again)\s*
 
 statement ok
 CALL disable_logging()

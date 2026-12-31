@@ -394,7 +394,7 @@ CALL ducklake_drop_branch('lake', 'sub')
 statement error con2
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "sub" that DuckLake "lake" is attached at was dropped\s*
+<REGEX>:.*transaction\.\nThe branch "sub" that DuckLake "lake" is attached at was dropped: detach it\s*
 
 statement ok con2
 RESET SESSION ducklake_max_retry_count

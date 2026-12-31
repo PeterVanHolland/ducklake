@@ -108,17 +108,17 @@ CALL ducklake_drop_branch('dl', 'dev')
 statement error con_writer
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped: detach it\s*
 
 statement error con_behind
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped: detach it\s*
 
 statement error con_insert
 COMMIT
 ----
-<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped\s*
+<REGEX>:.*Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped: detach it\s*
 
 # the flush alone registers no write, its transaction commits as one that only read does
 statement ok con_flush

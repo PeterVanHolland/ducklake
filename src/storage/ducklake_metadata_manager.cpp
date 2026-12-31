@@ -7974,24 +7974,19 @@ string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inline
 //! Ends the latest version each deleted row id has on the branch of the commit before it, with no companion probe since
 //! the callers list a row id for the payload that holds its live version
 static string EndDeletedInlinedRows(const DuckLakeMetadataManager::RowVisibilityKind &kind,
-                                    const DuckLakeInlinedColNames &col_names) {
-	auto payload = DuckLakeMetadataManager::RowTableName(kind);
+                                    const DuckLakeInlinedColNames &col_names, const string &row_id_list) {
+	// each batch is sorted by row id for faster joins of the companion
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.ducklake_%s_visibility
     (branch_id, %s, row_branch_id, row_snapshot, end_snapshot)
-SELECT {BRANCH_ID}, %s, t.%s, t.%s, {SNAPSHOT_ID}
-FROM {METADATA_CATALOG}.%s t
-JOIN (
-    SELECT v.%s AS live_row_id, MAX(v.%s) AS live_snapshot
-    FROM {METADATA_CATALOG}.%s v
-    WHERE v.%s IN (SELECT deleted_row_id FROM deleted_row_list) AND v.%s = {BRANCH_ID} AND v.%s < {SNAPSHOT_ID}
-    GROUP BY v.%s
-) live ON live.live_row_id = t.%s AND live.live_snapshot = t.%s
-WHERE t.%s = {BRANCH_ID};
+SELECT {BRANCH_ID}, %s, {BRANCH_ID}, MAX(v.%s), {SNAPSHOT_ID}
+FROM {METADATA_CATALOG}.%s v
+WHERE v.%s IN (%s) AND v.%s = {BRANCH_ID} AND v.%s < {SNAPSHOT_ID}
+GROUP BY v.%s
+ORDER BY v.%s;
 )",
-	                          kind.kind, StringUtil::Join(kind.key_columns, ", "), KeyValues(kind, "t"),
-	                          kind.branch_column, kind.begin_column, payload, col_names.row_id, kind.begin_column,
-	                          payload, col_names.row_id, kind.branch_column, kind.begin_column, col_names.row_id,
-	                          col_names.row_id, kind.begin_column, kind.branch_column);
+	                          kind.kind, StringUtil::Join(kind.key_columns, ", "), KeyValues(kind, "v"),
+	                          kind.begin_column, DuckLakeMetadataManager::RowTableName(kind), col_names.row_id,
+	                          row_id_list, kind.branch_column, kind.begin_column, col_names.row_id, col_names.row_id);
 }
 
 string DuckLakeMetadataManager::WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
@@ -8008,11 +8003,11 @@ string DuckLakeMetadataManager::WriteNewInlinedDeletes(const vector<DuckLakeDele
 			row_ids.push_back(StringUtil::Format("(%d)", deleted_id));
 		}
 		batch_queries += ChunkValuesStatements(row_ids, [&](const string &row_id_list) {
+			if (row_visibility) {
+				return EndDeletedInlinedRows(InlinedRowKind(entry.table_name, col_names), col_names, row_id_list);
+			}
 			auto deleted_rows =
 			    StringUtil::Format("\nWITH deleted_row_list(deleted_row_id) AS (\nVALUES %s\n)\n", row_id_list);
-			if (row_visibility) {
-				return deleted_rows + EndDeletedInlinedRows(InlinedRowKind(entry.table_name, col_names), col_names);
-			}
 			// the live version of each row id ends in place
 			return deleted_rows + StringUtil::Format(R"(UPDATE {METADATA_CATALOG}.%s
 SET %s = {SNAPSHOT_ID}
@@ -12132,6 +12127,7 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
     const identifier_set_t &deleted_payloads, const DuckLakeInlinedColNames &col_names, bool row_visibility,
     bool on_branch) {
 	string result;
+	set<pair<idx_t, idx_t>> ended_tables;
 	for (auto &flushed : flushed_tables) {
 		if (!flushed.wrote_files) {
 			// a concurrent schema change can drop an inlined table without rows
@@ -12146,15 +12142,14 @@ string DuckLakeMetadataManager::GenerateDeleteFlushedInlinedData(
 			                       col_names.end_snapshot, col_names.end_snapshot, flushed.flush_snapshot_id);
 			continue;
 		}
-		// the ends of the branch up to the flush go first, the delete file of the flushed file dates by them
-		auto kind = InlinedRowKind(table_name, col_names);
-		result += StringUtil::Format(R"(DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility AS e
-WHERE e.branch_id = {BRANCH_ID} AND e.end_snapshot <= %d AND EXISTS (
-    SELECT 1 FROM {METADATA_CATALOG}.%s d
-    WHERE %s AND d.%s = e.row_branch_id AND d.%s = e.row_snapshot);
-)",
-		                             flushed.flush_snapshot_id, table_name, KeyMatches(kind, "e", "d"),
-		                             col_names.branch_id, col_names.begin_snapshot);
+		// every version of the branch that ended up to the flush is flushed, so those ends go once per table
+		auto table_id = InlinedTableId(table_name);
+		if (ended_tables.insert(make_pair(table_id, flushed.flush_snapshot_id)).second) {
+			result += StringUtil::Format("DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility WHERE "
+			                             "table_id = %d AND branch_id = {BRANCH_ID} AND row_branch_id = {BRANCH_ID} "
+			                             "AND end_snapshot <= %d;\n",
+			                             table_id, flushed.flush_snapshot_id);
+		}
 		if (!flushed.rehomed_ends.empty()) {
 			// the ends of other branches on the moved versions, rehomed as deletion rows of the written files
 			vector<string> ends;
@@ -12168,12 +12163,13 @@ DELETE FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility
 WHERE table_id = %d AND row_branch_id = {BRANCH_ID}
   AND (branch_id, row_id, row_snapshot) IN (SELECT branch_id, row_id, row_snapshot FROM ends);
 )",
-				                          values, InlinedTableId(table_name));
+				                          values, table_id);
 			});
 		}
 		string later_ends;
 		if (deleted_payloads.count(table_name)) {
 			// the versions this commit deleted were not flushed and stay with their end at the commit snapshot
+			auto kind = InlinedRowKind(table_name, col_names);
 			later_ends = StringUtil::Format(R"( AND NOT EXISTS (
     SELECT 1 FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility e
     WHERE e.branch_id = {BRANCH_ID} AND %s AND e.row_branch_id = d.%s AND e.row_snapshot = d.%s)"

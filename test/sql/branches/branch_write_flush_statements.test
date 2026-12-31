@@ -279,24 +279,21 @@ FROM (SELECT row_number() OVER (ORDER BY position) AS position, statement
 ----
 2
 
-# the end delete and the row delete of each table of dev carry branch 1 and the name of that table
+# the end delete of each table of dev names branch 1 and the table id, the row delete branch 1 and the table name
 query IIII
-SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = %'
-                        AND statement LIKE '% WHERE e.branch_id = 1 AND e.end_snapshot <= 11 AND EXISTS ( SELECT 1 %'
-                        AND statement LIKE '% FROM %{dev_t}% d WHERE e.table_id = 1 AND e.row_id = d._ducklake_row_id %'
-                        AND statement LIKE '% AND d.%_ducklake_branch_id% = e.row_branch_id AND d.%_ducklake_begin_%'),
+SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility WHERE table_id = 1 AND %'
+                        AND statement LIKE '% AND branch_id = 1 AND row_branch_id = 1 AND end_snapshot <= 11'),
        count(*) FILTER (WHERE statement LIKE 'DELETE FROM %{dev_t}% AS d WHERE d.%_ducklake_branch_id% = 1 AND %'
                         AND statement LIKE '% = 1 AND d.%_ducklake_begin_snapshot% <= 11'),
-       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = %'
-                        AND statement LIKE '% WHERE e.branch_id = 1 AND e.end_snapshot <= 11 AND EXISTS ( SELECT 1 %'
-                        AND statement LIKE '% FROM %{dev_u}% d WHERE e.table_id = 2 AND e.row_id = d._ducklake_row_%'),
+       count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility WHERE table_id = 2 AND %'
+                        AND statement LIKE '% AND branch_id = 1 AND row_branch_id = 1 AND end_snapshot <= 11'),
        count(*) FILTER (WHERE statement LIKE 'DELETE FROM %{dev_u}% AS d WHERE d.%_ducklake_branch_id% = 1 AND %'
                         AND statement LIKE '% = 1 AND d.%_ducklake_begin_snapshot% <= 11')
 FROM batch_statements('dev')
 ----
 1	1	1	1
 
-# the end delete names the birth branch of a version inside its EXISTS alone
+# no delete joins the ends with an inlined data table
 query I
 SELECT count(*) FROM batch_statements('dev') WHERE statement LIKE '%e.row_branch_id = %'
 ----

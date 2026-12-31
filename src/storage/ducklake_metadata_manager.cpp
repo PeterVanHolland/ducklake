@@ -8782,6 +8782,10 @@ bool DuckLakeMetadataManager::InlinedTableDropped(TableIndex table_id, const Ide
 	if (!InlinedTableMissing(inlined_table_name)) {
 		return false;
 	}
+	if (transaction.GetCatalog().SupportsRowVisibility()) {
+		// a name that this build cannot read keeps the error of its read
+		InlinedTableId(inlined_table_name);
+	}
 	if (!InlinedTableEmptyAtSnapshot(inlined_table_name, table_id, snapshot)) {
 		throw InvalidInputException(
 		    "Failed to read inlined data from DuckLake: a concurrent flush dropped the inlined "

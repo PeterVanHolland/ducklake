@@ -455,6 +455,13 @@
       ]
     },
     {
+      "reason": "The commit of an expiry writes a snapshot and finishes the expiry from DuckLake 2.0 on, a catalog pinned to 1.0 expires in the statement alone",
+      "paths": [
+        "test/sql/cleanup/expire_deletes_delete_files_at_commit.test",
+        "test/sql/cleanup/expire_transaction_overlaps_delete_file_flush.test"
+      ]
+    },
+    {
       "reason": "Creates, drops, merges, rebases or lists branches through the branch functions, which need DuckLake 2.0",
       "paths": [
         "test/sql/branches/branch_add_files.test",

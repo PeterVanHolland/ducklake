@@ -1,0 +1,52 @@
+# A flush on a second connection replaces the delete file of a file that an open expiry removes, in the lake dl
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+# the file gets a delete file and more inlined deletions, the rewrite ends it, the new file gets an inlined deletion
+statement ok
+DELETE FROM dl.t WHERE i = 50
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DELETE FROM dl.t WHERE i < 5
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 't', delete_threshold => 0)
+
+statement ok
+DELETE FROM dl.t WHERE i = 60
+
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_inlined_delete_1)
+----
+1	6
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl', older_than => now())
+
+# the flush replaces the delete file of the ended file
+statement ok con2
+CALL ducklake_flush_inlined_data('dl')
+
+# the commit finds the snapshot of the flush and expires again
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dl.t
+----
+93
+
+# the delete file of the new file is left, the ended file went with the delete file the flush wrote for it
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file), (SELECT count(*) FROM meta.ducklake_inlined_delete_1),
+       (SELECT count(*) FROM meta.ducklake_delete_file d WHERE NOT EXISTS (
+            SELECT 1 FROM meta.ducklake_data_file f WHERE f.data_file_id = d.data_file_id))
+----
+1	0	0

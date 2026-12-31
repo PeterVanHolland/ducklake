@@ -1925,6 +1925,7 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 		};
 		context.cleanup_expired_snapshots = [&](const vector<DuckLakeSnapshotInfo> &expired) {
 			if (expired_by_statements) {
+				metadata_manager->DeleteKeptDeleteFiles();
 				metadata_manager->DeleteUnreachableInlinedRows();
 				metadata_manager->DeleteExpiredFileDeletions();
 				return;

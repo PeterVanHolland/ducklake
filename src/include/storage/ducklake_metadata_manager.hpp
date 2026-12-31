@@ -1047,9 +1047,11 @@ public:
 	static string DeleteSnapshotsSql(const vector<DuckLakeSnapshotInfo> &snapshots, bool branch_aware,
 	                                 const string &branch_id = "{BRANCH_ID}");
 	//! Deletes the snapshots once the caller checked the catalog version
-	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
+	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_flush_rows = false);
 	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
-	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
+	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_flush_rows = false);
+	//! Deletes the delete files that the expiries of the transaction kept in the catalog
+	void DeleteKeptDeleteFiles();
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
 	//! Deletes the inlined deletions of unlisted files in the tables an expiry took files from, on a branch its own
@@ -1660,11 +1662,14 @@ private:
 	static mutex metadata_managers_lock;
 
 	unordered_set<idx_t> GetFileIdsWithInlinedDeletions(TableIndex table_id, DuckLakeSnapshot snapshot);
+	void DeleteDeleteFiles(const string &delete_file_ids);
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const Identifier &inlined_table_name,
 	                                               const vector<string> &columns_to_read,
 	                                               const Identifier &snapshot_column);
 
+	//! The delete files that the expiries of the transaction left for its commit
+	set<DataFileIndex> kept_delete_files;
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	//! The scans of one statement look up their inlined deletion tables in parallel
 	mutex delete_inlined_table_cache_lock;

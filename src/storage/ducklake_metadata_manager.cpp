@@ -10946,6 +10946,11 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 }
 
 string DuckLakeMetadataManager::GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const {
+	string kept_filter;
+	if (type == CleanupType::OLD_FILES && !kept_delete_files.empty()) {
+		// the commit deletes these rows, no snapshot reads their files any more
+		kept_filter = StringUtil::Format(" WHERE f.delete_file_id NOT IN (%s)", GenerateIDList(kept_delete_files));
+	}
 	string query = R"(SELECT REPLACE(
            CASE
                WHEN NOT file_relative THEN file_path
@@ -10968,7 +10973,8 @@ FROM
     FROM {METADATA_CATALOG}.ducklake_data_file f
     UNION ALL
     SELECT f.path AS file_path, f.path_is_relative AS file_relative, table_id
-    FROM {METADATA_CATALOG}.ducklake_delete_file f
+    FROM {METADATA_CATALOG}.ducklake_delete_file f)" +
+	               kept_filter + R"(
   ) AS f
    JOIN {METADATA_CATALOG}.ducklake_table t ON f.table_id = t.table_id
    JOIN {METADATA_CATALOG}.ducklake_schema s ON t.schema_id = s.schema_id) AS r
@@ -11192,6 +11198,19 @@ WHERE data_file_id IN (%s);
 )",
 	                                         deleted_file_ids));
 	result->ThrowIfError("Failed to delete scheduled cleanup files in DuckLake: ");
+}
+
+void DuckLakeMetadataManager::DeleteDeleteFiles(const string &delete_file_ids) {
+	auto result = Execute(DeleteDeleteFilesSql(delete_file_ids, WritesFileVisibilityEvents()));
+	result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
+}
+
+void DuckLakeMetadataManager::DeleteKeptDeleteFiles() {
+	if (kept_delete_files.empty()) {
+		return;
+	}
+	DeleteDeleteFiles(GenerateIDList(kept_delete_files));
+	kept_delete_files.clear();
 }
 
 idx_t DuckLakeMetadataManager::GetNextColumnId(TableIndex table_id) {
@@ -11696,12 +11715,12 @@ string DuckLakeMetadataManager::DeleteSnapshotsSql(const vector<DuckLakeSnapshot
 	return sql;
 }
 
-void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows) {
+void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_flush_rows) {
 	auto &catalog = transaction.GetCatalog();
 	auto result =
 	    Execute(DeleteSnapshotsSql(snapshots, catalog.SupportsBranching(), to_string(catalog.AttachedBranchId())));
 	result->ThrowIfError("Failed to delete snapshots in DuckLake: ");
-	CleanupExpiredSnapshots(snapshots, keep_inlined_rows);
+	CleanupExpiredSnapshots(snapshots, keep_flush_rows);
 }
 
 //! The version rows of the branch ended on it with no snapshot of the branch left between birth and end
@@ -11935,7 +11954,7 @@ WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
 }
 
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,
-                                                      bool keep_inlined_rows) {
+                                                      bool keep_flush_rows) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto branch_id = transaction.GetCatalog().AttachedBranchId();
@@ -12057,8 +12076,21 @@ WHERE data_file_id IN (%s);
 	vector<TableIndex> delete_file_tables;
 	auto cleanup_deletes = read_cleanup_files(*result, delete_file_tables);
 	if (!cleanup_deletes.empty()) {
-		result = Execute(DeleteDeleteFilesSql(GenerateIDList(cleanup_deletes), file_events));
-		result->ThrowIfError("Failed to delete old delete file information in DuckLake: ");
+		if (keep_flush_rows && transaction.ExpiresSnapshotsOnCommit()) {
+			// the commit deletes these after its snapshot, as the commit of a flush does
+			vector<DuckLakeFileForCleanup> kept;
+			for (auto &file : cleanup_deletes) {
+				// an earlier expiry of the transaction has scheduled the ones it kept
+				if (kept_delete_files.insert(file.id).second) {
+					kept.push_back(std::move(file));
+				}
+			}
+			cleanup_deletes = std::move(kept);
+		} else {
+			DeleteDeleteFiles(GenerateIDList(cleanup_deletes));
+		}
+	}
+	if (!cleanup_deletes.empty()) {
 		schedule_for_cleanup(cleanup_deletes);
 	}
 
@@ -12183,7 +12215,7 @@ WHERE scope = 'schema' AND NOT EXISTS(
 	}
 
 	// after the drop block, so the inlined tables of dropped tables are unregistered and need no table_id filter
-	if (!keep_inlined_rows) {
+	if (!keep_flush_rows) {
 		DeleteUnreachableInlinedRows();
 		DeleteExpiredFileDeletions();
 	}

@@ -1,0 +1,69 @@
+# name: test/sql/rest/rest_scan_skips_empty_inlined_tables.test
+# description: A REST server probes the inlined data tables of a table for rows before it reads them
+# group: [rest]
+
+require ducklake
+
+# the catalog of the server then keeps the empty table that a schema change supersedes, as a Postgres catalog does
+statement ok rest_db:rest_server_con
+CALL ducklake_register_metadata_profile('duckdb', '{"dropped_tables_stay_readable": false}')
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.p AS SELECT range::INTEGER AS i FROM range(1000)
+
+loop k 0 6
+
+statement ok
+ALTER TABLE dl.p ADD COLUMN c INTEGER
+
+statement ok
+ALTER TABLE dl.p DROP COLUMN c
+
+endloop
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage = 'memory')
+
+query I
+SELECT sum(i) FROM dl.p
+----
+499500
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server probes the 13 inlined data tables of p with one statement and reads none of them
+query II rest_db:rest_server_con
+SELECT count(*) FILTER (contains(query, 'LIMIT 1)')), count(*) FILTER (NOT contains(query, 'LIMIT 1)'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_matches(query, 'ducklake_inlined_data_[0-9]')
+----
+1	0
+
+# a superseded table that holds rows is still read
+statement ok
+INSERT INTO dl.p VALUES (1000)
+
+statement ok
+ALTER TABLE dl.p ADD COLUMN d INTEGER
+
+statement ok
+INSERT INTO dl.p VALUES (1001, 5)
+
+query III
+SELECT sum(i), count(*), sum(d) FROM dl.p
+----
+501501	1002	5
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

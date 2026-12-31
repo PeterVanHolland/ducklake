@@ -656,7 +656,7 @@ void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transactio
 		return;
 	}
 	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	    read_info.table.GetInlinedDataTablesToRead(transaction, read_info.snapshot, read_info.include_local_changes);
 	for (auto &table : inlined_data_tables) {
 		files.push_back(InlinedDataEntry(table));
 	}
@@ -756,8 +756,8 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 		inlined_rows.clear();
 		if (attempt > 0) {
 			// the flush can have dropped an inlined table it emptied
-			inlined_data_tables =
-			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+			inlined_data_tables = read_info.table.GetInlinedDataTablesToRead(transaction, read_info.snapshot,
+			                                                                 read_info.include_local_changes);
 		}
 		for (auto &table : inlined_data_tables) {
 			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
@@ -801,7 +801,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
 	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+	    read_info.table.GetInlinedDataTablesToRead(transaction, read_info.snapshot, read_info.include_local_changes);
 	if (!files_first && !IsTransactionLocal(read_info.table_id)) {
 		files = ReadCommittedFiles(transaction, inlined_rows);
 	}

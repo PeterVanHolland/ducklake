@@ -116,6 +116,10 @@ public:
 	//! The inlined data tables at the snapshot, without the flushed ones when local changes are included
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                      bool include_local_changes = true) const;
+	//! The inlined data tables that a read of the snapshot scans, without the ones a probe found empty
+	vector<DuckLakeInlinedTableInfo> GetInlinedDataTablesToRead(DuckLakeTransaction &transaction,
+	                                                            DuckLakeSnapshot snapshot,
+	                                                            bool include_local_changes = true) const;
 	const ColumnDefinition &GetColumnByFieldId(FieldIndex field_index) const;
 	//! Returns the root field id of a column
 	const DuckLakeFieldId &GetFieldId(PhysicalIndex column_index) const;

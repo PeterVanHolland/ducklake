@@ -742,6 +742,8 @@ struct DuckLakeFileListEntry {
 	optional_idx snapshot_id;
 	//! The branch of the add event the lineage reads the file through
 	idx_t snapshot_branch_id = 0;
+	//! Whether no row counts before snapshot_id, whatever snapshot the file embeds for it
+	bool rows_begin_at_snapshot_id = false;
 	//! Upper bound filter, we only include rows where _ducklake_internal_snapshot_id <= snapshot_filter
 	optional_idx snapshot_filter_max;
 	//! Lower bound filter, we only include rows where _ducklake_internal_snapshot_id >= snapshot_filter_min

@@ -671,6 +671,8 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 				// Merge Adjacent Tables does not support compaction
 				throw InternalException("merge_adjacent_files should not be used to rewrite files with deletes");
 			}
+			// a file can embed snapshots from before its begin, where the merged file would show the rows too early
+			result.rows_begin_at_snapshot_id = source.file.begin_snapshot > source_files[0].file.begin_snapshot;
 			break;
 		}
 		default:

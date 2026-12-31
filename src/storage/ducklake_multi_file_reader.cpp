@@ -16,6 +16,7 @@
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -775,8 +776,9 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		// a data file embeds the insert snapshot of each row, a deletion scan reports the snapshot of its delete
 		bool scans_deleted_rows =
 		    read_info.scan_type == DuckLakeScanType::SCAN_DELETIONS && reader_data.reader->deletion_filter;
-		if (!scans_deleted_rows && !mapped &&
-		    FindColumnByFieldId(local_columns, MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID).IsValid()) {
+		bool rows_begin_with_file = file_info && file_info->options.count("rows_begin_at_snapshot_id");
+		auto embedded_column = FindColumnByFieldId(local_columns, MultiFileReader::LAST_UPDATED_SEQUENCE_NUMBER_ID);
+		if (!scans_deleted_rows && !mapped && !rows_begin_with_file && embedded_column.IsValid()) {
 			return MultiFileReaderVirtualColumnBinding(*snapshot_id_column.get());
 		}
 		// get the row id start for this file
@@ -787,6 +789,21 @@ MultiFileReaderVirtualColumnBinding DuckLakeMultiFileReader::GetVirtualColumnExp
 		auto entry = options.find("snapshot_id");
 		if (entry == options.end()) {
 			throw InternalException("snapshot_id not found for reading snapshot_id column");
+		}
+		if (rows_begin_with_file && !mapped && embedded_column.IsValid()) {
+			// a row counts from the later of its own snapshot and the begin of its file
+			auto &embedded_type = local_columns[embedded_column.GetIndex()].type;
+			auto embedded_snapshot = make_uniq<BoundReferenceExpression>(embedded_type, local_idx.GetIndex());
+			vector<unique_ptr<Expression>> children;
+			children.push_back(BoundCastExpression::AddCastToType(context, std::move(embedded_snapshot), type));
+			children.push_back(make_uniq<BoundConstantExpression>(entry->second));
+
+			FunctionBinder binder(context);
+			auto function_expr =
+			    binder.BindScalarFunction(Identifier::DefaultSchema(), "greatest", std::move(children), true);
+			vector<column_t> column_ids;
+			column_ids.push_back(embedded_column.GetIndex());
+			return MultiFileReaderVirtualColumnBinding(std::move(function_expr), std::move(column_ids));
 		}
 		return MultiFileReaderVirtualColumnBinding(entry->second);
 	}

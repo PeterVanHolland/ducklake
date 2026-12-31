@@ -1,0 +1,69 @@
+# name: test/sql/migration/merge_adjacent_merged_rewritten_file.test
+# description: Merge a data file that DuckDB 1.4 rewrote behind an older file and in front of a newer one
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# DuckDB 1.4.4 rewrote a file of both tables, DuckDB 1.5.6 merged the one of t with the file of a later insert
+unzip data/old_ducklake/merged_rewritten_file.db.gz {TEST_DIR}/merged_rewritten_file.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_rewritten_file.db' AS lake (
+	DATA_PATH '{TEST_DIR}/merged_rewritten_file', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1'
+)
+
+# the inserts create the table directories for copies of the data files
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+statement ok
+INSERT INTO lake.u VALUES (3)
+
+loop i 0 5
+
+statement ok
+SET VARIABLE data_file = (
+	SELECT file FROM glob('data/old_ducklake/merged_rewritten_file/main/*/*.parquet') ORDER BY file LIMIT 1 OFFSET {i}
+)
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('data_file')))
+TO ('{TEST_DIR}/merged_rewritten_file/' || regexp_extract(getvariable('data_file'), 'main.*')) (FORMAT BLOB)
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake')
+
+query II
+SELECT
+	(SELECT count(*) FROM ducklake_list_files('lake', 't')),
+	(SELECT count(*) FROM ducklake_list_files('lake', 'u'))
+----
+1	1
+
+# the replaced file holds row 2 until snapshot 6
+query I
+SELECT list(id ORDER BY id) FROM lake.t AT (VERSION => 3)
+----
+[1, 2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t AT (VERSION => 6)
+----
+[2, 3]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.t
+----
+[2, 3, 4, 5]
+
+# the merged file of u begins with the rewritten file, whose row keeps the snapshot of its insert
+query II
+SELECT id, snapshot_id FROM lake.u ORDER BY id
+----
+2	5
+3	12

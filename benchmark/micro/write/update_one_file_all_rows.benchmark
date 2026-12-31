@@ -1,0 +1,49 @@
+# name: benchmark/micro/write/update_one_file_all_rows.benchmark
+# description: UPDATE every row of one data file of 10M rows, with commit
+# group: [write]
+
+name Update One File All Rows
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument lake update_one_file_v1
+
+argument work update_one_file_work
+
+cache_file ${lake}_ready.marker
+
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
+CALL lake.set_option('data_inlining_row_limit', 0);
+CREATE TABLE lake.t AS SELECT i AS id, (i % 1000)::INTEGER AS g FROM range(10000000) t(i);
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+UPDATE lake.t SET g = g + 1;
+
+# A missed reset adds 1 to every row again
+result_query II
+SELECT count(*), sum(g) FROM lake.t
+----
+10000000	5005000000

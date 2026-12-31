@@ -7168,6 +7168,10 @@ bool DuckLakeMetadataManager::ChangeFeedCanShrink(DuckLakeSnapshot snapshot, opt
 	if (!start_snapshot.IsValid() || start_snapshot.GetIndex() > ChangeFeedBound(snapshot.snapshot_id)) {
 		return false;
 	}
+	if (!transaction.GetCatalog().AttachedChain().Contains(snapshot.branch_id, snapshot.snapshot_id)) {
+		// the range of a read over a given chain, as of a cherry pick, is none of the attach
+		return false;
+	}
 	// a range whose end the branch keeps can still lose a snapshot of main below it
 	return SnapshotCanExpire(snapshot.snapshot_id) ||
 	       (BranchKeepsSnapshot(snapshot.snapshot_id) && SnapshotCanExpire(start_snapshot.GetIndex()));

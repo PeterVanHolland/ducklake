@@ -938,28 +938,28 @@ string DuckLakeCatalog::GenerateEncryptionKey(ClientContext &context) const {
 	return string(char_ptr_cast(bytes), ENCRYPTION_KEY_SIZE);
 }
 
-//! Rebinds a prepared statement on every execution if it inserts with sort keys that depend on the session
-class DuckLakeSortRebindState : public ClientContextState {
+//! Rebinds a prepared statement that inserts with session dependent sort keys or with a used encryption key
+class DuckLakeInsertRebindState : public ClientContextState {
 public:
-	static constexpr const char *KEY = "ducklake_sort_rebind";
+	static constexpr const char *KEY = "ducklake_insert_rebind";
 
 	RebindQueryInfo OnRebindPreparedStatement(ClientContext &context, BindPreparedStatementCallbackInfo &info,
 	                                          RebindQueryInfo current_rebind) override {
 		auto &physical_plan = info.prepared_statement.physical_plan;
-		if (physical_plan && SortRequiresRebind(physical_plan->Root())) {
+		if (physical_plan && InsertRequiresRebind(physical_plan->Root())) {
 			return RebindQueryInfo::ATTEMPT_TO_REBIND;
 		}
 		return RebindQueryInfo::DO_NOT_REBIND;
 	}
 
 private:
-	static bool SortRequiresRebind(const PhysicalOperator &op) {
+	static bool InsertRequiresRebind(const PhysicalOperator &op) {
 		auto insert = dynamic_cast<const DuckLakeInsert *>(&op);
-		if (insert && insert->sort_requires_rebind) {
+		if (insert && (insert->sort_requires_rebind || insert->encrypted_rows > 0)) {
 			return true;
 		}
 		for (auto &child : op.GetChildren()) {
-			if (SortRequiresRebind(child.get())) {
+			if (InsertRequiresRebind(child.get())) {
 				return true;
 			}
 		}
@@ -999,7 +999,6 @@ static void PlanInsertSort(ClientContext &context, PhysicalPlanGenerator &planne
 	// the sort keys are bound after the statement, so the statement cannot know that they need a rebind
 	if (binder->GetStatementProperties().always_require_rebind) {
 		pipeline.sort_requires_rebind = true;
-		context.GetContext().GetRegisteredState().GetOrCreate<DuckLakeSortRebindState>(DuckLakeSortRebindState::KEY);
 	}
 
 	// Convert BoundColumnRefExpression to BoundReferenceExpression for physical plan
@@ -1039,8 +1038,8 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
 	return result;
 }
 
-PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(PhysicalPlanGenerator &planner, PhysicalOperator &insert,
-                                                       PhysicalOperator &copy) {
+PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(ClientContext &context, PhysicalPlanGenerator &planner,
+                                                       PhysicalOperator &insert, PhysicalOperator &copy) {
 	if (inline_data) {
 		inline_data->insert = insert.Cast<DuckLakeInsert>();
 		// a batch copy and a sorted table keep the order of the rows, unless a sort follows this operator
@@ -1048,7 +1047,17 @@ PhysicalOperator &DuckLakeInsertPipeline::AttachInsert(PhysicalPlanGenerator &pl
 			inline_data->PreserveOrder(planner);
 		}
 	}
-	insert.Cast<DuckLakeInsert>().sort_requires_rebind = sort_requires_rebind;
+	auto &ducklake_insert = insert.Cast<DuckLakeInsert>();
+	ducklake_insert.sort_requires_rebind = sort_requires_rebind;
+	bool has_key = !ducklake_insert.encryption_key.empty();
+	if (has_key) {
+		// the copy writes every row that reaches it with the key
+		copy.children[0] = planner.Make<DuckLakeCountRows>(copy.children[0].get(), ducklake_insert.encrypted_rows);
+	}
+	if (sort_requires_rebind || has_key) {
+		auto &registered_state = context.GetContext().GetRegisteredState();
+		registered_state.GetOrCreate<DuckLakeInsertRebindState>(DuckLakeInsertRebindState::KEY);
+	}
 	insert.children.push_back(copy);
 	return insert;
 }
@@ -1114,7 +1123,7 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 	copy_input.ordered_input = pipeline.sorted;
 	auto &physical_copy = DuckLakeInsert::PlanCopyForInsert(context, planner, copy_input, pipeline.root.get());
 	auto &insert = DuckLakeInsert::PlanInsert(context, planner, ducklake_table, std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(planner, insert, physical_copy);
+	return pipeline.AttachInsert(context, planner, insert, physical_copy);
 }
 
 PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
@@ -1159,7 +1168,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	    planner.Make<DuckLakeInsert>(op.types, op.schema, std::move(op.info), std::move(table_uuid),
 	                                 std::move(table_data_path), std::move(partition_data), std::move(sort_data),
 	                                 std::move(table_options), std::move(copy_input.encryption_key));
-	return pipeline.AttachInsert(planner, insert, physical_copy);
+	return pipeline.AttachInsert(context, planner, insert, physical_copy);
 }
 
 } // namespace duckdb

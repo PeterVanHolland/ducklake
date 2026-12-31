@@ -19,32 +19,6 @@
 
 namespace duckdb {
 
-//! Counts the rows that a sort or window reads, so their number is known before it returns the first one
-class DuckLakeCountRows : public PhysicalOperator {
-public:
-	DuckLakeCountRows(PhysicalPlan &physical_plan, PhysicalOperator &child, atomic<idx_t> &counted_rows)
-	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
-	      counted_rows(counted_rows) {
-		children.push_back(child);
-	}
-
-	atomic<idx_t> &counted_rows;
-
-public:
-	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
-	                           GlobalOperatorState &gstate, OperatorState &state) const override {
-		counted_rows += input.size();
-		chunk.Reference(input);
-		return OperatorResultType::NEED_MORE_INPUT;
-	}
-	bool ParallelOperator() const override {
-		return true;
-	}
-	string GetName() const override {
-		return "DUCKLAKE_COUNT_ROWS";
-	}
-};
-
 //! Counts the rows of each sort and window whose rows all reach the insert
 static void CountRows(PhysicalPlanGenerator &planner, PhysicalOperator &plan, atomic<idx_t> &counted_rows) {
 	switch (plan.type) {

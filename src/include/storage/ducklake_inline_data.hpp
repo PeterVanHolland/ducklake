@@ -20,6 +20,32 @@ class DuckLakeTableEntry;
 class PhysicalPlanGenerator;
 struct DuckLakeInlinedData;
 
+//! Counts the rows that it passes on
+class DuckLakeCountRows : public PhysicalOperator {
+public:
+	DuckLakeCountRows(PhysicalPlan &physical_plan, PhysicalOperator &child, atomic<idx_t> &counted_rows)
+	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
+	      counted_rows(counted_rows) {
+		children.push_back(child);
+	}
+
+	atomic<idx_t> &counted_rows;
+
+public:
+	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
+	                           GlobalOperatorState &gstate, OperatorState &state) const override {
+		counted_rows += input.size();
+		chunk.Reference(input);
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+	bool ParallelOperator() const override {
+		return true;
+	}
+	string GetName() const override {
+		return "DUCKLAKE_COUNT_ROWS";
+	}
+};
+
 class DuckLakeInlineData : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::EXTENSION;

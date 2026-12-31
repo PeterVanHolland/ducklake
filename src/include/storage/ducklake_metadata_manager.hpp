@@ -293,7 +293,10 @@ public:
 	}
 	virtual void OnCreateMacro(MacroCatalogEntry &macro) {
 	}
-	virtual void OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
+	//! Checks an alter before it is applied, the result records it once nothing can refuse it
+	virtual std::function<void()> OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
+		return []() {
+		};
 	}
 	virtual void OnDropEntry(CatalogEntry &entry) {
 	}

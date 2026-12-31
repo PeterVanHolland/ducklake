@@ -1,0 +1,73 @@
+# name: test/sql/rest/rest_refused_alter_shared_transaction.test
+# description: A refused ALTER of a REST client leaves what another connection of its transaction recorded meanwhile
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# this connection opens the transaction on dl and commits it last
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.first (i INTEGER)
+
+statement ok
+SET VARIABLE shared = share_transaction()
+
+set variable shared <variable:shared>
+
+concurrentloop threadid 0 2
+
+statement ok
+JOIN TRANSACTION '{shared}'
+
+# otherwise every error of a joined connection ends the transaction
+onlyif threadid=0
+statement ok
+SET current_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+# the value waits and is NULL, so the ALTER is refused after the CREATE of the other connection
+onlyif threadid=0
+statement error
+ALTER TABLE dl.t SET (parquet_compression = sleep_ms(3000))
+----
+Table option "parquet_compression" requires a value
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(1000)
+
+onlyif threadid=1
+statement ok
+CREATE TABLE dl.meanwhile (i INTEGER)
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'dl' ORDER BY table_name
+----
+first
+meanwhile
+t
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM rest_lake.meanwhile
+----
+0
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

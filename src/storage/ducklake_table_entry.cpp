@@ -782,6 +782,15 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	if (!result->sort_data) {
 		return std::move(result);
 	}
+	// a stored key can name the column with its table or a struct field with a dot
+	auto orders = DuckLakeCompactor::ParseSortOrders(*result->sort_data);
+	DuckLakeCompactor::ResolveQualifiedColumns(context, schema, columns, name, orders);
+	idx_t order_idx = 0;
+	for (auto &sort_field : result->sort_data->fields) {
+		if (sort_field.dialect == "duckdb") {
+			sort_field.expression = orders[order_idx++].expression->ToString();
+		}
+	}
 	// the sort expressions refer to the column by its name
 	for (auto &sort_field : result->sort_data->fields) {
 		auto parsed = Parser::GetBuiltinParser().ParseExpressionList(sort_field.expression);
@@ -880,6 +889,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	// check if we are sorting on this column
 	if (sort_data) {
 		auto orders = DuckLakeCompactor::ParseSortOrders(*sort_data);
+		DuckLakeCompactor::ResolveQualifiedColumns(context, schema, columns, name, orders);
 		for (auto &order : orders) {
 			ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
 			    *order.expression, [&](const ColumnRefExpression &colref) {
@@ -1398,11 +1408,18 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	return std::move(result);
 }
 
-unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(DuckLakeTransaction &transaction, const ColumnList &columns,
-                                                           const vector<OrderByNode> &orders) {
-	if (orders.empty()) {
+unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(ClientContext &context, DuckLakeTransaction &transaction,
+                                                           SchemaCatalogEntry &schema, const Identifier &table_name,
+                                                           const ColumnList &columns,
+                                                           const vector<OrderByNode> &sort_orders) {
+	if (sort_orders.empty()) {
 		return nullptr;
 	}
+	vector<OrderByNode> orders;
+	for (auto &order : sort_orders) {
+		orders.emplace_back(order.type, order.null_order, order.expression->Copy());
+	}
+	DuckLakeCompactor::ResolveQualifiedColumns(context, schema, columns, table_name, orders);
 	ValidateSortExpressionColumns(columns, orders);
 	auto sort_data = make_uniq<DuckLakeSort>();
 	sort_data->sort_id = transaction.GetLocalCatalogId();
@@ -1422,7 +1439,9 @@ unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(DuckLakeTransaction &
 	return sort_data;
 }
 
-unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(DuckLakeTransaction &transaction, const ColumnList &columns,
+unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(ClientContext &context, DuckLakeTransaction &transaction,
+                                                           SchemaCatalogEntry &schema, const Identifier &table_name,
+                                                           const ColumnList &columns,
                                                            const vector<unique_ptr<ParsedExpression>> &sort_keys) {
 	// SORTED BY gives bare exprs; wrap each ASC/ORDER_DEFAULT (matches ALTER TABLE ... SET SORTED BY).
 	vector<OrderByNode> orders;
@@ -1430,10 +1449,11 @@ unique_ptr<DuckLakeSort> DuckLakeTableEntry::BuildSortData(DuckLakeTransaction &
 	for (auto &expr : sort_keys) {
 		orders.emplace_back(OrderType::ASCENDING, OrderByNullType::ORDER_DEFAULT, expr->Copy());
 	}
-	return BuildSortData(transaction, columns, orders);
+	return BuildSortData(context, transaction, schema, table_name, columns, orders);
 }
 
-unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &transaction, SetSortedByInfo &info) {
+unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        SetSortedByInfo &info) {
 	auto create_info = GetInfo();
 	auto &table_info = create_info->Cast<CreateTableInfo>();
 
@@ -1441,7 +1461,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(DuckLakeTransaction &tra
 		// RESET SORTED BY on a table that has no sort data
 		return nullptr;
 	}
-	auto sort_data = BuildSortData(transaction, GetColumns(), info.orders);
+	auto sort_data = BuildSortData(context, transaction, schema, name, GetColumns(), info.orders);
 	if (sort_data && FieldsMatch(GetSortData(), *sort_data)) {
 		return nullptr;
 	}
@@ -1599,7 +1619,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterEntry(ClientContext &context, 
 	case AlterTableType::SET_DEFAULT:
 		return AlterTable(context, transaction, info.Cast<SetDefaultInfo>());
 	case AlterTableType::SET_SORTED_BY:
-		return AlterTable(transaction, info.Cast<SetSortedByInfo>());
+		return AlterTable(context, transaction, info.Cast<SetSortedByInfo>());
 	case AlterTableType::SET_TABLE_OPTIONS:
 		return AlterTable(context, transaction, info.Cast<SetTableOptionsInfo>());
 	case AlterTableType::RESET_TABLE_OPTIONS:

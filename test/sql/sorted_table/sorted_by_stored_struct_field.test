@@ -1,0 +1,75 @@
+# name: test/sql/sorted_table/sorted_by_stored_struct_field.test
+# description: A sort key that another writer stored as st.x sorts inserts and maintenance and follows ALTER TABLE
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/sorted_by_stored_struct_field.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/sorted_by_stored_struct_field', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (a INTEGER, st STRUCT(x INTEGER))
+
+statement ok
+ALTER TABLE ducklake.t SET SORTED BY (a)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1, {'x': 3}), (2, {'x': 2})
+
+# another writer stored the field the way DuckDB spells it
+statement ok
+UPDATE __ducklake_metadata_ducklake.ducklake_sort_expression SET expression = 'st.x'
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+       (DATA_PATH '{DATA_PATH}/sorted_by_stored_struct_field', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO ducklake.t VALUES (3, {'x': 9}), (4, {'x': 8}), (5, {'x': 7})
+
+query I
+SELECT a FROM ducklake.t WHERE a >= 3 ORDER BY file_row_number
+----
+5
+4
+3
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query I
+SELECT a FROM ducklake.t ORDER BY file_row_number
+----
+2
+1
+5
+4
+3
+
+# the column of the key cannot be dropped, and the key follows its rename
+statement error
+ALTER TABLE ducklake.t DROP COLUMN st
+----
+the table is sorted by this column
+
+statement ok
+ALTER TABLE ducklake.t RENAME COLUMN st TO s2
+
+statement ok
+INSERT INTO ducklake.t VALUES (6, {'x': 2}), (7, {'x': 1})
+
+query I
+SELECT a FROM ducklake.t WHERE a >= 6 ORDER BY file_row_number
+----
+7
+6

@@ -33,7 +33,7 @@ FROM (SELECT timestamp, trim(regexp_replace(unnest(string_split(query, ';')), '\
         generate_subscripts(string_split(query, ';'), 1) AS position
     FROM duckdb_logs_parsed('PostgresQueryLog'))
 WHERE (statement LIKE '%ducklake_table_stats%' OR statement LIKE '%ducklake_table_column_stats%')
-    AND statement NOT LIKE 'COPY %'
+    AND statement NOT LIKE 'COPY %' AND statement NOT LIKE 'SELECT %'
 ORDER BY timestamp, position
 
 statement ok

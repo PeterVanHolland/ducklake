@@ -1,0 +1,39 @@
+# name: benchmark/micro/fixtures/dated_deletes_history.benchmark.in
+# description: A 200K-row table in 100 files with dated delete files and 100 commits of inlined deletions, read-only
+# group: [fixtures]
+
+cache_file dated_deletes_history_ready.marker
+
+# Snapshots 2 to 101 insert one file each, 102 and 103 delete 100 rows of every file, the second one rewrites the
+# delete files with a snapshot per row, and 104 to 203 delete 10 rows of 10 files each, which are inlined
+load
+@create dated_deletes_history
+@attach dated_deletes_history AS lake (DATA_PATH '${BENCHMARK_DIR}/dated_deletes_files', DATA_INLINING_ROW_LIMIT 10)
+CREATE TABLE lake.events (id BIGINT, x DOUBLE);
+BEGIN;
+@for k in range(100)
+INSERT INTO lake.events SELECT i, i * 0.5 FROM range(@{k} * 2000, (@{k} + 1) * 2000) t(i); COMMIT; BEGIN;
+@end
+DELETE FROM lake.events WHERE id % 20 = 1; COMMIT; BEGIN;
+DELETE FROM lake.events WHERE id % 20 = 3; COMMIT; BEGIN;
+@for k in range(100)
+DELETE FROM lake.events WHERE id % 20000 = @{k} * 14; COMMIT; BEGIN;
+@end
+COMMIT;
+SET VARIABLE inlined_delete_table = (SELECT '__ducklake_metadata_lake.ducklake_inlined_delete_' || table_id
+FROM __ducklake_metadata_lake.ducklake_table);
+SELECT CASE WHEN (SELECT count(*) <> 204 FROM lake.snapshots())
+OR (SELECT coalesce(sum(file_count), 0) <> 100 FROM ducklake_table_info('lake'))
+OR (SELECT count(*) <> 100 OR sum(delete_count) <> 20000 OR count(partial_max) <> 100
+FROM __ducklake_metadata_lake.ducklake_delete_file)
+OR (SELECT count(*) <> 1000 OR count(DISTINCT file_id) <> 10 FROM query_table(getvariable('inlined_delete_table')))
+OR (SELECT count(*) <> 179000 FROM lake.events WHERE id >= 0)
+THEN error('dated_deletes_history: expected 100 files with dated delete files and 1000 inlined deletions') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+@seal dated_deletes_history
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/dated_deletes_history_ready.marker' (FORMAT CSV);
+@attach dated_deletes_history AS lake (READ_ONLY)
+
+reload
+@attach dated_deletes_history AS lake (READ_ONLY)

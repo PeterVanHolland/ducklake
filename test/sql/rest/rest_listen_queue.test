@@ -1,5 +1,5 @@
 # name: test/sql/rest/rest_listen_queue.test
-# description: The REST server asks for a longer listen queue and keeps the socket options of the library
+# description: The REST server asks for a longer listen queue and keeps its socket options
 # group: [rest]
 
 require linux

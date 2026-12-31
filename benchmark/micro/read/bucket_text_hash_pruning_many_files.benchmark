@@ -1,0 +1,49 @@
+# name: benchmark/micro/read/bucket_text_hash_pruning_many_files.benchmark
+# description: Run 24 lookups and 2 IN lists of 3 keys on a UUID key, each key is in the 4 of 1024 files of its bucket
+# group: [read]
+
+name Bucket Text Hash Pruning Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/bucket_text_hash.benchmark.in
+
+# Point lookups and IN lists on the bucket column, whose values are hashed as text
+run
+SELECT sum(cnt) AS cnt, sum(sid) AS sid FROM (
+SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('17')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('700')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('1383')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('2066')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('2749')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('3432')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('4115')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('4798')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('5481')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('6164')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('6847')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('7530')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('8213')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('8896')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('9579')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('10262')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('10945')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('11628')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('12311')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('12994')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('13677')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('14360')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('15043')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b WHERE k = md5('15726')::UUID
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b
+WHERE k IN (md5('40')::UUID, md5('5000')::UUID, md5('11000')::UUID)
+UNION ALL SELECT count(*) AS cnt, sum(id) AS sid FROM lake.b
+WHERE k IN (md5('123')::UUID, md5('8000')::UUID, md5('16000')::UUID)
+);
+
+result II
+120	3865436

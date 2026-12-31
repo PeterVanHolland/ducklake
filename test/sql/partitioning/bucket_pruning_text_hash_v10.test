@@ -1,0 +1,132 @@
+# name: test/sql/partitioning/bucket_pruning_text_hash_v10.test
+# description: a catalog at 1.0 has no row group counts, so the bucket of a column that is hashed as text skips no file
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/bucket_pruning_text_hash_v10.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/bucket_pruning_text_hash_v10', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE ducklake.u (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.u SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ducklake.u SELECT x, x FROM range(64) t(x)
+
+statement ok
+INSERT INTO ducklake.u SELECT x, 100 + x FROM range(64) t(x)
+
+# the eight files span 30 and none is skipped
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 8\s.*
+
+# a merge keeps the buckets, DuckLake 1.0 skips a file without a bucket for a bucket filter
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'u')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'u')
+----
+4
+
+query I
+SELECT k FROM ducklake.u WHERE c = 30 ORDER BY k
+----
+30
+130
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4\s.*
+
+# a column that is hashed as an integer keeps its pruning and its partition
+statement ok
+CREATE TABLE ducklake.i (c INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE ducklake.i SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ducklake.i SELECT x, x FROM range(64) t(x)
+
+statement ok
+INSERT INTO ducklake.i SELECT x, 100 + x FROM range(64) t(x)
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'i')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'i')
+----
+4
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.i WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# the files of 1.0 have no count after the migration either
+statement ok
+INSERT INTO ducklake.u SELECT x, 200 + x FROM range(64) t(x)
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/bucket_pruning_text_hash_v10', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1',
+ AUTOMATIC_MIGRATION TRUE)
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 8\s.*
+
+# of the four files that are written with a count, the one of the bucket is read
+statement ok
+INSERT INTO ducklake.u SELECT x, 300 + x FROM range(64) t(x)
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 9\s.*
+
+# a merge leaves them their partition and writes the others into one file without a partition
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'u')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 'u')
+----
+5
+
+query I
+SELECT k FROM ducklake.u WHERE c = 30 ORDER BY k
+----
+30
+130
+230
+330
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ducklake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*

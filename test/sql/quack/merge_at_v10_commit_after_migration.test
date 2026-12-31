@@ -1,0 +1,60 @@
+# name: test/sql/quack/merge_at_v10_commit_after_migration.test
+# description: a merge at 1.0 keeps its buckets, a migration before its commit gives its files no row group count
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old_lake
+(DATA_PATH '{DATA_PATH}/merge_at_v10_commit_after_migration', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE old_lake.u (c USMALLINT, k INTEGER)
+
+statement ok
+ALTER TABLE old_lake.u SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO old_lake.u SELECT x, x FROM range(64) t(x)
+
+statement ok
+INSERT INTO old_lake.u SELECT x, 100 + x FROM range(64) t(x)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_merge_adjacent_files('old_lake', 'u')
+
+statement ok con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS new_lake
+(DATA_PATH '{DATA_PATH}/merge_at_v10_commit_after_migration', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1',
+ AUTOMATIC_MIGRATION TRUE)
+
+statement ok con1
+COMMIT
+
+query I con2
+SELECT count(*) FROM ducklake_list_files('new_lake', 'u')
+----
+4
+
+query I con2
+SELECT k FROM new_lake.u WHERE c = 30 ORDER BY k
+----
+30
+130
+
+# the four files span 30 and have no count, so none is skipped
+query II con2
+EXPLAIN ANALYZE SELECT k FROM new_lake.u WHERE c = 30
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4\s.*

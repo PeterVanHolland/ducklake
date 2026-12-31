@@ -10,6 +10,7 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_variant_stats.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "common/ducklake_murmur3.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/common/types/blob.hpp"
@@ -4709,15 +4710,18 @@ string DuckLakeMetadataManager::GetFileSelectList(const string &prefix) {
 	return result;
 }
 
-//! The row count and the row group count of a file, the row group count only exists in the metadata of DuckLake 1.1
+//! The row group count of a file, which only exists in the metadata of DuckLake 1.1
+string DuckLakeMetadataManager::GetRowGroupCountColumn(const string &prefix) {
+	return transaction.GetCatalog().SupportsV1_1Metadata() ? prefix + ".row_group_count" : "CAST(NULL AS BIGINT)";
+}
+
+//! The row count and the row group count of a file
 string DuckLakeMetadataManager::GetFileCountsSelectList(const string &prefix, const string &row_count_column) {
 	if (!read_file_counts) {
 		return string();
 	}
-	auto row_group_count =
-	    transaction.GetCatalog().SupportsV1_1Metadata() ? prefix + ".row_group_count" : string("CAST(NULL AS BIGINT)");
 	return StringUtil::Format(", %s.%s AS %s_row_count, %s AS %s_row_group_count", prefix, row_count_column, prefix,
-	                          row_group_count, prefix);
+	                          GetRowGroupCountColumn(prefix), prefix);
 }
 
 string DuckLakeMetadataManager::GetDataFileSelectList(const string &prefix) {
@@ -5435,6 +5439,13 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 		    StringUtil::Format("data.data_file_id IN (SELECT data_file_id FROM %s "
 		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s))",
 		                       partition_value_table, table_id.index, field.partition_key_index, in_list);
+		if (DuckLakeMurmur3::HashesAsText(col_filter.column_type)) {
+			// releases before 2.0 hashed such a value past a selection, their files have no row group count
+			if (!transaction.GetCatalog().SupportsV1_1Metadata()) {
+				continue;
+			}
+			clause = "(data.row_group_count IS NULL OR " + clause + ")";
+		}
 
 		if (!result.empty()) {
 			result += " AND ";
@@ -6637,9 +6648,13 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 	// Determine the effective max file size threshold for filtering
 	idx_t effective_max_file_size =
 	    options.max_file_size.IsValid() ? options.max_file_size.GetIndex() : options.target_file_size;
+	// read the row group count only for a table that has a partition spec now
+	auto partition_data = table.GetPartitionData();
+	bool reads_row_group_count = partition_data && !partition_data->fields.empty();
 	string data_select_list = "data.data_file_id, data.record_count, data.row_id_start, data.begin_snapshot, "
 	                          "data.end_snapshot, data.mapping_id, sr.schema_version , data.partial_max, "
 	                          "data.partition_id, partition_info.keys, " +
+	                          (reads_row_group_count ? GetRowGroupCountColumn("data") + ", " : string()) +
 	                          GetDataFileSelectList("data");
 	string delete_select_list = "del.data_file_id AS del_data_file_id,"
 	                            "del.delete_file_id AS del_delete_file_id, "
@@ -6768,7 +6783,11 @@ ORDER BY data.begin_snapshot ASC, data.row_id_start ASC, data.data_file_id ASC, 
 			}
 		}
 		col_idx++;
+		auto row_group_count = reads_row_group_count ? OptIdx(row, col_idx++) : optional_idx();
 		new_entry.file.data = ReadDataFile(table, row, col_idx, IsEncrypted());
+		if (reads_row_group_count) {
+			new_entry.file.data.row_group_count = row_group_count;
+		}
 		if (files.empty() || files.back().file.id != new_entry.file.id) {
 			// new file - push it into the file list
 			files.push_back(std::move(new_entry));

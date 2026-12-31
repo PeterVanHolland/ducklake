@@ -41,6 +41,7 @@ static void Murmur3ScalarFunction(DataChunk &args, ExpressionState &state, Vecto
 		UnaryExecutor::Execute<string_t, int32_t>(input, result, count, HashString);
 		break;
 	default: {
+		D_ASSERT(DuckLakeMurmur3::HashesAsText(input.GetType()));
 		Vector varchar_input(LogicalType::VARCHAR);
 		VectorOperations::DefaultCast(input, varchar_input, count);
 		UnaryExecutor::Execute<string_t, int32_t>(varchar_input, result, count, HashString);

@@ -297,7 +297,7 @@
     {
       "reason": "Expects partition pruning with filters on nested constants, which the client does not send to the REST server",
       "paths": [
-        "test/sql/partitioning/bucket_pruning_nan.test"
+        "test/sql/partitioning/bucket_pruning_text_hash.test"
       ]
     },
     {
@@ -507,6 +507,8 @@
         "test/sql/migration/v11_stats_exactness.test",
         "test/sql/partitioning/bucket_partitioning.test",
         "test/sql/partitioning/bucket_pruning.test",
+        "test/sql/partitioning/bucket_pruning_text_hash_older_files.test",
+        "test/sql/partitioning/bucket_pruning_text_hash_v10.test",
         "test/sql/partitioning/bucket_pruning_type_promotion.test",
         "test/sql/partitioning/data_inlining_disable_hive_partitioning.test",
         "test/sql/partitioning/disable_hive_partitioning.test",
@@ -884,6 +886,7 @@
         "test/sql/quack/column_id_counter_migration_stop.test",
         "test/sql/quack/inlined_delete_table_listing.test",
         "test/sql/quack/inlined_superseded_drop_failure.test",
+        "test/sql/quack/merge_at_v10_commit_after_migration.test",
         "test/sql/quack/partial_file_count.test",
         "test/sql/quack/quack_at_timestamp_expired_concurrent.test",
         "test/sql/quack/server_default_order.test",

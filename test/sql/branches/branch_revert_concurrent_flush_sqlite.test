@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_revert_concurrent_flush_sqlite.test
-# description: on SQLite in WAL mode a revert behind a flush its transaction misses is refused, then lands whole
+# description: on SQLite in WAL mode a revert behind a flush its transaction misses reads the kept inlined data tables
 # group: [branches]
 
 require ducklake

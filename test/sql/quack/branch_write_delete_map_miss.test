@@ -117,10 +117,11 @@ AND timestamp > (SELECT max(timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata
 ----
 3
 
-# the flush dropped the superseded inlined data table
+# the flush kept the superseded inlined data table for the delete that was open
 query IT
 SELECT schema_version, table_name FROM meta.ducklake_inlined_data_tables ORDER BY ALL
 ----
+1	ducklake_inlined_data_1_1
 2	ducklake_inlined_data_1_2
 
 # dev lost row 1000 and reads each of its rows once

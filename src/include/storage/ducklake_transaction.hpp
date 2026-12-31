@@ -278,6 +278,8 @@ public:
 	unique_ptr<Connection> NewMetadataConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
+	//! Whether the transaction has a metadata connection, whose reads can predate later commits
+	bool HasMetadataConnection();
 
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
@@ -704,6 +706,8 @@ private:
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
+	//! Whether connection is set, read by other transactions without connection_lock
+	atomic<bool> has_metadata_connection {false};
 	bool metadata_transaction_released = false;
 	//! Whether the metadata transaction was ever released, as later reads can show newer commits
 	bool metadata_transaction_ever_released = false;

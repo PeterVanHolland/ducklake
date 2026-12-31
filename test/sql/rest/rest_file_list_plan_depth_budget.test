@@ -29,7 +29,7 @@ FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan',
 ----
 [1, 2, 3, 8]
 
-# more order terms than the budget: the first four order the files and keep their statistics, the others are left out
+# more order terms than the budget, the first four order the files and keep their statistics, the others are left out
 statement ok
 INSERT INTO dl.t SELECT range + 100, range, range, range, range, range, range, range FROM range(10)
 

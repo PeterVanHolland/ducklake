@@ -29,6 +29,7 @@ public:
 	bool CommitsEachStatement() const override {
 		return true;
 	}
+	idx_t PlanDepthBudget() const override;
 	void ProbeServerCapabilities() override;
 	bool ProbeMetadataColumns() override;
 	bool IsRetryableCommitError(const string &message) const override;
@@ -49,10 +50,9 @@ public:
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
-	unordered_set<string> ListInlinedDeletionTables() override;
+	unordered_set<string> ListMetadataTables(const string &prefix) override;
 
 protected:
-	idx_t FileListJoinBudget() const override;
 	string MetadataExistsQuery() const override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 	string SnapshotTimeSql() const override {

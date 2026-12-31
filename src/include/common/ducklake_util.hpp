@@ -42,7 +42,7 @@ class DuckLakeUtil {
 public:
 	//! File systems allow at most 255 bytes in a file name
 	static constexpr idx_t MAX_FILE_NAME_LENGTH = 255;
-	//! How many joins or subqueries a statement can have that this thread plans from here: the planner recurses once
+	//! How many joins or subqueries a statement can have that this thread plans from here, the planner recurses once
 	//! for each, and the stack of a scheduler thread can be as small as 128 KiB
 	static idx_t PlanDepthBudget(DatabaseInstance &db);
 	//! The budget that ducklake_debug_plan_depth_budget asks for, for a statement that another database plans
@@ -79,6 +79,8 @@ public:
 	static bool IsURL(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
+	//! The data path as DuckLake keeps it, which ends in one separator
+	static string NormalizeDataPath(string data_path, const string &separator);
 
 	//! Combine two filter expressions - both must hold, so AND their conjuncts and drop duplicates
 	static unique_ptr<Expression> MergeFilterExpressions(unique_ptr<Expression> left, unique_ptr<Expression> right);

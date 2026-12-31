@@ -10,7 +10,6 @@
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
-#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
@@ -82,11 +81,11 @@ string QuackMetadataManager::CastStatsToTarget(const string &stats, const Logica
 	return DuckLakeUtil::WithBinaryCollation(stats);
 }
 
-unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
+unordered_set<string> QuackMetadataManager::ListMetadataTables(const string &prefix) {
 	// duckdb_tables() builds a row for every table on the server
 	string query = "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() "
-	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, "
-	               "'ducklake_inlined_delete_')";
+	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, '" +
+	               prefix + "')";
 	return ReadTableNames(*Query(query));
 }
 
@@ -255,8 +254,8 @@ bool QuackMetadataManager::MetadataExists() {
 	return chunk->GetValue(0, 0).GetValue<int64_t>() > 0;
 }
 
-idx_t QuackMetadataManager::FileListJoinBudget() const {
-	// the server plans the file list query, with its own stack and its own max_expression_depth
+idx_t QuackMetadataManager::PlanDepthBudget() const {
+	// the server plans every statement, with its own stack and its own max_expression_depth
 	auto server_depth = Settings::GetDefaultValue<MaxExpressionDepthSetting>().GetValue<idx_t>();
 	return DuckLakeUtil::BindDepthBudget(transaction.GetCatalog().GetDatabase(), server_depth);
 }

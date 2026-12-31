@@ -1,0 +1,110 @@
+# name: test/sql/add_files/add_files_hive_non_partition_column.test
+# description: A Hive directory of a column that is no partition key supplies that column for a partitioned table
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_hive_non_partition_column');
+
+statement ok
+COPY (SELECT range AS v, CASE WHEN range < 3 THEN 'US' ELSE 'DE' END AS country, 2026 + range % 2 AS year
+FROM range(5)) TO '{DATA_PATH}/hive_non_partition_column' (FORMAT PARQUET, PARTITION_BY (country, year));
+
+statement ok
+CREATE TABLE ducklake.by_year (v BIGINT, country VARCHAR, year BIGINT);
+
+statement ok
+ALTER TABLE ducklake.by_year SET PARTITIONED BY (year);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'by_year', '{DATA_PATH}/hive_non_partition_column/**/*.parquet');
+
+query III
+SELECT v, country, year FROM ducklake.by_year ORDER BY v
+----
+0	US	2026
+1	US	2027
+2	US	2026
+3	DE	2027
+4	DE	2026
+
+# the files have a partition value for the key of the table only
+query III
+SELECT partition_key_index, partition_value, count(*)
+FROM __ducklake_metadata_ducklake.ducklake_file_partition_value GROUP BY ALL ORDER BY ALL
+----
+0	2026	2
+0	2027	2
+
+# and the bounds of both columns
+query IIII
+SELECT column_name, min_value, max_value, count(*)
+FROM __ducklake_metadata_ducklake.ducklake_file_column_stats
+JOIN __ducklake_metadata_ducklake.ducklake_column USING (table_id, column_id)
+WHERE column_name IN ('country', 'year') GROUP BY ALL ORDER BY ALL
+----
+country	DE	DE	2
+country	US	US	2
+year	2026	2026	2
+year	2027	2027	2
+
+query I
+SELECT count(*) FROM ducklake.by_year WHERE country = 'US'
+----
+3
+
+query I
+SELECT sum(v) FROM ducklake.by_year WHERE year = 2027
+----
+4
+
+# the other column as the partition key
+statement ok
+CREATE TABLE ducklake.by_country (v BIGINT, country VARCHAR, year BIGINT);
+
+statement ok
+ALTER TABLE ducklake.by_country SET PARTITIONED BY (country);
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'by_country', '{DATA_PATH}/hive_non_partition_column/**/*.parquet');
+
+query III
+SELECT country, year, sum(v) FROM ducklake.by_country GROUP BY ALL ORDER BY ALL
+----
+DE	2026	4
+DE	2027	3
+US	2026	2
+US	2027	1
+
+# a directory of another column does not stand in for the directory of the partition key
+statement ok
+COPY (SELECT 1 AS v, 'US' AS country, 2026 AS year) TO '{DATA_PATH}/hive_no_partition_key'
+(FORMAT PARQUET, PARTITION_BY (country));
+
+statement error
+CALL ducklake_add_data_files('ducklake', 'by_year', '{DATA_PATH}/hive_no_partition_key/**/*.parquet');
+----
+contains an invalid partition value for the table configuration
+
+# the column of a transformed partition key does not come from a directory
+statement ok
+CREATE TABLE ducklake.by_year_of_date (v BIGINT, dt DATE);
+
+statement ok
+ALTER TABLE ducklake.by_year_of_date SET PARTITIONED BY (year(dt));
+
+statement ok
+COPY (SELECT 1 AS v, DATE '2024-03-15' AS dt, 2024 AS year) TO '{DATA_PATH}/hive_transformed_key'
+(FORMAT PARQUET, PARTITION_BY (year, dt));
+
+statement error
+CALL ducklake_add_data_files('ducklake', 'by_year_of_date', '{DATA_PATH}/hive_transformed_key/**/*.parquet');
+----
+contains an invalid partition value for the table configuration

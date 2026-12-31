@@ -1,11 +1,19 @@
 #include "storage/ducklake_inlined_data.hpp"
 
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include <algorithm>
 #include <numeric>
 
 namespace duckdb {
+
+unique_ptr<ColumnDataCollection> DuckLakeInlinedData::CreateCollection(ClientContext &context,
+                                                                       vector<LogicalType> types) {
+	// the buffer manager of the context ends with its connection
+	return make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context.db), std::move(types));
+}
 
 idx_t DuckLakeInlinedData::Count() const {
 	if (data) {
@@ -23,7 +31,7 @@ void DuckLakeInlinedData::CastTo(ClientContext &context, const vector<LogicalTyp
 	if (existing_types == new_types) {
 		return;
 	}
-	auto casted_data = make_uniq<ColumnDataCollection>(context, new_types);
+	auto casted_data = CreateCollection(context, new_types);
 	ColumnDataAppendState append_state;
 	casted_data->InitializeAppend(append_state);
 	for (auto &chunk : data->Chunks()) {

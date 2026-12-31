@@ -2709,6 +2709,107 @@ void DuckLakeMetadataManager::VerifyV2_0RowCompanions(const V2_0RowCompanions &r
 	}
 }
 
+//! The field rows whose parent column is not live at their begin, and the fields below them
+static string OrphanFieldRowsSql(const string &end) {
+	return StringUtil::Replace(R"(
+    WITH RECURSIVE orphan AS (
+        SELECT field.table_id, field.column_id, field.begin_snapshot, field.{END} AS end_snapshot
+        FROM {METADATA_CATALOG}.ducklake_column field
+        WHERE field.parent_column IS NOT NULL AND (field.{END} IS NULL OR field.{END} > field.begin_snapshot)
+            AND NOT EXISTS (
+                SELECT 1 FROM {METADATA_CATALOG}.ducklake_column parent
+                WHERE parent.table_id = field.table_id AND parent.column_id = field.parent_column
+                    AND parent.begin_snapshot <= field.begin_snapshot
+                    AND (parent.{END} IS NULL OR parent.{END} > field.begin_snapshot))
+        UNION
+        SELECT field.table_id, field.column_id, field.begin_snapshot, field.{END}
+        FROM {METADATA_CATALOG}.ducklake_column field
+        JOIN orphan ON orphan.table_id = field.table_id AND orphan.column_id = field.parent_column
+            AND orphan.begin_snapshot <= field.begin_snapshot
+            AND (orphan.end_snapshot IS NULL OR orphan.end_snapshot > field.begin_snapshot)
+        WHERE field.{END} IS NULL OR field.{END} > field.begin_snapshot)
+    SELECT table_id, column_id, begin_snapshot FROM orphan)",
+	                           "{END}", end);
+}
+
+static constexpr idx_t REFUSED_COLUMN_ENTRIES = 10;
+
+void DuckLakeMetadataManager::VerifyV2_0ColumnRows(const V2_0RowCompanions &rows) {
+	if (!RowWriteOrderColumn().empty()) {
+		return;
+	}
+	for (auto &row : rows.kinds) {
+		if (row.kind != "column" || (!row.has_end_column && !row.has_fenced_end_column)) {
+			continue;
+		}
+		auto end = row.has_end_column ? string("end_snapshot") : FencedEndColumn();
+		// a field row without a live parent ends at its begin, whichever was written last
+		auto result = Query(StringUtil::Format(R"(
+SELECT c.table_id, c.column_id, c.begin_snapshot, c.column_name, c.column_type, c.default_value, c.nulls_allowed,
+    c.default_value_type
+FROM {METADATA_CATALOG}.ducklake_column c
+JOIN (
+    SELECT table_id, column_id, begin_snapshot
+    FROM {METADATA_CATALOG}.ducklake_column
+    WHERE (%s IS NULL OR %s > begin_snapshot) AND (table_id, column_id, begin_snapshot) NOT IN (%s)
+    GROUP BY table_id, column_id, begin_snapshot
+    HAVING COUNT(*) > 1
+) same_begin USING (table_id, column_id, begin_snapshot)
+WHERE c.%s IS NULL OR c.%s > c.begin_snapshot
+ORDER BY c.table_id, c.column_id, c.begin_snapshot, c.column_name, c.column_type,
+    COALESCE(NULLIF(c.default_value, 'NULL'), ''), COALESCE(c.default_value_type, ''), c.nulls_allowed;)",
+		                                       end, end, OrphanFieldRowsSql(end), end, end));
+		result->ThrowIfError("Failed to probe the version rows of ducklake_column in DuckLake: ");
+		vector<string> keys;
+		vector<vector<string>> versions;
+		idx_t columns = 0;
+		string last_key;
+		for (auto &version : *result) {
+			auto key =
+			    StringUtil::Format("table_id %llu, column_id %llu, begin_snapshot %llu", version.GetValue<idx_t>(0),
+			                       version.GetValue<idx_t>(1), version.GetValue<idx_t>(2));
+			if (key != last_key) {
+				last_key = key;
+				columns++;
+				if (columns <= REFUSED_COLUMN_ENTRIES) {
+					keys.push_back(key);
+					versions.emplace_back();
+				}
+			}
+			if (columns > REFUSED_COLUMN_ENTRIES) {
+				continue;
+			}
+			auto definition = version.GetValue<string>(3) + " " + version.GetValue<string>(4);
+			// a column without a default holds no value or the text NULL
+			if (!version.IsNull(5) && version.GetValue<string>(5) != "NULL") {
+				auto value = version.GetValue<string>(5);
+				bool expression = !version.IsNull(7) && version.GetValue<string>(7) == "expression";
+				definition += " DEFAULT " + (expression ? value : SQLString::ToString(value));
+			}
+			if (!version.IsNull(6) && !version.GetValue<bool>(6)) {
+				definition += " NOT NULL";
+			}
+			versions.back().push_back(std::move(definition));
+		}
+		if (columns == 0) {
+			continue;
+		}
+		vector<string> entries;
+		for (idx_t i = 0; i < keys.size(); i++) {
+			entries.push_back(keys[i] + " (" + StringUtil::Join(versions[i], ", ") + ")");
+		}
+		if (columns > REFUSED_COLUMN_ENTRIES) {
+			entries.push_back(StringUtil::Format("and %llu more", columns - REFUSED_COLUMN_ENTRIES));
+		}
+		throw InvalidInputException(
+		    "Cannot migrate this DuckLake catalog: an earlier version wrote several rows of ducklake_column for one "
+		    "column and begin_snapshot, and this catalog does not record which of them was written last: %s. Set "
+		    "%s to begin_snapshot in the rows that do not hold the definition the column has from that snapshot on, "
+		    "then attach again",
+		    StringUtil::Join(entries, "; "), end);
+	}
+}
+
 bool DuckLakeMetadataManager::TableHasRows(const string &table) {
 	auto probe =
 	    Query(StringUtil::Format("SELECT COUNT(*) FROM (SELECT 1 FROM {METADATA_CATALOG}.%s LIMIT 1) t", table));
@@ -2724,6 +2825,10 @@ bool DuckLakeMetadataManager::TableHasRows(const string &table) {
 string DuckLakeMetadataManager::RowCompanionRenameSql(const string &kind) const {
 	return StringUtil::Format("ALTER TABLE {METADATA_CATALOG}.%s RENAME TO %s;\n", PendingRowVisibilityTableName(kind),
 	                          RowVisibilityTableName(kind));
+}
+
+string DuckLakeMetadataManager::RowWriteOrderColumn() const {
+	return "rowid";
 }
 
 //! Adds the branch column unless the table has it and fills the rows, since a SQLite catalog drops the default
@@ -2765,18 +2870,49 @@ string DuckLakeMetadataManager::V2_0RowCompanionsSql(const V2_0RowCompanions &ro
 		if (row.has_end_column || row.has_fenced_end_column) {
 			auto fenced = kind;
 			fenced.end_column = FencedEndColumn();
-			query += V2_0RowEndBackfillSql(fenced, pending);
+			query += V2_0RowEndBackfillSql(fenced, pending, RowWriteOrderColumn());
 		}
 		query += RowCompanionRenameSql(kind.kind);
 	}
 	return query;
 }
 
-string DuckLakeMetadataManager::V2_0RowEndBackfillSql(const RowVisibilityKind &kind, const string &pending) {
+string DuckLakeMetadataManager::V2_0RowEndBackfillSql(const RowVisibilityKind &kind, const string &pending,
+                                                      const string &write_order) {
 	string query;
 	auto table = RowTableName(kind);
 	auto &end = kind.end_column;
 	if (kind.kind == "column") {
+		// a field row whose parent column is not live at its begin ends there, and so do the fields below it
+		query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.%s AS ended SET %s = ended.begin_snapshot
+WHERE (ended.table_id, ended.column_id, ended.begin_snapshot) IN (%s);
+)",
+		                            table, end, OrphanFieldRowsSql(end));
+		// overlapping version rows of a column end at its next change
+		auto next_change = StringUtil::Format("%s AND later.%s > ended.%s", KeyMatches(kind, "later", "ended"),
+		                                      kind.begin_column, kind.begin_column);
+		query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.%s AS ended SET %s = (
+    SELECT MIN(later.%s) FROM {METADATA_CATALOG}.%s later WHERE %s)
+WHERE EXISTS (
+    SELECT 1 FROM {METADATA_CATALOG}.%s later WHERE %s AND later.%s < ended.%s);
+)",
+		                            table, end, kind.begin_column, table, next_change, table, next_change,
+		                            kind.begin_column, end);
+		if (!write_order.empty()) {
+			// keeps the last written live row of each column and begin
+			query += StringUtil::Format(R"(
+UPDATE {METADATA_CATALOG}.%s AS ended SET %s = ended.%s
+WHERE (ended.%s IS NULL OR ended.%s > ended.%s) AND EXISTS (
+    SELECT 1 FROM {METADATA_CATALOG}.%s later
+    WHERE %s AND later.%s = ended.%s AND later.%s > ended.%s
+    AND (later.%s IS NULL OR later.%s > later.%s));
+)",
+			                            table, end, kind.begin_column, end, end, kind.begin_column, table,
+			                            KeyMatches(kind, "later", "ended"), kind.begin_column, kind.begin_column,
+			                            write_order, write_order, end, end, kind.begin_column);
+		}
 		// the version row that goes may hold the type the column's files were written with, so their bounds are unknown
 		for (auto stats_table : {"ducklake_file_column_stats", "ducklake_table_column_stats"}) {
 			query += StringUtil::Format(R"(
@@ -3186,6 +3322,7 @@ string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
 
 void DuckLakeMetadataManager::VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version) {
 	try {
+		VerifyV2_0ColumnRows(layout.rows);
 		VerifyV2_0InlinedCompanion(layout);
 		VerifyV2_0ColumnMapping(layout.mapping);
 	} catch (std::exception &) {

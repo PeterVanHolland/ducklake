@@ -47,6 +47,9 @@ public:
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
+	vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
+	                                          const vector<LogicalType> &types) override;
+	bool InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
@@ -90,6 +93,9 @@ protected:
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 
 private:
+	//! The types an inlined table stores its columns as, without the ones of the layout, empty when it is not found
+	vector<LogicalType> GetStoredInlinedTypes(const Identifier &inlined_table_name);
+
 	//! The raw error of the last query of Execute, empty where it succeeded
 	string executed_error;
 };

@@ -18,8 +18,7 @@ namespace duckdb {
 class ClientContext;
 
 struct DuckLakeServerSideCommitResult {
-	int64_t committed_snapshot_id = 0;
-	int64_t committed_schema_version = 0;
+	DuckLakeSnapshot committed_snapshot;
 	bool had_flushes = false;
 };
 
@@ -76,7 +75,7 @@ private:
 	//! Build a full DuckLakeStats map from global stats.
 	unique_ptr<DuckLakeStats> BuildStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats);
 	//! Assemble the DuckLakeCommitContext with all closures.
-	DuckLakeCommitContext BuildContext(idx_t &committed_snapshot_id, idx_t &committed_schema_version);
+	DuckLakeCommitContext BuildContext(DuckLakeSnapshot &committed_snapshot);
 	//! Build INSERT SQL from staged inlined tuples.
 	string BuildInlinedDataInserts(const vector<DuckLakeInlinedDataInfo> &new_data);
 	//! Resolve and cache the latest inlined-data table name.

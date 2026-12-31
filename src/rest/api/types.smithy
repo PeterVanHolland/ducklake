@@ -460,6 +460,12 @@ structure GlobalColumnStats {
 
     /// Whether the maximum is exact (rather than a bound).
     max_is_exact: Boolean = false
+
+    /// Whether the minimum is marked as inexact, absent without a mark.
+    min_is_inexact: Boolean
+
+    /// Whether the maximum is marked as inexact, absent without a mark.
+    max_is_inexact: Boolean
 }
 
 /// The statistics of a table.

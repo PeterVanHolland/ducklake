@@ -3921,6 +3921,8 @@ static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const 
 	if (has_exactness) {
 		col_stats.min_is_exact = OptBoolFalse(row, 10);
 		col_stats.max_is_exact = OptBoolFalse(row, 11);
+		col_stats.DropInexactBounds(!row.IsNull(10) && !col_stats.min_is_exact,
+		                            !row.IsNull(11) && !col_stats.max_is_exact);
 	}
 	return col_stats;
 }

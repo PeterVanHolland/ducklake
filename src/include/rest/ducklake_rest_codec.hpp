@@ -56,6 +56,10 @@ struct RESTRows {
 inline bool RESTIsNull(const optional_idx &value) {
 	return !value.IsValid();
 }
+//! A flag that is not set is left out
+inline bool RESTIsNull(const bool &value) {
+	return !value;
+}
 template <class T>
 bool RESTIsNull(const TypedIndex<T> &value) {
 	return !value.IsValid();

@@ -1,0 +1,111 @@
+# name: test/sql/stats/min_max_optimization_inexact_numeric_bound.test
+# description: MIN and MAX are not answered from a bound of a number that the catalog marks as inexact
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+foreach version 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/min_max_inexact_bound_{version}.db' AS lake
+(DATA_PATH '{TEST_DIR}/min_max_inexact_bound_{version}', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '{version}')
+
+statement ok
+CREATE TABLE lake.t (v INTEGER, d DATE, w BIGINT)
+
+statement ok
+INSERT INTO lake.t VALUES (5, DATE '2024-01-05', 50), (7, DATE '2024-01-07', 70)
+
+# an inexact bound need not occur in the data
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table_column_stats SET min_value = '0', min_is_exact = false
+WHERE column_id = 1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_file_column_stats SET min_value = '0', min_is_exact = false
+WHERE column_id = 1
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table_column_stats SET max_value = '2024-12-31', max_is_exact = false
+WHERE column_id = 2
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_file_column_stats SET max_value = '2024-12-31', max_is_exact = false
+WHERE column_id = 2
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_table_column_stats
+SET min_value = '0', max_value = '100', min_is_exact = false, max_is_exact = false WHERE column_id = 3
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_file_column_stats
+SET min_value = '0', max_value = '100', min_is_exact = false, max_is_exact = false WHERE column_id = 3
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/min_max_inexact_bound_{version}.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query IIIIII
+SELECT min(v), max(v), min(d), max(d), min(w), max(w) FROM lake.t
+----
+5	7	2024-01-05	2024-01-07	50	70
+
+query II
+EXPLAIN ANALYZE SELECT min(v) FROM lake.t
+----
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*
+
+query II
+EXPLAIN ANALYZE SELECT max(d) FROM lake.t
+----
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*
+
+# every stored bound still prunes the file
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.t WHERE v > 7
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 0.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.t WHERE v < 0
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 0.*
+
+query II
+SELECT count(*) FILTER (v < 5), count(*) FILTER (d > DATE '2024-01-07') FROM lake.t
+----
+0	0
+
+# an insert or a rewrite does not turn the bounds into values
+statement ok
+INSERT INTO lake.t VALUES (8, DATE '2024-01-08', 80), (9, DATE '2024-01-09', 90)
+
+query IIIIII
+SELECT min(v), max(v), min(d), max(d), min(w), max(w) FROM lake.t
+----
+5	9	2024-01-05	2024-01-09	50	90
+
+statement ok
+DELETE FROM lake.t WHERE v = 9
+
+query I
+SELECT files_created FROM ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+----
+1
+
+query IIIIII
+SELECT min(v), max(v), min(d), max(d), min(w), max(w) FROM lake.t
+----
+5	8	2024-01-05	2024-01-08	50	80
+
+statement ok
+DETACH lake
+
+endloop

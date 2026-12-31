@@ -191,6 +191,29 @@ void DuckLakeMultiFileList::AddFilterNodeToPushdownInfo(FilterPushdownInfo &push
 	    std::move(existing_filter->expr), std::move(column_filter.table_filter->expr)));
 }
 
+//! An optional filter prunes files like the filter it wraps, which can be optional as well
+static const Expression &UnwrapOptionalFilter(const Expression &filter) {
+	auto optional_child = ExpressionFilter::GetOptionalFilterChild(filter);
+	return optional_child ? UnwrapOptionalFilter(*optional_child) : filter;
+}
+
+static bool HasSameColumnFilters(const FilterPushdownInfo &left, const FilterPushdownInfo &right) {
+	if (left.column_filters.size() != right.column_filters.size()) {
+		return false;
+	}
+	for (auto &entry : left.column_filters) {
+		auto right_entry = right.column_filters.find(entry.first);
+		if (right_entry == right.column_filters.end()) {
+			return false;
+		}
+		auto &filter = UnwrapOptionalFilter(*entry.second.table_filter->expr);
+		if (!filter.Equals(UnwrapOptionalFilter(*right_entry->second.table_filter->expr))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<MultiFileList>
 DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_pushdown_info) const {
 	auto &options = dynamic_pushdown_info.options;
@@ -223,6 +246,10 @@ DuckLakeMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynam
 
 	if (pushdown_info->Empty()) {
 		// no pushdown possible
+		return nullptr;
+	}
+	if (filter_info && HasSameColumnFilters(*filter_info, *pushdown_info) &&
+	    !read_info.GetTransaction()->FilesMayHaveChanged(read_info.table_id)) {
 		return nullptr;
 	}
 
@@ -824,6 +851,11 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
 		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
 		for (auto &file : delete_scans) {
+			if (read_info.dated_by_earlier_files &&
+			    file.snapshot_id.GetIndex() >= read_info.start_snapshot->snapshot_id) {
+				// a delete file that began before the start dates its own rows of the scan
+				file.dated_by_earlier_files = true;
+			}
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
 			file_entry.row_id_start = file.row_id_start;

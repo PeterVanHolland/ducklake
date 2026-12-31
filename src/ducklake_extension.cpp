@@ -97,6 +97,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  "tests of a commit whose reply is lost",
 	                  LogicalType::VARCHAR, Value(""));
 
+	config.AddExtensionOption("ducklake_debug_thread_start_limit",
+	                          "DEBUG SETTING: the number of thread starts of a DuckLake call that succeed before one "
+	                          "fails as in a process at its thread limit. A REST client counts its page threads, a "
+	                          "REST server its workers as one start and its server thread as another",
+	                          LogicalType::UBIGINT, Value(LogicalType::UBIGINT), nullptr, SetScope::GLOBAL);
+
 	loader.RegisterFunction(DuckLakeRESTServeFunction());
 	loader.RegisterFunction(DuckLakeRESTStopFunction());
 	loader.RegisterFunction(DuckLakeRESTRequestFunction());

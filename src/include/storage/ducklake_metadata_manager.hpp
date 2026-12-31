@@ -636,6 +636,9 @@ public:
 	//! The snapshot that created the table, with the schema version of that snapshot, or with the schema version that
 	//! was asked for if the snapshot was expired
 	DuckLakeSnapshot GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version);
+	//! The snapshot to read the table at for the files that are older than every schema version of the table, if
+	//! one is left
+	unique_ptr<DuckLakeSnapshot> GetSnapshotBeforeFirstSchemaVersion(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! The snapshot that loads a table at a schema version, on a branch its own, that of the fork or of a version row
 	DuckLakeSnapshot GetSnapshotForSchemaVersion(TableIndex table_id, idx_t schema_version, idx_t registrar = 0);
 	//! The statement that finds it for a branch, the given snapshot stands before the fork and the version rows
@@ -664,6 +667,7 @@ public:
 	static string GetInlinedTablesBeforeSchemaChangeSql(TableIndex table_id, bool row_visibility,
 	                                                    const DuckLakeBranchChain &chain);
 	//! The columns of each inlined data table at its schema version, in the lineage where the catalog has one
+	//! The last value of a row is false if a change without a version row may have renamed the column
 	static string GetInlinedTableColumnsSql(optional_idx table_id, bool row_visibility,
 	                                        const DuckLakeBranchChain &chain, bool lineage_columns);
 	//! The inserts of the given rows, in batches

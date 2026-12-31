@@ -1,0 +1,136 @@
+# name: test/sql/rest/rest_variant_bytes.test
+# description: Variant bytes of a branch, in published streams, through a relay and in requests that are corrupt
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET ducklake_default_data_inlining_row_limit = 10
+
+# files_per_page and inlined_data_path apply to the prefix published alone
+statement ok rest_db:rest_server_con
+SET VARIABLE published_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake', prefix := 'published', files_per_page := 1, port := regexp_extract(getvariable('rest_listen_uri'), ':([0-9]+)/', 1)::UBIGINT, inlined_data_path := '{TEST_DIR}'))
+
+set variable published <variable:rest_server_con:published_uri>
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (v VARIANT)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# a client at a branch writes its rows to files, and reads the rows that the branch inlined
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (0::DECIMAL(18,9)::VARIANT)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query II
+SELECT v, variant_typeof(v) FROM dev.t
+----
+0.000000000	DECIMAL(18, 9)
+
+query III
+SELECT change_type, v, variant_typeof(v) FROM dev.table_changes('t', 2, 2)
+----
+insert	0.000000000	DECIMAL(18, 9)
+
+# the inlined rows of a scan come with its first page of files
+statement ok
+ATTACH 'ducklake:rest:{published}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dl.t VALUES (1.5::DECIMAL(18,9)::VARIANT)
+
+loop i 0 2
+
+statement ok
+INSERT INTO dl.t SELECT 2::DECIMAL(9,1)::VARIANT FROM range(20)
+
+endloop
+
+query II
+SELECT variant_typeof(v), count(*) FROM dl.t GROUP BY ALL ORDER BY ALL
+----
+DECIMAL(18, 9)	1
+DECIMAL(9, 1)	40
+
+# a published stream has the format that its request accepts
+statement ok
+SET VARIABLE parquet_path = (SELECT response->>'$.published_inlined_data.path' FROM ducklake_rest_request('{published}', 'POST', '/v1/published/tables/1/scan', '{"publish_inlined_data": true}'))
+
+statement ok
+SET VARIABLE bytes_path = (SELECT response->>'$.published_inlined_data.path' FROM ducklake_rest_request('{published}', 'POST', '/v1/published/tables/1/scan', '{"publish_inlined_data": true}', accept := 'application/json;variant=ducklake'))
+
+statement ok
+SET VARIABLE parquet_stream = (SELECT hex(content) FROM read_blob(getvariable('parquet_path')))
+
+statement ok
+SET VARIABLE bytes_stream = (SELECT hex(content) FROM read_blob(getvariable('bytes_path')))
+
+query II
+SELECT contains(getvariable('parquet_stream'), hex('ducklake.variant')), contains(getvariable('bytes_stream'), hex('ducklake.variant'))
+----
+false	true
+
+# the rows of the stream are the row id, the begin and end snapshot and v, so they fit into this table
+statement ok
+CREATE TABLE dl.u (row_id BIGINT, begin_snapshot BIGINT, end_snapshot BIGINT, v VARIANT)
+
+# a relay reads the rows of a commit, and sends them on to the server that it is a client of
+statement ok relay_db:relay_con
+ATTACH 'ducklake:rest:{rest_server}' AS relay
+
+statement ok relay_db:relay_con
+SET VARIABLE relay_uri = (SELECT listen_uri FROM ducklake_rest_serve('relay'))
+
+set variable relay_server <variable:relay_con:relay_uri>
+
+statement ok
+CREATE MACRO commit_rows(stream) AS TABLE
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{relay_server}', 'POST', '/v1/transactions/commit',
+    encode(E'--part\r\nContent-Type: application/json\r\nContent-Disposition: form-data; name="request"\r\n\r\n{"requests": [{"insert_rows": {"table_id": 2}}]}\r\n--part\r\nContent-Type: application/vnd.apache.arrow.stream\r\nContent-Disposition: form-data; name="rows.0"\r\n\r\n')
+        || from_hex(stream) || encode(E'\r\n--part--\r\n'),
+    content_type := 'multipart/mixed; boundary=part')
+
+# the scale 9 and the value 1500000000 of the decimal, with 0 in the place of its width 18
+query II
+FROM commit_rows(replace(getvariable('bytes_stream'), '09002F68590000000012', '09002F68590000000000'))
+----
+400	Corrupt DuckLake - an inlined VARIANT has a decimal with width 0 and scale 9
+
+# the name of the extension on the struct of a Parquet Variant
+query II
+FROM commit_rows(replace(getvariable('parquet_stream'), '15000000' || hex('arrow.parquet.variant'), '10000000' || hex('ducklake.variant') || '0000000000'))
+----
+400	The Arrow field "v" of the type ducklake.variant is not binary
+
+# the relay goes on, and the rows of a stream that is not corrupt keep their widths through both servers
+query II
+FROM commit_rows(getvariable('bytes_stream'))
+----
+200	NULL
+
+query II
+SELECT v, variant_typeof(v) FROM dl.u
+----
+1.500000000	DECIMAL(18, 9)
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl
+
+statement ok relay_db:relay_con
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('relay_uri'), '^(.*://[^/]+)', 1))
+
+statement ok relay_db:relay_con
+DETACH relay
+
+include test/template/rest_teardown.test_template

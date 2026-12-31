@@ -21,6 +21,7 @@ benchmark/micro/read/scan_after_expired_inlined_deletes.benchmark
 benchmark/micro/read/warm_small_queries.benchmark
 benchmark/micro/read/queries_after_attach_cycles.benchmark
 benchmark/micro/read/file_pruning_many_files.benchmark
+benchmark/micro/read/filtered_offset_many_files.benchmark
 benchmark/micro/read/big_lake_cold_listing.benchmark
 benchmark/micro/read/big_lake_cold_inlined_reads.benchmark
 benchmark/micro/read/big_lake_filtered_reads.benchmark
@@ -99,6 +100,7 @@ benchmark/micro/read/snapshots_listing_limit.benchmark
 benchmark/micro/read/snapshots_listing_count.benchmark
 benchmark/micro/read/snapshots_listing_changes.benchmark
 benchmark/micro/read/count_star_cached.benchmark
+benchmark/micro/read/count_star_filtered_commits.benchmark
 benchmark/micro/read/catalog_load_schema_history.benchmark
 benchmark/micro/maintenance/migrate_v10_inlined_tables.benchmark
 benchmark/micro/write/add_column_many_files.benchmark

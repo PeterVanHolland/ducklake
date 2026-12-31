@@ -193,6 +193,61 @@ void DuckLakeRESTRequest::VerifyAttachedBranch() {
 	}
 }
 
+//! An expiry deletes the files and rows that only the snapshots it expires see
+[[noreturn]] static void ThrowExpiredSnapshot(idx_t snapshot_id) {
+	throw InvalidInputException("Snapshot %llu of the DuckLake catalog has been expired by another connection",
+	                            snapshot_id);
+}
+
+DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id) {
+	auto result = GetSnapshot(snapshot, snapshot_id);
+	// the catalog has just found the snapshot unless the client sent it
+	AddReadSnapshot(result.snapshot_id, RESTIsNull(snapshot));
+	return result;
+}
+
+DuckLakeSnapshot DuckLakeRESTRequest::GetReadSnapshot(const RESTSnapshotReference &reference) {
+	auto result = GetSnapshot(reference);
+	AddReadSnapshot(result.snapshot_id, RESTIsNull(reference.snapshot));
+	return result;
+}
+
+void DuckLakeRESTRequest::AddReadSnapshot(idx_t snapshot_id, bool found) {
+	if (!found || GetMetadataManager().ShowsConcurrentCommits()) {
+		read_snapshots.insert(snapshot_id);
+	}
+}
+
+void DuckLakeRESTRequest::VerifyReadSnapshots() {
+	if (read_snapshots.empty()) {
+		// a request without reads can have ended its transaction
+		return;
+	}
+	auto &metadata_manager = GetMetadataManager();
+	if (metadata_manager.IsRemote()) {
+		// the reads of a served REST catalog go to its own server, which verifies their snapshots
+		return;
+	}
+	// reads that show concurrent commits can have seen an expiry after the transaction read its own snapshot
+	bool sees_commits = metadata_manager.ShowsConcurrentCommits();
+	for (auto snapshot_id : read_snapshots) {
+		if (!sees_commits && transaction->HasLatestSnapshot() &&
+		    transaction->GetNewestVisibleSnapshotId() == snapshot_id) {
+			// the reads saw the catalog in which the transaction found its snapshot
+			continue;
+		}
+		BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(snapshot_id));
+		try {
+			metadata_manager.GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, snapshot_id);
+		} catch (InvalidInputException &) {
+			// a branch that was dropped or reset took its snapshots with it
+			VerifyAttachedBranch();
+			ThrowExpiredSnapshot(snapshot_id);
+		}
+	}
+	read_snapshots.clear();
+}
+
 //===--------------------------------------------------------------------===//
 // Server
 //===--------------------------------------------------------------------===//
@@ -417,6 +472,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
 		request.VerifyAttachedBranch();
+		request.VerifyReadSnapshots();
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
 		if (request.connection.HasActiveTransaction()) {

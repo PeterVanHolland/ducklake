@@ -117,6 +117,14 @@ public:
 	void VerifyCatalogToken(const string &catalog_token);
 	//! Checks the branch of the catalog once, unless the transaction read its head
 	void VerifyAttachedBranch();
+	//! The snapshot of a request that reads files or rows, which the request verifies after its reads
+	DuckLakeSnapshot GetReadSnapshot(const DuckLakeSnapshot &snapshot, optional_idx snapshot_id);
+	DuckLakeSnapshot GetReadSnapshot(const RESTSnapshotReference &reference);
+	//! Lets the request verify a snapshot that it reads at, also one that the catalog has just found if the reads
+	//! that follow can see a concurrent expiry
+	void AddReadSnapshot(idx_t snapshot_id, bool found = false);
+	//! Fails if the catalog has lost a snapshot that the request read at
+	void VerifyReadSnapshots();
 
 	Connection connection;
 	DuckLakeCatalog *catalog;
@@ -128,6 +136,8 @@ public:
 
 private:
 	bool verified_branch = false;
+	//! The snapshots that the request read at and has to find in the catalog
+	set<idx_t> read_snapshots;
 };
 
 //! The pages of the scans that were split into pages, which the server keeps for a while
@@ -142,6 +152,8 @@ struct DuckLakeRESTPlan {
 	idx_t page_count = 0;
 	//! The column mappings that the client of the scan has
 	set<idx_t> known_mappings;
+	//! The snapshots that the scan read at
+	set<idx_t> snapshots;
 	//! The entries that are not in the response of the scan, whichever the scan returns
 	vector<DuckLakeFileListEntry> files;
 	vector<DuckLakeFileListExtendedEntry> extended_files;

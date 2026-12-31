@@ -1,0 +1,30 @@
+# name: benchmark/micro/read/rest_scan_requests.benchmark
+# description: Plan 500 scans of a small table at the snapshot of the client through a REST server
+# group: [read]
+
+name REST Scan Requests
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+load
+@create rest_scans
+@attach rest_scans AS lake (DATA_PATH '${BENCHMARK_DIR}/rest_scans_files')
+CREATE TABLE lake.t AS SELECT range AS i FROM range(1000);
+SET VARIABLE rest_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake'));
+SET VARIABLE rest_scan = (
+SELECT '{"snapshot": ' || regexp_extract(response::VARCHAR, '"snapshot":(\{[^}]*\})', 1) || '}'
+FROM ducklake_rest_request(getvariable('rest_uri'), 'GET', '/v1/snapshots/latest', ''));
+
+run
+@for i in range(500)
+SELECT count(*) FROM ducklake_rest_request(getvariable('rest_uri'), 'POST', '/v1/tables/1/scan', getvariable('rest_scan')) WHERE status = 200 AND response::VARCHAR LIKE '%.parquet%';
+@end
+
+result_query I
+SELECT * FROM __answer
+----
+1

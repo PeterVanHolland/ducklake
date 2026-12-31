@@ -805,6 +805,35 @@ static unique_ptr<LogicalOperator> CollectBatch(unique_ptr<LogicalOperator> batc
 	return std::move(order);
 }
 
+//! Stands above the batches of a call, the optimizer removes no sort below an operator of an extension
+class DuckLakeLogicalCompactionBatches : public LogicalExtensionOperator {
+public:
+	explicit DuckLakeLogicalCompactionBatches(unique_ptr<LogicalOperator> batches) {
+		children.push_back(std::move(batches));
+	}
+
+public:
+	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
+		return planner.CreatePlan(*children[0]);
+	}
+
+	string GetName() const override {
+		return "DUCKLAKE_COMPACTION_BATCHES";
+	}
+
+	string GetExtensionName() const override {
+		return "ducklake";
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return children[0]->GetColumnBindings();
+	}
+
+	void ResolveTypes() override {
+		types = children[0]->types;
+	}
+};
+
 static unique_ptr<LogicalOperator> GenerateCompactionOperator(ClientContext &context, TableFunctionBindInput &input,
                                                               TableIndex bind_index,
                                                               vector<unique_ptr<LogicalOperator>> &compactions) {
@@ -853,7 +882,8 @@ static unique_ptr<LogicalOperator> GenerateCompactionOperator(ClientContext &con
 		batch_operators.push_back(CollectBatch(std::move(batch_operator)));
 	}
 	// the batches run one after another
-	return input.binder->UnionOperators(std::move(batch_operators), column_count, bind_index);
+	return make_uniq<DuckLakeLogicalCompactionBatches>(
+	    input.binder->UnionOperators(std::move(batch_operators), column_count, bind_index));
 }
 
 //! An integer option that cannot be negative, invalid if it is not given

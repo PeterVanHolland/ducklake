@@ -69,6 +69,12 @@ EXPLAIN CALL ducklake_merge_adjacent_files('ducklake', 'many')
 ----
 physical_plan	<REGEX>:.*Union.*Order By.*Union.*
 
+# an aggregate that ignores the order of the rows keeps the batches as well
+query II
+EXPLAIN SELECT sum(files_created) FROM ducklake_merge_adjacent_files('ducklake', 'many')
+----
+physical_plan	<REGEX>:.*Union.*Order By.*Union.*
+
 # the copies of one batch are open at a time, not the copies of all groups
 statement ok
 SET memory_limit='50MB'

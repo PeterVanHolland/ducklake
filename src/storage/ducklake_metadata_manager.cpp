@@ -4789,10 +4789,10 @@ bool DuckLakeMetadataManager::GetTablesChangedSince(idx_t snapshot_id, DuckLakeS
 			// thrown by std::stoull for a value it cannot convert
 			return false;
 		}
-		for (auto tables :
-		     {&info.altered_tables, &info.dropped_tables, &info.inserted_tables, &info.tables_deleted_from,
-		      &info.tables_compacted, &info.tables_merge_adjacent, &info.tables_rewrite_delete,
-		      &info.tables_inserted_inlined, &info.tables_deleted_inlined, &info.tables_flushed_inlined}) {
+		for (auto tables : {&info.altered_tables, &info.dropped_tables, &info.inserted_tables,
+		                    &info.tables_deleted_from, &info.tables_compacted, &info.tables_merge_adjacent,
+		                    &info.tables_rewrite_delete, &info.tables_inserted_inlined, &info.tables_deleted_inlined,
+		                    &info.tables_flushed_inlined, &info.tables_resolved_main}) {
 			result.insert(tables->begin(), tables->end());
 		}
 	}

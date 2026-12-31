@@ -3330,8 +3330,8 @@ void DuckLakeMetadataManager::VerifyV2_0SnapshotTables(bool from_dev1) {
 	}
 	if (!foreign_tables.empty()) {
 		throw InvalidInputException("Cannot migrate this DuckLake catalog: the metadata catalog holds tables that are "
-		                            "not part of DuckLake under names that the migration to 2.0 uses: %s. Rename or "
-		                            "drop them before migrating",
+		                            "not part of DuckLake under names that the migration to 2.0 uses: %s. Rename "
+		                            "them before migrating",
 		                            StringUtil::Join(foreign_tables, ", "));
 	}
 }

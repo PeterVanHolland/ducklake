@@ -37,7 +37,7 @@ statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 ----
-names that the migration to 2.0 uses: ducklake_snapshot_old, ducklake_snapshot_changes_old, ducklake_column_mapping_old. Rename or drop them
+names that the migration to 2.0 uses: ducklake_snapshot_old, ducklake_snapshot_changes_old, ducklake_column_mapping_old. Rename them
 
 # the refusal comes before the first change, the lake still attaches at its version
 statement ok
@@ -121,7 +121,7 @@ statement error
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_case.db' AS dl_case (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_case_files',
     METADATA_CATALOG 'meta_case', AUTOMATIC_MIGRATION TRUE)
 ----
-names that the migration to 2.0 uses: ducklake_snapshot_rebuild. Rename or drop them
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild. Rename them
 
 # the snapshot table kept its name
 statement ok

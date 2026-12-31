@@ -89,6 +89,9 @@ public:
 	optional_ptr<const DuckLakeSort> GetSortData() const {
 		return sort_data.get();
 	}
+	//! Calls the callback with every default and every sort key, without a column for a sort key
+	void ScanExpressions(
+	    const std::function<void(optional_ptr<const ColumnDefinition> column, const ParsedExpression &expr)> &callback);
 	DuckLakeFieldData &GetFieldData() {
 		return *field_data;
 	}

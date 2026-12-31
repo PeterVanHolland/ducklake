@@ -161,6 +161,8 @@ public:
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
+	//! The macro with the id in a pinned schema, which stays readable when its snapshot expires
+	optional_ptr<CatalogEntry> GetMacro(MacroIndex macro_id);
 
 private:
 	//! Forgets the entries of another query, their pins stay

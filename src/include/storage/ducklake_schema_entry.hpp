@@ -19,6 +19,7 @@
 namespace duckdb {
 class DuckLakeTransaction;
 struct DefaultTableMacro;
+class DuckLakeTableEntry;
 
 class DuckLakeSchemaEntry : public SchemaCatalogEntry {
 public:
@@ -73,6 +74,10 @@ public:
 	void DropEntry(ClientContext &context, DropInfo &info, bool replacing);
 	//! Throws if a table calls one of the macros in its defaults or sort key
 	static void ThrowIfTablesCallMacros(ClientContext &context, Catalog &catalog, const identifier_set_t &macro_names);
+	//! The first of the macros that a default or the sort key of the table calls, empty if it calls none
+	static Identifier CalledMacroIn(DuckLakeTableEntry &table, const identifier_set_t &macro_names);
+	//! The first of the macros that a stored default or sort key calls, empty if it calls none
+	static Identifier CalledMacroIn(const string &expression, const identifier_set_t &macro_names);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 
 	void AddEntry(CatalogType type, unique_ptr<CatalogEntry> entry);

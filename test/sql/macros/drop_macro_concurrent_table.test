@@ -1,0 +1,454 @@
+# name: test/sql/macros/drop_macro_concurrent_table.test
+# description: DROP MACRO conflicts with a concurrent transaction whose default or sort key calls the macro
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/drop_macro_concurrent_table')
+
+statement ok
+CREATE MACRO lake.f1(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.f2(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.f3(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.f4(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.f5(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.f6(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t3 (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE lake.t4 (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE lake.t5 (i INTEGER, j INTEGER)
+
+statement ok
+CREATE TABLE lake.t6 (i INTEGER, j INTEGER)
+
+# the drop is open while a table with a default is created
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.f1
+
+statement ok con2
+CREATE TABLE lake.t1 (i INTEGER DEFAULT f1(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "f1" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t1 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t1
+----
+2	1
+
+# the table is open while the macro is dropped
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.t2 (i INTEGER DEFAULT f2(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.f2
+
+statement error con1
+COMMIT
+----
+attempting to call macro "f2" in a default or a sort key of table "t2" - but another transaction has dropped the macro
+
+statement error
+SELECT * FROM lake.t2
+----
+Table with name t2 does not exist
+
+# the drop is open while a default is set
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.f3
+
+statement ok con2
+ALTER TABLE lake.t3 ALTER COLUMN i SET DEFAULT f3(1)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "f3" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t3 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t3
+----
+2	1
+
+# the drop is open while a sort key is set
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.f4
+
+statement ok con2
+ALTER TABLE lake.t4 SET SORTED BY (f4(j))
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "f4" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t4 VALUES (1, 1)
+
+# the default is open while the macro is dropped
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE lake.t5 ALTER COLUMN i SET DEFAULT f5(1)
+
+statement ok con2
+DROP MACRO lake.f5
+
+statement error con1
+COMMIT
+----
+attempting to call macro "f5" in a default or a sort key of table "t5" - but another transaction has dropped the macro
+
+statement ok
+INSERT INTO lake.t5 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t5
+----
+NULL	1
+
+# the sort key is open while the macro is dropped
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE lake.t6 SET SORTED BY (f6(j))
+
+statement ok con2
+DROP MACRO lake.f6
+
+statement error con1
+COMMIT
+----
+attempting to call macro "f6" in a default or a sort key of table "t6" - but another transaction has dropped the macro
+
+statement ok
+INSERT INTO lake.t6 VALUES (1, 1)
+
+# a drop next to a table that calls another macro commits
+statement ok
+CREATE MACRO lake.g1(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.g2(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.g1
+
+statement ok con2
+CREATE TABLE lake.u1 (i INTEGER DEFAULT g2(1), j INTEGER)
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u1 (j) VALUES (1)
+
+# the default of a table that the transaction drops with the macro
+statement ok
+CREATE MACRO lake.g3(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.u3 (i INTEGER, j INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP TABLE lake.u3
+
+statement ok con1
+DROP MACRO lake.g3
+
+statement ok con2
+ALTER TABLE lake.u3 ALTER COLUMN i SET DEFAULT g3(1)
+
+statement ok con1
+COMMIT
+
+# a replaced macro stays callable
+statement ok
+CREATE MACRO lake.g4(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE OR REPLACE MACRO lake.g4(x) AS x + 2
+
+statement ok con2
+CREATE TABLE lake.u4 (i INTEGER DEFAULT g4(1), j INTEGER)
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u4 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.u4
+----
+3	1
+
+statement ok
+CREATE MACRO lake.g5(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.u5 (i INTEGER DEFAULT g5(1), j INTEGER)
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.g5(x) AS x + 2
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u5 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.u5
+----
+3	1
+
+# a macro that the transaction drops and creates again
+statement ok
+CREATE MACRO lake.g6(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.g6
+
+statement ok con1
+CREATE MACRO lake.g6(x) AS x + 2
+
+statement ok con2
+CREATE TABLE lake.u6 (i INTEGER DEFAULT g6(1), j INTEGER)
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u6 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.u6
+----
+3	1
+
+# a macro that is replaced and then dropped is gone
+statement ok
+CREATE MACRO lake.g7(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.u7 (i INTEGER DEFAULT g7(1), j INTEGER)
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.g7(x) AS x + 2
+
+statement ok con2
+DROP MACRO lake.g7
+
+statement error con1
+COMMIT
+----
+attempting to call macro "g7" in a default or a sort key of table "u7" - but another transaction has dropped the macro
+
+# a macro that is replaced twice stays callable
+statement ok
+CREATE MACRO lake.g8(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.u8 (i INTEGER DEFAULT g8(1), j INTEGER)
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.g8(x) AS x + 2
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.g8(x) AS x + 3
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u8 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.u8
+----
+4	1
+
+# a table macro of its name does not replace a dropped macro
+statement ok
+CREATE MACRO lake.g9(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.u9 (i INTEGER DEFAULT g9(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.g9
+
+statement ok con2
+CREATE MACRO lake.g9(x) AS TABLE SELECT x AS y
+
+statement error con1
+COMMIT
+----
+attempting to call macro "g9" in a default or a sort key of table "u9" - but another transaction has dropped the macro
+
+# a default that is removed again does not keep the macro
+statement ok
+CREATE MACRO lake.g10(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.u10 (i INTEGER, j INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.g10
+
+statement ok con2
+ALTER TABLE lake.u10 ALTER COLUMN i SET DEFAULT g10(1)
+
+statement ok con2
+ALTER TABLE lake.u10 ALTER COLUMN i DROP DEFAULT
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u10 (j) VALUES (1)
+
+# neither does a sort key that is reset
+statement ok
+CREATE MACRO lake.g11(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.u11 (i INTEGER, j INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.g11
+
+statement ok con2
+ALTER TABLE lake.u11 SET SORTED BY (g11(j))
+
+statement ok con2
+ALTER TABLE lake.u11 RESET SORTED BY
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.u11 VALUES (1, 1)
+
+# nor a table that is dropped again
+statement ok
+CREATE MACRO lake.g12(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.g12
+
+statement ok con2
+CREATE TABLE lake.u12 (i INTEGER DEFAULT g12(1), j INTEGER)
+
+statement ok con2
+DROP TABLE lake.u12
+
+statement ok con1
+COMMIT
+
+# the macros of a dropped schema
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE MACRO lake.s.h1(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP SCHEMA lake.s CASCADE
+
+statement ok con2
+CREATE TABLE lake.w1 (i INTEGER DEFAULT lake.s.h1(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "h1" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.w1 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.w1
+----
+2	1

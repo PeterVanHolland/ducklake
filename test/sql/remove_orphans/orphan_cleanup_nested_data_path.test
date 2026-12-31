@@ -1,0 +1,277 @@
+# name: test/sql/remove_orphans/orphan_cleanup_nested_data_path.test
+# description: orphan cleanup keeps the files of another lake whose data path lies inside the data path
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS outer_lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta_outer', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE outer_lake.t (i INTEGER)
+
+statement ok
+INSERT INTO outer_lake.t SELECT range FROM range(100)
+
+statement ok
+CREATE TABLE outer_lake.p (i INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE outer_lake.p SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO outer_lake.p VALUES (1, 1)
+
+# the directory of a long partition value is named by its hash
+statement ok
+CREATE TABLE outer_lake.q (i INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE outer_lake.q SET PARTITIONED BY (s)
+
+statement ok
+INSERT INTO outer_lake.q VALUES (1, repeat('x', 300))
+
+# a second lake with its own catalog, its data path is a directory of the first data path
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_inner.db' AS inner_lake (
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/sales', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE inner_lake.orders (i INTEGER)
+
+statement ok
+INSERT INTO inner_lake.orders SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO inner_lake.orders SELECT range FROM range(1000, 2000)
+
+# its files are no orphans of the first lake
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('outer_lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+CALL ducklake_delete_orphaned_files('outer_lake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/sales/main/orders/*.parquet')
+----
+2
+
+# nor while a transaction of the second lake has written a file into their directory
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO inner_lake.orders VALUES (-1)
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('outer_lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok con1
+ROLLBACK
+
+# the cleanup of a CHECKPOINT deletes an orphan of the first lake and keeps them too
+# the first lake writes more than a second before the orphan and more than a second after it
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/before_checkpoint.parquet'
+
+statement ok
+SELECT sleep_ms(1100)
+
+statement ok
+CREATE TABLE outer_lake.written_after (i INTEGER)
+
+statement ok
+CALL outer_lake.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+CHECKPOINT outer_lake
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/*.parquet') WHERE file LIKE '%before_checkpoint%'
+----
+0
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/sales/main/orders/*.parquet')
+----
+2
+
+query II
+SELECT count(*), sum(i) FROM inner_lake.orders
+----
+2000	1999000
+
+# also when the first lake has a schema with the name of that directory, and a schema or a table of the second lake
+# has a name that could be the hash of a partition directory
+statement ok
+CREATE SCHEMA outer_lake.sales
+
+statement ok
+CREATE TABLE outer_lake.sales.orders AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE inner_lake."0123456789abcdef0123456789abcdef" AS SELECT 1 AS i
+
+statement ok
+CREATE SCHEMA inner_lake."11111111111111111111111111111111"
+
+statement ok
+CREATE TABLE inner_lake."11111111111111111111111111111111"."22222222222222222222222222222222" AS SELECT 1 AS i
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/sales/main/0123456789abcdef0123456789abcdef/*.parquet')
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('outer_lake', cleanup_all => true, dry_run => true)
+----
+0
+
+# a schema and a table that were dropped are still in the catalog
+statement ok
+CREATE SCHEMA outer_lake.old_schema
+
+statement ok
+CREATE TABLE outer_lake.old_schema.gone AS SELECT 1 AS i
+
+statement ok
+CREATE TABLE outer_lake.old_schema.empty (i INTEGER)
+
+statement ok
+DROP TABLE outer_lake.old_schema.gone
+
+statement ok
+DROP TABLE outer_lake.old_schema.empty
+
+statement ok
+DROP SCHEMA outer_lake.old_schema
+
+# files where the first lake writes are its orphans: in the data path, in the directory of a schema or a table, in
+# a partition directory (also one without a file of the lake), and in the directory of a table that was never committed
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/in_data_path.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/in_schema.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/in_table.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/p/k=1/in_partition.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/q/4b2b1338eed8d8f3b3a74aa1b66cfea2/in_long_partition.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/sales/orders/in_schema_table.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/old_schema/in_dropped_schema.parquet'
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/old_schema/gone/in_dropped_table.parquet'
+
+statement ok
+COPY (SELECT 1 AS i, 1 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/old_schema/empty' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/old_schema/empty/11111111111111111111111111111111' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/q/00000000000000000000000000000000' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i, 1 AS k, 2 AS j) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/never_committed' (FORMAT parquet, PARTITION_BY (k, j))
+
+# files elsewhere are not: a directory that no schema has, directories inside a table that are no partition (one
+# with a name that is no hash as DuckLake writes it), and a hash directory that is not below a table
+statement ok
+COPY (SELECT 1 AS i, 1 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/elsewhere' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/33333333333333333333333333333333' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 1 AS i, 1 AS k) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/inside' (FORMAT parquet, PARTITION_BY (k))
+
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/imported' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+statement ok
+COPY (SELECT 8 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/imported/next_to_added.parquet'
+
+query I
+SELECT regexp_replace(replace(path, '\', '/'), '^.*_files/', '') FROM ducklake_delete_orphaned_files('outer_lake', cleanup_all => true, dry_run => true) ORDER BY 1
+----
+in_data_path.parquet
+main/in_schema.parquet
+main/never_committed/k=1/j=2/data_0.parquet
+main/p/k=1/in_partition.parquet
+main/q/00000000000000000000000000000000/data_0.parquet
+main/q/4b2b1338eed8d8f3b3a74aa1b66cfea2/in_long_partition.parquet
+main/t/in_table.parquet
+old_schema/empty/11111111111111111111111111111111/data_0.parquet
+old_schema/empty/k=1/data_0.parquet
+old_schema/gone/in_dropped_table.parquet
+old_schema/in_dropped_schema.parquet
+sales/orders/in_schema_table.parquet
+
+# a directory with a file that was added to the lake is a directory of the lake
+statement ok
+CALL ducklake_add_data_files('outer_lake', 't', '{DATA_PATH}/{BASE_TEST_NAME}_files/imported/data_0.parquet')
+
+query I
+SELECT regexp_replace(replace(path, '\', '/'), '^.*_files/', '') FROM ducklake_delete_orphaned_files('outer_lake', cleanup_all => true, dry_run => true) WHERE path LIKE '%imported%'
+----
+imported/next_to_added.parquet
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('outer_lake', cleanup_all => true)
+----
+13
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**/*.parquet') WHERE file LIKE '%elsewhere%' OR file LIKE '%inside%' OR file LIKE '%AAAAAAAA%' OR file LIKE '%33333333%'
+----
+4
+
+query I
+SELECT count(*) FROM inner_lake."11111111111111111111111111111111"."22222222222222222222222222222222"
+----
+1
+
+query II
+SELECT count(*), sum(i) FROM inner_lake.orders
+----
+2000	1999000
+
+query I
+SELECT count(*) FROM inner_lake."0123456789abcdef0123456789abcdef"
+----
+1
+
+query I
+SELECT count(*) FROM outer_lake.t
+----
+101

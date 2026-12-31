@@ -19,7 +19,7 @@ SELECT count(*) AS orphans FROM ducklake_delete_orphaned_files('lake', cleanup_a
 
 # The fixture sweeps orphans when it is restored, so they are written after the untimed first run
 cleanup
-COPY (SELECT i, 1 AS v FROM range(100) t(i)) TO '${BENCHMARK_DIR}/${lake}_files/orphans'
+COPY (SELECT i, 1 AS v FROM range(100) t(i)) TO '${BENCHMARK_DIR}/${lake}_files/main/orphans'
 (FORMAT PARQUET, PARTITION_BY (i), OVERWRITE);
 
 result_query I

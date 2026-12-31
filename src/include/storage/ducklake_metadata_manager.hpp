@@ -1544,13 +1544,19 @@ protected:
 	string GetColumnType(const DuckLakeColumnInfo &col);
 	string GetColumnDefinitions(const vector<DuckLakeColumnInfo> &columns);
 	string GetKnownFilesForCleanupQuery(CleanupType type, const string &older_than) const;
+	string GetKnownDirectoriesForCleanupQuery() const;
+	//! Reads a query of the cleanup at the head of the catalog and in the view of the transaction
+	void ReadForCleanup(CleanupType type, const string &query, const std::function<void(QueryResult &)> &read);
 	//! The canonical path of a file, resolving each directory only once when given a cache of directories
 	//! An exact name keeps its case, its backslashes and its query string
+	//! Without a cache the location of the path is returned on request
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
-	                         bool exact_name = false);
+	                         bool exact_name = false, optional_ptr<string> location = nullptr);
 	//! The canonical paths of the files the metadata or an open transaction refers to
+	//! Without a cache the directories of the files of the metadata are returned on request
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
-	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	                                    optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                                    optional_ptr<unordered_set<string>> file_directories = nullptr);
 	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
 	void UpdateMovedFilePaths(bool as_spelled = false);
 

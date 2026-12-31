@@ -41,7 +41,7 @@ statement ok
 DETACH lake
 
 # the file of the last folder is not one of the DuckLake
-foreach folder added_new added_new/nested added_new/scheduled added_new/2
+foreach folder added_new added_new/nested added_new/scheduled added_new/main
 
 statement ok
 COPY (SELECT '{folder}' AS folder) TO '{DATA_PATH}/{folder}' (FORMAT parquet, PER_THREAD_OUTPUT)
@@ -71,7 +71,7 @@ CALL lake.set_option('data_path', '{DATA_PATH}/added_new')
 query II con2
 SELECT parse_path(path)[-3], parse_path(path)[-2] FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
 ----
-added_new	2
+added_new	main
 
 statement ok
 COMMIT

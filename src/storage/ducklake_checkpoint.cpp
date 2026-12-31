@@ -2,6 +2,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -13,9 +14,8 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
-	if (ducklake_catalog.OnBranch() && !ducklake_catalog.GetAttached().IsReadOnly()) {
-		ducklake_catalog.ThrowUnsupportedOnBranch("CHECKPOINT");
-	}
+	// The maintenance connection does not inherit the caller's transaction.
+	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
 	auto transaction = Transaction::TryGet(context, db);
 	if (transaction && transaction->Cast<DuckLakeTransaction>().HasMaintenanceChanges()) {
 		// the steps commit through a connection of their own, which waits for the rows this transaction changed
@@ -24,6 +24,9 @@ void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) 
 		                            "Run the expiry or cleanup in a transaction of its own first");
 	}
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
+	// the steps name the catalog, and its name can come to stand for another attach while they run
+	auto &registered_state = conn->context->GetContext().GetRegisteredState();
+	registered_state.GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, ducklake_catalog);
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));

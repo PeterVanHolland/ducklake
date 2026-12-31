@@ -243,6 +243,7 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsBind(ClientContext &context, Ta
 		auto query_result = metadata_manager.ReadSnapshots(
 		    StringUtil::Format("snapshot_id <= %llu%s", newest_snapshot_id, metadata_manager.BranchLineageFilter()));
 		result->snapshots = query_result->TakeCollection();
+		transaction.VerifyAttachedBranchRow();
 	}
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
 	return std::move(result);
@@ -252,10 +253,11 @@ static unique_ptr<FunctionData> DuckLakeSnapshotsSinceBind(ClientContext &contex
                                                            vector<LogicalType> &return_types,
                                                            vector<Identifier> &names) {
 	auto &catalog = DuckLakeTableFunctionUtil::GetBranchCatalog(context, input);
-	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1]);
+	auto side = DuckLakeTableFunctionUtil::BranchSideFromInput(context, catalog, input.inputs[1], input);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto result = make_uniq<DuckLakeSnapshotsBindData>();
 	result->snapshots = transaction.GetMetadataManager().QueryBranchSteps(side)->TakeCollection();
+	DuckLakeTableFunctionUtil::VerifyBranchSide(context, catalog, side, input);
 	DuckLakeSnapshotsFunction::GetSnapshotTypes(return_types, names);
 	// the branch that committed the step, a side can cross the branches of its chain
 	names.emplace_back("branch_id");
@@ -302,6 +304,8 @@ DuckLakeSnapshotsFunction::DuckLakeSnapshotsFunction()
 DuckLakeSnapshotsSinceFunction::DuckLakeSnapshotsSinceFunction()
     : DuckLakeBaseMetadataFunction("ducklake_snapshots_since", DuckLakeSnapshotsSinceBind) {
 	GetSignature().AddPositionalOnly("base_branch", LogicalType::VARCHAR);
+	GetSignature().WithTypedKwargs("options",
+	                               [&](TypedKwargs &options) { options.Add("branch", LogicalType::VARCHAR); });
 	function = DuckLakeSnapshotsExecute;
 	init_global = DuckLakeSnapshotsInit;
 	projection_pushdown = true;

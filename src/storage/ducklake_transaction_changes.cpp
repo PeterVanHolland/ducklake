@@ -167,6 +167,21 @@ vector<ParsedChange> ParseChangesList(const string &changes_made) {
 
 } // namespace
 
+bool SnapshotChangeInformation::FindChangeNotPicked(const string &changes_made, string &entry) {
+	// an entry ends at an unquoted comma, its kind is compared by name since a newer build can have written others
+	idx_t pos = 0;
+	while (pos < changes_made.size()) {
+		entry = ParseChangeValue(changes_made, pos);
+		if (!StringUtil::StartsWith(entry, "inserted_into_table:") &&
+		    !StringUtil::StartsWith(entry, "deleted_from_table:") &&
+		    !StringUtil::StartsWith(entry, "delete_attempted_on_table:")) {
+			return true;
+		}
+		pos++;
+	}
+	return false;
+}
+
 SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const string &changes_made) {
 	auto change_list = ParseChangesList(changes_made);
 
@@ -234,20 +249,23 @@ SnapshotChangeInformation SnapshotChangeInformation::ParseChangesMade(const stri
 	return result;
 }
 
-string SnapshotChangeInformation::MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset) {
+string SnapshotChangeInformation::WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot) {
 	string result;
 	idx_t pos = 0;
 	while (pos < changes_made.size()) {
 		auto start = pos;
 		auto entry = ParseChangeEntry(changes_made, pos);
-		if (!result.empty()) {
-			result += ",";
+		if (entry.change_type == ChangeType::CREATED_BRANCH) {
+			// the target lists no branch that a snapshot of the merged branch created
+			pos++;
+			continue;
 		}
 		auto snapshot_id =
 		    entry.change_type == ChangeType::EXPIRED_SNAPSHOT ? StringUtil::ToUnsigned(entry.change_value) : idx_t(0);
-		if (snapshot_id > after_snapshot) {
-			result += "expired_snapshot:" + to_string(snapshot_id + offset);
-		} else {
+		if (snapshot_id <= after_snapshot) {
+			if (!result.empty()) {
+				result += ",";
+			}
 			result += changes_made.substr(start, pos - start);
 		}
 		// the separator of the next entry

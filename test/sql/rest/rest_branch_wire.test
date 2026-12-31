@@ -714,6 +714,10 @@ FROM (FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/rest_lake_dev/tables
 true	[{'partition_key_index': 0, 'partition_value': 1}]	NULL
 true	[{'partition_key_index': 0, 'partition_value': 2}]	8
 
+statement ok
+SET VARIABLE page = (SELECT response->>'$.page_tokens[0]'
+    FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/tables/2/scan', '{}'))
+
 # the page is one of the prefix of the branch
 query II
 SELECT status, response->>'$.error.type'

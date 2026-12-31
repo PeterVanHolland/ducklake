@@ -1,0 +1,59 @@
+# name: test/sql/rest/rest_serve_settings_concurrent.test
+# description: A serve on a running server sets its token and client properties while requests read them
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files/')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok con1
+SET VARIABLE served_uri = (SELECT listen_uri FROM ducklake_rest_serve('lake', prefix := 'srv', token := repeat('t', 600)))
+
+statement ok con1
+SET VARIABLE address = regexp_extract(getvariable('served_uri'), '^(.*://[^/]+)', 1)
+
+set variable address <variable:con1:address>
+
+concurrentloop threadid 0 4
+
+loop i 0 200
+
+# every serve sets the same token, so a request is answered whichever of them it reads
+onlyif threadid=0
+statement ok
+SELECT * FROM ducklake_rest_serve('lake', port := regexp_extract('{address}', ':([0-9]+)$', 1)::UBIGINT, prefix := 'other', token := repeat('t', 600), page_size := 500, files_per_page := 500, defaults := MAP(['d' || x FOR x IN range(200)], [repeat('v', 100) || '{i}' FOR x IN range(200)]), overrides := MAP(['o' || x FOR x IN range(200)], [repeat('v', 100) || '{i}' FOR x IN range(200)]))
+
+# the defaults and the overrides of a response are those of one serve
+query II
+SELECT status, response->>'$.defaults.d0' IS NOT DISTINCT FROM response->>'$.overrides.o0'
+FROM ducklake_rest_request('{address}', 'GET', '/v1/config?catalog=srv', '', token := repeat('t', 600))
+----
+200	true
+
+endloop
+
+endloop
+
+query IIII
+SELECT status, response->>'$.defaults.d199' = repeat('v', 100) || '199', response->>'$.overrides.o0' = repeat('v', 100) || '199', response->>'$.overrides.prefix'
+FROM ducklake_rest_request('{address}', 'GET', '/v1/config?catalog=srv', '', token := repeat('t', 600))
+----
+200	true	true	srv
+
+query I
+SELECT status FROM ducklake_rest_request('{address}', 'GET', '/v1/config?catalog=srv', '')
+----
+401
+
+query I
+SELECT * FROM ducklake_rest_stop('{address}')
+----
+true

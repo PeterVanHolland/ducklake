@@ -931,7 +931,7 @@ head of main 1
 # the conflict read of the commit of the revert of t13 waits, main deletes a row the commit inserted
 set variable held ducklake_snapshot
 
-set variable read 12
+set variable read 16
 
 include test/template/branch_revert_held_read_round.test_template
 

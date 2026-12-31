@@ -36,6 +36,11 @@ inline bool SupportsV1_1Metadata(DuckLakeVersion version) {
 inline bool SupportsBranching(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V2_0_DEV1;
 }
+//! Whether a view can name the default catalog in SHOW TABLES FROM, the readers of an older catalog take that name
+//! for a database
+inline bool SupportsShowDefaultCatalog(DuckLakeVersion version) {
+	return version >= DuckLakeVersion::V2_0_DEV1;
+}
 //! Whether the file tables keep their visibility as events, the layout of 2.0
 inline bool SupportsFileVisibilityEvents(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V2_0_DEV1;

@@ -9,20 +9,20 @@ include test/template/rest_setup.test_template
 statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.t AS SELECT 1 AS c
 
-# an empty column alias is refused
+# a type name in quotes with a parameter is stored as a struct whose member has no name
 query II
-SELECT status, response->>'$.error.message'
+SELECT status, response->>'$.error.message' LIKE 'The SQL of view "v" cannot be stored, its text does not parse: %'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v",
-  "sql": "SELECT * FROM (SELECT 1) AS t('''')"}}]}')
+  "sql": "SELECT 1::\"struct\"(1) AS x"}}]}')
 ----
-400	The SQL of view "v" cannot be stored, its text does not parse: zero-length delimited identifier
+400	true
 
 query I
 SELECT status
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_view": {"placeholder_id": -1, "schema_id": 0, "view_name": "v",
-  "sql": "WITH c('''') AS (SELECT 1) SELECT * FROM c"}}]}')
+  "sql": "SELECT 1::\"union\"(1) AS x"}}]}')
 ----
 400
 
@@ -37,18 +37,18 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 
 # the expression of a scalar macro, the query of a table macro and the default of a parameter
 query II
-SELECT status, response->>'$.error.message'
+SELECT status, response->>'$.error.message' LIKE 'The SQL of macro "m" cannot be stored, its text does not parse: %'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m",
-  "implementations": [{"sql": "(SELECT 1 FROM (SELECT 1) AS t(''''))", "type": "scalar", "parameters": []}]}}}]}')
+  "implementations": [{"sql": "1::\"struct\"(1)", "type": "scalar", "parameters": []}]}}}]}')
 ----
-400	The SQL of macro "m" cannot be stored, its text does not parse: zero-length delimited identifier
+400	true
 
 query I
 SELECT status
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m",
-  "implementations": [{"sql": "SELECT * FROM (SELECT 1) AS t('''')", "type": "table", "parameters": []}]}}}]}')
+  "implementations": [{"sql": "SELECT 1::\"struct\"(1) AS x", "type": "table", "parameters": []}]}}}]}')
 ----
 400
 
@@ -57,7 +57,7 @@ SELECT status
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m",
   "implementations": [{"sql": "x", "type": "scalar", "parameters": [{"parameter_name": "x",
-  "parameter_type": "unknown", "default_value": "(SELECT 1 FROM (SELECT 1) AS t(''''))",
+  "parameter_type": "unknown", "default_value": "(SELECT 1::\"struct\"(1))",
   "default_value_type": "expression"}]}]}}}]}')
 ----
 400

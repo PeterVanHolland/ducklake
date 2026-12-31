@@ -2709,6 +2709,29 @@ void DuckLakeMetadataManager::VerifyV2_0RowCompanions(const V2_0RowCompanions &r
 	}
 }
 
+//! The field rows whose parent column is not live at their begin, and the fields below them
+static string OrphanFieldRowsSql(const string &end) {
+	return StringUtil::Replace(R"(
+    WITH RECURSIVE orphan AS (
+        SELECT field.table_id, field.column_id, field.begin_snapshot, field.{END} AS end_snapshot
+        FROM {METADATA_CATALOG}.ducklake_column field
+        WHERE field.parent_column IS NOT NULL AND (field.{END} IS NULL OR field.{END} > field.begin_snapshot)
+            AND NOT EXISTS (
+                SELECT 1 FROM {METADATA_CATALOG}.ducklake_column parent
+                WHERE parent.table_id = field.table_id AND parent.column_id = field.parent_column
+                    AND parent.begin_snapshot <= field.begin_snapshot
+                    AND (parent.{END} IS NULL OR parent.{END} > field.begin_snapshot))
+        UNION
+        SELECT field.table_id, field.column_id, field.begin_snapshot, field.{END}
+        FROM {METADATA_CATALOG}.ducklake_column field
+        JOIN orphan ON orphan.table_id = field.table_id AND orphan.column_id = field.parent_column
+            AND orphan.begin_snapshot <= field.begin_snapshot
+            AND (orphan.end_snapshot IS NULL OR orphan.end_snapshot > field.begin_snapshot)
+        WHERE field.{END} IS NULL OR field.{END} > field.begin_snapshot)
+    SELECT table_id, column_id, begin_snapshot FROM orphan)",
+	                           "{END}", end);
+}
+
 static constexpr idx_t REFUSED_COLUMN_ENTRIES = 10;
 
 void DuckLakeMetadataManager::VerifyV2_0ColumnRows(const V2_0RowCompanions &rows) {
@@ -2720,6 +2743,7 @@ void DuckLakeMetadataManager::VerifyV2_0ColumnRows(const V2_0RowCompanions &rows
 			continue;
 		}
 		auto end = row.has_end_column ? string("end_snapshot") : FencedEndColumn();
+		// a field row without a live parent ends at its begin, whichever was written last
 		auto result = Query(StringUtil::Format(R"(
 SELECT c.table_id, c.column_id, c.begin_snapshot, c.column_name, c.column_type, c.default_value, c.nulls_allowed,
     c.default_value_type
@@ -2727,14 +2751,14 @@ FROM {METADATA_CATALOG}.ducklake_column c
 JOIN (
     SELECT table_id, column_id, begin_snapshot
     FROM {METADATA_CATALOG}.ducklake_column
-    WHERE %s IS NULL OR %s > begin_snapshot
+    WHERE (%s IS NULL OR %s > begin_snapshot) AND (table_id, column_id, begin_snapshot) NOT IN (%s)
     GROUP BY table_id, column_id, begin_snapshot
     HAVING COUNT(*) > 1
 ) same_begin USING (table_id, column_id, begin_snapshot)
 WHERE c.%s IS NULL OR c.%s > c.begin_snapshot
 ORDER BY c.table_id, c.column_id, c.begin_snapshot, c.column_name, c.column_type,
     COALESCE(NULLIF(c.default_value, 'NULL'), ''), COALESCE(c.default_value_type, ''), c.nulls_allowed;)",
-		                                       end, end, end, end));
+		                                       end, end, OrphanFieldRowsSql(end), end, end));
 		result->ThrowIfError("Failed to probe the version rows of ducklake_column in DuckLake: ");
 		vector<string> keys;
 		vector<vector<string>> versions;
@@ -2862,26 +2886,9 @@ string DuckLakeMetadataManager::V2_0RowEndBackfillSql(const RowVisibilityKind &k
 		// a field row whose parent column is not live at its begin ends there, and so do the fields below it
 		query += StringUtil::Format(R"(
 UPDATE {METADATA_CATALOG}.%s AS ended SET %s = ended.begin_snapshot
-WHERE (ended.table_id, ended.column_id, ended.begin_snapshot) IN (
-    WITH RECURSIVE orphan AS (
-        SELECT field.table_id, field.column_id, field.begin_snapshot, field.%s AS end_snapshot
-        FROM {METADATA_CATALOG}.%s field
-        WHERE field.parent_column IS NOT NULL AND (field.%s IS NULL OR field.%s > field.begin_snapshot)
-            AND NOT EXISTS (
-                SELECT 1 FROM {METADATA_CATALOG}.%s parent
-                WHERE parent.table_id = field.table_id AND parent.column_id = field.parent_column
-                    AND parent.begin_snapshot <= field.begin_snapshot
-                    AND (parent.%s IS NULL OR parent.%s > field.begin_snapshot))
-        UNION
-        SELECT field.table_id, field.column_id, field.begin_snapshot, field.%s
-        FROM {METADATA_CATALOG}.%s field
-        JOIN orphan ON orphan.table_id = field.table_id AND orphan.column_id = field.parent_column
-            AND orphan.begin_snapshot <= field.begin_snapshot
-            AND (orphan.end_snapshot IS NULL OR orphan.end_snapshot > field.begin_snapshot)
-        WHERE field.%s IS NULL OR field.%s > field.begin_snapshot)
-    SELECT table_id, column_id, begin_snapshot FROM orphan);
+WHERE (ended.table_id, ended.column_id, ended.begin_snapshot) IN (%s);
 )",
-		                            table, end, end, table, end, end, table, end, end, end, table, end, end);
+		                            table, end, OrphanFieldRowsSql(end));
 		// overlapping version rows of a column end at its next change
 		auto next_change = StringUtil::Format("%s AND later.%s > ended.%s", KeyMatches(kind, "later", "ended"),
 		                                      kind.begin_column, kind.begin_column);

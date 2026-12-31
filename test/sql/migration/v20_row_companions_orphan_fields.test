@@ -35,14 +35,20 @@ INSERT INTO meta.ducklake_column
 SELECT * REPLACE (column_name || '2' AS column_name, end_snapshot AS begin_snapshot, NULL::BIGINT AS end_snapshot)
 FROM meta.ducklake_column WHERE column_name IN ('a', 'n', 'x')
 
+# a second change of a field in that transaction left one more
+statement ok
+INSERT INTO meta.ducklake_column
+SELECT * REPLACE ('a3' AS column_name) FROM meta.ducklake_column WHERE column_name = 'a2'
+
 query IIII
 SELECT column_name, begin_snapshot, end_snapshot, parent_column FROM meta.ducklake_column
-WHERE table_id = 1 ORDER BY column_id, begin_snapshot
+WHERE table_id = 1 ORDER BY column_id, begin_snapshot, column_name
 ----
 id	1	NULL	NULL
 s	1	5	NULL
 a	1	5	2
 a2	5	NULL	2
+a3	5	NULL	2
 n	1	5	2
 n2	5	NULL	2
 x	1	5	4
@@ -60,9 +66,10 @@ query III
 SELECT c.column_name, c.begin_snapshot, v.end_snapshot FROM meta.ducklake_column c
 LEFT JOIN meta.ducklake_column_visibility v
     ON c.table_id = v.table_id AND c.column_id = v.column_id AND c.begin_snapshot = v.row_snapshot
-WHERE c.table_id = 1 AND c.begin_snapshot = 5 ORDER BY c.column_id
+WHERE c.table_id = 1 AND c.begin_snapshot = 5 ORDER BY c.column_id, c.column_name
 ----
 a2	5	5
+a3	5	5
 n2	5	5
 x2	5	5
 

@@ -86,13 +86,10 @@ WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %du
 ----
 1
 
-# the three deletes of the batch name branch 0, the end delete holds no conjunct in front of its date
+# the three deletes of the batch name branch 0, the end delete names the table in front of it
 query IIII
-SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = %'
-                        AND statement LIKE '% WHERE e.branch_id = 0 AND e.end_snapshot <= 5 AND EXISTS ( SELECT 1 %'
-                        AND statement LIKE '% FROM %ducklake_inlined_data_1_1% d WHERE e.table_id = 1 AND e.row_id = %'
-                        AND statement LIKE '% AND d.%_ducklake_branch_id% = e.row_branch_id AND d.%_ducklake_begin_%'
-                        AND statement LIKE '% AND d.%_ducklake_begin_snapshot% = e.row_snapshot)'),
+SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility WHERE table_id = 1 AND %'
+                        AND statement LIKE '% AND branch_id = 0 AND row_branch_id = 0 AND end_snapshot <= 5'),
        count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_1_1% AS d WHERE d.%_ducklake_branch_%'
                         AND statement LIKE '% d.%_ducklake_branch_id% = 0 AND d.%_ducklake_begin_snapshot% <= 5'),
        count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_delete_1% WHERE branch_id = 0 AND %'
@@ -102,7 +99,7 @@ FROM batch_statements('dl')
 ----
 1	1	1	3
 
-# the end delete names the birth branch of a version inside its EXISTS alone, and no delete holds a file list
+# no delete joins the ends with an inlined data table, and no delete holds a file list
 query II
 SELECT count(*) FILTER (WHERE statement LIKE '%e.row_branch_id = %'),
        count(*) FILTER (WHERE statement LIKE '%file_id IN %')
@@ -168,11 +165,8 @@ WHERE query LIKE '%SELECT row_id, row_snapshot, branch_id, end_snapshot FROM %du
 
 # the delete file of the first flush is replaced, so the batch deletes its row and its add event as well
 query IIII
-SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = %'
-                        AND statement LIKE '% WHERE e.branch_id = 0 AND e.end_snapshot <= 10 AND EXISTS ( SELECT 1 %'
-                        AND statement LIKE '% FROM %ducklake_inlined_data_1_1% d WHERE e.table_id = 1 AND e.row_id = %'
-                        AND statement LIKE '% AND d.%_ducklake_branch_id% = e.row_branch_id AND d.%_ducklake_begin_%'
-                        AND statement LIKE '% AND d.%_ducklake_begin_snapshot% = e.row_snapshot)'),
+SELECT count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_visibility WHERE table_id = 1 AND %'
+                        AND statement LIKE '% AND branch_id = 0 AND row_branch_id = 0 AND end_snapshot <= 10'),
        count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_data_1_1% AS d WHERE d.%_ducklake_branch_%'
                         AND statement LIKE '% d.%_ducklake_branch_id% = 0 AND d.%_ducklake_begin_snapshot% <= 10'),
        count(*) FILTER (WHERE statement LIKE 'DELETE FROM %ducklake_inlined_delete_1% WHERE branch_id = 0 AND %'

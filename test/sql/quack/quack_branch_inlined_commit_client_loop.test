@@ -707,7 +707,8 @@ SELECT count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION; INSERT INTO %duckl
                         AND regexp_matches(query, 'next_file_id, branch_id\) VALUES \([0-9]+, [^;]*, 1\);UPDATE ')),
        count(*) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_file_visibility VALUES (1, 1, %'
                         AND query LIKE '%INSERT INTO %ducklake_delete_file_visibility VALUES (1, 1, %'),
-       count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_inlined_data_visibility AS e WHERE e.branch_id = 1 %'),
+       count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_inlined_data_visibility WHERE table_id = 1 AND %'
+                        AND query LIKE '% AND branch_id = 1 AND row_branch_id = 1 AND end_snapshot <= %'),
        count(*) FILTER (WHERE query LIKE '%DELETE FROM %{dev_table}% AS d WHERE d.%_ducklake_branch_id% = 1 AND %'),
        count(*) FILTER (WHERE query LIKE '%DELETE FROM %ducklake_inlined_delete_1% WHERE branch_id = 1 AND begin_%'
                         AND regexp_matches(query, 'begin_snapshot <= [0-9]+ AND file_id IN \([0-9]+\);')),

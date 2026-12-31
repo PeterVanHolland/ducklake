@@ -1,0 +1,159 @@
+# name: test/sql/rest/rest_initial_default_offset.test
+# description: The REST server rejects an initial default of a time zone type that has no offset
+# group: [rest]
+
+require json
+
+require icu
+
+include test/template/rest_setup.test_template
+
+# the server reads a time zone in another zone than the client does
+statement ok rest_db:rest_server_con
+SET GLOBAL TimeZone = 'Asia/Tokyo'
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+SET TimeZone = 'America/Phoenix'
+
+statement ok
+CREATE TABLE dl.r(id INTEGER, st STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO dl.r VALUES (1, {'a': 1})
+
+statement ok
+SET VARIABLE alter_r = '{"requests": [{"alter": {"entry_id": ' ||
+    (SELECT table_id FROM ducklake_table_info('dl') WHERE table_name = 'r') || ', "alter": '
+
+# a timestamp without an offset is an instant only in the time zone of the client, which the server does not know
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_column": {"column": {"column_name": "c",
+    "column_type": {"id": "timestamptz"}, "initial_default": "2024-01-01 00:00:00"}}}}}]}')
+----
+400	The initial_default of column "c" requires an explicit offset, the server does not know the time zone of the client
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_column": {"column": {"column_name": "c",
+    "column_type": {"id": "timestamptz"}, "initial_default": "2024-01-01"}}}}}]}')
+----
+400	The initial_default of column "c" requires an explicit offset, the server does not know the time zone of the client
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_column": {"column": {"column_name": "ns",
+    "column_type": {"id": "timestamptz_ns"}, "initial_default": "2024-01-01 00:00:00.123456789"}}}}}]}')
+----
+400	The initial_default of column "ns" requires an explicit offset, the server does not know the time zone of the client
+
+# a time without an offset gets the offset of the session, a timestamp read as a time does so too
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_column": {"column": {"column_name": "t",
+    "column_type": {"id": "timetz"}, "initial_default": "10:00:00"}}}}}]}')
+----
+400	The initial_default of column "t" requires an explicit offset, the server does not know the time zone of the client
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_column": {"column": {"column_name": "t",
+    "column_type": {"id": "timetz"}, "initial_default": "2024-01-01 10:00:00+02"}}}}}]}')
+----
+400	The initial_default of column "t" requires an explicit offset, the server does not know the time zone of the client
+
+# a field added to a struct and a column of a new table
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_field": {"column_path": ["st"], "field":
+    {"column_name": "f", "column_type": {"id": "timestamptz"}, "initial_default": "2024-01-01 00:00:00"}}}}}]}')
+----
+400	The initial_default of column "f" requires an explicit offset, the server does not know the time zone of the client
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1, "schema_id": 0,
+    "table_name": "n", "columns": [{"column_name": "c", "column_type": {"id": "timestamptz"},
+    "initial_default": "2024-01-01 00:00:00"}]}}]}')
+----
+400	The initial_default of column "c" requires an explicit offset, the server does not know the time zone of the client
+
+query I
+SELECT count(*) FROM ducklake_table_info('dl') WHERE table_name = 'n'
+----
+0
+
+# the name of a time zone is not an offset
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST',
+    '/v1/transactions/commit', getvariable('alter_r') || '{"add_column": {"column": {"column_name": "c",
+    "column_type": {"id": "timestamptz"}, "initial_default": "2024-01-01 00:00:00 UTC"}}}}}]}')
+----
+400	The initial_default of column "c" requires an explicit offset, the server does not know the time zone of the client
+
+# an offset, a Z and a special value give the same instant in every time zone
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    getvariable('alter_r') || '{"add_column": {"column": {"column_name": "c1", "column_type": {"id": "timestamptz"},
+    "initial_default": "2024-01-01 00:00:00-08"}}}}}]}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    getvariable('alter_r') || '{"add_column": {"column": {"column_name": "c2", "column_type": {"id": "timestamptz"},
+    "initial_default": "2024-01-01T00:00:00Z"}}}}}]}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    getvariable('alter_r') || '{"add_column": {"column": {"column_name": "c3", "column_type": {"id": "timestamptz"},
+    "initial_default": "infinity"}}}}}]}')
+----
+200
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+    getvariable('alter_r') || '{"add_column": {"column": {"column_name": "t1", "column_type": {"id": "timetz"},
+    "initial_default": "10:00:00+02"}}}}}]}')
+----
+200
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query IIII
+SELECT c1 = TIMESTAMPTZ '2024-01-01 08:00:00+00', c2 = TIMESTAMPTZ '2024-01-01 00:00:00+00', c3, t1 FROM dl.r
+----
+true	true	infinity	10:00:00+02
+
+# the client sends what its session reads with an offset
+statement ok
+ALTER TABLE dl.r ADD COLUMN d1 TIMETZ DEFAULT '10:00:00'
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN d2 TIMESTAMPTZ_NS DEFAULT '2024-01-01 00:00:00.123456789'
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN d3 TIMESTAMPTZ DEFAULT 'infinity'
+
+statement ok
+ALTER TABLE dl.r ADD COLUMN st.g TIMESTAMPTZ DEFAULT '2024-01-01 00:00:00'
+
+query IIII
+SELECT d1, d2 = TIMESTAMPTZ_NS '2024-01-01 07:00:00.123456789+00', d3, st.g = TIMESTAMPTZ '2024-01-01 07:00:00+00'
+FROM dl.r
+----
+10:00:00-07	true	infinity	true
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

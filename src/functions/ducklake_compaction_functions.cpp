@@ -318,6 +318,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		return entry->second;
 	};
 	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
+		if (catalog.OnBranch()) {
+			// a branch changes no schema and compacts only files it wrote, so each of them has the latest table
+			return true;
+		}
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;
@@ -858,6 +862,10 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
                                                DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
                                                const vector<Identifier> &names, vector<LogicalType> types) {
+	if (ducklake_catalog.OnBranch()) {
+		// the request carries no catalog_token, a prefix that serves main by now would compact main
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	RESTCompactRequest request;
 	bool flush = kind == RESTCompactionKind::FLUSH_INLINED_DATA;
 	switch (kind) {

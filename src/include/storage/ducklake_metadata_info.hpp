@@ -734,6 +734,17 @@ struct DuckLakeFileColumnStats {
 	bool has_contains_nan = false;
 };
 
+//! Rows of a data file that ends after the snapshot of a scan, a range of row ids with one snapshot
+struct DuckLakeEndedFileRows {
+	DataFileIndex file_id;
+	idx_t row_id_start = 0;
+	//! The row id after the last one of the range
+	idx_t row_id_end = 0;
+	idx_t snapshot_id = 0;
+	//! The position in the file of the first row of the range
+	idx_t position_start = 0;
+};
+
 struct DuckLakeFileListEntry {
 	optional_idx data_file_id;
 	DuckLakeFileData file;
@@ -754,6 +765,8 @@ struct DuckLakeFileListEntry {
 	DataFileIndex delete_file_id;
 	optional_idx delete_file_begin_snapshot;
 	idx_t delete_file_branch_id = 0;
+	//! The newest row snapshot of a file that ends later without a rewrite, not set for other files
+	optional_idx ended_max_snapshot;
 	MappingIndex mapping_id;
 	DuckLakeDataType data_type = DuckLakeDataType::DATA_FILE;
 	//! The partitioning the file was written with and the values of its partition keys, only set by

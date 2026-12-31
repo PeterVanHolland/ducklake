@@ -1487,6 +1487,8 @@ public:
 	void MigrateRenamedFieldDefaults();
 	//! Clears the bounds that older versions may have stored in the type of a file or of an earlier column type
 	void MigrateRetypedBounds();
+	//! Sets the partial_max of the files that DuckLake 0.3 merged, which the migration to 0.4 leaves without one
+	void MigrateMergedPartialMax();
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}
@@ -1523,6 +1525,8 @@ protected:
 	string OrderTermExpression(const DuckLakeFileListOrder &order);
 	//! Whether a file order of the listing renders as an ORDER BY on the statistics
 	bool OrdersByStats(const vector<DuckLakeFileListOrder> &file_order);
+	//! Sets ended_max_snapshot of the files that end after the snapshot, if a file written after it can hold their rows
+	void MarkEndedFiles(TableIndex table_id, DuckLakeSnapshot snapshot, vector<DuckLakeFileListEntry> &files);
 	//! The snapshot placeholders of the query are replaced later, unless an override does it
 	virtual string GenerateFileListQuery(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                                     const FilterPushdownInfo *filter_info,

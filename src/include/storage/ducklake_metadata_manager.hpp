@@ -1454,7 +1454,7 @@ public:
 	void MigrateRetypedBounds();
 	//! Sets the partial_max of the files that DuckLake 0.3 merged, which the migration to 0.4 leaves without one
 	void MigrateMergedPartialMax();
-	//! Ends a data file that DuckLake 0.3 rewrote before its last delete at the snapshot of that delete
+	//! Ends a file that DuckLake 0.3 rewrote before its last delete at that delete, lists the rewrite where it ended it
 	void MigrateRewrittenFileEnds();
 	//! The delete files that DuckDB 1.4 ended, for an expiry or for the deletion feed of a chain
 	shared_ptr<const DuckLakeLegacyDeleteFiles>

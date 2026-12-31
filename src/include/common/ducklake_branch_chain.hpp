@@ -40,6 +40,9 @@ public:
 	//! The newest snapshot both chains read, unset for one branch, false when they share no root
 	static bool SharedSnapshot(const DuckLakeBranchChain &left, const DuckLakeBranchChain &right,
 	                           optional_idx &snapshot_id);
+	//! The nearest named ancestor or main, where a merge of the branch lands, if its parents reach one
+	static optional_ptr<const DuckLakeBranchInfo> FindNamedParent(const vector<DuckLakeBranchInfo> &branches,
+	                                                              const DuckLakeBranchInfo &branch);
 	//! The branch with the id, if any
 	static optional_ptr<const DuckLakeBranchInfo> FindBranch(const vector<DuckLakeBranchInfo> &branches,
 	                                                         idx_t branch_id);
@@ -58,8 +61,8 @@ public:
 	bool OnBranch() const;
 	//! The chain of the attached branch alone, one segment without a cap
 	DuckLakeBranchChain OwnSegment() const;
-	//! The chain above its root, the rows a merge into the root replays
-	DuckLakeBranchChain AboveRoot() const;
+	//! The chain above one of its branches, the rows a merge into that branch replays
+	DuckLakeBranchChain Above(idx_t branch_id) const;
 	//! The snapshot of its parent the attached branch forks at, unset for a chain of one segment
 	optional_idx ForkSnapshot() const;
 	//! The segments from the root to the attached branch
@@ -88,9 +91,11 @@ private:
 
 //! The snapshots a chain reads above one snapshot up to another
 struct DuckLakeBranchSide {
-	DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t after_snapshot_p, idx_t last_snapshot_p);
+	DuckLakeBranchSide(DuckLakeBranchChain chain_p, idx_t base_id_p, idx_t after_snapshot_p, idx_t last_snapshot_p);
 
 	DuckLakeBranchChain chain;
+	//! The branch the chain is held against
+	idx_t base_id;
 	idx_t after_snapshot;
 	idx_t last_snapshot;
 

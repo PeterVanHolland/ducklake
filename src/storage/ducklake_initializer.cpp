@@ -329,6 +329,7 @@ void DuckLakeInitializer::InitializeDataPath() {
 	auto separator = DuckLakeUtil::PathSeparator(fs, data_path);
 	data_path = DuckLakeUtil::NormalizeDataPath(std::move(data_path), separator);
 	catalog.Separator() = separator;
+	catalog.DataPathInWorkingDirectory() = DuckLakeUtil::IsWorkingDirectoryPath(data_path);
 }
 
 void DuckLakeInitializer::InitializeNewDuckLake(DuckLakeTransaction &transaction, bool has_explicit_schema) {

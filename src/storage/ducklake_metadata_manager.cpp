@@ -10893,11 +10893,17 @@ FROM {METADATA_CATALOG}.ducklake_files_scheduled_for_deletion
 	}
 	auto res = Query(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
+	auto &catalog = transaction.GetCatalog();
 	vector<DuckLakeFileForCleanup> result;
 	for (auto &row : *res) {
+		auto path = FromRelativePath(ReadPath(row, 1));
+		if (catalog.IsUnresolvedPath(path)) {
+			// never deleted: another file can have this path in the working directory
+			continue;
+		}
 		DuckLakeFileForCleanup info;
 		info.id = DataFileIndex(row.GetValue<idx_t>(0));
-		info.path = FromRelativePath(ReadPath(row, 1));
+		info.path = std::move(path);
 		info.time = row.GetBaseValue(3).CastAs(context, LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
 		result.push_back(std::move(info));
 	}
@@ -11092,13 +11098,18 @@ string DuckLakeMetadataManager::CanonicalFilePath(const string &path,
 }
 
 unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, const string &older_than,
-                                                             optional_ptr<unordered_map<string, string>> directories) {
+                                                             optional_ptr<unordered_map<string, string>> directories,
+                                                             optional_ptr<vector<string>> unresolved_paths) {
 	vector<string> written_files;
 	transaction.manager.Cast<DuckLakeTransactionManager>().GetWrittenFiles(written_files);
 	// collected first, a writer that commits meanwhile is found at the head of the catalog
 	unordered_set<string> known_files;
+	auto &catalog = transaction.GetCatalog();
 	for (auto &path : GetKnownFilePaths(type, older_than)) {
 		known_files.insert(CanonicalFilePath(path, directories));
+		if (unresolved_paths && catalog.IsUnresolvedPath(path)) {
+			unresolved_paths->push_back(path);
+		}
 	}
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path, directories));
@@ -11125,7 +11136,18 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	SubstituteCatalogPlaceholders(query);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
-	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);
+	// an unresolved known path can be any file of its name below a local data path, in any case of the letters
+	vector<string> unresolved_paths;
+	auto local_data_path = DuckLakeUtil::IsLocalPath(transaction.GetCatalog().DataPath());
+	auto known_files =
+	    GetKnownFiles(CleanupType::ORPHANED_FILES, older_than, nullptr, local_data_path ? &unresolved_paths : nullptr);
+	auto file_name = [](const string &path) {
+		return StringUtil::Lower(StringUtil::GetFileName(path));
+	};
+	unordered_set<string> unresolved_file_names;
+	for (auto &path : unresolved_paths) {
+		unresolved_file_names.insert(file_name(path));
+	}
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path));
 	}
@@ -11134,6 +11156,9 @@ WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 	for (auto &row : *res) {
 		auto path = row.GetValue<string>(0);
 		if (known_files.count(CanonicalFilePath(path))) {
+			continue;
+		}
+		if (!unresolved_file_names.empty() && unresolved_file_names.count(file_name(path))) {
 			continue;
 		}
 		DuckLakeFileForCleanup info;
@@ -12464,6 +12489,19 @@ struct MovedFileRow {
 	int64_t file_size;
 };
 
+//! Whether a relative path leads below a relative folder from every working directory
+static bool IsBelowRelativeFolder(const string &path, const string &folder) {
+	auto folder_path = Path::FromString(folder);
+	if (folder_path.IsAbsolute()) {
+		return false;
+	}
+	auto file_path = Path::FromString(path);
+	auto &folder_names = folder_path.GetPathSegments();
+	auto &names = file_path.GetPathSegments();
+	return names.size() > folder_names.size() && names[folder_names.size()] != ".." &&
+	       std::equal(folder_names.begin(), folder_names.end(), names.begin());
+}
+
 void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 	vector<string> absolute_paths;
 	for (auto &table : PATH_TABLES) {
@@ -12512,6 +12550,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 			if (!as_spelled && (old_folder != old_path || new_folder != new_path)) {
 				UpdateMovedFilePaths(true);
 			}
+		}
+		if (transaction.GetCatalog().IsUnresolvedPath(path) && !IsBelowRelativeFolder(path, old_folder)) {
+			// the working directory would decide which file this is
+			continue;
 		}
 		bool in_folder = StringUtil::StartsWith(path, old_folder);
 		auto name = in_folder ? path.substr(old_folder.size()) : path;

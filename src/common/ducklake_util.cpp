@@ -12,6 +12,7 @@
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -271,6 +272,30 @@ string DuckLakeUtil::NormalizeDataPath(string data_path, const string &separator
 	StringUtil::RTrim(data_path, "/\\");
 	data_path += separator;
 	return data_path;
+}
+
+bool DuckLakeUtil::IsLocalPath(const string &path) {
+	if (StringUtil::StartsWith(path, "file:")) {
+		return true;
+	}
+	// a scheme ends before the first separator
+	auto scheme_end = path.find("://");
+	auto has_scheme = scheme_end != string::npos && scheme_end > 0 && path.find('/') > scheme_end;
+	return !has_scheme && !IsRemotePath(path);
+}
+
+bool DuckLakeUtil::IsWorkingDirectoryPath(const string &path) {
+	if (StringUtil::StartsWith(path, "~")) {
+		// expands to the home directory
+		return false;
+	}
+	LocalFileSystem local_fs;
+	auto expanded = local_fs.ExpandPath(path);
+	// a file URL that the expansion left alone is opened as a relative path
+	if (!StringUtil::StartsWith(expanded, "file:") && local_fs.IsPathAbsolute(local_fs.ConvertSeparators(expanded))) {
+		return false;
+	}
+	return IsLocalPath(path);
 }
 
 string DuckLakeUtil::JoinPath(FileSystem &fs, const string &a, const string &b) {

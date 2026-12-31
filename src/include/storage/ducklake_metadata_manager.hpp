@@ -1549,8 +1549,10 @@ protected:
 	string CanonicalFilePath(const string &path, optional_ptr<unordered_map<string, string>> directories = nullptr,
 	                         bool exact_name = false);
 	//! The canonical paths of the files the metadata or an open transaction refers to
+	//! On request the unresolved paths of the files of the metadata are returned as they are stored
 	unordered_set<string> GetKnownFiles(CleanupType type, const string &older_than,
-	                                    optional_ptr<unordered_map<string, string>> directories = nullptr);
+	                                    optional_ptr<unordered_map<string, string>> directories = nullptr,
+	                                    optional_ptr<vector<string>> unresolved_paths = nullptr);
 	//! Rewrites the absolute paths below the stored data path whose files are now below the attached one
 	void UpdateMovedFilePaths(bool as_spelled = false);
 

@@ -25,13 +25,15 @@ RESTRows::RESTRows(ColumnDataCollection &rows_p) : rows(rows_p) {
 RESTRows::RESTRows(unique_ptr<ColumnDataCollection> rows_p) : owned_rows(std::move(rows_p)), rows(owned_rows.get()) {
 }
 
-RESTRows::RESTRows(RESTRows &&other) noexcept : owned_rows(std::move(other.owned_rows)), rows(other.rows) {
+RESTRows::RESTRows(RESTRows &&other) noexcept
+    : owned_rows(std::move(other.owned_rows)), rows(other.rows), variant_bytes(other.variant_bytes) {
 	other.rows = nullptr;
 }
 
 RESTRows &RESTRows::operator=(RESTRows &&other) noexcept {
 	owned_rows = std::move(other.owned_rows);
 	rows = other.rows;
+	variant_bytes = other.variant_bytes;
 	other.rows = nullptr;
 	return *this;
 }

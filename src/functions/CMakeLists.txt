@@ -7,6 +7,7 @@ add_library(
   ducklake_cleanup_files.cpp
   ducklake_expire_snapshots.cpp
   ducklake_flush_inlined_data.cpp
+  ducklake_inlined_variant.cpp
   ducklake_current_snapshot.cpp
   ducklake_last_committed_snapshot.cpp
   ducklake_list_files.cpp
@@ -16,14 +17,16 @@ add_library(
   ducklake_set_option.cpp
   ducklake_snapshots.cpp
   ducklake_branches.cpp
+  ducklake_cherry_pick.cpp
   ducklake_snapshot_tags.cpp
   ducklake_options.cpp
   ducklake_register_metadata_profile.cpp
   ducklake_settings.cpp
+  ducklake_switch_branch.cpp
   ducklake_table_changes.cpp
+  ducklake_tables_changed.cpp
   ducklake_table_info.cpp
   ducklake_table_insertions.cpp
-  ducklake_inlined_variant.cpp
   ducklake_murmur3.cpp
   ducklake_unreadable_macro_default.cpp)
 set(ALL_OBJECT_FILES

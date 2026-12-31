@@ -47,6 +47,8 @@ struct RESTRows {
 
 	unique_ptr<ColumnDataCollection> owned_rows;
 	optional_ptr<ColumnDataCollection> rows;
+	//! Whether the VARIANT columns of the rows are sent as variant bytes
+	bool variant_bytes = false;
 };
 
 //===--------------------------------------------------------------------===//
@@ -76,10 +78,6 @@ bool RESTIsNull(const set<T> &value) {
 }
 template <class K, class V>
 bool RESTIsNull(const map<K, V> &value) {
-	return value.empty();
-}
-template <class K, class V>
-bool RESTIsNull(const unordered_map<K, V> &value) {
 	return value.empty();
 }
 template <class T>
@@ -361,10 +359,6 @@ struct RESTListCodec : public RESTCodec<RESTListCodec<CODEC>> {
 		return WriteItems(writer, value);
 	}
 	template <class T>
-	static JSONMutableValue Write(JSONWriter &writer, const unordered_set<T> &value) {
-		return WriteItems(writer, value);
-	}
-	template <class T>
 	static void Read(RESTJsonIn in, vector<T> &result) {
 		for (auto &item : in.Items()) {
 			result.push_back(CODEC::template Get<T>(item));
@@ -372,12 +366,6 @@ struct RESTListCodec : public RESTCodec<RESTListCodec<CODEC>> {
 	}
 	template <class T>
 	static void Read(RESTJsonIn in, set<T> &result) {
-		for (auto &item : in.Items()) {
-			result.insert(CODEC::template Get<T>(item));
-		}
-	}
-	template <class T>
-	static void Read(RESTJsonIn in, unordered_set<T> &result) {
 		for (auto &item : in.Items()) {
 			result.insert(CODEC::template Get<T>(item));
 		}

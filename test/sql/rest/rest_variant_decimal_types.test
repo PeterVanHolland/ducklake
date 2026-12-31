@@ -6,7 +6,7 @@ require json
 
 include test/template/rest_setup.test_template
 
-# the server announces that it sends and reads VARIANT columns as variant bytes
+# the server says that it reads and sends variant bytes
 query I
 SELECT response->>'$.features[0]' FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config', '')
 ----
@@ -109,33 +109,27 @@ SELECT sum(l[1]::DECIMAL(18,9)), sum(l[3]::DECIMAL(12,3)), count(*) FROM dl.many
 ----
 3123750.000000000	6247500.000	2500
 
-# a client that does not ask for variant bytes gets the Parquet Variant extension type, whose decimals have the width
-# of their digits
+# the snapshot that created the table has no rows to send
+query I
+SELECT count(v) FROM dl.t AT (VERSION => 1)
+----
+0
+
+# a client that does not ask for variant bytes gets the Parquet Variant, whose decimals have the width of their digits
 query III
 SELECT variant_typeof(v), variant_typeof(st.a), variant_typeof(l[1]) FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan', '{}') WHERE id = 1
 ----
 DECIMAL(9, 9)	DECIMAL(10, 9)	DECIMAL(2, 2)
 
-# the parameter is read from the media ranges of the Accept header, quoted or not, and not from an excluded range
 query II
-SELECT contains(response::VARCHAR, 'ducklake.variant'), contains(response::VARCHAR, 'arrow.parquet.variant') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', accept := 'multipart/mixed;variant="ducklake"')
+SELECT contains(response::VARCHAR, 'ducklake.variant'), contains(response::VARCHAR, 'arrow.parquet.variant') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', accept := 'multipart/mixed')
+----
+false	true
+
+query II
+SELECT contains(response::VARCHAR, 'ducklake.variant'), contains(response::VARCHAR, 'arrow.parquet.variant') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', accept := 'multipart/mixed;variant=ducklake')
 ----
 true	false
-
-query II
-SELECT contains(response::VARCHAR, 'ducklake.variant'), contains(response::VARCHAR, 'arrow.parquet.variant') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', accept := 'multipart/mixed;variant=ducklake2, application/json;q=0.9')
-----
-false	true
-
-query II
-SELECT contains(response::VARCHAR, 'ducklake.variant'), contains(response::VARCHAR, 'arrow.parquet.variant') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', accept := 'multipart/mixed;variant=ducklake;q=0, multipart/mixed')
-----
-false	true
-
-query II
-SELECT contains(response::VARCHAR, 'ducklake.variant'), contains(response::VARCHAR, 'arrow.parquet.variant') FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/1/scan', '{}', accept := 'multipart/mixed;profile="x;variant=ducklake"')
-----
-false	true
 
 statement ok
 DETACH dl

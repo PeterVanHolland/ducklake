@@ -12,6 +12,10 @@
 
 namespace duckdb {
 
+//! Write a nonempty stream before returning its location to the scan client.
+void PublishRESTInlinedRows(ClientContext &context, const string &directory, const RESTInlinedRows &rows,
+                            RESTPublishedInlinedData &published);
+
 //! The responses with lists of files and rows, which are sent as multipart responses when the client accepts them:
 //! the first part is the JSON document of the response without the lists, a part for each list is an Arrow IPC stream
 template <>
@@ -27,7 +31,7 @@ RESTTableChangesResponse DuckLakeRESTSerializer::ReadResponse<RESTTableChangesRe
 //! The requests with tables: the JSON document of the commit of a transaction and the rows to insert as parts of a
 //! multipart request
 template <>
-void DuckLakeRESTSerializer::AddParts<RESTCommitTransactionRequest>(DuckLakeRESTClientAPI &client,
+void DuckLakeRESTSerializer::AddParts<RESTCommitTransactionRequest>(ClientContext &context,
                                                                     const RESTCommitTransactionRequest &value,
                                                                     vector<RESTBodyPart> &parts);
 template <>

@@ -1,0 +1,184 @@
+# name: test/sql/rest/rest_interval_parts.test
+# description: Inlined intervals whose time part does not fit in an Arrow interval go through the DuckLake REST API
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# rows that the server inlined, 2562048 hours are more than the nanoseconds of an Arrow interval hold
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (k INTEGER, v INTERVAL)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, to_hours(100)), (2, to_hours(2562048)), (3, NULL),
+	(4, to_months(7) + to_days(11) + to_microseconds(9223372036854775807))
+
+query II
+SELECT k, v FROM dl.t ORDER BY k
+----
+1	100:00:00
+2	2562048:00:00
+3	NULL
+4	7 months 11 days 2562047788:00:54.775807
+
+# a read of the other column
+query I
+SELECT k FROM dl.t WHERE k < 3 ORDER BY k
+----
+1
+2
+
+# rows that the client inlines
+statement ok
+INSERT INTO dl.t VALUES (5, to_hours(2562049)), (6, to_hours(7))
+
+query II rest_db:rest_server_con
+SELECT k, v FROM rest_lake.t WHERE k >= 5 ORDER BY k
+----
+5	2562049:00:00
+6	07:00:00
+
+# changes of the inlined rows
+statement ok
+UPDATE dl.t SET k = k + 10 WHERE k = 2
+
+statement ok
+DELETE FROM dl.t WHERE k = 1
+
+query II rest_db:rest_server_con
+SELECT k, v FROM rest_lake.t ORDER BY k
+----
+3	NULL
+4	7 months 11 days 2562047788:00:54.775807
+5	2562049:00:00
+6	07:00:00
+12	2562048:00:00
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+0
+
+# the rows of the API have the interval, in a column without a large time part as well
+query III
+SELECT typeof(v), count(*), max(v)
+FROM ducklake_rest_rows('{rest_server}', 'POST', '/v1/tables/1/scan', '{}') GROUP BY ALL
+----
+INTERVAL	5	7 months 11 days 2562047788:00:54.775807
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.small (v INTERVAL)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.small VALUES (to_hours(2562047)), (to_months(3))
+
+query I
+SELECT v FROM dl.small ORDER BY v
+----
+3 months
+2562047:00:00
+
+# the largest time part of an Arrow interval, and one microsecond more
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.small VALUES (to_microseconds(9223372036854775))
+
+query I
+SELECT max(v) FROM dl.small
+----
+2562047:47:16.854775
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.small VALUES (to_microseconds(9223372036854776))
+
+query I
+SELECT max(v) FROM dl.small
+----
+2562047:47:16.854776
+
+# intervals inside of lists, structs and maps
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.n (k INTEGER, l INTERVAL[], s STRUCT(a INTERVAL, b INTEGER), m MAP(VARCHAR, INTERVAL),
+	ls STRUCT(i INTERVAL, j VARCHAR)[])
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.n VALUES
+	(1, [to_hours(1), NULL], {'a': to_days(3), 'b': 1}, MAP {'x': to_months(5)}, [{'i': to_hours(2), 'j': 'p'}]),
+	(2, [to_hours(2562048), NULL], {'a': to_hours(3000000), 'b': 2}, MAP {'y': to_hours(2562048), 'z': NULL},
+	 [{'i': to_hours(2562049), 'j': 'q'}, NULL]),
+	(3, NULL, NULL, NULL, NULL)
+
+query III
+SELECT k, l, s FROM dl.n ORDER BY k
+----
+1	['01:00:00', NULL]	{'a': 3 days, 'b': 1}
+2	['2562048:00:00', NULL]	{'a': '3000000:00:00', 'b': 2}
+3	NULL	NULL
+
+query III
+SELECT k, m, ls FROM dl.n ORDER BY k
+----
+1	{x=5 months}	[{'i': '02:00:00', 'j': p}]
+2	{y='2562048:00:00', z=NULL}	[{'i': '2562049:00:00', 'j': q}, NULL]
+3	NULL	NULL
+
+statement ok
+INSERT INTO dl.n SELECT k + 10, l, s, m, ls FROM dl.n
+
+query III rest_db:rest_server_con
+SELECT k, l, s FROM rest_lake.n WHERE k > 10 ORDER BY k
+----
+11	['01:00:00', NULL]	{'a': 3 days, 'b': 1}
+12	['2562048:00:00', NULL]	{'a': '3000000:00:00', 'b': 2}
+13	NULL	NULL
+
+query III rest_db:rest_server_con
+SELECT k, m, ls FROM rest_lake.n WHERE k > 10 ORDER BY k
+----
+11	{x=5 months}	[{'i': '02:00:00', 'j': p}]
+12	{y='2562048:00:00', z=NULL}	[{'i': '2562049:00:00', 'j': q}, NULL]
+13	NULL	NULL
+
+# rows of two chunks, the keys of the first have no interval and the keys of the second differ in theirs
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 5000)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.chunks (k INTEGER, m MAP(STRUCT(i INTERVAL), INTEGER))
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.chunks
+SELECT range, CASE WHEN range < 2048 THEN MAP {{'i': NULL::INTERVAL}: 1}
+              ELSE MAP {{'i': to_hours(1)}: 1, {'i': to_hours(2)}: 2} END
+FROM range(2500)
+
+query III
+SELECT count(*), sum(len(map_keys(m))), max(map_keys(m)[2].i) FROM dl.chunks
+----
+2500	2952	02:00:00
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.chunks VALUES (3000, MAP {{'i': to_hours(2562048)}: 3})
+
+query II
+SELECT count(*), max(map_keys(m)[1].i) FROM dl.chunks
+----
+2501	2562048:00:00
+
+# a struct that looks like the parts of an interval stays a struct
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.parts (s STRUCT(months INTEGER, days INTEGER, micros BIGINT), v INTERVAL)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.parts VALUES ({'months': 1, 'days': 2, 'micros': 3}, to_hours(2562048))
+
+query III
+SELECT typeof(s), s, v FROM dl.parts
+----
+STRUCT("months" INTEGER, "days" INTEGER, micros BIGINT)	{'months': 1, 'days': 2, 'micros': 3}	2562048:00:00
+
+include test/template/rest_teardown.test_template

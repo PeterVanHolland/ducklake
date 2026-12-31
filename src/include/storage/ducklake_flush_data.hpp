@@ -28,7 +28,7 @@ public:
 	DuckLakeInlinedTableInfo inlined_table;
 	string encryption_key;
 	optional_idx partition_id;
-	//! The ends the scan of a flush of a branch reads ahead of its rows, unset for a flush of main
+	//! The ends on the flushed rows, which the scan of the flush and Finalize fill
 	shared_ptr<DuckLakeInlinedRowEnds> row_ends;
 
 public:

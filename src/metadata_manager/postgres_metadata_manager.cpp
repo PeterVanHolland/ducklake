@@ -689,6 +689,17 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 }
 
+string PostgresMetadataManager::InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id) const {
+	auto &catalog = transaction.GetCatalog();
+	if (!ShowsConcurrentCommits() || !catalog.SupportsRowVisibility()) {
+		return DuckLakeMetadataManager::InlinedRowSource(inlined_table_name, branch_id);
+	}
+	// the rows and their ends are two tables, the server joins them so that both come from one snapshot
+	auto remote_query = InlinedRowsFullJoin(inlined_table_name, branch_id);
+	SubstituteCatalogPlaceholders(remote_query, SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()));
+	return "(" + PostgresQuery(remote_query) + ")";
+}
+
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);

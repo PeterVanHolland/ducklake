@@ -193,6 +193,7 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 		}
 		if (!data) {
 			unique_ptr<QueryResult> query_result;
+			optional_ptr<DuckLakeDeletedRowVersions> deleted_rows;
 			switch (read_info.scan_type) {
 			case DuckLakeScanType::SCAN_TABLE:
 				query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read);
@@ -205,20 +206,22 @@ void DuckLakeInlinedDataReader::PrepareScan(ClientContext &context, GlobalTableF
 				query_result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot,
 				                                                         table_name, columns_to_read);
 				break;
-			case DuckLakeScanType::SCAN_FOR_FLUSH:
-				if (read_info.flush_row_ends) {
+			case DuckLakeScanType::SCAN_FOR_FLUSH: {
+				auto &row_ends = *read_info.flush_row_ends;
+				if (transaction->GetCatalog().OnBranch()) {
 					// an expiry between the two reads deletes dead rows with their ends, so the ends are read first
-					auto &row_ends = *read_info.flush_row_ends;
 					row_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(
-					    read_info.table, table_name, read_info.snapshot, row_ends.rehomed_rows);
+					    table_name, read_info.snapshot, row_ends.rehomed_rows);
 				}
 				query_result = metadata_manager.ReadAllInlinedDataForFlush(
 				    read_info.snapshot, table_name, read_info.table, read_info.flush_sort_order_sql, columns_to_read);
+				deleted_rows = &row_ends.deleted_rows;
 				break;
+			}
 			default:
 				throw InternalException("Unknown DuckLake scan type");
 			}
-			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
+			data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name, deleted_rows);
 		}
 		if (!virtual_columns.empty()) {
 			auto scan_types = data->data->Types();

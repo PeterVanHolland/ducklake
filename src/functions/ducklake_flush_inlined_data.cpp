@@ -158,12 +158,11 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 	DuckLakeInsert::RemoveEmptyFiles(context, global_state);
 	vector<DuckLakeRehomedEnd> rehomed_ends;
 	if (!global_state.written_files.empty()) {
-		DuckLakeInlinedRowEnds read_ends;
-		if (!row_ends) {
-			read_ends.deleted_rows = metadata_manager.GetDeletedInlinedRowVersions(table, inlined_table.table_name,
-			                                                                       snapshot, read_ends.rehomed_rows);
+		if (!transaction.GetCatalog().OnBranch()) {
+			// the rows came with the ends of main, the ends of other branches are read here
+			metadata_manager.GetDeletedInlinedRowVersions(inlined_table.table_name, snapshot, row_ends->rehomed_rows);
 		}
-		auto &ends = row_ends ? *row_ends : read_ends;
+		auto &ends = *row_ends;
 		if (!ends.deleted_rows.empty() || !ends.rehomed_rows.empty()) {
 			auto &fs = FileSystem::GetFileSystem(context);
 			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
@@ -203,6 +202,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 			for (auto &file_ends : file_rehomed_ends) {
 				rehomed_ends.insert(rehomed_ends.end(), file_ends.begin(), file_ends.end());
 			}
+			ends = DuckLakeInlinedRowEnds();
 		}
 	}
 
@@ -311,13 +311,9 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 		partition_id = partition_data->partition_id;
 	}
 
-	shared_ptr<DuckLakeInlinedRowEnds> row_ends;
-	if (catalog.OnBranch()) {
-		row_ends = make_shared_ptr<DuckLakeInlinedRowEnds>();
-	}
-
 	DuckLakeCopyInput copy_input(context, table);
 	unique_ptr<LogicalCopyToFile> copy;
+	auto row_ends = make_shared_ptr<DuckLakeInlinedRowEnds>();
 	auto root = DuckLakeCompactor::PlanRewriteScan(
 	    context, binder, table, copy_input, true,
 	    [&](DuckLakeFunctionInfo &read_info) {

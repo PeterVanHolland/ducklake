@@ -1448,6 +1448,10 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
 	}
 	for (auto &file : parameters.files) {
+		if (file.delete_files.size() > 1) {
+			throw InvalidInputException("File \"%s\" has %llu delete files, a data file takes one", file.file_name,
+			                            file.delete_files.size());
+		}
 		RemapNameMap(file);
 		RemapPartition(table, file);
 	}

@@ -801,7 +801,7 @@ structure DataFile {
     /// The values of the partition keys.
     partition_values: FilePartitionValueList = []
 
-    /// Delete files for the rows of the file.
+    /// The delete file for the rows of the file. The server takes at most one.
     delete_files: DeleteFileList = []
 }
 

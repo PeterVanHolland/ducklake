@@ -15,6 +15,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -93,6 +94,8 @@ public:
 	static string ReplaceSkippingQuotes(const string &sql, const string &from, const string &to);
 	//! Replace placeholders outside of literals and quoted identifiers in one pass, without tokenizing generated SQL
 	static string ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements);
+	//! The names, quoted or not, that follow a placeholder outside of literals and quoted identifiers
+	static set<string> NamesBehindPlaceholder(const string &sql, const string &placeholder);
 
 	//! Returns true if the given column name conflicts with inlined data system columns
 	static bool IsInlinedSystemColumn(const Identifier &name, bool prefixed_inlined_columns);

@@ -537,15 +537,34 @@ string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) con
 	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
 }
 
+//! Whether the scanner introspects the metadata tables one by one, a META_LAZY_LOAD of the user decides it
+static bool LoadsTablesLazily(const DuckLakeCatalog &catalog) {
+	auto &parameters = catalog.MetadataParameters();
+	auto user_set = parameters.find("lazy_load");
+	if (user_set != parameters.end()) {
+		return BooleanValue::Get(user_set->second.DefaultCastAs(LogicalType::BOOLEAN));
+	}
+	return catalog.LazyMetadataLoad();
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
-		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
+		// DuckDB repeats a failed lookup and reports the aborted transaction, loading the tables first keeps the cause
 		auto &catalog = transaction.GetCatalog();
 		auto &context = *transaction.GetConnection().context;
 		try {
 			context.RunFunctionInTransaction([&]() {
 				auto &metadata_catalog = Catalog::GetCatalog(context, catalog.MetadataDatabaseName());
-				metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+				auto schema =
+				    metadata_catalog.GetSchema(context, catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+				// a query that creates tables names some that are not there to load
+				if (!schema || !LoadsTablesLazily(catalog) || StringUtil::Contains(query, "CREATE TABLE")) {
+					return;
+				}
+				auto catalog_transaction = metadata_catalog.GetCatalogTransaction(context);
+				for (auto &table_name : DuckLakeUtil::NamesBehindPlaceholder(query, "{METADATA_CATALOG}.")) {
+					schema->GetEntry(catalog_transaction, CatalogType::TABLE_ENTRY, Identifier(table_name));
+				}
 			});
 		} catch (std::exception &ex) {
 			return make_uniq<QueryResult>(ErrorData(ex));

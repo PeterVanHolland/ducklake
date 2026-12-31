@@ -405,6 +405,23 @@ void DuckLakeUtil::ValidateCanEnableInlining(const ColumnList &columns, const Du
 	}
 }
 
+//! The position behind the quoted text that begins at pos, a doubled quote does not close it
+static idx_t SkipQuotedText(const string &sql, idx_t pos) {
+	auto quote = sql[pos];
+	idx_t end = pos + 1;
+	while (end < sql.size()) {
+		if (sql[end] == quote) {
+			if (end + 1 < sql.size() && sql[end + 1] == quote) {
+				end += 2;
+				continue;
+			}
+			break;
+		}
+		end++;
+	}
+	return MinValue<idx_t>(end + 1, sql.size());
+}
+
 string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<string, string>> &replacements) {
 	string result;
 	result.reserve(sql.size());
@@ -434,21 +451,36 @@ string DuckLakeUtil::ReplacePlaceholders(const string &sql, const vector<pair<st
 			}
 			continue;
 		}
-		// copy the quoted text up to its closing quote, a doubled quote does not close it
-		idx_t end = pos + 1;
-		while (end < sql.size()) {
-			if (sql[end] == c) {
-				if (end + 1 < sql.size() && sql[end + 1] == c) {
-					end += 2;
-					continue;
-				}
-				break;
-			}
-			end++;
-		}
-		end = MinValue<idx_t>(end + 1, sql.size());
+		// copy the quoted text up to its closing quote
+		auto end = SkipQuotedText(sql, pos);
 		result.append(sql, pos, end - pos);
 		pos = end;
+	}
+	return result;
+}
+
+set<string> DuckLakeUtil::NamesBehindPlaceholder(const string &sql, const string &placeholder) {
+	set<string> result;
+	idx_t pos = 0;
+	while ((pos = sql.find_first_of("'\"{", pos)) != string::npos) {
+		if (sql[pos] != '{') {
+			pos = SkipQuotedText(sql, pos);
+			continue;
+		}
+		if (sql.compare(pos, placeholder.size(), placeholder) != 0) {
+			pos++;
+			continue;
+		}
+		pos += placeholder.size();
+		string name;
+		if (!StringUtil::TryParseQuotedString(sql, pos, name)) {
+			while (pos < sql.size() && (StringUtil::CharacterIsAlphaNumeric(sql[pos]) || sql[pos] == '_')) {
+				name += sql[pos++];
+			}
+		}
+		if (!name.empty()) {
+			result.insert(std::move(name));
+		}
 	}
 	return result;
 }

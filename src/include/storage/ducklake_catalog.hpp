@@ -139,6 +139,8 @@ struct DuckLakeSchemaCacheEntry : public ObjectCacheEntry {
 struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	mutex lock;
 	vector<reference<DuckLakeCatalog>> catalogs;
+	//! Cleared once the postgres scanner of the instance refuses LAZY_LOAD
+	atomic<bool> lazy_metadata_load {true};
 
 	static string ObjectType() {
 		return "ducklake_attached_catalogs";
@@ -487,6 +489,13 @@ public:
 	}
 	void SetScopedCacheClear(bool value) {
 		scoped_cache_clear = value;
+	}
+	//! Whether the metadata catalog introspects its tables one by one as they are used
+	bool LazyMetadataLoad() const {
+		return attached_catalogs->lazy_metadata_load;
+	}
+	void SetLazyMetadataLoad(bool value) {
+		attached_catalogs->lazy_metadata_load = value;
 	}
 
 	Value GetLastCommittedSnapshotId() const {

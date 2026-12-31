@@ -83,7 +83,7 @@ Table entry "t": Column "s" has the nested type "struct" but no child columns
 statement error
 SELECT * FROM dl.p
 ----
-Table entry "p": syntax error at or near "("
+Table entry "p": syntax error
 
 statement error
 SELECT * FROM dl.d

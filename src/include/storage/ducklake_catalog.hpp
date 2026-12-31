@@ -546,6 +546,9 @@ public:
 	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists);
+	//! The open rows an expiry repairs, read again for a later snapshot_id
+	shared_ptr<const DuckLakeDanglingRows> GetDanglingRows(optional_idx snapshot_id,
+	                                                       const std::function<DuckLakeDanglingRows()> &load);
 	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
@@ -699,6 +702,9 @@ private:
 	//! Table IDs where the inlined deletion table is known to NOT exist, with the snapshot_id at which we checked
 	//! Valid as long as current snapshot.snapshot_id <= cached snapshot_id
 	unordered_map<idx_t, idx_t> inlined_deletion_not_exists;
+	mutex dangling_rows_lock;
+	shared_ptr<const DuckLakeDanglingRows> dangling_rows;
+	optional_idx dangling_rows_snapshot;
 	//! The inlined deletion tables of the metadata catalog, listed per snapshot id for the latest snapshots
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed

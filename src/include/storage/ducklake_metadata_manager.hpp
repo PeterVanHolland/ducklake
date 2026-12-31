@@ -471,8 +471,10 @@ public:
 	//! The same on the main branch alone
 	static string RowVisibility(const string &alias, const RowVisibilityKind &kind, const string &read_snapshot);
 	//! Ends the version rows of a kind the filter selects, live in the view of the chain at the commit snapshot
-	static string EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind, const string &filter);
-	static string EndRows(const DuckLakeBranchChain &chain, const string &kind, const string &filter);
+	static string EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind, const string &filter,
+	                      const string &end_snapshot = "{SNAPSHOT_ID}");
+	static string EndRows(const DuckLakeBranchChain &chain, const string &kind, const string &filter,
+	                      const string &end_snapshot = "{SNAPSHOT_ID}");
 	//! The inlined rows to read, from 2.0 on those born on the branch with its end under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility, idx_t branch_id = 0);
@@ -693,10 +695,11 @@ public:
 
 	virtual void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &cleaned_up_files);
 	static string DropSchemas(const set<SchemaIndex> &ids, bool row_visibility, const DuckLakeBranchChain &chain);
+	//! Ends the rows that are live at the commit snapshot, at end_snapshot
 	static string DropTables(const set<TableIndex> &ids, bool renamed, bool file_events, bool row_visibility,
-	                         const DuckLakeBranchChain &chain);
+	                         const DuckLakeBranchChain &chain, const string &end_snapshot = "{SNAPSHOT_ID}");
 	static string DropViews(const set<TableIndex> &ids, bool renamed, bool drop_view_column_tags, bool row_visibility,
-	                        const DuckLakeBranchChain &chain);
+	                        const DuckLakeBranchChain &chain, const string &end_snapshot = "{SNAPSHOT_ID}");
 	static string DropMacros(const set<MacroIndex> &ids, bool row_visibility, const DuckLakeBranchChain &chain);
 
 	//! Emits the INSERT for new schemas. Caller supplies resolved paths (one per schema, same order)

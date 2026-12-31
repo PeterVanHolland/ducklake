@@ -1,0 +1,220 @@
+# name: test/sql/migration/table_view_of_dropped_schema.test
+# description: Tables and views that DuckDB 1.3.0 to 1.5.1 left in a schema dropped by their transaction are not loaded
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.3.0, whose snapshot 2 created a schema d with a table t of one row and a view v, and dropped
+# the schema with CASCADE, the rows of t and v are open under a schema id that no row has
+unzip data/old_ducklake/v01_table_view_of_dropped_schema.db.gz {TEST_DIR}/v01_table_view_of_dropped_schema.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v01_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v01_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query III
+SELECT (SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake'),
+       (SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal)
+----
+main	keep	0
+
+statement ok
+INSERT INTO lake.keep VALUES (1)
+
+query I
+SELECT table_name FROM ducklake_table_info('lake')
+----
+keep
+
+# an expiry removes the table and the view, the file of the table is in the data path
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query III
+SELECT (SELECT string_agg(table_name, ',' ORDER BY table_id) FROM __ducklake_metadata_lake.ducklake_table),
+       (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_view),
+       (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_column)
+----
+keep	0	1
+
+query III
+SELECT count(*), count(*) FILTER (WHERE path NOT LIKE '%/%'), bool_and(path_is_relative)
+FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+----
+1	1	true
+
+query I
+SELECT count(*) FROM lake.keep
+----
+1
+
+statement ok
+DETACH lake
+
+# written by DuckDB 1.3.2, whose snapshot 6 created the table t3 in the schema a, the view v3 in b, renamed the table
+# t of c to t9 and created a schema d with a view v, and dropped the four schemas with CASCADE
+# the rows of t9, t3, v3 and v are open, the schemas a, b and c ended and d never got a row
+unzip data/old_ducklake/v02_table_view_of_dropped_schema.db.gz {TEST_DIR}/v02_table_view_of_dropped_schema.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v02_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v02_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query III
+SELECT (SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake'),
+       (SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal)
+----
+main	keep	0
+
+statement ok
+INSERT INTO lake.keep VALUES (1), (2)
+
+query I
+SELECT count(*) FROM lake.keep
+----
+2
+
+query I
+SELECT table_name FROM ducklake_table_info('lake')
+----
+keep
+
+# the snapshot before the transaction reads the table of c
+query I
+SELECT count(*) FROM lake.c.t AT (VERSION => 5)
+----
+0
+
+# the names are free
+statement ok
+CREATE SCHEMA lake.a
+
+statement ok
+CREATE TABLE lake.a.t3 (z VARCHAR)
+
+statement ok
+CREATE SCHEMA lake.d
+
+statement ok
+CREATE VIEW lake.d.v AS SELECT 'new' AS z
+
+query I
+SELECT z FROM lake.d.v
+----
+new
+
+# an expiry ends the rows with their schema, the table t3 and the two views go at once
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query III
+SELECT t.table_name, t.begin_snapshot, vis.end_snapshot
+FROM __ducklake_metadata_lake.ducklake_table t
+LEFT JOIN __ducklake_metadata_lake.ducklake_table_visibility vis
+ON vis.table_id = t.table_id AND vis.row_snapshot = t.begin_snapshot
+ORDER BY t.table_id, t.begin_snapshot
+----
+keep	1	NULL
+t	5	6
+t9	6	6
+t3	9	NULL
+
+query II
+SELECT view_name, begin_snapshot FROM __ducklake_metadata_lake.ducklake_view
+----
+v	11
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2, 3, 4, 5, 6])
+
+query II
+SELECT (SELECT string_agg(table_name, ',' ORDER BY table_id) FROM __ducklake_metadata_lake.ducklake_table),
+       (SELECT string_agg(schema_name, ',' ORDER BY schema_id) FROM __ducklake_metadata_lake.ducklake_schema)
+----
+keep,t3	main,a,d
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v02_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v02_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE)
+
+query II
+SELECT (SELECT count(*) FROM lake.keep), (SELECT z FROM lake.d.v)
+----
+2	new
+
+statement ok
+DETACH lake
+
+# written by DuckDB 1.5.1 with inlining, whose snapshot 5 created the table t3 in the schema a with one row and the
+# view v3 in b, and dropped both schemas with CASCADE
+unzip data/old_ducklake/v04_table_view_of_dropped_schema.db.gz {TEST_DIR}/v04_table_view_of_dropped_schema.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v04_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v04_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+ DUCKLAKE_VERSION '1.0')
+
+query IIII
+SELECT (SELECT string_agg(schema_name, ',' ORDER BY schema_name) FROM duckdb_schemas() WHERE database_name = 'lake'),
+       (SELECT string_agg(table_name, ',' ORDER BY table_name) FROM duckdb_tables() WHERE database_name = 'lake'),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'lake' AND NOT internal),
+       (SELECT count(*) FROM lake.keep)
+----
+main	keep	0	2
+
+query I
+SELECT table_name FROM ducklake_table_info('lake')
+----
+keep
+
+query II
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+keep	2
+
+statement ok
+DETACH lake
+
+# the row of t3 is not converted, the message names the table as dropped and the way out
+statement error
+ATTACH 'ducklake:{TEST_DIR}/v04_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v04_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+----
+inlined data table ducklake_inlined_data_5_4 holds rows of the dropped table t3, kept for time travel
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v04_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v04_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query III
+SELECT (SELECT string_agg(table_name, ',' ORDER BY table_id) FROM __ducklake_metadata_lake.ducklake_table),
+       (SELECT count(*) FROM __ducklake_metadata_lake.ducklake_view),
+       (SELECT string_agg(table_name, ',' ORDER BY table_name)
+        FROM __ducklake_metadata_lake.ducklake_inlined_data_tables)
+----
+keep	0	ducklake_inlined_data_1_1
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v04_table_view_of_dropped_schema.db' AS lake
+(DATA_PATH '{TEST_DIR}/v04_table_view_of_dropped_schema_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO lake.keep VALUES (3)
+
+query I
+SELECT count(*) FROM lake.keep
+----
+3

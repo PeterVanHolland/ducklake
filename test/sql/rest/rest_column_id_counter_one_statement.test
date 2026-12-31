@@ -31,6 +31,13 @@ loop i 0 8
 statement ok
 COPY (SELECT {i} + 1 AS k, 'f' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_{i}.parquet' (FORMAT PARQUET)
 
+# the same rows under two more names for the later statements, a table takes a path once
+statement ok
+COPY (SELECT {i} + 1 AS k, 'f' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_{i}_second.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {i} + 1 AS k, 'f' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_{i}_third.parquet' (FORMAT PARQUET)
+
 endloop
 
 # the client loads the catalog of the head, so the snapshot of its next transaction comes without one
@@ -90,13 +97,13 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 # four calls on each of two tables ask for one catalog per table
 query I
 SELECT count(*) FROM (
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0_second.parquet') UNION ALL
     SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2_second.parquet') UNION ALL
     SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4_second.parquet') UNION ALL
     SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6_second.parquet') UNION ALL
     SELECT * FROM ducklake_add_data_files('dl', 'u', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
 ----
 0
@@ -115,14 +122,14 @@ BEGIN
 
 query I
 SELECT count(*) FROM (
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_3.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_5.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6.parquet') UNION ALL
-    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_7.parquet'))
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_0_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_1_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_2_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_3_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_4_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_5_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_6_third.parquet') UNION ALL
+    SELECT * FROM ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_7_third.parquet'))
 ----
 0
 

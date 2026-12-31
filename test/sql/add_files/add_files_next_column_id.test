@@ -38,6 +38,10 @@ COPY (SELECT {k}0 AS a, 'other{k}' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_other{k
 
 endloop
 
+# the file with the id 3 under a second name, a table takes a path once
+statement ok
+COPY (SELECT 30 AS a, 'other3' AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_other3_again.parquet' (FIELD_IDS {a: 1, b: 3})
+
 # the reads of the row in the log and the statements that move it
 statement ok
 CREATE MACRO logged_reads() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
@@ -137,7 +141,7 @@ COMMIT
 
 # the table gave the id 3 out, so a file that names it is no file of another writer and 3 is no column of main
 statement error
-CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other3.parquet')
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/{BASE_TEST_NAME}_other3_again.parquet')
 ----
 field ID 3 is not a live field in table "t"
 

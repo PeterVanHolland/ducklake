@@ -89,3 +89,5 @@ query I rest_db:rest_server_con
 SELECT list(i ORDER BY i) FROM rest_lake.b
 ----
 [10]
+
+include test/template/rest_teardown.test_template

@@ -165,6 +165,23 @@ structure ChangeColumnType {
 
     /// The `USING` expression that converts the old values.
     expression: String
+
+    /// The initial defaults of the promoted columns and fields whose new type depends on the time zone.
+    /// A client casts them in the time zone of its session and sends the results with an explicit offset. A request
+    /// that promotes an initial default to such a type without its value is rejected, as the server does not know
+    /// the time zone of the client.
+    initial_defaults: PromotedInitialDefaultList = []
+}
+
+/// The initial default of a column or of a field after a type change.
+structure PromotedInitialDefault {
+    /// The field id of the column or field.
+    @required
+    column_id: UInt64
+
+    /// The text of the initial default, already cast to the new type.
+    @required
+    initial_default: String
 }
 
 structure SetDefault {

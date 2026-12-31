@@ -37,6 +37,8 @@ struct ColumnChangeInfo {
 	vector<FieldIndex> dropped_fields;
 	//! Fields retyped to a finer timestamp unit
 	vector<FieldIndex> refined_timestamp_fields;
+	//! The initial defaults that the client of a REST server cast to the new types, by field id
+	optional_ptr<const unordered_map<idx_t, string>> promoted_initial_defaults;
 
 	void DropField(const DuckLakeFieldId &field_id);
 };
@@ -252,10 +254,10 @@ private:
 	//! The fields a nested target adds are numbered from the next column id, which moves behind them
 	unique_ptr<DuckLakeFieldId> GetNestedEvolution(const DuckLakeFieldId &source_id, const LogicalType &target,
 	                                               ColumnChangeInfo &result, optional_idx parent_idx,
-	                                               optional_idx &next_column_id);
+	                                               optional_idx &next_column_id, ClientContext &context);
 	unique_ptr<DuckLakeFieldId> TypePromotion(const DuckLakeFieldId &source_id, const LogicalType &target,
 	                                          ColumnChangeInfo &result, optional_idx parent_idx,
-	                                          optional_idx &next_column_id);
+	                                          optional_idx &next_column_id, ClientContext &context);
 
 	void CheckSupportedType(const LogicalType &type);
 

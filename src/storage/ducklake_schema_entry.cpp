@@ -19,10 +19,7 @@
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "storage/ducklake_macro_entry.hpp"
 #include "common/ducklake_util.hpp"
-#include "duckdb/parser/catalog_name_stripper.hpp"
-#include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
-#include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "functions/ducklake_compaction_functions.hpp"
 #include "duckdb/common/identifier.hpp"
@@ -244,41 +241,6 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateIndex(CatalogTransaction t
 	throw NotImplementedException("DuckLake does not support indexes");
 }
 
-//! The references of a pivot keep their catalog qualifier after binding, every other one is stripped
-static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_name);
-
-static void StripCatalogFromPivots(ParsedExpression &expr, const Identifier &catalog_name) {
-	CatalogNameStripper::Strip(expr, catalog_name);
-	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		StripCatalogFromPivots(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, catalog_name);
-	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](unique_ptr<ParsedExpression> &child) { StripCatalogFromPivots(*child, catalog_name); });
-}
-
-static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_name) {
-	auto strip_expression = [&](unique_ptr<ParsedExpression> &expr) {
-		StripCatalogFromPivots(*expr, catalog_name);
-	};
-	auto strip_ref = [&](TableRef &ref) {
-		CatalogNameStripper::Strip(ref, catalog_name);
-		if (ref.type != TableReferenceType::PIVOT) {
-			return;
-		}
-		for (auto &pivot : ref.Cast<PivotRef>().pivots) {
-			for (auto &expr : pivot.pivot_expressions) {
-				StripCatalogFromPivots(*expr, catalog_name);
-			}
-			for (auto &entry : pivot.entries) {
-				if (entry.expr) {
-					StripCatalogFromPivots(*entry.expr, catalog_name);
-				}
-			}
-		}
-	};
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(node, strip_expression, strip_ref);
-}
-
 static bool HasSameSpelling(const vector<Identifier> &left, const vector<Identifier> &right) {
 	if (left.size() != right.size()) {
 		return false;
@@ -325,7 +287,6 @@ optional_ptr<CatalogEntry> DuckLakeSchemaEntry::CreateViewExtended(CatalogTransa
 	if (info.security_type == ViewSecurityType::SECURE_VIEW) {
 		throw NotImplementedException("DuckLake does not support secure views");
 	}
-	StripCatalogFromPivots(*info.query->node, ParentCatalog().GetName());
 	auto query_sql = info.query->ToString();
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto existing_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());

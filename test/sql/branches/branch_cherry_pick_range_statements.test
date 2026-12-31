@@ -20,7 +20,7 @@ CREATE MACRO logged_as(step_name) AS TABLE
 SELECT (SELECT count(*) FROM logged) + row_number() OVER (ORDER BY timestamp), step_name,
        row_number() OVER (ORDER BY timestamp), catalog,
        regexp_replace(regexp_replace(regexp_replace(query,
-           '''[^'']*''::TIMESTAMP WITH TIME ZONE', '''TIME''::TIMESTAMP WITH TIME ZONE', 'g'),
+           '''[^'']*''::TIMESTAMP WITH TIME ZONE|''\d{4}-\d\d-\d\d [0-9:.]+\+00''', '''TIME''::TIMESTAMP WITH TIME ZONE', 'g'),
            '''ducklake-[0-9a-f-]{36}-delete\.\w+'', true, ''\w+'', (\d+), \d+, \d+, NULL, NULL, \w+\)',
            '''FILE'', true, ''FORMAT'', \1, SIZE, SIZE, NULL, NULL, GROUPS)', 'g'),
            'file_size_bytes=\d+', 'file_size_bytes=SIZE', 'g')

@@ -286,7 +286,8 @@ the parameter `variant=ducklake` in its `Accept` header (`Accept: multipart/mixe
 rows of an `insert_rows` request as variant bytes without asking. The field of such a column, or of a `VARIANT` inside a
 struct, a list or a map, is binary and has the extension name `ducklake.variant`. Its values are the metadata and the
 value of a Parquet Variant, followed by one byte per decimal with its width. The decimals are in depth first order, with
-the fields of an object ordered by key. A value without these bytes is read like the `variant` extension type.
+the fields of an object ordered by key. A value without these bytes is read like the `variant` extension type. The
+`VARIANT` fields inside one column are all of the same type.
 
 ## Specification
 

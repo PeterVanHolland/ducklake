@@ -164,6 +164,14 @@ unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_
 			    }
 			    return LogicalType::VARIANT();
 		    }));
+		if (stream_types.back() != arrow_types.back() &&
+		    TypeVisitor::Contains(arrow_types.back(), LogicalTypeId::VARIANT)) {
+			// LCOV_EXCL_START
+			// DuckLake writes all VARIANT fields of a column in one encoding
+			throw InvalidInputException("The Arrow column \"%s\" has VARIANT fields with and without the type %s",
+			                            column.name, REST_VARIANT_EXTENSION);
+			// LCOV_EXCL_STOP
+		}
 		names.push_back(column.name);
 	}
 	if (!types.empty() && types.size() != arrow_types.size()) {

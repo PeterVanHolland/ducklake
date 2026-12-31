@@ -1,0 +1,24 @@
+# name: benchmark/micro/time_travel/at_version_ended_files.benchmark
+# description: Scan a version whose 256 files ended later next to a merged file that was written after it, cold
+# group: [time_travel]
+
+name At Version Ended Files
+group micro
+subgroup time_travel
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/ended_files.benchmark.in
+
+run
+SELECT count(*) AS c, sum(val)::DECIMAL(18, 1) AS s FROM lake.events AT (VERSION => getvariable('before_merge'));
+
+# Re-attaching gives every run cold schema, stats and snapshot caches, before_merge survives the re-attach
+cleanup
+DETACH lake;
+@attach ended_files AS lake (READ_ONLY)
+
+result II
+526336	69257281024.0

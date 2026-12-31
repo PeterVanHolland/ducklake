@@ -1,0 +1,61 @@
+# name: test/sql/branches/branch_time_travel_removed_partial_file.test
+# description: an older version of a branch keeps its own update of a row that main updated in a file across the fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 10), (2, 20)
+
+statement ok
+INSERT INTO dl.t VALUES (3, 30)
+
+statement ok
+UPDATE dl.t SET v = 11 WHERE id = 1
+
+# the merged file holds the row of version 3 and the update behind it
+statement ok
+CALL ducklake_merge_adjacent_files('dl', 't')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 3)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+UPDATE dev.t SET v = 12 WHERE id = 1
+
+statement ok
+INSERT INTO dev.t VALUES (4, 40)
+
+statement ok
+SET VARIABLE before_merge = (SELECT max(snapshot_id) FROM ducklake_snapshots('dev'))
+
+statement ok
+CALL ducklake_merge_adjacent_files('dev', 't')
+
+# the inherited file ends on the branch behind the version that is read
+statement ok
+SET VARIABLE inherited = (SELECT filename FROM dev.t WHERE id = 3)
+
+statement ok
+CALL ducklake_remove_data_files('dev', 't', getvariable('inherited'))
+
+query II
+SELECT id, v FROM dev.t AT (VERSION => getvariable('before_merge')) ORDER BY id
+----
+1	12
+2	20
+3	30
+4	40

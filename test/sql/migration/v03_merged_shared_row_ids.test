@@ -1,0 +1,40 @@
+# name: test/sql/migration/v03_merged_shared_row_ids.test
+# description: Time travel reads the rows of a merged file whose row ids DuckDB 1.4.3 gave to other rows as well
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.3, whose rewrite gave row 2 of t and row 3 of u the row id of row 1, DuckDB 2.0.1 merged t
+unzip data/old_ducklake/merged_shared_row_ids.db.gz {TEST_DIR}/v03_merged_shared_row_ids.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_merged_shared_row_ids.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_shared_row_ids/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the rewritten file with row 2 ends at snapshot 5, the merged file holds row 1
+query III
+SELECT (SELECT list((id, v) ORDER BY id) FROM x.t AT (VERSION => 3)),
+       (SELECT list((id, v) ORDER BY id) FROM x.t AT (VERSION => 4)),
+       (SELECT list((id, v) ORDER BY id) FROM x.t AT (VERSION => 5))
+----
+[(1, 11), (2, 20)]	[(1, 11), (2, 20)]	[(1, 11)]
+
+# the file with the updated rows 1 and 2 ends at snapshot 11, the merged file holds row 3
+query III
+SELECT (SELECT list((id, v) ORDER BY id) FROM x.u AT (VERSION => 9)),
+       (SELECT list((id, v) ORDER BY id) FROM x.u AT (VERSION => 10)),
+       (SELECT list((id, v) ORDER BY id) FROM x.u AT (VERSION => 11))
+----
+[(1, 11), (2, 21), (3, 30)]	[(1, 11), (2, 21), (3, 30)]	[(1, 12), (2, 22), (3, 30)]
+
+query II
+SELECT (SELECT count(*) FROM x.t AT (VERSION => 4)), (SELECT count(*) FROM x.u AT (VERSION => 10))
+----
+2	3
+
+query II
+SELECT (SELECT list((id, v) ORDER BY id) FROM x.t), (SELECT list((id, v) ORDER BY id) FROM x.u)
+----
+[(1, 11), (3, 30)]	[(1, 12), (2, 22), (3, 30)]

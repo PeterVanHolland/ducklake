@@ -253,7 +253,7 @@ SELECT statement FROM stats_statements('2.0-dev1', 'file drop')
 ----
 SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N WHERE table_id=1
-DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), NULL, NULL, NULL, CAST(NULL AS BOOLEAN), CAST(NULL AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
 
 query I
 SELECT statement FROM stats_statements('2.0-dev1', 'record counts')
@@ -303,13 +303,13 @@ SELECT statement FROM stats_statements('{version}', 'row delete')
 ----
 SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
 
-# a dropped file with deleted rows left in another one deletes the column rows
+# a dropped file with deleted rows left in another one clears the bounds in the column rows
 query I
 SELECT statement FROM stats_statements('{version}', 'file drop')
 ----
 SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=5 WHERE table_id=1
-DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), NULL, NULL, NULL, CAST(NULL AS BOOLEAN), CAST(NULL AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
 
 # the record counts of every table
 query I
@@ -383,7 +383,7 @@ SELECT statement FROM stats_statements('1.0', 'file drop')
 ----
 SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats FROM "meta"."main".ducklake_table_stats LEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=5 WHERE table_id=1
-DELETE FROM "meta"."main".ducklake_table_column_stats WHERE table_id=1
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), NULL, NULL, NULL)) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats FROM new_values WHERE table_id=1 AND column_id=cid
 
 query I
 SELECT statement FROM stats_statements('1.0', 'rewrite')
@@ -414,7 +414,7 @@ SELECT statement FROM stats_statements('2.0-dev1', 'three tables')
 SELECT table_id, next_row_id FROM "meta"."main".ducklake_table_stats WHERE table_id IN (1, 5, 6)
 SELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact FROM "meta"."main".ducklake_table_stats LEFT JOIN (SELECT * FROM "meta"."main".ducklake_table_column_stats WHERE table_id IN (1, 5, 6) ) ducklake_table_column_stats USING (table_id) WHERE table_id IN (1, 5, 6) ORDER BY table_id ASC
 UPDATE "meta"."main".ducklake_table_stats SET record_count=3, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 5 THEN '6' ELSE 'Transaction conflict - another commit moved the row id counter of table 1' END AS BIGINT) WHERE table_id=1
-WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), '6', '6', NULL, CAST(true AS BOOLEAN), CAST(true AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
+WITH new_values(cid, new_contains_null, new_contains_nan, new_min, new_max, new_extra_stats, new_min_is_exact, new_max_is_exact) AS (VALUES (1, CAST(false AS BOOLEAN), CAST(NULL AS BOOLEAN), NULL, NULL, NULL, CAST(NULL AS BOOLEAN), CAST(NULL AS BOOLEAN))) UPDATE "meta"."main".ducklake_table_column_stats SET contains_null=new_contains_null, contains_nan=new_contains_nan, min_value=new_min, max_value=new_max, extra_stats=new_extra_stats, min_is_exact=new_min_is_exact, max_is_exact=new_max_is_exact FROM new_values WHERE table_id=1 AND column_id=cid
 INSERT INTO "meta"."main".ducklake_table_stats VALUES (5, 1, CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM "meta"."main".ducklake_table_stats WHERE table_id = 5) THEN '1' ELSE 'Transaction conflict - another commit moved the row id counter of table 5' END AS BIGINT), N)
 INSERT INTO "meta"."main".ducklake_table_column_stats VALUES (5, 1, false, NULL, '3', '3', NULL, true, true)
 UPDATE "meta"."main".ducklake_table_stats SET record_count=2, file_size_bytes=N, next_row_id=CAST(CASE WHEN next_row_id = 1 THEN '2' ELSE 'Transaction conflict - another commit moved the row id counter of table 6' END AS BIGINT) WHERE table_id=6

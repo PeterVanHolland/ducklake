@@ -173,7 +173,8 @@ include test/template/branch_lake_state.test_template
 # the calls of the commit function of the server and the commit batches of the client among the logged statements
 statement ok
 CREATE MACRO logged_commits() AS TABLE SELECT count(*) FILTER (WHERE contains(query, 'ducklake_commit(')) AS server,
-    count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%') AS client
+    count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%COMMIT;%'
+        AND NOT contains(query, 'ducklake_snapshot_check')) AS client
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 
 statement ok

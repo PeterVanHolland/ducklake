@@ -2947,18 +2947,25 @@ static optional_idx InlinedDeletionTableId(const string &name) {
 
 string DuckLakeMetadataManager::V2_0InlinedRowsMessage(const string &holder, idx_t table_id) {
 	auto catalog_name = transaction.GetCatalog().GetName().GetIdentifierName();
-	// a table is live by its open range in 1.x and by its companion once the catalog rows are converted
-	string live;
-	if (HasMetadataColumn("ducklake_table", "end_snapshot")) {
-		live = "tbl.end_snapshot IS NULL";
-	} else if (HasMetadataColumn(RowVisibilityTableName("table"), "branch_id")) {
-		live = RowVisibility("tbl", RowKind("table"), string());
-	}
+	// a row is live by its open range in 1.x and by its companion once the catalog rows are converted
+	auto live_rows = [&](const string &alias, const string &kind) {
+		if (HasMetadataColumn(RowTableName(kind), "end_snapshot")) {
+			return alias + ".end_snapshot IS NULL";
+		}
+		if (HasMetadataColumn(RowVisibilityTableName(kind), "branch_id")) {
+			return RowVisibility(alias, RowKind(kind), string());
+		}
+		return string();
+	};
+	auto live = live_rows("tbl", "table");
+	auto live_columns = live_rows("col", "column");
 	string dropped_table;
-	if (!live.empty()) {
+	if (!live.empty() && !live_columns.empty()) {
+		// a table without a live column is dropped
 		auto live_versions = Query(StringUtil::Format(
-		    "SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d AND %s", table_id,
-		    live));
+		    "SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_table tbl WHERE tbl.table_id = %d AND %s AND EXISTS "
+		    "(SELECT 1 FROM {METADATA_CATALOG}.ducklake_column col WHERE col.table_id = tbl.table_id AND %s)",
+		    table_id, live, live_columns));
 		live_versions->ThrowIfError("Failed to read the table of inlined rows while migrating DuckLake: ");
 		bool is_live = true;
 		for (auto &row : *live_versions) {
@@ -4037,6 +4044,18 @@ static string LiveRowFilter(bool row_visibility, const DuckLakeBranchChain &chai
 	                          read_snapshot, alias, read_snapshot, alias, alias);
 }
 
+static string LiveColumnsSql(bool row_visibility, const DuckLakeBranchChain &chain) {
+	return "SELECT * FROM {METADATA_CATALOG}.ducklake_column col WHERE " +
+	       LiveRowFilter(row_visibility, chain, "col", "column");
+}
+
+//! The version rows of an alias that are open on main
+static string OpenRowFilter(bool row_visibility, const string &alias, const string &kind) {
+	return row_visibility
+	           ? DuckLakeMetadataManager::RowVisibility(alias, DuckLakeMetadataManager::RowKind(kind), string())
+	           : alias + ".end_snapshot IS NULL";
+}
+
 string DuckLakeMetadataManager::GetTableColumnSchemaSql(TableIndex table_id, bool row_visibility,
                                                         const DuckLakeBranchChain &chain, bool initial_defaults) {
 	// Return the full flattened schema: top-level roots (parent_column IS NULL) and every nested leaf, each with its
@@ -4296,8 +4315,13 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 	auto &tables = catalog.tables;
 	// child indexes from the root column to each column, stable since children are only appended
 	unordered_map<idx_t, vector<idx_t>> column_paths;
+	map<idx_t, Identifier> tables_without_columns;
 	for (auto &row : *result) {
 		auto table_id = TableIndex(row.GetValue<uint64_t>(1));
+		if (row.IsNull(COLUMN_INDEX_START)) {
+			tables_without_columns.emplace(table_id.index, row.GetValue<Identifier>(3));
+			continue;
+		}
 
 		// check if this column belongs to the current table or not
 		if (tables.empty() || tables.back().id != table_id) {
@@ -4328,10 +4352,6 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			column_paths.clear();
 		}
 		auto &table_entry = tables.back();
-		if (row.GetValue<Value>(COLUMN_INDEX_START).IsNull()) {
-			throw InvalidInputException("Failed to load DuckLake - Table entry %s does not have any columns",
-			                            table_entry.name);
-		}
 		DuckLakeColumnInfo column_info;
 		column_info.id = FieldIndex(row.GetValue<uint64_t>(COLUMN_INDEX_START));
 		column_info.name = row.GetValue<Identifier>(COLUMN_INDEX_START + 1);
@@ -4374,6 +4394,41 @@ ORDER BY table_id ASC, parent_column ASC NULLS FIRST, column_order ASC
 			column_path.push_back(parent.children.size());
 			column_paths.emplace(column_info.id.index, std::move(column_path));
 			parent.children.push_back(std::move(column_info));
+		}
+	}
+	if (!tables_without_columns.empty()) {
+		// a table whose columns all ended stays dropped
+		auto table_ids = StringUtil::Join(tables_without_columns, ", ", [](const pair<const idx_t, Identifier> &table) {
+			return to_string(table.first);
+		});
+		string column_ends = "{METADATA_CATALOG}.ducklake_column col";
+		string end_snapshot = "col.end_snapshot";
+		if (row_visibility) {
+			auto &kind = RowKind("column");
+			column_ends +=
+			    StringUtil::Format(" LEFT JOIN {METADATA_CATALOG}.%s vis ON %s AND vis.row_branch_id = "
+			                       "col.%s AND vis.row_snapshot = col.%s AND %s",
+			                       RowVisibilityTableName(kind.kind), KeyMatches(kind, "vis", "col"),
+			                       kind.branch_column, kind.begin_column, ChainConjunct(chain, "vis", "end_snapshot"));
+			end_snapshot = "vis.end_snapshot";
+		}
+		result = query_executor(snapshot, StringUtil::Format(R"(
+SELECT col.table_id
+FROM %s
+WHERE col.table_id IN (%s)%s
+GROUP BY col.table_id
+HAVING COUNT(*) = COUNT(%s) AND MAX(%s) <= {SNAPSHOT_ID}
+)",
+		                                                     column_ends, table_ids,
+		                                                     BirthChainFilter(row_visibility, chain, "col"),
+		                                                     end_snapshot, end_snapshot));
+		result->ThrowIfError("Failed to get the ended columns of tables from DuckLake: ");
+		for (auto &row : *result) {
+			tables_without_columns.erase(row.GetValue<idx_t>(0));
+		}
+		if (!tables_without_columns.empty()) {
+			throw InvalidInputException("Failed to load DuckLake - Table entry %s does not have any columns",
+			                            tables_without_columns.begin()->second);
 		}
 	}
 	// load view information
@@ -11833,6 +11888,43 @@ void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnaps
 	auto branch_id = transaction.GetCatalog().AttachedBranchId();
 	auto snapshot_filter = AttachedSnapshotFilter();
 
+	// the open rows that older releases left behind are main's
+	if (!transaction.GetCatalog().OnBranch()) {
+		// no snapshot reads an open table row whose columns all ended
+		auto without_columns = StringUtil::Format(R"(%s AND EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_column col
+    WHERE col.table_id = tbl.table_id
+) AND NOT EXISTS (
+    SELECT 1
+    FROM {METADATA_CATALOG}.ducklake_column col
+    WHERE col.table_id = tbl.table_id AND %s
+))",
+		                                          OpenRowFilter(row_visibility, "tbl", "table"),
+		                                          OpenRowFilter(row_visibility, "col", "column"));
+		// the releases that write such rows still commit to a catalog before 2.0
+		optional_idx read_snapshot;
+		if (!row_visibility) {
+			read_snapshot = transaction.GetSnapshot().snapshot_id;
+		}
+		auto tables_without_columns = transaction.GetCatalog().GetTablesWithoutColumns(read_snapshot, [&]() {
+			auto tables =
+			    Query("SELECT tbl.table_id FROM {METADATA_CATALOG}.ducklake_table tbl WHERE " + without_columns);
+			tables->ThrowIfError("Failed to get the tables without columns from DuckLake: ");
+			vector<TableIndex> table_ids;
+			for (auto &row : *tables) {
+				table_ids.push_back(TableIndex(row.GetValue<idx_t>(0)));
+			}
+			return table_ids;
+		});
+		if (!tables_without_columns->empty()) {
+			result = Execute(StringUtil::Format(
+			    "DELETE FROM {METADATA_CATALOG}.ducklake_table AS tbl WHERE tbl.table_id IN (%s) AND %s;",
+			    GenerateIDList(*tables_without_columns), without_columns));
+			result->ThrowIfError("Failed to delete the table rows without columns in DuckLake: ");
+		}
+	}
+
 	// get a list of tables that are no longer required after these deletions
 	if (row_visibility) {
 		// a table goes when every one of its version rows is unreachable
@@ -12298,10 +12390,11 @@ FROM {METADATA_CATALOG}.ducklake_table tbl, LATERAL (
 	FROM %s df
 	WHERE df.table_id = tbl.table_id AND {SNAPSHOT_ID} >= begin_snapshot AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)
 ) delete_file_info
-WHERE %s
+WHERE %s AND tbl.table_id IN (SELECT table_id FROM (%s) col)
 )",
 	                                                 DataFiles(), delete_files,
-	                                                 LiveRowFilter(row_visibility, chain, "tbl", "table")));
+	                                                 LiveRowFilter(row_visibility, chain, "tbl", "table"),
+	                                                 LiveColumnsSql(row_visibility, chain)));
 	for (auto &row : *result) {
 		DuckLakeTableSizeInfo table_size;
 		table_size.schema_id = SchemaIndex(row.GetValue<idx_t>(0));

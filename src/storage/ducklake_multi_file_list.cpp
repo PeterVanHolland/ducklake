@@ -879,6 +879,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			files.emplace_back(std::move(file_entry));
 		}
+		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);
 	}
 	if (read_info.chain) {
 		// the table entry lists the inlined data tables of the attached chain

@@ -12,6 +12,8 @@ static unique_ptr<FunctionData> DuckLakeRemoveDataFilesBind(ClientContext &conte
                                                             vector<LogicalType> &return_types,
                                                             vector<Identifier> &names) {
 	auto result = make_uniq<DuckLakeDataFilesBindData>(context, input, DatabaseModificationType::DELETE_DATA);
+	// the call would take a file from a cherry pick of its statement between the check and the delete of the pick
+	DuckLakeTransaction::Get(context, result->catalog).BindWithoutPick(context, "ducklake_remove_data_files");
 	result->BindPaths(input.inputs[2]);
 	names.emplace_back("filename");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -30,6 +32,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		auto &metadata_manager = transaction.GetMetadataManager();
 		committed_files = metadata_manager.GetExtendedFilesForTable(table, transaction.GetSnapshot());
 	}
+	transaction.VerifyAttachedBranchRow();
 	auto local_files = transaction.GetTransactionLocalFiles(table_id);
 	// paths are matched with the separators of the platform, a registered path keeps the separators it was given
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -48,6 +51,12 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	// the local files are listed once, so a path removed by this call is not a data file of the table anymore
 	set<string> removed_paths;
 	vector<string> dropped_local_files;
+	vector<string> dropped_inputs;
+	auto throw_not_found = [&](const string &input_path) {
+		throw InvalidInputException("File \"%s\" is not a data file of table %s - ducklake_list_files lists "
+		                            "the data files of a table",
+		                            input_path, table.name);
+	};
 	for (auto &input_path : bind_data.paths) {
 		auto path = normalize(input_path);
 		bool found = false;
@@ -57,7 +66,7 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 			for (auto file_idx : committed_entry->second) {
 				auto &file = committed_files[file_idx];
 				// a committed file dropped earlier in the transaction can be registered again as a local file
-				if (transaction.FileIsDropped(file.file.path)) {
+				if (transaction.FileIsDropped(file.file_id)) {
 					continue;
 				}
 				// the file keeps serving older snapshots, it is only ended at the commit snapshot
@@ -78,16 +87,17 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 				                            input_path);
 			}
 			dropped_local_files.push_back(file.file_name);
+			dropped_inputs.push_back(input_path);
 			found = true;
 		}
 		if (!found) {
-			throw InvalidInputException("File \"%s\" is not a data file of table \"%s\" - ducklake_list_files lists "
-			                            "the data files of a table",
-			                            input_path, table.name);
+			throw_not_found(input_path);
 		}
 	}
-	if (!dropped_local_files.empty()) {
-		transaction.DropTransactionLocalFiles(table_id, dropped_local_files);
+	auto missing = transaction.DropTransactionLocalFiles(context, table_id, dropped_local_files);
+	if (missing.IsValid()) {
+		// another call of the statement dropped the file after the local files were listed
+		throw_not_found(dropped_inputs[missing.GetIndex()]);
 	}
 }
 

@@ -89,6 +89,47 @@ bool DuckLakeTypes::IsNested(const LogicalType &type) {
 	return type.IsNested() && type.id() != LogicalTypeId::VARIANT;
 }
 
+bool DuckLakeTypes::SameColumnType(const LogicalType &left, const LogicalType &right) {
+	if (left == right) {
+		return true;
+	}
+	if (left.id() != right.id()) {
+		return false;
+	}
+	switch (left.id()) {
+	case LogicalTypeId::DECIMAL:
+		return DecimalType::GetWidth(left) == DecimalType::GetWidth(right) &&
+		       DecimalType::GetScale(left) == DecimalType::GetScale(right);
+	case LogicalTypeId::LIST:
+		return SameColumnType(ListType::GetChildType(left), ListType::GetChildType(right));
+	case LogicalTypeId::MAP:
+		return SameColumnType(MapType::KeyType(left), MapType::KeyType(right)) &&
+		       SameColumnType(MapType::ValueType(left), MapType::ValueType(right));
+	case LogicalTypeId::STRUCT: {
+		auto &left_fields = StructType::GetChildTypes(left);
+		auto &right_fields = StructType::GetChildTypes(right);
+		if (left_fields.size() != right_fields.size()) {
+			return false;
+		}
+		for (auto &left_field : left_fields) {
+			bool found = false;
+			for (auto &right_field : right_fields) {
+				if (left_field.first == right_field.first) {
+					found = SameColumnType(left_field.second, right_field.second);
+					break;
+				}
+			}
+			if (!found) {
+				return false;
+			}
+		}
+		return true;
+	}
+	default:
+		return true;
+	}
+}
+
 static LogicalType BindDuckLakeTypes(const LogicalType &type) {
 	return TypeVisitor::VisitReplace(type, [](const LogicalType &child) {
 		if (child.id() != LogicalTypeId::UNBOUND) {

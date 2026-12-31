@@ -32,6 +32,8 @@ public:
 	static bool IsStringType(const LogicalType &type);
 	//! Nested types other than VARIANT, which DuckLake stores without child types
 	static bool IsNested(const LogicalType &type);
+	//! Whether two column types hold the same values: an alias and the order of the fields of a struct do not count
+	static bool SameColumnType(const LogicalType &left, const LogicalType &right);
 };
 
 } // namespace duckdb

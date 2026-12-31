@@ -25,10 +25,12 @@ INSERT INTO dl.t VALUES (1)
 # a table macro in the session of the metadata catalog calls the commit function and raises an error over its answer
 statement ok
 CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
-    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false,
+    commit_id := NULL) AS TABLE
 SELECT error(''the answer of the commit is lost'')
 FROM system.main.ducklake_commit(metadata_schema, schema_version, max_retry_count => max_retry_count,
-    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client,
+    commit_id => commit_id)')
 
 statement ok
 SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)
@@ -176,7 +178,8 @@ SELECT (SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST
 # a table macro with the name of the commit function reads a file that does not exist, an IO error in DuckDB
 statement ok
 CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
-    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false,
+    commit_id := NULL) AS TABLE
 SELECT * FROM read_csv(''{TEST_DIR}/{BASE_TEST_NAME}_no_'' || metadata_schema || ''.csv'')')
 
 # the IO error keeps its text right behind the prefix of the request
@@ -196,9 +199,11 @@ SELECT ''version'' AS key, ''9.9'' AS value')
 # a table macro with the name of the commit function calls it for that schema
 statement ok
 CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
-    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false,
+    commit_id := NULL) AS TABLE
 SELECT * FROM system.main.ducklake_commit(''newer'', schema_version, max_retry_count => max_retry_count,
-    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client,
+    commit_id => commit_id)')
 
 statement ok
 SET VARIABLE snapshots = (SELECT count(*) FROM meta.ducklake_snapshot)

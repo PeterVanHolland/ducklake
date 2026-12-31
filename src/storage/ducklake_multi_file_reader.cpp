@@ -418,7 +418,8 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			}
 		} else if (!file_entry.delete_file.path.empty() || !file_entry.inlined_file_deletions.empty()) {
 			auto delete_filter = make_uniq<DuckLakeDeleteFilter>();
-			if (!file_entry.delete_file.path.empty()) {
+			if (delete_map && !file_entry.delete_file.path.empty()) {
+				// a delete of more rows of the file needs the snapshot of every deleted row
 				delete_filter->Initialize(context, file_entry.delete_file);
 			}
 			auto txn = read_info.GetTransaction();
@@ -445,15 +446,10 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 			} else if (delete_data_copy) {
 				delete_map->AddDeleteData(reader.GetFileName(), std::move(delete_data_copy));
 			}
-			// Apply inlined file deletions (stored in metadata database instead of delete file)
-			if (!file_entry.inlined_file_deletions.empty()) {
-				DuckLakeInlinedDataDeletes inlined_deletes;
-				inlined_deletes.rows = file_entry.inlined_file_deletions;
-				delete_filter->Initialize(inlined_deletes);
-			}
+			optional_idx scan_snapshot;
 			if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
 				// only the deletes of the snapshot that inserted the rows
-				delete_filter->SetSnapshotFilter(file_entry.snapshot_id.GetIndex());
+				scan_snapshot = file_entry.snapshot_id.GetIndex();
 			} else if (!has_local_delete) {
 				// We only set snapshot filter if this file is not a current running transaction
 				// OW, we are guaranteed to be on the latest valid snapshot
@@ -463,7 +459,19 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 					// dated deletes past the cap of the segment that wrote the delete file never apply on a branch
 					filter_snapshot = delete_bound.GetIndex();
 				}
-				delete_filter->SetSnapshotFilter(filter_snapshot);
+				scan_snapshot = filter_snapshot;
+			}
+			if (scan_snapshot.IsValid()) {
+				delete_filter->SetSnapshotFilter(scan_snapshot.GetIndex());
+			}
+			if (!delete_map && !file_entry.delete_file.path.empty()) {
+				delete_filter->InitializeAtSnapshot(context, file_entry.delete_file, scan_snapshot);
+			}
+			// Apply inlined file deletions (stored in metadata database instead of delete file)
+			if (!file_entry.inlined_file_deletions.empty()) {
+				DuckLakeInlinedDataDeletes inlined_deletes;
+				inlined_deletes.rows = file_entry.inlined_file_deletions;
+				delete_filter->Initialize(inlined_deletes);
 			}
 			reader.deletion_filter = std::move(delete_filter);
 		}

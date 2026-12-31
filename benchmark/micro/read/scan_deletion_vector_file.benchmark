@@ -1,0 +1,23 @@
+# name: benchmark/micro/read/scan_deletion_vector_file.benchmark
+# description: Scan a data file of 10 million rows whose delete file holds the deletion vectors of 20 deletes
+# group: [read]
+
+name Scan Deletion Vector File
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work scan_deletion_vector_work
+
+include benchmark/micro/fixtures/deletion_vector_deletes.benchmark.in
+
+run
+SELECT count(*) AS n, sum(id) AS s FROM lake.t;
+
+result_query II
+SELECT n, s FROM __answer
+----
+8000000	40000076000000

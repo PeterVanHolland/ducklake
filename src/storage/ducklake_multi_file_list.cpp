@@ -536,6 +536,9 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		if (files[i].row_id_start.IsValid()) {
 			extended_info->options["row_id_start"] = Value::UBIGINT(files[i].row_id_start.GetIndex());
 		}
+		if (files[i].file_id.IsValid()) {
+			extended_info->options["data_file_id"] = Value::UBIGINT(files[i].file_id.index);
+		}
 		Value snapshot_id;
 		if (files[i].snapshot_id.IsValid()) {
 			snapshot_id = Value::BIGINT(NumericCast<int64_t>(files[i].snapshot_id.GetIndex()));
@@ -857,6 +860,7 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 				file.dated_by_earlier_files = true;
 			}
 			DuckLakeFileListEntry file_entry;
+			file_entry.file_id = file.file_id;
 			file_entry.file = file.file;
 			file_entry.row_id_start = file.row_id_start;
 			file_entry.snapshot_id = file.snapshot_id;

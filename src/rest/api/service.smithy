@@ -75,6 +75,7 @@ service DuckLake {
         Select
         ListSnapshots
         ListBranches
+        ListTableSizes
         Compact
         TableChanges
         CommitTransaction

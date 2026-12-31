@@ -1732,6 +1732,34 @@ DuckLakeTableSetting DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeTableSizeInfo &value) {
+	auto result = writer.CreateObject();
+	result.Add("schema_id", RESTWriteValue<RESTUInt64Codec>(writer, value.schema_id));
+	result.Add("table_id", RESTWriteValue<RESTUInt64Codec>(writer, value.table_id));
+	result.Add("table_name", RESTWriteValue<RESTStringCodec>(writer, value.table_name));
+	result.Add("table_uuid", RESTWriteValue<RESTStringCodec>(writer, value.table_uuid));
+	result.Add("file_count", RESTWriteValue<RESTUInt64Codec>(writer, value.file_count));
+	result.Add("file_size_bytes", RESTWriteValue<RESTUInt64Codec>(writer, value.file_size_bytes));
+	result.Add("delete_file_count", RESTWriteValue<RESTUInt64Codec>(writer, value.delete_file_count));
+	result.Add("delete_file_size_bytes", RESTWriteValue<RESTUInt64Codec>(writer, value.delete_file_size_bytes));
+	return result;
+}
+
+template <>
+DuckLakeTableSizeInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "TableSize");
+	DuckLakeTableSizeInfo result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("schema_id"), result.schema_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("table_id"), result.table_id);
+	RESTReadValue<RESTStringCodec>(in.Get("table_name"), result.table_name);
+	RESTReadValue<RESTStringCodec>(in.Get("table_uuid"), result.table_uuid);
+	RESTReadOptional<RESTUInt64Codec>(in, "file_count", result.file_count, 0);
+	RESTReadOptional<RESTUInt64Codec>(in, "file_size_bytes", result.file_size_bytes, 0);
+	RESTReadOptional<RESTUInt64Codec>(in, "delete_file_count", result.delete_file_count, 0);
+	RESTReadOptional<RESTUInt64Codec>(in, "delete_file_size_bytes", result.delete_file_size_bytes, 0);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeTag &value) {
 	auto result = writer.CreateObject();
 	result.Add("key", RESTWriteValue<RESTStringCodec>(writer, value.key));
@@ -1975,6 +2003,41 @@ RESTListSnapshotsResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTListSnapshotsResponse result;
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeSnapshotInfo>>>(in, "snapshots", result.snapshots);
 	RESTReadOptional<RESTStringCodec>(in, "next_page_token", result.next_page_token);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTListTableSizesRequest &value) {
+	auto result = writer.CreateObject();
+	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshot>>(writer, result, "snapshot", value.snapshot,
+	                                                     !RESTIsNull(value.snapshot));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "snapshot_id", value.snapshot_id,
+	                                   !RESTIsNull(value.snapshot_id));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
+	                                   !RESTIsNull(value.catalog_token));
+	return result;
+}
+
+template <>
+RESTListTableSizesRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "ListTableSizesRequest");
+	RESTListTableSizesRequest result;
+	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
+	RESTReadOptional<RESTUInt64Codec>(in, "snapshot_id", result.snapshot_id);
+	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
+	return result;
+}
+
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTListTableSizesResponse &value) {
+	auto result = writer.CreateObject();
+	result.Add("tables", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeTableSizeInfo>>>(writer, value.tables));
+	return result;
+}
+
+template <>
+RESTListTableSizesResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "ListTableSizesResponse");
+	RESTListTableSizesResponse result;
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeTableSizeInfo>>>(in, "tables", result.tables);
 	return result;
 }
 
@@ -2828,6 +2891,12 @@ static string ListSnapshotsEndpoint(DuckLakeRESTRequest &request, const string &
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string ListTableSizesEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTListTableSizesRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::ListTableSizes(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string SelectEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTSelectRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::Select(request, parameters);
@@ -2866,6 +2935,7 @@ const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	    {"get_snapshot_at", GetSnapshotAtEndpoint},
 	    {"list_branches", ListBranchesEndpoint},
 	    {"list_snapshots", ListSnapshotsEndpoint},
+	    {"list_table_sizes", ListTableSizesEndpoint},
 	    {"select", SelectEndpoint},
 	    {"table_changes", TableChangesEndpoint},
 	    {"compact", CompactEndpoint},
@@ -2912,6 +2982,7 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"snapshot_ids", RESTParameterType::UINT_LIST, "snapshot_id"},
 	      {"page_size", RESTParameterType::UINT, "page_size"},
 	      {"page_token", RESTParameterType::STRING, "page_token"}}},
+	    {"list_table_sizes", "POST", "/v1/tables/sizes", {}},
 	    {"select", "POST", "/v1/tables/{table_id}/scan", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"table_changes", "POST", "/v1/tables/{table_id}/changes", {{"table_id", RESTParameterType::UINT, ""}}},
 	    {"compact", "POST", "/v1/compactions", {}},
@@ -2954,6 +3025,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	}
 	if (endpoint == "list_snapshots") {
 		DuckLakeRESTSerializer::Read<RESTListSnapshotsResponse>(document.Root());
+		return;
+	}
+	if (endpoint == "list_table_sizes") {
+		DuckLakeRESTSerializer::Read<RESTListTableSizesResponse>(document.Root());
 		return;
 	}
 	if (endpoint == "select") {
@@ -3039,6 +3114,16 @@ RESTListSnapshotsResponse DuckLakeRESTClientAPI::ListSnapshots(const RESTListSna
 	auto response = Call("list_snapshots", DuckLakeRESTSerializer::ToJSON(request), true, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTListSnapshotsResponse>(response);
+}
+
+RESTListTableSizesResponse DuckLakeRESTClientAPI::ListTableSizes(const RESTListTableSizesRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("list_table_sizes", DuckLakeRESTSerializer::ToJSON(request), true, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<RESTListTableSizesResponse>(response);
 }
 
 RESTSelectResponse DuckLakeRESTClientAPI::Select(const RESTSelectRequest &request) {

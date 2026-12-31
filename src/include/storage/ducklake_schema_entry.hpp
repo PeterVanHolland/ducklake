@@ -87,7 +87,6 @@ private:
 
 	optional_ptr<CatalogEntry> TryLoadBuiltInFunction(const Identifier &entry_name);
 	optional_ptr<CatalogEntry> LoadBuiltInFunction(DefaultTableMacro macro);
-	void ApplyAlter(CatalogTransaction transaction, AlterInfo &info);
 
 private:
 	SchemaIndex schema_id;

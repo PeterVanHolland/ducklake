@@ -111,10 +111,8 @@ public:
 	                   const DuckLakeTableEntry &table) override;
 	void OnCreateView(DuckLakeViewEntry &view) override;
 	void OnCreateMacro(MacroCatalogEntry &macro) override;
-	void OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) override;
+	std::function<void()> OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) override;
 	void OnDropEntry(CatalogEntry &entry) override;
-	idx_t PendingChangeCount() const override;
-	void DiscardPendingChanges(idx_t change_count) override;
 	void OnEntryChanged(CatalogEntry &entry) override;
 	void OnDropFile(TableIndex table_id, DataFileIndex data_file_id, const string &path, idx_t row_count,
 	                idx_t file_size_bytes) override;

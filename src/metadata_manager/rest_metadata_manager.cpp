@@ -976,22 +976,30 @@ static bool IsSkippedAdd(CatalogEntry &entry, const AlterInfo &info) {
 	return false;
 }
 
-void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry, const AlterInfo &info) {
+std::function<void()> RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &entry,
+                                                        const AlterInfo &info) {
 	if (IsSkippedAdd(entry, info)) {
-		return;
+		return []() {
+		};
 	}
 	auto altered_type = GetAlteredType(info);
 	if (altered_type.id() != LogicalTypeId::INVALID) {
 		DuckLakeTypes::ToString(altered_type);
 		DuckLakeTypes::CheckSupportedType(altered_type, transaction.GetCatalog().GetDuckLakeVersion());
 	}
-	auto &request = AddRequest<RESTAlterRequest>(catalog_requests);
+	auto request = make_shared_ptr<RESTAlterRequest>();
 	if (entry.type == CatalogType::TABLE_ENTRY) {
-		request.entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
+		request->entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
 	} else {
-		request.entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
+		request->entry_id = ToRequestId(entry.Cast<DuckLakeViewEntry>().GetViewId().index);
 	}
-	request.alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
+	request->alter = DuckLakeRESTCatalogChanges::WriteAlter(context, info);
+	// the alter stands ahead of the option requests that are recorded while it is applied
+	auto position = NumericCast<int64_t>(catalog_requests.size());
+	return [this, request, position]() {
+		auto recorded = make_uniq<RESTAlterRequest>(std::move(*request));
+		catalog_requests.insert(catalog_requests.begin() + position, std::move(recorded));
+	};
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
@@ -1025,16 +1033,6 @@ void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
 	}
 	default:
 		throw InternalException("Unsupported catalog entry type for DROP");
-	}
-}
-
-idx_t RESTMetadataManager::PendingChangeCount() const {
-	return catalog_requests.size();
-}
-
-void RESTMetadataManager::DiscardPendingChanges(idx_t change_count) {
-	if (change_count < catalog_requests.size()) {
-		catalog_requests.resize(change_count);
 	}
 }
 

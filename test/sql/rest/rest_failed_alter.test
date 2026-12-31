@@ -138,6 +138,33 @@ WHERE database_name = 'rest_lake' AND table_name = 'fresh' ORDER BY column_index
 i	INTEGER
 j	INTEGER
 
+# a refused SET NOT NULL is not sent, the server would store it over the NULL of the transaction
+statement ok
+CREATE TABLE dl.refused (i INTEGER, j INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.refused VALUES (1, NULL)
+
+statement error
+ALTER TABLE dl.refused ALTER j SET NOT NULL
+----
+the column has NULL values
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO dl.refused VALUES (2, NULL)
+
+query II
+FROM dl.refused ORDER BY i
+----
+1	NULL
+2	NULL
+
 statement ok
 DETACH dl
 

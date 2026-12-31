@@ -385,13 +385,15 @@ bool TryAlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transact
 	}
 	auto &context = catalog_transaction.GetContext();
 	auto &transaction = DuckLakeTransaction::Get(context, schema.catalog);
-	// recorded before the alter is applied, applying it can move expressions out of the info
-	transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
+	// written before the alter is applied, applying it can move expressions out of the info
+	auto record_alter = transaction.GetMetadataManager().OnAlterEntry(context, *entry, info);
 	auto new_entry = entry->Cast<T>().Alter(context, transaction, info);
 	if (new_entry && old_name != new_entry->name && schema.GetEntry(catalog_transaction, T::Type, new_entry->name)) {
 		throw CatalogException("Could not rename %s%s to %s: another entry with this name already exists!",
 		                       T::Type == CatalogType::VIEW_ENTRY ? "view " : "", old_name, new_entry->name);
 	}
+	// recorded once nothing can refuse the alter
+	record_alter();
 	transaction.AlterEntry(*entry, std::move(new_entry));
 	return true;
 }
@@ -408,18 +410,6 @@ void AlterAs(DuckLakeSchemaEntry &schema, CatalogTransaction catalog_transaction
 } // namespace
 
 void DuckLakeSchemaEntry::Alter(CatalogTransaction catalog_transaction, AlterInfo &info) {
-	auto &transaction = DuckLakeTransaction::Get(catalog_transaction.GetContext(), catalog);
-	auto &metadata_manager = transaction.GetMetadataManager();
-	auto pending_changes = metadata_manager.PendingChangeCount();
-	try {
-		ApplyAlter(catalog_transaction, info);
-	} catch (...) {
-		metadata_manager.DiscardPendingChanges(pending_changes);
-		throw;
-	}
-}
-
-void DuckLakeSchemaEntry::ApplyAlter(CatalogTransaction catalog_transaction, AlterInfo &info) {
 	switch (info.type) {
 	case AlterType::ALTER_TABLE:
 		return AlterAs<DuckLakeTableEntry>(*this, catalog_transaction, info, NOT_A_TABLE_MESSAGE);

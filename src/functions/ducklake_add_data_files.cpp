@@ -148,7 +148,7 @@ public:
 	vector<DuckLakeDataFile> AddFiles(const vector<string> &globs);
 
 private:
-	void ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &result);
+	void ReadParquetFullMetadata(const vector<string> &globs, vector<DuckLakeDataFile> &result);
 	void AddFilesFromMetadata(const DataChunk &chunk, vector<DuckLakeDataFile> &result);
 	DuckLakeDataFile AddFileToTable(ParquetFileMetadata &file);
 	void CheckNotNullStats(FieldIndex field_index, const DuckLakeColumnStats &stats) const;
@@ -242,7 +242,8 @@ static InvalidInputException MappingError(const string &column_name, const strin
 	                             column_name, file_path, table.name, failures);
 }
 
-void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<DuckLakeDataFile> &written_files) {
+void DuckLakeFileProcessor::ReadParquetFullMetadata(const vector<string> &globs,
+                                                    vector<DuckLakeDataFile> &written_files) {
 	// mapping a file can query the metadata connection, so the stream has its own and never reads the metadata catalog
 	auto connection = transaction.NewMetadataConnection();
 	CatalogSearchEntry system_entry(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA));
@@ -250,6 +251,7 @@ void DuckLakeFileProcessor::ReadParquetFullMetadata(const string &glob, vector<D
 	// the stream lasts as long as the mapping, so it takes the time limit of the caller
 	auto time_limit = Settings::Get<MaxExecutionTimeSetting>(context);
 	Settings::Set<MaxExecutionTimeSetting>(*connection->context, SetScope::SESSION, Value::BIGINT(time_limit));
+	auto paths = StringUtil::Join(globs, globs.size(), ", ", SQLString::ToString);
 	auto result = connection->Submit(StringUtil::Format(R"(
 SELECT
     list_transform(parquet_file_metadata, lambda x: struct_pack(
@@ -283,9 +285,9 @@ SELECT
         repetition_type := x.repetition_type,
         duckdb_type := x.duckdb_type
     )) AS parquet_schema
-FROM parquet_full_metadata(%s)
+FROM parquet_full_metadata([%s])
 )",
-	                                                    SQLString(glob)));
+	                                                    paths));
 	result->ThrowIfError("Failed to add data files to DuckLake: ");
 	QueryResultStream<> stream(std::move(result));
 	while (auto chunk = stream.Fetch()) {
@@ -1181,8 +1183,8 @@ vector<DuckLakeDataFile> DuckLakeFileProcessor::AddFiles(const vector<string> &g
 	// Process files directly to DuckLakeDataFile format to minimize peak memory usage
 	// Each file's intermediate metadata is discarded immediately after processing
 	vector<DuckLakeDataFile> written_files;
-	for (auto &glob : globs) {
-		ReadParquetFullMetadata(glob, written_files);
+	if (!globs.empty()) {
+		ReadParquetFullMetadata(globs, written_files);
 	}
 	return written_files;
 }

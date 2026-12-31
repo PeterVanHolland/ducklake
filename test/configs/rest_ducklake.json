@@ -148,6 +148,7 @@
         "test/sql/add_files/add_files_cached_path_reused_compaction.test",
         "test/sql/add_files/add_files_iceberg_row_lineage_compaction.test",
         "test/sql/add_files/add_files_overlapping_globs.test",
+        "test/sql/add_files/add_files_list_one_statement.test",
         "test/sql/add_files/add_files_row_lineage_columns.test",
         "test/sql/add_files/add_removed_files.test",
         "test/sql/alter/struct_evolution_reorder.test",

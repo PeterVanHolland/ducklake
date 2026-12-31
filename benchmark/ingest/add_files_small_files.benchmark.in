@@ -63,7 +63,9 @@ THEN error('the fixture files were not restored') END;
 include benchmark/micro/fixtures/restore_reload.benchmark.in
 
 run
-CALL ducklake_add_data_files('lake', 'big_files', '${BENCHMARK_DIR}/${lake}_source/**/*.parquet');
+SET VARIABLE source = '${BENCHMARK_DIR}/${lake}_source';
+SET VARIABLE file_count = ${file_count};
+CALL ducklake_add_data_files('lake', 'big_files', ${paths});
 
 include benchmark/micro/fixtures/restore_cleanup.benchmark.in
 

@@ -1,0 +1,47 @@
+# name: test/sql/table_changes/ducklake_table_deletions_corrupt_positions.test
+# description: ducklake_table_deletions rejects inlined deletes and rows past the row count of the data file
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/ducklake_table_deletions_corrupt_positions',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range::INTEGER AS i FROM range(50)
+
+statement ok
+DELETE FROM dl.t WHERE i = 30
+
+query III
+SELECT snapshot_id, rowid, i FROM ducklake_table_deletions('dl', 'main', 't', 2, 2)
+----
+2	30	30
+
+# an inlined delete right behind the last row
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET row_id = 50
+
+statement error
+SELECT rowid, i FROM ducklake_table_deletions('dl', 'main', 't', 2, 2)
+----
+inlined delete position 50 is out of range for data file
+
+# a data file with more rows than the catalog has for it
+statement ok
+UPDATE meta.ducklake_inlined_delete_1 SET row_id = 30
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = 40
+
+statement error
+SELECT rowid, i FROM ducklake_table_deletions('dl', 'main', 't', 2, 2)
+----
+a deletion scan read past the 40 rows recorded for the file

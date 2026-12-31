@@ -8,19 +8,24 @@
 
 #pragma once
 
+#include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
 
 struct DuckLakeDeleteData {
+	//! The sorted positions of the rows to skip
 	vector<idx_t> deleted_rows;
 	vector<idx_t> snapshot_ids;
-	//! The snapshot that deleted the row at each file position, used in deletion scans
+	//! The rows a deletion scan returns, one bit per row of the data file, unset when it returns every row
+	ValidityMask scan_rows;
+	//! The snapshot that deleted the row at each file position, a deletion scan dates the other rows by the file
 	unordered_map<idx_t, idx_t> scan_snapshot_map;
 
 	idx_t Filter(row_t start_row_index, idx_t count, SelectionVector &result_sel,
 	             optional_idx snapshot_filter = optional_idx()) const;
+	idx_t FilterScanRows(row_t start_row_index, idx_t count, SelectionVector &result_sel) const;
 
 	bool HasEmbeddedSnapshots() const;
 	//! Drops the deletes dated past the snapshot

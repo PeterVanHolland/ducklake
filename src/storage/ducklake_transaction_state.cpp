@@ -3415,6 +3415,10 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 			recomputed_stats = true;
 			continue;
 		}
+		if (delete_column_stats && !context.SupportsV1_1Metadata()) {
+			// clearing them changes the stats of the table too
+			recomputed_stats = true;
+		}
 		result += WriteGlobalTableStatsSql(table_id, new_globals, delete_column_stats, context);
 	}
 	return result;
@@ -3423,6 +3427,10 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table_id, idx_t dropped_row_count,
                                                                 const DuckLakeCommitContext &context,
                                                                 DuckLakeTableStats &result) {
+	if (!context.SupportsV1_1Metadata()) {
+		// the readers of an older catalog use its statistics for every snapshot
+		return false;
+	}
 	set<DataFileIndex> dropped_ids;
 	for (auto &entry : dropped_files) {
 		dropped_ids.insert(entry.first);

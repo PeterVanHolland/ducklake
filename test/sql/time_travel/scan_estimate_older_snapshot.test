@@ -46,10 +46,11 @@ SELECT max(snapshot_id) FROM lake.snapshots()
 ----
 5
 
+# a plan shows at least one row
 query II
 EXPLAIN SELECT * FROM lake.t
 ----
-physical_plan	<REGEX>:.*~0 rows.*
+physical_plan	<REGEX>:.*~1 row.*
 
 query II
 EXPLAIN SELECT * FROM lake.t AT (VERSION => 2)

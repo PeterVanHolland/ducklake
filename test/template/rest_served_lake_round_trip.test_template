@@ -1,0 +1,30 @@
+# Writes to the DuckLake behind {rest_server}, lets the server compact it and reads it
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE client.t(i INTEGER)
+
+statement ok
+INSERT INTO client.t VALUES (1), (2)
+
+statement ok
+INSERT INTO client.t VALUES (3)
+
+# the server reads the data files in its own database
+statement ok
+CALL ducklake_merge_adjacent_files('client')
+
+query I
+SELECT count(*) FROM ducklake_list_files('client', 't')
+----
+1
+
+query II
+SELECT count(*), sum(i) FROM client.t
+----
+3	6
+
+statement ok
+DETACH client

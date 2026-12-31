@@ -1,0 +1,110 @@
+# name: test/sql/rest/rest_count_after_flushed_deletes.test
+# description: The count of an older snapshot is not answered from the delete file a later flush wrote for inlined rows
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok con1
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.h AS SELECT 42 AS x
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.g (id BIGINT)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.g VALUES (1), (2), (3), (4), (5), (6)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.g WHERE id = 1
+
+# the client transaction begins at snapshot 4 by reading the other table
+statement ok con1
+BEGIN
+
+query I con1
+SELECT x FROM dl.h
+----
+42
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.g WHERE id IN (2, 3)
+
+# one delete file holds the deletes of snapshots 4 and 5 and begins at snapshot 4
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake', table_name => 'g')
+
+query IIII rest_db:rest_server_con
+SELECT (SELECT count(*) FROM rest_lake.g AT (VERSION => 3)), (SELECT count(*) FROM rest_lake.g AT (VERSION => 4)),
+       (SELECT count(*) FROM rest_lake.g AT (VERSION => 5)), (SELECT count(*) FROM rest_lake.g AT (VERSION => 6))
+----
+6	5	3	3
+
+# snapshot 3 does not see the delete file
+query II
+SELECT status, response->>'$.aggregate_results[0].value'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan',
+                           '{"snapshot_id": 3, "aggregates": [{"function": "count_star"}]}')
+----
+200	6
+
+# snapshot 4 sees it with one of its three deletes, so the files have to be read
+query III
+SELECT status, response->>'$.aggregate_results[0].answered', json_array_length(response->'$.files') > 0
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan',
+                           '{"snapshot_id": 4, "aggregates": [{"function": "count_star"}]}')
+----
+200	false	true
+
+# the snapshot of the flush is answered from the statistics
+query II
+SELECT status, response->>'$.aggregate_results[0].value'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/tables/2/scan',
+                           '{"snapshot_id": 6, "aggregates": [{"function": "count_star"}]}')
+----
+200	3
+
+# the open transaction stands at snapshot 4 and counts the table for the first time
+query I con1
+SELECT count(*) FROM dl.g
+----
+5
+
+# the count of the older snapshot reads the files
+query II con1
+EXPLAIN ANALYZE SELECT count(*) FROM dl.g
+----
+analyzed_plan	<REGEX>:.*TABLE_SCAN.*
+
+query I con1
+SELECT list(id ORDER BY id) FROM dl.g
+----
+[2, 3, 4, 5, 6]
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT count(*) FROM dl.g
+----
+3
+
+# the client still answers the count of the newest snapshot without reading the files
+query II con1
+EXPLAIN ANALYZE SELECT count(*) FROM dl.g
+----
+analyzed_plan	<!REGEX>:.*TABLE_SCAN.*
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -17,6 +17,17 @@ SELECT count(*) FROM glob('{TEST_DIR}/attach_no_create_missing.db*')
 ----
 0
 
+# an attach at a snapshot is read only, but not the attach of its metadata database
+statement error
+ATTACH 'ducklake:{TEST_DIR}/attach_no_create_missing.db' AS lake (SNAPSHOT_VERSION 0, CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/attach_no_create_missing.db*')
+----
+0
+
 # a database without a DuckLake is refused as well, and stays
 statement ok
 ATTACH '{TEST_DIR}/attach_no_create_empty.db' AS empty_db

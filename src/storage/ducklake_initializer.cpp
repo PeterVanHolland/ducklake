@@ -323,8 +323,9 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName();
 	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
 	if (!catalog.VerifySwitchBranch(context)) {
-		if (!options.create_if_not_exists && !catalog.GetAttached().IsReadOnly() &&
-		    MetadataFileIsMissing(transaction)) {
+		// an attach at a snapshot is read only, but not the attach of its metadata database
+		bool writable = options.access_mode == AccessMode::AUTOMATIC || !catalog.GetAttached().IsReadOnly();
+		if (!options.create_if_not_exists && writable && MetadataFileIsMissing(transaction)) {
 			// a writable attach would create the file
 			ThrowDuckLakeDoesNotExist();
 		}

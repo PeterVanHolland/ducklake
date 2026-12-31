@@ -858,6 +858,11 @@ void DuckLakeMultiFileList::GetTableChanges(optional_ptr<ClientContext> context)
 		                                                  read_info.snapshot, read_info.include_local_changes,
 		                                                  GetProjection(), read_info.chain.get(), context);
 		for (auto &file : delete_scans) {
+			if (read_info.dated_by_earlier_files &&
+			    file.snapshot_id.GetIndex() >= read_info.start_snapshot->snapshot_id) {
+				// a delete file that began before the start dates its own rows of the scan
+				file.dated_by_earlier_files = true;
+			}
 			DuckLakeFileListEntry file_entry;
 			file_entry.file = file.file;
 			file_entry.row_id_start = file.row_id_start;
@@ -867,6 +872,7 @@ void DuckLakeMultiFileList::GetTableChanges(optional_ptr<ClientContext> context)
 			file_entry.snapshot_filter_max = file.row_snapshot_max;
 			files.emplace_back(std::move(file_entry));
 		}
+		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);
 	}
 	AddInlinedDataTables(transaction);
 }

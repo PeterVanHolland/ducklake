@@ -1,0 +1,135 @@
+# name: test/sql/rest/rest_macro_text_not_one_statement.test
+# description: create_macro refuses a text that is not one expression or one SELECT, and a client reads a served lake that stores such texts
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+require json
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (id INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2)
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.plus_one(x) AS x + 1
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.numbers(n) AS TABLE SELECT * FROM range(n)
+
+statement ok rest_db:rest_server_con
+CREATE MACRO rest_lake.kept(x) AS x * 2
+
+# the texts of two macros are edited by hand before the lake is served
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_impl SET sql = 'x, 1' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'plus_one')
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_macro_impl SET sql = 'SELECT 1; SELECT 2' WHERE macro_id IN (
+	SELECT macro_id FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'numbers')
+
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_rest_files')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query I
+SELECT dl.kept(id) FROM dl.t ORDER BY ALL
+----
+2
+4
+6
+
+statement error
+SELECT dl.plus_one(1)
+----
+<REGEX>:.*Binder Error.*plus_one has no implementation.*one that DuckDB cannot parse \(Expected a single expression\).*
+
+statement error
+SELECT * FROM dl.numbers(3)
+----
+<REGEX>:.*Binder Error.*numbers has no implementation.*one that DuckDB cannot parse \(Expected a single SELECT statement\).*
+
+# a request with such a text is the client's mistake
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m", "implementations": [{"sql": "x, 1", "type": "scalar", "parameters": [{"parameter_name": "x"}]}]}}}]}')
+----
+400	Expected a single expression
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m", "implementations": [{"sql": "SELECT 1; SELECT 2", "type": "table", "parameters": []}]}}}]}')
+----
+400	Expected a single SELECT statement
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m", "implementations": [{"sql": "CREATE TABLE x (i INTEGER)", "type": "table", "parameters": []}]}}}]}')
+----
+400	Expected a single SELECT statement
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m", "implementations": [{"sql": "", "type": "table", "parameters": []}]}}}]}')
+----
+400	Expected a single SELECT statement
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "m", "implementations": [{"sql": "x + y", "type": "scalar", "parameters": [{"parameter_name": "x", "default_value_type": "unknown"}, {"parameter_name": "y", "default_value": "2, 3", "default_value_type": "expression"}]}]}}}]}')
+----
+400	Expected a single expression
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_macro WHERE macro_name = 'm'
+----
+0
+
+# maintenance on the server while it still stores the two texts
+statement ok rest_db:rest_server_con
+CHECKPOINT rest_lake
+
+statement error
+SELECT dl.plus_one(1)
+----
+<REGEX>:.*Binder Error.*plus_one has no implementation.*one that DuckDB cannot parse \(Expected a single expression\).*
+
+# the client replaces one macro and drops the other
+statement ok
+CREATE OR REPLACE MACRO dl.plus_one(x) AS x + 2
+
+query I
+SELECT dl.plus_one(1)
+----
+3
+
+statement ok
+DROP MACRO TABLE dl.numbers
+
+statement ok rest_db:rest_server_con
+CHECKPOINT rest_lake
+
+query II rest_db:rest_server_con
+SELECT rest_lake.plus_one(1), (SELECT count(*) FROM rest_lake.t)
+----
+3	3
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

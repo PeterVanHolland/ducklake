@@ -4775,6 +4775,9 @@ string DuckLakeMetadataManager::InlinedValuesExceedBounds(const string &column, 
 	if (bound.has_max) {
 		exceeds("MAX", ">", bound.max);
 	}
+	if (bound.no_null) {
+		result += StringUtil::Format(" OR COUNT(%s) < COUNT(*)", column);
+	}
 	return result;
 }
 
@@ -4858,11 +4861,11 @@ DuckLakeMetadataManager::GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snaps
 			idx_t column_idx = 1;
 			for (idx_t bound_idx = 0; bound_idx < bounds.size(); bound_idx++) {
 				auto check = checks[bound_idx];
-				if (check == InlinedBoundCheck::NO_VALUES) {
+				if (check == InlinedBoundCheck::NO_VALUES && !bounds[bound_idx].no_null) {
 					continue;
 				}
 				// a bound that cannot be compared with the rows is not used while the table has them
-				if (check == InlinedBoundCheck::UNKNOWN || row.GetValue<bool>(column_idx++)) {
+				if (check != InlinedBoundCheck::COMPARED || row.GetValue<bool>(column_idx++)) {
 					narrow.emplace(bounds[bound_idx].table_id.index, bounds[bound_idx].column_id.index);
 				}
 			}

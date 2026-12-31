@@ -77,4 +77,25 @@ SELECT max(dt) FROM dl.t
 statement ok
 DETACH dl
 
+# a column with an inlined NULL whose statistics rule out NULL
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.n (id INTEGER, i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.n VALUES (1, 5), (2, NULL)
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_table_column_stats SET contains_null = false WHERE table_id = 2
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT (SELECT list(id) FROM dl.n WHERE i IS NULL), (SELECT count(i) FROM dl.n)
+----
+[2]	1
+
+statement ok
+DETACH dl
+
 include test/template/rest_teardown.test_template

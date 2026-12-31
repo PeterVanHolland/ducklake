@@ -580,7 +580,7 @@ public:
 	static bool ResultHasColumn(QueryResult &result, const string &name);
 	//! The table and column ids of the bounds that a file of the snapshot exceeds, or whose NULL mark it contradicts
 	set<pair<idx_t, idx_t>> GetNarrowTableBounds(DuckLakeSnapshot snapshot, const vector<DuckLakeTableBounds> &bounds);
-	//! The table and column ids of the bounds of a table that an inlined row of the snapshot exceeds
+	//! The same for the bounds of one table and the inlined rows of the snapshot
 	set<pair<idx_t, idx_t>> GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snapshot, const DuckLakeTableEntry &table,
 	                                                         const vector<DuckLakeTableBounds> &bounds);
 	//! These columns of the rows of an inlined table of a catalog before 2.0, read from one state of the catalog
@@ -1649,7 +1649,7 @@ private:
 	                                      const string &stats_alias, bool &complete);
 	//! A bound as DuckDB compares it on every catalog type
 	string ComparableBound(const string &bound, const LogicalType &type);
-	//! Whether the values of a column of inlined rows exceed the bounds of the table, as an aggregate
+	//! Whether the inlined values of a column contradict the bounds or the NULL mark of the table, as an aggregate
 	string InlinedValuesExceedBounds(const string &column, const DuckLakeTableBounds &bound);
 
 public:

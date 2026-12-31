@@ -105,7 +105,7 @@ FROM lake.t
 ----
 1
 
-# an OR REPLACE that fails leaves its metadata database under the name until its ROLLBACK
+# an OR REPLACE that fails leaves nothing behind, also before its ROLLBACK
 statement ok con2
 BEGIN
 
@@ -114,15 +114,19 @@ ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS lake (BRANC
 ----
 does not create or migrate a DuckLake
 
-statement error con1
+statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other
-----
-database "lake" has the same metadata database and its ATTACH is not committed
+
+statement ok con1
+DETACH other
 
 statement ok con2
 ROLLBACK
 
 # a metadata database that a transaction holds is not shared once another database has its name
+statement ok con1
+DETACH lake
+
 statement ok con1
 ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS held
 

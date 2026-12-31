@@ -1,0 +1,105 @@
+# name: test/sql/attach/attach_replace_failed_sqlite.test
+# description: a DuckLake on SQLite that fails to replace an attached DuckLake leaves it its metadata catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_replace_failed_sqlite_b.db' AS other
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_sqlite_b/')
+
+statement ok
+CREATE TABLE other.t AS SELECT 2 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_replace_failed_sqlite_a.db' AS lake
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_sqlite_a/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement error
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/attach_replace_failed_sqlite_b.db' AS lake
+    (DATA_PATH '{TEST_DIR}/wrong_files/')
+----
+does not match existing data path
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+4
+
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/attach_replace_failed_sqlite_b.db' AS lake
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+# another path of the same metadata file, which SQLite opens a second time
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite:{TEST_DIR}/./attach_replace_failed_sqlite_b.db' AS lake
+
+statement ok
+INSERT INTO lake.t VALUES (5)
+
+query I
+SELECT sum(i) FROM lake.t
+----
+7
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/attach_replace_failed_sqlite_b.db' AS lake
+
+query I
+SELECT sum(i) FROM lake.t
+----
+7
+
+# metadata in memory, which has the same path for DuckDB and for SQLite
+statement ok
+ATTACH OR REPLACE 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/attach_replace_failed_sqlite_memory/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 6 AS i
+
+statement error
+ATTACH OR REPLACE 'ducklake:sqlite::memory:' AS lake (CREATE_IF_NOT_EXISTS false)
+----
+creating a new DuckLake is explicitly disabled
+
+query I
+SELECT i FROM lake.t
+----
+6
+
+statement ok
+ATTACH OR REPLACE 'ducklake:sqlite::memory:' AS lake
+    (DATA_PATH '{TEST_DIR}/attach_replace_failed_sqlite_memory_2/')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS i
+
+query I
+SELECT i FROM lake.t
+----
+7

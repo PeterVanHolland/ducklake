@@ -402,7 +402,7 @@ statement error
 SELECT (SELECT list(i ORDER BY i) FROM dev.t), (SELECT list(i ORDER BY i) FROM dev.n),
     (SELECT list(v ORDER BY v) FROM dev.p)
 ----
-The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 statement ok
 COMMIT
@@ -419,14 +419,14 @@ The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 # the scan that carries the head of the dropped branch is refused and publishes nothing
 query II
 SELECT status, response->>'$.error.message'
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/published/tables/2/scan', getvariable('held_scan'))
 ----
-400	The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+400	The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped: detach it
 
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/*.arrows')

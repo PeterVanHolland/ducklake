@@ -111,7 +111,7 @@ SELECT list(i ORDER BY i) FROM dev.t
 statement error at_kid
 COMMIT
 ----
-Failed to commit: The branch "kid" that DuckLake "rest_lake_kid" is attached at was dropped
+Failed to commit: The branch "kid" that DuckLake "kid" is attached at was dropped
 
 statement error at_dev
 COMMIT

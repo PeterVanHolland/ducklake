@@ -185,7 +185,7 @@ SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
 statement error
 COMMIT
 ----
-Failed to commit: The branch "gone" that DuckLake "rest_lake_gone" is attached at was dropped
+Failed to commit: The branch "gone" that DuckLake "gone" is attached at was dropped
 
 # the client removed the file that it wrote, the commit is no snapshot
 query II rest_db:rest_server_con
@@ -206,7 +206,7 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
     '{"snapshot": {held}, "requests": [{verify_gone},
         {"insert_files": {"table_id": 1, "files": []}}]}')
 ----
-400	The branch "gone" that DuckLake "rest_lake_gone" is attached at was dropped
+400	The branch "gone" that DuckLake "rest_lake_gone" is attached at was dropped: detach it
 
 endloop
 
@@ -226,7 +226,7 @@ CALL ducklake_reset_branch('rest_lake', 'back', version => 1)
 statement error
 COMMIT
 ----
-Failed to commit: The branch "back" that DuckLake "rest_lake_back" is attached at was reset: detach and attach it again
+Failed to commit: The branch "back" that DuckLake "back" is attached at was reset: detach and attach it again
 
 query II rest_db:rest_server_con
 SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
@@ -253,7 +253,7 @@ CALL ducklake_reset_branch('rest_lake', 'own', version => 16)
 statement error
 COMMIT
 ----
-Failed to commit: The branch "own" that DuckLake "rest_lake_own" is attached at was reset: detach and attach it again
+Failed to commit: The branch "own" that DuckLake "own" is attached at was reset: detach and attach it again
 
 query II rest_db:rest_server_con
 SELECT (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**')),
@@ -274,7 +274,7 @@ CALL ducklake_rebase_branch('rest_lake', 'moved')
 statement error
 COMMIT
 ----
-Failed to commit: The branch "moved" that DuckLake "rest_lake_moved" is attached at was reset: detach and attach it again
+Failed to commit: The branch "moved" that DuckLake "moved" is attached at was reset: detach and attach it again
 
 # the commit is a snapshot of no branch, neither of the one that ended nor of the one that has its name
 query II rest_db:rest_server_con
@@ -306,7 +306,7 @@ CALL ducklake_merge_branch('rest_lake', 'dev')
 statement error
 COMMIT
 ----
-Failed to commit: The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+Failed to commit: The branch "dev" that DuckLake "dev" is attached at was dropped
 
 # the client removed the file that it wrote, main holds its rows and those of dev and not the row of that transaction
 query III rest_db:rest_server_con

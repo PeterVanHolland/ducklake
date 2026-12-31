@@ -327,7 +327,7 @@ CALL ducklake_drop_branch('rest_lake', 'dev')
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The branch "dev" that DuckLake "rest_lake_dev" is attached at was dropped
+The branch "dev" that DuckLake "dev" is attached at was dropped
 
 statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS gone (BRANCH 'dev')
@@ -410,7 +410,7 @@ CALL ducklake_rebase_branch('rest_lake', 'dev')
 statement error
 SELECT list(i ORDER BY i) FROM dev.t
 ----
-The branch "dev" that DuckLake "rest_lake_rebased" is attached at was reset: detach and attach it again
+The branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again
 
 statement error
 ATTACH 'ducklake:rest:{rest_server_dev}' AS rebased (BRANCH 'dev')

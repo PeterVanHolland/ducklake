@@ -132,7 +132,7 @@ onlyif i<2
 statement error
 INSERT INTO client.t VALUES (21 + {i})
 ----
-The branch "dev" that DuckLake "lake_dev" is attached at was reset: detach and attach it again
+The branch "dev" that DuckLake "client" is attached at was reset: detach and attach it again
 
 onlyif i=2
 statement ok

@@ -132,7 +132,11 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
     : DuckLakeRESTRequestContext(std::move(request_context)), connection(db) {
 	connection.BeginTransaction();
 	auto &context = *connection.context;
-	auto &entry = Catalog::GetCatalog(context, Identifier(catalog_name));
+	auto served = Catalog::GetCatalogEntry(context, Identifier(catalog_name));
+	if (!served) {
+		throw CatalogException(DuckLakeCatalog::UnservedCatalogMessage(catalog_name));
+	}
+	auto &entry = *served;
 	if (entry.GetCatalogType() != "ducklake") {
 		throw InvalidInputException("Catalog \"%s\" is not a DuckLake catalog", catalog_name);
 	}

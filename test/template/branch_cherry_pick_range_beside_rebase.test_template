@@ -223,13 +223,13 @@ CALL ducklake_merge_branch('lake', 'mrg')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "mrg" that DuckLake "mrg" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "mrg" that DuckLake "mrg" is attached at was dropped: detach it\n
 
 # a call in autocommit through that attach is refused where it runs
 statement error
 CALL ducklake_cherry_pick('mrg', 'dev', 4, end_snapshot => 5)
 ----
-<REGEX>:Invalid Input Error: The branch "mrg" that DuckLake "mrg" is attached at was dropped\n
+<REGEX>:Invalid Input Error: The branch "mrg" that DuckLake "mrg" is attached at was dropped: detach it\n
 
 # main holds the row of mrg and no row of the range
 query ITT
@@ -254,7 +254,7 @@ CALL ducklake_drop_branch('lake', 'drp')
 statement error
 CALL ducklake_cherry_pick('drp', 'dev', 4, end_snapshot => 5)
 ----
-<REGEX>:Invalid Input Error: The branch "drp" that DuckLake "drp" is attached at was dropped\n
+<REGEX>:Invalid Input Error: The branch "drp" that DuckLake "drp" is attached at was dropped: detach it\n
 
 # a range of the two commits of main onto mrb, which holds them by its chain behind the rebase
 statement ok con1
@@ -288,7 +288,7 @@ CALL ducklake_merge_branch('lake', 'mmg')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "mmg" that DuckLake "mmg" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "mmg" that DuckLake "mmg" is attached at was dropped: detach it\n
 
 # main holds each row of m once
 query ITII

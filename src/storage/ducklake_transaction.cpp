@@ -200,39 +200,84 @@ shared_ptr<DuckLakeInlinedData> LocalTableChanges::GetTransactionLocalInlinedDat
 	return result;
 }
 
-LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
-                                                                   const string &path) {
+unordered_set<string> LocalTableChanges::GetTransactionLocalFlushedFiles(TableIndex table_id) const {
 	lock_guard<mutex> guard(lock);
-	auto entry = Find(table_id);
-	if (!entry) {
-		return LocalFileDropResult::NOT_FOUND;
+	unordered_set<string> result;
+	auto table_changes = Find(table_id);
+	if (!table_changes) {
+		return result;
 	}
-	auto &table_changes = *entry;
-	auto &table_files = table_changes.new_data_files;
-	for (idx_t i = 0; i < table_files.size(); i++) {
-		auto &file = table_files[i];
-		if (file.file_name == path) {
-			if (file.max_partial_file_snapshot.IsValid()) {
-				return LocalFileDropResult::KEEPS_HISTORY;
-			}
-			vector<string> dropped_files;
-			for (auto &del_file : file.delete_files) {
-				dropped_files.push_back(del_file.file_name);
-			}
-			// found the file - delete it from the table list and from disk if DuckLake owns it
-			if (file.created_by_ducklake) {
-				dropped_files.push_back(path);
-			}
-			table_files.erase_at(i);
-			if (table_changes.IsEmpty()) {
-				// no more files remaining
-				changes.erase(table_id);
-			}
-			DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), dropped_files);
-			return LocalFileDropResult::DROPPED;
+	for (auto &file : table_changes->new_data_files) {
+		if (file.max_partial_file_snapshot.IsValid()) {
+			result.insert(file.file_name);
 		}
 	}
-	return LocalFileDropResult::NOT_FOUND;
+	return result;
+}
+
+optional_idx LocalTableChanges::DropTransactionLocalFiles(ClientContext &context, TableIndex table_id,
+                                                          const vector<string> &paths) {
+	if (paths.empty()) {
+		return optional_idx();
+	}
+	lock_guard<mutex> guard(lock);
+	auto table_changes = Find(table_id);
+	if (!table_changes) {
+		return 0;
+	}
+	auto &table_files = table_changes->new_data_files;
+	// a path drops one file each time it is listed
+	unordered_map<string, idx_t> dropped_paths;
+	for (auto &path : paths) {
+		dropped_paths[path]++;
+	}
+	vector<bool> is_dropped(table_files.size());
+	idx_t dropped_count = 0;
+	vector<string> dropped_files;
+	for (idx_t file_idx = 0; file_idx < table_files.size(); file_idx++) {
+		auto &file = table_files[file_idx];
+		auto dropped = dropped_paths.find(file.file_name);
+		if (dropped == dropped_paths.end() || dropped->second == 0) {
+			continue;
+		}
+		dropped->second--;
+		D_ASSERT(!file.max_partial_file_snapshot.IsValid());
+		is_dropped[file_idx] = true;
+		dropped_count++;
+		for (auto &del_file : file.delete_files) {
+			dropped_files.push_back(del_file.file_name);
+		}
+		// a dropped file goes from disk if DuckLake owns it
+		if (file.created_by_ducklake) {
+			dropped_files.push_back(file.file_name);
+		}
+	}
+	if (dropped_count != paths.size()) {
+		// another call of the statement can have dropped a file after the caller listed it
+		for (idx_t path_idx = 0; path_idx < paths.size(); path_idx++) {
+			if (dropped_paths[paths[path_idx]] > 0) {
+				return path_idx;
+			}
+		}
+	}
+	// the files that stay keep their order
+	idx_t remaining_count = 0;
+	for (idx_t file_idx = 0; file_idx < table_files.size(); file_idx++) {
+		if (is_dropped[file_idx]) {
+			continue;
+		}
+		if (remaining_count != file_idx) {
+			table_files[remaining_count] = std::move(table_files[file_idx]);
+		}
+		remaining_count++;
+	}
+	table_files.resize(remaining_count);
+	if (table_changes->IsEmpty()) {
+		// no more files remaining
+		changes.erase(table_id);
+	}
+	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), dropped_files);
+	return optional_idx();
 }
 
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
@@ -4029,9 +4074,13 @@ shared_ptr<DuckLakeInlinedData> DuckLakeTransaction::GetTransactionLocalInlinedD
 	return state->local_changes.GetTransactionLocalInlinedData(context, table_id);
 }
 
-LocalFileDropResult DuckLakeTransaction::TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id,
-                                                                     const string &path) {
-	return state->local_changes.TryDropTransactionLocalFile(context, table_id, path);
+unordered_set<string> DuckLakeTransaction::GetTransactionLocalFlushedFiles(TableIndex table_id) const {
+	return state->local_changes.GetTransactionLocalFlushedFiles(table_id);
+}
+
+optional_idx DuckLakeTransaction::DropTransactionLocalFiles(ClientContext &context, TableIndex table_id,
+                                                            const vector<string> &paths) {
+	return state->local_changes.DropTransactionLocalFiles(context, table_id, paths);
 }
 
 void DuckLakeTransaction::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {

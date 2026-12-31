@@ -357,6 +357,10 @@ public:
 	idx_t total_deleted_count = 0;
 	unordered_map<uint64_t, unique_ptr<ColumnDataCollection>> deleted_rows;
 	unordered_map<idx_t, string> filenames;
+	//! Files of the transaction without rows left, dropped together
+	vector<string> dropped_local_files;
+	//! Files of the transaction that keep the history of flushed rows
+	unique_ptr<unordered_set<string>> flushed_local_files;
 
 	void Flush(ClientContext &context, DuckLakeDeleteLocalState &local_state) {
 		auto &local_entry = local_state.file_row_numbers;
@@ -482,7 +486,7 @@ SinkCombineResultType DuckLakeDelete::Combine(ExecutionContext &context, Operato
 //===--------------------------------------------------------------------===//
 // Finalize
 //===--------------------------------------------------------------------===//
-bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTransaction &transaction,
+bool DuckLakeDelete::TryDropFullyDeletedFile(DuckLakeTransaction &transaction, DuckLakeDeleteGlobalState &global_state,
                                              const DuckLakeDeleteFile &delete_file,
                                              const DuckLakeFileListExtendedEntry &data_file_info,
                                              idx_t delete_count) const {
@@ -490,12 +494,17 @@ bool DuckLakeDelete::TryDropFullyDeletedFile(ClientContext &context, DuckLakeTra
 		return false;
 	}
 	if (!delete_file.data_file_id.IsValid()) {
-		auto drop_result =
-		    transaction.TryDropTransactionLocalFile(context, table.GetTableId(), data_file_info.file.path);
-		if (drop_result == LocalFileDropResult::NOT_FOUND) {
-			throw InternalException("Failed to find matching transaction-local file for TryDropTransactionLocalFile");
+		if (!global_state.flushed_local_files) {
+			global_state.flushed_local_files =
+			    make_uniq<unordered_set<string>>(transaction.GetTransactionLocalFlushedFiles(table.GetTableId()));
 		}
-		return drop_result == LocalFileDropResult::DROPPED;
+		auto &path = data_file_info.file.path;
+		if (global_state.flushed_local_files->find(path) != global_state.flushed_local_files->end()) {
+			// rows flushed from earlier snapshots keep their history
+			return false;
+		}
+		global_state.dropped_local_files.push_back(path);
+		return true;
 	}
 	transaction.DropFile(table.GetTableId(), delete_file.data_file_id, data_file_info.file.path,
 	                     data_file_info.row_count, data_file_info.file.file_size_bytes);
@@ -563,7 +572,7 @@ void DuckLakeDelete::FlushDeleteWithSnapshots(
 	// set the delete file as overwriting existing deletes
 	delete_file.overwrites_existing_delete = true;
 
-	if (TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, deletes.Count())) {
+	if (TryDropFullyDeletedFile(transaction, global_state, delete_file, data_file_info, deletes.Count())) {
 		return;
 	}
 
@@ -646,7 +655,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 	    scanned_deletes.delete_file.delete_file_id.IsValid() || !scanned_deletes.inherited_inlined_deletions.empty();
 
 	if (!existing_delete_data && !copies_committed_deletes &&
-	    TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, new_deletes.Count())) {
+	    TryDropFullyDeletedFile(transaction, global_state, delete_file, data_file_info, new_deletes.Count())) {
 		return;
 	}
 
@@ -691,7 +700,7 @@ void DuckLakeDelete::FlushDelete(DuckLakeTransaction &transaction, ClientContext
 		// set the delete file as overwriting existing deletes
 		delete_file.overwrites_existing_delete = true;
 	}
-	if (TryDropFullyDeletedFile(context, transaction, delete_file, data_file_info, new_deletes.Count())) {
+	if (TryDropFullyDeletedFile(transaction, global_state, delete_file, data_file_info, new_deletes.Count())) {
 		return;
 	}
 
@@ -718,6 +727,10 @@ SinkFinalizeType DuckLakeDelete::Finalize(Pipeline &pipeline, Event &event, Clie
 		FlushDelete(transaction, context, global_state, tasks, filename_entry->second, *entry.second);
 	}
 	tasks.Finish();
+	auto missing = transaction.DropTransactionLocalFiles(context, table.GetTableId(), global_state.dropped_local_files);
+	if (missing.IsValid()) {
+		throw InternalException("Failed to find matching transaction-local file for DropTransactionLocalFiles");
+	}
 	vector<DuckLakeDeleteFile> delete_files;
 	for (auto &entry : global_state.written_files) {
 		auto &data_file_path = entry.first;

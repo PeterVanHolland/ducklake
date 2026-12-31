@@ -50,6 +50,13 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 	}
 	// the local files are listed once, so a path removed by this call is not a data file of the table anymore
 	set<string> removed_paths;
+	vector<string> dropped_local_files;
+	vector<string> dropped_inputs;
+	auto throw_not_found = [&](const string &input_path) {
+		throw InvalidInputException("File \"%s\" is not a data file of table %s - ducklake_list_files lists "
+		                            "the data files of a table",
+		                            input_path, table.name);
+	};
 	for (auto &input_path : bind_data.paths) {
 		auto path = normalize(input_path);
 		bool found = false;
@@ -75,19 +82,22 @@ static void DuckLakeRemoveDataFilesExecute(ClientContext &context, TableFunction
 		if (!removed && local_entry != local_by_path.end()) {
 			auto &file = local_files[local_entry->second];
 			removed_paths.insert(path);
-			auto drop_result = transaction.TryDropTransactionLocalFile(context, table_id, file.file_name);
-			if (drop_result == LocalFileDropResult::KEEPS_HISTORY) {
+			if (file.max_partial_file_snapshot.IsValid()) {
 				throw InvalidInputException("Cannot remove file \"%s\" - it holds rows flushed from earlier snapshots",
 				                            input_path);
 			}
-			// another call of the statement can have dropped the file after the local files were listed
-			found = drop_result == LocalFileDropResult::DROPPED;
+			dropped_local_files.push_back(file.file_name);
+			dropped_inputs.push_back(input_path);
+			found = true;
 		}
 		if (!found) {
-			throw InvalidInputException("File \"%s\" is not a data file of table %s - ducklake_list_files lists "
-			                            "the data files of a table",
-			                            input_path, table.name);
+			throw_not_found(input_path);
 		}
+	}
+	auto missing = transaction.DropTransactionLocalFiles(context, table_id, dropped_local_files);
+	if (missing.IsValid()) {
+		// another call of the statement dropped the file after the local files were listed
+		throw_not_found(dropped_inputs[missing.GetIndex()]);
 	}
 }
 

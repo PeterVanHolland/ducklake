@@ -96,15 +96,6 @@ struct DroppedDataFileStats {
 	idx_t file_size_bytes = 0;
 };
 
-//! The result of dropping a transaction-local data file of a table
-enum class LocalFileDropResult {
-	DROPPED,
-	//! The file holds rows flushed from earlier snapshots, which keep their history
-	KEEPS_HISTORY,
-	//! The table has no such transaction-local file
-	NOT_FOUND
-};
-
 struct LocalTableDataChanges {
 	vector<DuckLakeDataFile> new_data_files;
 	unique_ptr<DuckLakeInlinedData> new_inlined_data;
@@ -165,7 +156,10 @@ public:
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
-	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
+	//! Paths of the files that hold rows flushed from earlier snapshots
+	unordered_set<string> GetTransactionLocalFlushedFiles(TableIndex table_id) const;
+	//! Drops the files in one pass, the others keep their order, or returns the index of a path without a file
+	optional_idx DropTransactionLocalFiles(ClientContext &context, TableIndex table_id, const vector<string> &paths);
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);
 	void AppendDeleteFiles(TableIndex table_id, const string &data_file_path, vector<DuckLakeDeleteFile> files);
 	void AppendInlinedData(ClientContext &context, TableIndex table_id, unique_ptr<DuckLakeInlinedData> new_data);
@@ -332,7 +326,8 @@ public:
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
-	LocalFileDropResult TryDropTransactionLocalFile(ClientContext &context, TableIndex table_id, const string &path);
+	unordered_set<string> GetTransactionLocalFlushedFiles(TableIndex table_id) const;
+	optional_idx DropTransactionLocalFiles(ClientContext &context, TableIndex table_id, const vector<string> &paths);
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	void AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files);

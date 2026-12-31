@@ -21,6 +21,7 @@ class RE2;
 } // namespace duckdb_re2
 
 namespace duckdb {
+class ClientContext;
 class DatabaseInstance;
 
 //! How a commit error whose message matches the pattern is handled
@@ -54,6 +55,9 @@ struct DuckLakeMetadataProfile {
 
 	//! The profile of a metadata database that has none registered
 	static const DuckLakeMetadataProfile &Default();
+	//! The profile with the column type of strings as the metadata database resolves it
+	static shared_ptr<const DuckLakeMetadataProfile> Resolve(shared_ptr<const DuckLakeMetadataProfile> profile,
+	                                                         ClientContext &metadata_context);
 };
 
 //! The profiles registered in a database, by the catalog type of the metadata database they describe

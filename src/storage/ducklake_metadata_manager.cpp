@@ -3802,9 +3802,9 @@ static bool SharesFieldId(const DuckLakeFieldId &field, const DuckLakeFieldData 
 	return false;
 }
 
-//! The table at a snapshot, or none when the column rows overlap there, as DuckDB 1.3 left those of repeated changes
-static optional_ptr<DuckLakeTableEntry> TryGetTable(DuckLakeTransaction &transaction, idx_t snapshot_id,
-                                                    TableIndex table_id) {
+//! The table at a snapshot, or none when it does not load because two rows of a column overlap there
+static optional_ptr<DuckLakeTableEntry> TryLoadTable(DuckLakeTransaction &transaction, idx_t snapshot_id,
+                                                     TableIndex table_id) {
 	DuckLakeSnapshot snapshot(snapshot_id, DConstants::INVALID_INDEX, 0, 0);
 	optional_ptr<CatalogEntry> entry;
 	try {
@@ -3817,9 +3817,18 @@ static optional_ptr<DuckLakeTableEntry> TryGetTable(DuckLakeTransaction &transac
 	if (!entry) {
 		return nullptr;
 	}
-	auto &table = entry->Cast<DuckLakeTableEntry>();
-	for (auto &field : table.GetFieldData().GetFieldIds()) {
-		if (SharesFieldId(*field, table.GetFieldData())) {
+	return entry->Cast<DuckLakeTableEntry>();
+}
+
+//! The table at a snapshot, or none when the column rows overlap there, as DuckDB 1.3 left those of repeated changes
+static optional_ptr<DuckLakeTableEntry> TryGetTable(DuckLakeTransaction &transaction, idx_t snapshot_id,
+                                                    TableIndex table_id) {
+	auto table = TryLoadTable(transaction, snapshot_id, table_id);
+	if (!table) {
+		return nullptr;
+	}
+	for (auto &field : table->GetFieldData().GetFieldIds()) {
+		if (SharesFieldId(*field, table->GetFieldData())) {
 			return nullptr;
 		}
 	}
@@ -4215,20 +4224,16 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedTableSnapshot(TableIndex tab
 		// rows of more than one table are read with the table of the first when it reads those of all others the same
 		if (last_table) {
 			DuckLakeSnapshot first(first_written.GetIndex(), DConstants::INVALID_INDEX, 0, 0);
-			auto first_entry = catalog.GetEntryById(transaction, first, table_id);
-			bool reads_rows = first_entry.get() != nullptr;
+			auto first_table = TryLoadTable(transaction, first.snapshot_id, table_id);
+			bool reads_rows = first_table.get() != nullptr;
 			for (auto change : changes) {
 				if (!reads_rows || change <= first.snapshot_id || change > last_written.GetIndex()) {
 					continue;
 				}
-				DuckLakeSnapshot later(change, DConstants::INVALID_INDEX, 0, 0);
-				auto entry = catalog.GetEntryById(transaction, later, table_id);
-				// a table with another number of columns has no row here
-				if (entry &&
-				    entry->Cast<DuckLakeTableEntry>().GetColumns().PhysicalColumnCount() == stored_columns.size()) {
-					row_table = entry->Cast<DuckLakeTableEntry>();
-					reads_rows = reads_as_written(first_entry->Cast<DuckLakeTableEntry>());
-				}
+				row_table = TryLoadTable(transaction, change, table_id);
+				// a table with another number of columns has no row here, one that does not load can have some
+				reads_rows = row_table && (row_table->GetColumns().PhysicalColumnCount() != stored_columns.size() ||
+				                           reads_as_written(*first_table));
 			}
 			if (reads_rows) {
 				return first;

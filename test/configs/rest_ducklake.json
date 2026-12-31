@@ -310,6 +310,7 @@
         "test/sql/remove_files/remove_data_files_stats.test",
         "test/sql/data_inlining/data_inlining_changed_column_shared_begin.test",
         "test/sql/data_inlining/data_inlining_flush_dropped_not_null.test",
+        "test/sql/data_inlining/data_inlining_overlapping_column_rows.test",
         "test/sql/data_inlining/data_inlining_shared_begin_struct_fields.test",
         "test/sql/data_inlining/data_inlining_shared_begin_time_travel.test",
         "test/sql/data_inlining/data_inlining_shared_begin_written_table.test",

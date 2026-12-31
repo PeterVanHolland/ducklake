@@ -1,0 +1,223 @@
+# name: test/sql/metadata/register_metadata_profile_variant_in_text_write_without_profile.test
+# description: A write under a profile that stores a nested type as text keeps the values of a table that was inlined without the profile
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_write.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_in_text_write', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.s (id INTEGER, s STRUCT(v VARIANT, n INTEGER))
+
+statement ok
+INSERT INTO dl.s VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7}), (2, {'v': 41::INTEGER::VARIANT, 'n': 6})
+
+statement ok
+CREATE TABLE dl.l (id INTEGER, l VARIANT[], m MAP(VARCHAR, VARIANT))
+
+statement ok
+INSERT INTO dl.l VALUES (1, [42::INTEGER::VARIANT], MAP {'k': 42::INTEGER::VARIANT})
+
+statement ok
+CREATE TABLE dl.s5 (id INTEGER, s STRUCT(v VARIANT, n INTEGER))
+
+statement ok
+INSERT INTO dl.s5 VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7}), (2, {'v': 41::INTEGER::VARIANT, 'n': 6})
+
+# a lake of version 2.0, whose inlined tables have another column order
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_write_v2.db' AS dl2 (DATA_PATH '{TEST_DIR}/profile_variant_in_text_write_v2', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE dl2.s (id INTEGER, s STRUCT(v VARIANT, n INTEGER))
+
+statement ok
+INSERT INTO dl2.s VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7}), (2, {'v': 41::INTEGER::VARIANT, 'n': 6})
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH dl2
+
+# the profile stores these nested types as text, a column of the nested type gets the text of the value
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT", "LIST", "MAP"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_write.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_in_text_write', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_write_v2.db' AS dl2 (DATA_PATH '{TEST_DIR}/profile_variant_in_text_write_v2', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '2.0-dev1')
+
+query T
+SELECT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 LIMIT 1
+----
+STRUCT(v VARIANT, n INTEGER)
+
+# an UPDATE of another column
+statement ok
+UPDATE dl.s SET id = id + 10 WHERE id = 1
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s ORDER BY id
+----
+2	{'v': 41, 'n': 6}
+11	{'v': 42, 'n': 7}
+
+# an INSERT
+statement ok
+INSERT INTO dl.s VALUES (9, {'v': 77::INTEGER::VARIANT, 'n': 9})
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s ORDER BY id
+----
+2	{'v': 41, 'n': 6}
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+# an UPDATE of the struct and a DELETE by the value
+statement ok
+UPDATE dl.s SET s = {'v': 43::INTEGER::VARIANT, 'n': 8} WHERE id = 2
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s ORDER BY id
+----
+2	{'v': 43, 'n': 8}
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+statement ok
+DELETE FROM dl.s WHERE s.v::VARCHAR = '43'
+
+query I
+SELECT count(*) FROM dl.s
+----
+2
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s ORDER BY id
+----
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+# a list and a map
+statement ok
+UPDATE dl.l SET id = id + 10 WHERE id = 1
+
+statement ok
+INSERT INTO dl.l VALUES (9, [77::INTEGER::VARIANT], MAP {'k': 77::INTEGER::VARIANT})
+
+query ITT
+SELECT id, l::VARCHAR, m::VARCHAR FROM dl.l ORDER BY id
+----
+9	[77]	{k=77}
+11	[42]	{k=42}
+
+# the lake of version 2.0
+statement ok
+UPDATE dl2.s SET id = id + 10 WHERE id = 1
+
+statement ok
+INSERT INTO dl2.s VALUES (9, {'v': 77::INTEGER::VARIANT, 'n': 9})
+
+query IT
+SELECT id, s::VARCHAR FROM dl2.s ORDER BY id
+----
+2	{'v': 41, 'n': 6}
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+statement ok
+UPDATE dl2.s SET s = {'v': 43::INTEGER::VARIANT, 'n': 8} WHERE id = 2
+
+statement ok
+DELETE FROM dl2.s WHERE s.v::VARCHAR = '43'
+
+query IT
+SELECT id, s::VARCHAR FROM dl2.s ORDER BY id
+----
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+# a table that the profile creates holds the bytes and keeps the type of the value
+statement ok
+CREATE TABLE dl.x (id INTEGER, s STRUCT(v VARIANT, n INTEGER))
+
+statement ok
+INSERT INTO dl.x VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7})
+
+statement ok
+UPDATE dl.x SET id = id + 10 WHERE id = 1
+
+query T
+SELECT DISTINCT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_4_4
+----
+VARCHAR
+
+query ITT
+SELECT id, variant_typeof(s.v), s::VARCHAR FROM dl.x
+----
+11	INT32	{'v': 42, 'n': 7}
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH dl2
+
+# a profile that stores the struct alone as text
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_in_text_write.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_in_text_write', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+# an UPDATE of another column
+statement ok
+UPDATE dl.s5 SET id = id + 10 WHERE id = 1
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s5 ORDER BY id
+----
+2	{'v': 41, 'n': 6}
+11	{'v': 42, 'n': 7}
+
+# an INSERT
+statement ok
+INSERT INTO dl.s5 VALUES (9, {'v': 77::INTEGER::VARIANT, 'n': 9})
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s5 ORDER BY id
+----
+2	{'v': 41, 'n': 6}
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+# an UPDATE of the struct and a DELETE by the value
+statement ok
+UPDATE dl.s5 SET s = {'v': 43::INTEGER::VARIANT, 'n': 8} WHERE id = 2
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s5 ORDER BY id
+----
+2	{'v': 43, 'n': 8}
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}
+
+statement ok
+DELETE FROM dl.s5 WHERE s.v::VARCHAR = '43'
+
+query I
+SELECT count(*) FROM dl.s5
+----
+2
+
+query IT
+SELECT id, s::VARCHAR FROM dl.s5 ORDER BY id
+----
+9	{'v': 77, 'n': 9}
+11	{'v': 42, 'n': 7}

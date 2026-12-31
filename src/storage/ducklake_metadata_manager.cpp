@@ -195,15 +195,7 @@ bool DuckLakeMetadataManager::TypeIsNativelySupported(const LogicalType &type) {
 }
 
 bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::GEOMETRY) {
-		return false;
-	}
-	if (type.id() == LogicalTypeId::VARIANT && !TypeIsNativelySupported(type) &&
-	    !transaction.GetCatalog().SupportsV1_1Metadata()) {
-		// Parquet VARIANT storage requires DuckLake 1.1
-		return false;
-	}
-	return true;
+	return type.id() != LogicalTypeId::GEOMETRY;
 }
 
 bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
@@ -231,7 +223,10 @@ string DuckLakeMetadataManager::GetInliningObstacle(const Identifier &name, cons
 			return StringUtil::Format("column %s has the name of a system column of the metadata database", name);
 		}
 	}
-	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); })) {
+	// a VARIANT that is stored as its bytes is in the Parquet encoding, which requires DuckLake 1.1
+	bool needs_v1_1 = DuckLakeUtil::GetInlinedStorageType(*this, type) != type;
+	if (TypeVisitor::Contains(type, [&](const LogicalType &t) { return !SupportsInlining(t); }) ||
+	    (needs_v1_1 && !transaction.GetCatalog().SupportsV1_1Metadata())) {
 		return StringUtil::Format("column %s has type %s, which cannot be inlined", name, type);
 	}
 	return string();
@@ -7164,7 +7159,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	// a column created with an overridden type is cast back like on any other database
 	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
 	bool type_overridden = GetMetadataProfile().column_type_overrides.count(storage_type.id());
-	if (!type_overridden && IsDuckDBMetadataType(metadata_type)) {
+	if (!type_overridden && storage_type == type && IsDuckDBMetadataType(metadata_type)) {
 		// older versions stored struct fields in the order of an ALTER, which a cast by field name restores
 		return DuckLakeTypes::IsNested(type) ? "CAST(" + column + " AS " + type.ToString() + ")" : column;
 	}
@@ -7176,6 +7171,12 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 	if (storage_type != type) {
 		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
+		if (!type_overridden && !TypeIsNativelySupported(type) && IsDuckDBMetadataType(metadata_type)) {
+			// the profile creates another column type, a column of the type itself holds the values
+			auto type_name = type.ToString();
+			expression = StringUtil::Format("CASE WHEN typeof(%s) = %s THEN CAST(%s AS %s) ELSE %s END", column,
+			                                SQLString(type_name), column, type_name, expression);
+		}
 	}
 	return expression;
 }
@@ -7220,15 +7221,17 @@ string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) 
 
 string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
 	auto column_type = DuckLakeTypes::FromColumnInfo(col);
+	// the type of the values that are written: a VARIANT that is not natively supported is stored as its bytes, also
+	// inside a nested type
+	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
 	if (!TypeIsNativelySupported(column_type)) {
 		// scalars including VARIANT get a backend type, nested types are stored as text
-		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
 		if (!storage_type.IsNested()) {
 			return GetColumnTypeInternal(storage_type);
 		}
 		return "VARCHAR";
 	}
-	return GetColumnTypeInternal(column_type);
+	return GetColumnTypeInternal(storage_type);
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableNameFor(idx_t table_id, idx_t schema_version, idx_t branch_id) {
@@ -7770,13 +7773,28 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	}
 
 	bool row_visibility = catalog.SupportsRowVisibility();
+	auto target = StringUtil::Format("%s.%s.%s", SQLQuotedIdentifier::ToString(catalog.MetadataDatabaseName()),
+	                                 SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
+	                                 SQLIdentifier::ToString(table_name));
+	bool duckdb_metadata = DuckLakeMetadataManager::IsDuckDBMetadataType(catalog.MetadataType());
+	bool native_variant = metadata_manager.TypeIsNativelySupported(LogicalType::VARIANT());
+	auto &overrides = metadata_manager.GetMetadataProfile().column_type_overrides;
 	vector<string> projections {"col" + to_string(types.size()), to_string(snapshot.snapshot_id)};
 	if (!row_visibility) {
 		projections.push_back("NULL");
 	}
 	for (idx_t c = 0; c < data.ColumnCount(); c++) {
-		projections.push_back(
-		    DuckLakeUtil::InlinedStorageExpression(metadata_manager, "col" + to_string(c + 1), data.Types()[c]));
+		auto &type = data.Types()[c];
+		auto value = "col" + to_string(c + 1);
+		auto expression = DuckLakeUtil::InlinedStorageExpression(metadata_manager, value, type);
+		auto storage_type = DuckLakeUtil::GetInlinedStorageType(metadata_manager, type);
+		if (duckdb_metadata && native_variant && storage_type != type && !overrides.count(storage_type.id())) {
+			// the profile creates a text column, a column of the type itself gets the text of the value
+			expression = StringUtil::Format(
+			    "CASE WHEN typeof((SELECT #%d FROM %s LIMIT 0)) = %s THEN CAST(%s AS VARCHAR) ELSE %s END",
+			    projections.size() + 1, target, SQLString(type.ToString()), value, expression);
+		}
+		projections.push_back(std::move(expression));
 	}
 	if (row_visibility) {
 		projections.push_back(to_string(snapshot.branch_id));
@@ -7790,11 +7808,8 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 	statement->node->select_statement = make_uniq<SelectStatement>();
 	statement->node->select_statement->node = std::move(select);
 	// describe the statement for query logs without its rows
-	statement->query =
-	    StringUtil::Format("INSERT INTO %s.%s.%s SELECT %s FROM inlined_data /* %d rows */",
-	                       SQLQuotedIdentifier::ToString(catalog.MetadataDatabaseName()),
-	                       SQLQuotedIdentifier::ToString(catalog.MetadataSchemaName()),
-	                       SQLIdentifier::ToString(table_name), StringUtil::Join(projections, ", "), data.Count());
+	statement->query = StringUtil::Format("INSERT INTO %s SELECT %s FROM inlined_data /* %d rows */", target,
+	                                      StringUtil::Join(projections, ", "), data.Count());
 	return std::move(statement);
 }
 

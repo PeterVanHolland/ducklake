@@ -1,0 +1,171 @@
+# name: test/sql/metadata/register_metadata_profile_variant_without_profile.test
+# description: A VARIANT that was inlined without a profile keeps its values under a profile that stores a VARIANT as its bytes
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_without_profile.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_without_profile', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+# the bytes of this BLOB are the encoding of the integer 43
+statement ok
+CREATE TABLE dl.b (v VARIANT)
+
+statement ok
+INSERT INTO dl.b VALUES ('\x01\x00\x00\x14+\x00\x00\x00'::BLOB::VARIANT)
+
+statement ok
+CREATE TABLE dl.v (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO dl.v VALUES (1, 42::INTEGER::VARIANT), (2, 'text'::VARIANT), (3, '\x01\x00\x00\x14+\x00\x00\x00'::BLOB::VARIANT), (4, '\xAA\xBB'::BLOB::VARIANT), (5, NULL)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, s STRUCT(v VARIANT, n INTEGER), l VARIANT[])
+
+statement ok
+INSERT INTO dl.t VALUES (1, {'v': 42::INTEGER::VARIANT, 'n': 7}, [42::INTEGER::VARIANT, 'text'::VARIANT]), (2, {'v': '\x01\x00\x00\x14+\x00\x00\x00'::BLOB::VARIANT, 'n': 8}, ['\x01\x00\x00\x14+\x00\x00\x00'::BLOB::VARIANT, '\xAA\xBB'::BLOB::VARIANT, NULL]), (3, NULL, NULL)
+
+# a lake of the default version
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_without_profile_default.db' AS dl2 (DATA_PATH '{TEST_DIR}/profile_variant_without_profile_default', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl2.b (v VARIANT)
+
+statement ok
+INSERT INTO dl2.b VALUES ('\x01\x00\x00\x14+\x00\x00\x00'::BLOB::VARIANT)
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.v ORDER BY id
+----
+1	INT32	42
+2	VARCHAR	text
+3	BLOB	\x01\x00\x00\x14+\x00\x00\x00
+4	BLOB	\xAA\xBB
+5	VARIANT_NULL	NULL
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH dl2
+
+# the profile creates a BLOB column for a VARIANT, a VARIANT column holds the values themselves
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["VARIANT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_without_profile.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_without_profile', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_without_profile_default.db' AS dl2 (DATA_PATH '{TEST_DIR}/profile_variant_without_profile_default', DATA_INLINING_ROW_LIMIT 10)
+
+query T
+SELECT typeof(v) FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1
+----
+VARIANT
+
+query TT
+SELECT variant_typeof(v), v::VARCHAR FROM dl.b
+----
+BLOB	\x01\x00\x00\x14+\x00\x00\x00
+
+query TT
+SELECT variant_typeof(v), v::VARCHAR FROM dl2.b
+----
+BLOB	\x01\x00\x00\x14+\x00\x00\x00
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.v ORDER BY id
+----
+1	INT32	42
+2	VARCHAR	text
+3	BLOB	\x01\x00\x00\x14+\x00\x00\x00
+4	BLOB	\xAA\xBB
+5	VARIANT_NULL	NULL
+
+query I
+SELECT id FROM dl.v WHERE variant_typeof(v) = 'BLOB' ORDER BY id
+----
+3
+4
+
+# a table that the profile creates holds the bytes
+statement ok
+CREATE TABLE dl.w (v VARIANT)
+
+statement ok
+INSERT INTO dl.w VALUES (42::INTEGER::VARIANT)
+
+query T
+SELECT typeof(v) FROM __ducklake_metadata_dl.ducklake_inlined_data_4_4
+----
+BLOB
+
+query TT
+SELECT variant_typeof(v), v::VARCHAR FROM dl.w
+----
+INT32	42
+
+# a flush writes the values as they are
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name := 'b')
+
+query TT
+SELECT variant_typeof(v), v::VARCHAR FROM dl.b
+----
+BLOB	\x01\x00\x00\x14+\x00\x00\x00
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH dl2
+
+# the profile keeps these nested types as text, a column of the nested type holds the values
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["STRUCT", "LIST", "MAP", "VARIANT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/profile_variant_without_profile.db' AS dl (DATA_PATH '{TEST_DIR}/profile_variant_without_profile', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+query TT
+SELECT typeof(s), typeof(l) FROM __ducklake_metadata_dl.ducklake_inlined_data_3_3 LIMIT 1
+----
+STRUCT(v VARIANT, n INTEGER)	VARIANT[]
+
+query ITTTT
+SELECT id, variant_typeof(s.v), s::VARCHAR, [variant_typeof(x) FOR x IN l]::VARCHAR, l::VARCHAR FROM dl.t ORDER BY id
+----
+1	INT32	{'v': 42, 'n': 7}	[INT32, VARCHAR]	[42, text]
+2	BLOB	{'v': '\\x01\\x00\\x00\\x14+\\x00\\x00\\x00', 'n': 8}	[BLOB, BLOB, VARIANT_NULL]	['\\x01\\x00\\x00\\x14+\\x00\\x00\\x00', '\\xAA\\xBB', NULL]
+3	VARIANT_NULL	NULL	NULL	NULL
+
+query ITT
+SELECT id, variant_typeof(v), v::VARCHAR FROM dl.v ORDER BY id
+----
+1	INT32	42
+2	VARCHAR	text
+3	BLOB	\x01\x00\x00\x14+\x00\x00\x00
+4	BLOB	\xAA\xBB
+5	VARIANT_NULL	NULL
+
+# a table that this profile creates is a text that holds the bytes
+statement ok
+CREATE TABLE dl.x (s STRUCT(v VARIANT, n INTEGER))
+
+statement ok
+INSERT INTO dl.x VALUES ({'v': 42::INTEGER::VARIANT, 'n': 7})
+
+query T
+SELECT typeof(s) FROM __ducklake_metadata_dl.ducklake_inlined_data_5_5
+----
+VARCHAR
+
+query TT
+SELECT variant_typeof(s.v), s::VARCHAR FROM dl.x
+----
+INT32	{'v': 42, 'n': 7}

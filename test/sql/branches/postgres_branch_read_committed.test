@@ -280,12 +280,6 @@ CALL ducklake_create_tag('dl', 'again', version => 2)
 statement ok con1
 CALL ducklake_drop_branch('dl', 'again')
 
-# nothing of the transaction is under the name
-statement error con1
-SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
-----
-No snapshot tag with the name "again" exists, nor does a branch
-
 statement ok con1
 CALL ducklake_create_branch('dl', 'again', version => 3)
 
@@ -293,6 +287,15 @@ query I con1
 SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
 ----
 2
+
+statement ok con1
+CALL ducklake_drop_branch('dl', 'again')
+
+# nothing of the transaction is under the name
+statement error con1
+SELECT COUNT(*) FROM dl.t AT (VERSION => 'again')
+----
+No snapshot tag with the name "again" exists, nor does a branch
 
 statement ok con1
 ROLLBACK

@@ -1,0 +1,28 @@
+# name: benchmark/micro/compaction/merge_adjacent_before_retype.benchmark
+# description: Merge 1000 files that were written before the type of a column changed, including the commit
+# group: [compaction]
+
+name Merge Adjacent Before Retype
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument work merge_retyped_work
+
+include benchmark/micro/fixtures/retyped_compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The files are merged at their own schema version, where k is an INTEGER
+run
+SELECT sum(files_processed) AS processed, sum(files_created) AS created
+FROM ducklake_merge_adjacent_files('lake', 'frag');
+
+# A missed reset leaves nothing to merge
+result_query II
+SELECT processed, created FROM __answer
+----
+1000	1

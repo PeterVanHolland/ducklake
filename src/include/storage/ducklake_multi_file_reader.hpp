@@ -106,6 +106,8 @@ public:
 	                   const MultiFileReaderData &reader_data, DataChunk &input_chunk, DataChunk &output_chunk,
 	                   ExpressionExecutor &executor, optional_ptr<MultiFileReaderGlobalState> global_state) override;
 
+	//! Whether every column of a file has a field id, a file without them is read by the position of its columns
+	static bool ColumnsHaveFieldIds(const vector<MultiFileColumnDefinition> &columns);
 	static vector<MultiFileColumnDefinition> ColumnsFromFieldData(const DuckLakeFieldData &field_data,
 	                                                              bool emit_key_value = false);
 	//! The columns of a committed inlined table, throws if the table does not exist at its schema version

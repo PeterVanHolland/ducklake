@@ -1,0 +1,79 @@
+# name: test/sql/compaction/compaction_stored_type_retyped_encrypted.test
+# description: A merge reads the stored type of a struct field from the files of an encrypted lake
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_stored_type_retyped_encrypted', DATA_INLINING_ROW_LIMIT 0, ENCRYPTED)
+
+# the files store INTEGER for s.a below a FLOAT snapshot, the latest schema has DOUBLE
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE dl.nested (s STRUCT(a INTEGER, b VARCHAR), l INTEGER[])
+
+statement ok
+INSERT INTO dl.nested VALUES ({'a': 16777217, 'b': 'x'}, [16777217])
+
+statement ok
+INSERT INTO dl.nested VALUES ({'a': 16777219, 'b': 'y'}, [16777219])
+
+statement ok
+ALTER TABLE dl.nested ALTER s TYPE STRUCT(a FLOAT, b VARCHAR)
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE dl.nested ALTER s TYPE STRUCT(a DOUBLE, b VARCHAR)
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'nested')
+----
+0
+
+query II
+SELECT s.a::BIGINT, l[1] FROM dl.nested ORDER BY ALL
+----
+16777217	16777217
+16777219	16777219
+
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_data_file WHERE encryption_key IS NOT NULL
+----
+2
+
+# a struct field that the files store in the type of their version is merged below a later type
+statement ok
+CREATE TABLE dl.plain (s STRUCT(a INTEGER, b VARCHAR))
+
+statement ok
+INSERT INTO dl.plain VALUES ({'a': 16777217, 'b': 'x'})
+
+statement ok
+INSERT INTO dl.plain VALUES ({'a': 16777219, 'b': 'y'})
+
+statement ok
+ALTER TABLE dl.plain ALTER s TYPE STRUCT(a BIGINT, b VARCHAR)
+
+query I
+SELECT count(*) FROM ducklake_merge_adjacent_files('dl', 'plain')
+----
+1
+
+query I
+SELECT s.a FROM dl.plain ORDER BY ALL
+----
+16777217
+16777219

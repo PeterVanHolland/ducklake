@@ -349,9 +349,7 @@ public:
 	//! Advice added to the error of a commit that failed for good
 	virtual string CommitErrorHint(const string &message) const;
 	//! SQL that the commit of a transaction that changed options runs, so two commits cannot both insert an option
-	virtual string ConfigOptionLockSql() const {
-		return string();
-	}
+	virtual string ConfigOptionLockSql() const;
 	//! Wraps statements of a commit that wait for the readers of their tables, on Postgres they fail instead
 	virtual string BoundedLockWaitSql(const string &statements) const {
 		return statements;

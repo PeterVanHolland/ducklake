@@ -1,0 +1,66 @@
+# name: test/sql/settings/set_option_concurrent_insert_expiry_duckdb.test
+# description: a commit of options on a DuckDB catalog with snapshot tags expires again when it retries
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+# the retry after another commit of the option expires again
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+statement ok con2
+CALL lake.set_option('parquet_version', 2, table_name => 't')
+
+statement ok con1
+CALL lake.set_option('parquet_version', 1, table_name => 't')
+
+statement ok con2
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM lake.snapshots() WHERE snapshot_id = 1), (SELECT count(*) FROM lake.snapshots()),
+       (SELECT list(value) FROM lake.options() WHERE option_name = 'parquet_version')
+----
+0	3	[V2]
+
+# an expiry that finds nothing to expire writes no snapshot, and the option is still stored once
+statement ok con3
+BEGIN
+
+statement ok con3
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+statement ok con3
+CALL lake.set_option('parquet_compression', 'lz4', table_name => 't')
+
+statement ok con4
+BEGIN
+
+statement ok con4
+CALL lake.set_option('parquet_compression', 'zstd', table_name => 't')
+
+statement ok con3
+COMMIT
+
+statement ok con4
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM lake.snapshots()), count(*), max(value) FROM lake.options()
+WHERE option_name = 'parquet_compression' AND scope_entry = 'main.t'
+----
+3	1	zstd

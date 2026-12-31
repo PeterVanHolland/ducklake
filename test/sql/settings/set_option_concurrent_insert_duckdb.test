@@ -1,0 +1,253 @@
+# name: test/sql/settings/set_option_concurrent_insert_duckdb.test
+# description: a new option that two transactions set at once on a DuckDB catalog is stored once
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE TABLE lake.u (i INTEGER)
+
+# con2 reads the catalog before con1 sets the option
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.t
+
+statement ok con1
+CALL lake.set_option('data_inlining_row_limit', 100, table_name => 't')
+
+statement ok con2
+CALL lake.set_option('data_inlining_row_limit', 5, table_name => 't')
+
+statement ok con2
+COMMIT
+
+query III
+SELECT option_name, value, scope FROM lake.options() WHERE option_name = 'data_inlining_row_limit' ORDER BY ALL
+----
+data_inlining_row_limit	5	TABLE
+
+# 50 rows are written to a file with a limit of 5
+statement ok
+INSERT INTO lake.t SELECT range FROM range(50)
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+1
+
+# the same with ALTER TABLE
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.t
+
+statement ok con1
+ALTER TABLE lake.t SET (target_file_size = '4MB')
+
+statement ok con2
+ALTER TABLE lake.t SET (target_file_size = '6MB')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT option_name, value FROM lake.options() WHERE scope = 'TABLE' ORDER BY ALL
+----
+data_inlining_row_limit	5
+target_file_size	6000000
+
+# an option that exists is updated while another transaction updates another one
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.t
+
+statement ok con1
+CALL lake.set_option('target_file_size', '1MB', table_name => 't')
+
+statement ok con2
+CALL lake.set_option('data_inlining_row_limit', 300, table_name => 't')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT option_name, value FROM lake.options() WHERE scope = 'TABLE' ORDER BY ALL
+----
+data_inlining_row_limit	300
+target_file_size	1000000
+
+# a new option of another table is set at the same time
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.u
+
+statement ok con1
+CALL lake.set_option('parquet_row_group_size', 1000, table_name => 't')
+
+statement ok con2
+CALL lake.set_option('parquet_row_group_size', 2000, table_name => 'u')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT count(*), sum(value::INTEGER) FROM lake.options() WHERE option_name = 'parquet_row_group_size'
+----
+2	3000
+
+# the same for an option of a schema and a global option
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.t
+
+statement ok con1
+CALL lake.set_option('target_file_size', '3MB', schema => 'main')
+
+statement ok con2
+CALL lake.set_option('target_file_size', '4MB', schema => 'main')
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.t
+
+statement ok con1
+CALL lake.set_option('target_file_size', '3MB')
+
+statement ok con2
+CALL lake.set_option('target_file_size', '4MB')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT scope, value FROM lake.options() WHERE option_name = 'target_file_size' ORDER BY ALL
+----
+GLOBAL	4000000
+SCHEMA	4000000
+TABLE	1000000
+
+# two new options of the same table are set at the same time
+statement ok con2
+BEGIN
+
+statement ok con2
+SELECT count(*) FROM lake.t
+
+statement ok con1
+CALL lake.set_option('parquet_compression', 'gzip', table_name => 'u')
+
+statement ok con2
+CALL lake.set_option('parquet_version', 2, table_name => 'u')
+
+statement ok con2
+COMMIT
+
+query II
+SELECT option_name, value FROM lake.options() WHERE scope_entry = 'main.u' ORDER BY ALL
+----
+parquet_compression	gzip
+parquet_row_group_size	2000
+parquet_version	V2
+
+# a retry would bring back the old files that this transaction removed, so its commit fails instead
+statement ok
+CREATE TABLE lake.old_files AS SELECT range AS i FROM range(100)
+
+statement ok
+DROP TABLE lake.old_files
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM ducklake_cleanup_old_files('lake', cleanup_all => true)
+----
+1
+
+statement ok con2
+CALL lake.set_option('parquet_compression_level', 5, table_name => 'u')
+
+statement ok con1
+CALL lake.set_option('parquet_compression_level', 3, table_name => 'u')
+
+statement error con2
+COMMIT
+----
+Run the transaction again
+
+query I
+SELECT list(value) FROM lake.options() WHERE option_name = 'parquet_compression_level'
+----
+[3]
+
+# a retried commit on 1.1 does not expire again, so the commit of a transaction that expired snapshots fails too
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old_lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old', DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE old_lake.t (i INTEGER)
+
+statement ok
+INSERT INTO old_lake.t VALUES (1)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL ducklake_expire_snapshots('old_lake', versions => [1])
+
+statement ok con2
+CALL old_lake.set_option('parquet_version', 2, table_name => 't')
+
+statement ok con1
+CALL old_lake.set_option('parquet_version', 1, table_name => 't')
+
+statement error con2
+COMMIT
+----
+Run the transaction again
+
+query II
+SELECT (SELECT count(*) FROM old_lake.snapshots() WHERE snapshot_id = 1),
+       (SELECT list(value) FROM old_lake.options() WHERE option_name = 'parquet_version')
+----
+1	[V1]
+
+# the options are stored once also for a session that attaches the lake again
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake
+
+query I
+SELECT count(*) FROM lake.options() WHERE scope <> 'GLOBAL' OR option_name = 'target_file_size'
+----
+9

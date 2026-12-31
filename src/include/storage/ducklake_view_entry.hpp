@@ -73,6 +73,8 @@ private:
 	unique_ptr<CatalogEntry> Alter(ClientContext &context, DuckLakeTransaction &transaction,
 	                               SetColumnCommentInfo &info);
 	unique_ptr<SelectStatement> ParseSelectStatement() const;
+	//! Resolves the catalog placeholders of DuckLake 1.0, false when one inside a longer name is ambiguous
+	bool TryResolveQuery(string &result) const;
 
 private:
 	mutable mutex lock;

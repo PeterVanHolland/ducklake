@@ -133,6 +133,9 @@ private:
 	//! Adds the inlined rows of a response to the cache, a client at a branch fails if their number changed
 	void AddInlinedRows(const DuckLakeTableEntry &table, const RESTInlinedRowsKey &key,
 	                    const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data);
+	//! The filters of a scan, with the columns named as the table of the snapshot names them
+	unique_ptr<RESTScanFilters> WriteFilters(const FilterPushdownInfo &filter_info, const DuckLakeTableEntry &table,
+	                                         DuckLakeSnapshot snapshot);
 	//! Fetches the inlined rows of a table with all columns, if a scan needs rows that the cache does not have
 	shared_ptr<RESTInlinedRowsResponse> FetchInlinedRows(const RESTInlinedRowsKey &key, DuckLakeSnapshot start_snapshot,
 	                                                     DuckLakeSnapshot snapshot);

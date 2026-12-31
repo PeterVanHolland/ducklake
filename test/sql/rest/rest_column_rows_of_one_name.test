@@ -9,27 +9,17 @@ include test/template/rest_setup.test_template
 statement ok rest_db:rest_server_con
 CREATE TABLE rest_lake.t (i INTEGER, j INTEGER)
 
-# the transaction leaves one row for c, with the column id 4
-statement ok rest_db:rest_server_con
-BEGIN
-
-statement ok rest_db:rest_server_con
-ALTER TABLE rest_lake.t ADD COLUMN c FLOAT
-
-statement ok rest_db:rest_server_con
-ALTER TABLE rest_lake.t DROP COLUMN c
-
 statement ok rest_db:rest_server_con
 ALTER TABLE rest_lake.t ADD COLUMN c VARCHAR
 
-statement ok rest_db:rest_server_con
-COMMIT
-
-# the open row that DuckDB 1.5.2 and older left for the first c
+# the open rows that DuckDB 1.5.2 and older left for a FLOAT c that was dropped and the VARCHAR c that followed it
 statement ok rest_db:rest_server_con
 INSERT INTO __ducklake_metadata_rest_lake.ducklake_column
-SELECT * REPLACE (3 AS column_id, 'float32' AS column_type) FROM __ducklake_metadata_rest_lake.ducklake_column
+SELECT * REPLACE (4 AS column_id, 4 AS column_order) FROM __ducklake_metadata_rest_lake.ducklake_column
 WHERE column_name = 'c'
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_column SET column_type = 'float32' WHERE column_id = 3
 
 statement ok
 ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 2)

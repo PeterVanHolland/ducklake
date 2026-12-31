@@ -1,0 +1,47 @@
+# name: test/sql/rest/rest_view_server_catalog_name.test
+# description: A REST server stores a view as it is sent, a name that its own catalog has is not taken off
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+# the server has attached the lake as rest_lake
+statement ok
+CREATE SCHEMA dl.rest_lake
+
+statement ok
+CREATE TABLE dl.rest_lake.orders AS SELECT 42 AS i
+
+statement ok
+CREATE TABLE dl.main.orders AS SELECT 7 AS i
+
+statement ok
+CREATE VIEW dl.of_schema AS SELECT i FROM dl.rest_lake.orders
+
+query I
+SELECT i FROM dl.of_schema
+----
+42
+
+statement ok
+CREATE VIEW dl.of_pivot AS PIVOT dl.rest_lake.orders ON i IN (42) USING count(*)
+
+query I
+SELECT "42" FROM dl.of_pivot
+----
+1
+
+statement ok
+CREATE TABLE dl.nested AS SELECT {'a': {'b': 1}} AS rest_lake, {'b': 2} AS a
+
+statement ok
+CREATE VIEW dl.of_column AS SELECT rest_lake.a.b AS b FROM dl.nested
+
+query I
+SELECT b FROM dl.of_column
+----
+1
+
+include test/template/rest_teardown.test_template

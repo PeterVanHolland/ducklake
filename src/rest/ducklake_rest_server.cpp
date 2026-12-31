@@ -145,7 +145,7 @@ DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &cat
 		                              catalog->GetName().GetIdentifierName());
 	}
 	transaction = &DuckLakeTransaction::Get(context, *catalog);
-	GetMetadataManager();
+	GetMetadataManager().VerifyServedCatalog();
 }
 
 DuckLakeMetadataManager &DuckLakeRESTRequest::GetMetadataManager() {
@@ -174,7 +174,10 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &r
 	if (!reference.catalog_token.empty()) {
 		VerifyCatalogToken(reference.catalog_token);
 	}
-	return GetSnapshot(reference.snapshot, reference.snapshot_id);
+	auto snapshot = GetSnapshot(reference.snapshot, reference.snapshot_id);
+	// the ids and counters of a snapshot of another catalog name other entries and files here
+	GetMetadataManager().VerifySnapshotToken(snapshot, reference.snapshot_token);
+	return snapshot;
 }
 
 void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {

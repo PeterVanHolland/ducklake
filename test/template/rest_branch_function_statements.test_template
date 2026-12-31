@@ -18,9 +18,9 @@ INSERT INTO {lake}.t VALUES (2)
 
 endloop
 
-# the statements a lake logged, without the name of its metadata catalog and the time of its snapshot
+# the statements a lake logged, without the name of its metadata catalog, the time of its snapshot and token reads
 statement ok rest_db:rest_server_con
 CREATE MACRO logged_statements(lake) AS (
     SELECT list_sort(list(regexp_replace(replace(query, 'native_lake', 'rest_lake'),
         '''[^'']+''::TIMESTAMP WITH TIME ZONE', 'now')))
-    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake)
+    FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = lake AND query NOT LIKE '%epoch_us(snapshot_time%')

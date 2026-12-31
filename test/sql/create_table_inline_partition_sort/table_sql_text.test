@@ -1,0 +1,249 @@
+# name: test/sql/create_table_inline_partition_sort/table_sql_text.test
+# description: The SQL text of a table has its partition key, its sort key and its options
+# group: [create_table_inline_partition_sort]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/table_sql_text')
+
+statement ok
+USE lake
+
+# the SQL text of a table, with every clause on a line of its own
+statement ok
+CREATE MACRO memory.main.sql_of(tbl, db := 'lake') AS TABLE
+SELECT unnest(string_split(regexp_replace(sql, ' (PARTITIONED BY|SORTED BY|WITH \()', chr(10) || '\1', 'g'), chr(10)))
+FROM duckdb_tables() WHERE database_name = db AND table_name = tbl
+
+statement ok
+CREATE TABLE a (i INTEGER DEFAULT 5, s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY (year(d), i) SORTED BY (s) WITH (target_file_size = '1MB')
+
+query I
+SELECT * FROM memory.main.sql_of('a')
+----
+CREATE TABLE a(i INTEGER DEFAULT(5), s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY ("year"(d),i)
+SORTED BY (s)
+WITH ('target_file_size'='1000000 bytes');
+
+# the text creates a table with the same text
+statement ok
+DROP TABLE a
+
+statement ok
+CREATE TABLE a(i INTEGER DEFAULT(5), s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY ("year"(d),i) SORTED BY (s) WITH ('target_file_size'='1000000 bytes');
+
+query I
+SELECT * FROM memory.main.sql_of('a')
+----
+CREATE TABLE a(i INTEGER DEFAULT(5), s VARCHAR NOT NULL, d DATE)
+PARTITIONED BY ("year"(d),i)
+SORTED BY (s)
+WITH ('target_file_size'='1000000 bytes');
+
+# a table without the clauses
+statement ok
+CREATE TABLE t (i INTEGER, d DATE, ts TIMESTAMP, "my col" VARCHAR)
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t(i INTEGER, d DATE, ts TIMESTAMP, "my col" VARCHAR);
+
+# every transform of a partition key
+statement ok
+ALTER TABLE t SET PARTITIONED BY (bucket(4, i), year(d), month(d), day(d), hour(ts), "my col")
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t(i INTEGER, d DATE, ts TIMESTAMP, "my col" VARCHAR)
+PARTITIONED BY (bucket(4, i),"year"(d),"month"(d),"day"(d),"hour"(ts),"my col");
+
+# sort keys that are expressions
+statement ok
+ALTER TABLE t SET SORTED BY (i + 1, lower("my col"))
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t(i INTEGER, d DATE, ts TIMESTAMP, "my col" VARCHAR)
+PARTITIONED BY (bucket(4, i),"year"(d),"month"(d),"day"(d),"hour"(ts),"my col")
+SORTED BY ((i + 1),lower("my col"));
+
+# the clauses follow a renamed column
+statement ok
+ALTER TABLE t RENAME COLUMN "my col" TO c
+
+statement ok
+ALTER TABLE t RENAME COLUMN i TO "j k"
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR)
+PARTITIONED BY (bucket(4, "j k"),"year"(d),"month"(d),"day"(d),"hour"(ts),c)
+SORTED BY (("j k" + 1),lower(c));
+
+statement ok
+ALTER TABLE t RESET PARTITIONED BY
+
+# SORTED BY of CREATE TABLE has no direction and no null order, so such a sort key is not in the text
+statement ok
+ALTER TABLE t SET SORTED BY (c DESC, d)
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR);
+
+statement ok
+ALTER TABLE t SET SORTED BY (c NULLS FIRST)
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR);
+
+statement ok
+ALTER TABLE t SET SORTED BY (c ASC NULLS LAST, d)
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR)
+SORTED BY (c,d);
+
+statement ok
+ALTER TABLE t RESET SORTED BY
+
+# options are written in a form that reads back as the stored value
+statement ok
+ALTER TABLE t SET (parquet_version = 2)
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR)
+WITH ('parquet_version'='2');
+
+statement ok
+ALTER TABLE t RESET (parquet_version)
+
+statement ok
+ALTER TABLE t SET (parquet_row_group_size_bytes = '2MB')
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR)
+WITH ('parquet_row_group_size_bytes'='2000000 bytes');
+
+statement ok
+ALTER TABLE t RESET (parquet_row_group_size_bytes)
+
+statement ok
+ALTER TABLE t SET (target_file_size = 'none')
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR)
+WITH ('target_file_size'='none');
+
+statement ok
+ALTER TABLE t RESET (target_file_size)
+
+statement ok
+ALTER TABLE t SET (skip_stats_columns = ['c', 'j k'])
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, c VARCHAR)
+WITH ('skip_stats_columns'="system".main.list_value('c', 'j k'));
+
+# the columns are stored by id, so the text has their current names
+statement ok
+ALTER TABLE t RENAME COLUMN c TO e
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, e VARCHAR)
+WITH ('skip_stats_columns'="system".main.list_value('e', 'j k'));
+
+statement ok
+ALTER TABLE t RESET (skip_stats_columns)
+
+# an option of the table that set_option sets
+statement ok
+CALL lake.set_option('parquet_compression', 'ZSTD', table_name => 't')
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, e VARCHAR)
+WITH ('parquet_compression'='zstd');
+
+# options of the schema and of the lake are not options of the table
+statement ok
+CALL lake.set_option('parquet_compression_level', 3, schema => 'main')
+
+statement ok
+CALL lake.set_option('parquet_row_group_size', 1000)
+
+query I
+SELECT * FROM memory.main.sql_of('t')
+----
+CREATE TABLE t("j k" INTEGER, d DATE, ts TIMESTAMP, e VARCHAR)
+WITH ('parquet_compression'='zstd');
+
+# a table of the transaction
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE local (i INTEGER, s VARCHAR) PARTITIONED BY (i) SORTED BY (s) WITH (parquet_version = 1)
+
+query I
+SELECT * FROM memory.main.sql_of('local')
+----
+CREATE TABLE "local"(i INTEGER, s VARCHAR)
+PARTITIONED BY (i)
+SORTED BY (s)
+WITH ('parquet_version'='1');
+
+statement ok
+ALTER TABLE local SET (parquet_version = 2)
+
+statement ok
+ALTER TABLE local SET SORTED BY (i)
+
+query I
+SELECT * FROM memory.main.sql_of('local')
+----
+CREATE TABLE "local"(i INTEGER, s VARCHAR)
+PARTITIONED BY (i)
+SORTED BY (i)
+WITH ('parquet_version'='2');
+
+statement ok
+COMMIT
+
+query I
+SELECT * FROM memory.main.sql_of('local')
+----
+CREATE TABLE "local"(i INTEGER, s VARCHAR)
+PARTITIONED BY (i)
+SORTED BY (i)
+WITH ('parquet_version'='2');

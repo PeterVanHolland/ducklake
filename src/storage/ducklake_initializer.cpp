@@ -293,8 +293,10 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName();
 	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
 	if (!catalog.VerifySwitchBranch(context)) {
+		// an attach of another connection can clear the flag while this one runs
+		bool lazy_load = catalog.LazyMetadataLoad();
 		auto result = transaction.GetMetadataManager().AttachMetadata(GetAttachQuery());
-		if (result->HasError() && catalog.LazyMetadataLoad() &&
+		if (result->HasError() && lazy_load &&
 		    StringUtil::Contains(StringUtil::Lower(result->GetError()),
 		                         "unrecognized option for postgres attach: lazy_load")) {
 			// a postgres scanner from before the option introspects every table of the schema

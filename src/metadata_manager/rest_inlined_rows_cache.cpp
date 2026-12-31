@@ -61,20 +61,6 @@ static bool HasColumn(const RESTInlinedRows &rows, const string &column_to_read)
 	return false; // LCOV_EXCL_LINE: the cached rows have the columns of the file list of the scan
 }
 
-bool RESTInlinedRowsCache::Covers(const RESTInlinedRowsKey &key, const RESTInlinedField &projection) const {
-	lock_guard<mutex> guard(lock);
-	auto entry = responses.find(key);
-	if (entry == responses.end()) {
-		return false;
-	}
-	for (auto &response : entry->second) {
-		if (response->projection.Covers(projection)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool RESTInlinedRowsCache::HasResponse(const RESTInlinedRowsKey &key) const {
 	lock_guard<mutex> guard(lock);
 	auto entry = responses.find(key);
@@ -93,11 +79,28 @@ bool RESTInlinedRowsCache::HasInlinedRows(idx_t snapshot_id, idx_t table_id, boo
 	return false;
 }
 
+shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::FindResponse(const RESTInlinedRowsKey &key,
+                                                                       const RESTInlinedField &projection) const {
+	lock_guard<mutex> guard(lock);
+	auto entry = responses.find(key);
+	if (entry == responses.end()) {
+		return nullptr;
+	}
+	for (idx_t i = entry->second.size(); i > 0; i--) {
+		if (entry->second[i - 1]->projection.Covers(projection)) {
+			return entry->second[i - 1];
+		}
+	}
+	return nullptr;
+}
+
 shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedRowsKey &key,
                                                               const RESTInlinedField &projection,
-                                                              unique_ptr<RESTInlinedRows> inlined_data) {
+                                                              unique_ptr<RESTInlinedRows> inlined_data,
+                                                              optional_idx max_file_id) {
 	auto response = make_shared_ptr<RESTInlinedRowsResponse>();
 	response->projection = projection;
+	response->max_file_id = max_file_id;
 	if (inlined_data) {
 		response->row_count = inlined_data->rows.rows->Count();
 		response->rows = make_shared_ptr<RESTCachedInlinedRows>();
@@ -105,6 +108,18 @@ shared_ptr<RESTInlinedRowsResponse> RESTInlinedRowsCache::Add(const RESTInlinedR
 	}
 	lock_guard<mutex> guard(lock);
 	auto &entries = responses[key];
+	for (auto &existing : entries) {
+		response->rows_moved |= existing->rows_moved || existing->row_count != response->row_count;
+	}
+	if (max_file_id.IsValid()) {
+		// the rows of a response that has not seen a file of this list moved into it since
+		for (idx_t i = entries.size(); i > 0; i--) {
+			auto &existing = entries[i - 1]->max_file_id;
+			if (!existing.IsValid() || existing.GetIndex() < max_file_id.GetIndex()) {
+				entries.erase_at(i - 1);
+			}
+		}
+	}
 	for (auto &existing : entries) {
 		if (existing->row_count != response->row_count) {
 			response->rows_changed = true;

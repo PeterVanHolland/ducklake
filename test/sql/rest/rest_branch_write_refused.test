@@ -273,11 +273,14 @@ SELECT (SELECT list(i) FROM dev.table_changes('t', 2, 2)), (SELECT list(i ORDER 
 statement ok rest_db:rest_server_con
 CALL ducklake_flush_inlined_data('rest_lake')
 
-# behind the flush dev has the row in a file as well, a second scan and a second read of the changes are refused
-statement error
+# behind the flush dev has the row in a file, a second scan reads it there and a second read of the changes is refused
+statement ok
 INSERT INTO dev.t SELECT i + 10 FROM dev.t
+
+query I
+SELECT list(i ORDER BY i) FROM dev.t
 ----
-The inlined rows of table "t" were flushed to files or expired while this transaction read the table: run the transaction again
+[2, 3, 6, 12, 13, 16]
 
 # a client of main reads on
 query I con1

@@ -1,0 +1,110 @@
+# name: test/sql/rest/rest_flush_during_transaction.test
+# description: A REST transaction reads inlined rows once after another connection or the transaction flushes them
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t(i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+# the transaction loads its snapshot when it begins
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok con1
+BEGIN TRANSACTION
+
+query II con1
+SELECT count(i), sum(i) FROM dl.t
+----
+3	6
+
+# the flush moves the rows into a data file that the snapshot of the transaction reads
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+query II con1
+SELECT count(i), sum(i) FROM dl.t
+----
+3	6
+
+query I con1
+SELECT i FROM dl.t WHERE i > 1 ORDER BY i
+----
+2
+3
+
+statement ok con1
+UPDATE dl.t SET i = i + 10
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(i), sum(i) FROM dl.t
+----
+3	36
+
+# a transaction that flushes its own rows reads each of them once
+statement ok
+CREATE TABLE dl.own(i INTEGER)
+
+statement ok
+INSERT INTO dl.own VALUES (1), (2), (3)
+
+statement ok
+CREATE TABLE dl.other(i INTEGER)
+
+statement ok
+BEGIN TRANSACTION
+
+query II
+SELECT count(i), sum(i) FROM dl.own
+----
+3	6
+
+query III
+CALL ducklake_flush_inlined_data('dl', table_name => 'own')
+----
+main	own	3
+
+query II
+SELECT count(i), sum(i) FROM dl.own
+----
+3	6
+
+statement ok
+INSERT INTO dl.other SELECT i FROM dl.own
+
+statement ok
+CREATE TABLE dl.created AS SELECT i FROM dl.own
+
+statement ok
+INSERT INTO dl.own SELECT i + 100 FROM dl.own
+
+statement ok
+COMMIT
+
+# the served lake stores every value of the three statements once
+query II rest_db:rest_server_con
+SELECT count(i), sum(i) FROM rest_lake.own
+----
+6	312
+
+query II rest_db:rest_server_con
+SELECT count(i), sum(i) FROM rest_lake.other
+----
+3	6
+
+query II rest_db:rest_server_con
+SELECT count(i), sum(i) FROM rest_lake.created
+----
+3	6
+
+include test/template/rest_teardown.test_template

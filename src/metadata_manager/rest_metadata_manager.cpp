@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -370,6 +371,7 @@ static void SetProjection(REQUEST &request, const PLAN &plan) {
 	}
 	auto &projection = plan.projection;
 	if (projection.all) {
+		request.columns = RESTOptional<vector<RESTColumnIdentifier>>();
 		return;
 	}
 	vector<RESTColumnIdentifier> columns;
@@ -383,68 +385,124 @@ RESTMetadataManager::InlinedRowsPlan
 RESTMetadataManager::PlanInlinedRows(const RESTInlinedRowsKey &key,
                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
 	auto wanted = RESTInlinedField::From(projection);
-	if (inlined_rows_cache.Covers(key, wanted)) {
-		return {false, wanted};
+	auto cached = inlined_rows_cache.FindResponse(key, wanted);
+	if (cached) {
+		return {false, wanted, std::move(cached)};
 	}
 	if (inlined_rows_cache.HasResponse(key)) {
 		// other scans of the table need other columns: get all of them, so that no scan has to ask again
 		wanted = RESTInlinedField();
 	}
-	return {true, wanted};
+	return {true, wanted, nullptr};
 }
 
-void RESTMetadataManager::AddInlinedRows(const DuckLakeTableEntry &table, const RESTInlinedRowsKey &key,
-                                         const RESTInlinedField &projection, unique_ptr<RESTInlinedRows> inlined_data) {
-	auto response = inlined_rows_cache.Add(key, projection, std::move(inlined_data));
-	if (response->rows_changed && transaction.GetCatalog().OnBranch()) {
+shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::AddInlinedRows(const DuckLakeTableEntry &table,
+                                                                        const RESTInlinedRowsKey &key,
+                                                                        const RESTInlinedField &projection,
+                                                                        unique_ptr<RESTInlinedRows> inlined_data,
+                                                                        optional_idx max_file_id) {
+	auto response = inlined_rows_cache.Add(key, projection, std::move(inlined_data), max_file_id);
+	VerifyInlinedRows(table, response->rows_changed);
+	return response;
+}
+
+void RESTMetadataManager::VerifyInlinedRows(const DuckLakeTableEntry &table, bool rows_changed) {
+	if (rows_changed && transaction.GetCatalog().OnBranch()) {
 		throw TransactionException("The inlined rows of table %s were flushed to files or expired while this "
 		                           "transaction read the table: run the transaction again",
 		                           table.name);
 	}
 }
 
-RESTSelectResponse RESTMetadataManager::SelectFiles(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                                                    const FilterPushdownInfo *filter_info,
-                                                    optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                                    bool extended) {
+//! Whether a file list has a file that the response has not seen, which a flush of its rows wrote since
+static bool HasNewerFile(const RESTInlinedRowsResponse &response, optional_idx max_file_id) {
+	return max_file_id.IsValid() &&
+	       (!response.max_file_id.IsValid() || response.max_file_id.GetIndex() < max_file_id.GetIndex());
+}
+
+//! The largest id of the listed data files that were written since the snapshot
+template <class T>
+static optional_idx MaxFileId(const vector<T> &files, DuckLakeSnapshot snapshot) {
+	optional_idx result;
+	for (auto &file : files) {
+		// a filter decides which older files are listed, a flush writes a file from the next file id on
+		if (!file.file_id.IsValid() || file.file_id.index < snapshot.next_file_id) {
+			continue;
+		}
+		if (!result.IsValid() || file.file_id.index > result.GetIndex()) {
+			result = file.file_id.index;
+		}
+	}
+	return result;
+}
+
+RESTSelectResponse RESTMetadataManager::SelectFiles(
+    DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
+    optional_ptr<const vector<DuckLakeProjectedColumn>> projection, bool extended,
+    optional_ptr<identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>>> inlined_rows) {
 	RESTSelectRequest request;
 	SetSnapshot(request, snapshot);
 	request.table_id = table.GetTableId().index;
 	request.extended = extended;
-	// the inlined rows of an earlier scan at this snapshot can have the columns already
-	RESTInlinedRowsKey inlined_key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index};
-	auto plan = PlanInlinedRows(inlined_key, projection);
-	SetProjection(request, plan);
 	if (filter_info) {
 		request.filters = make_uniq<RESTScanFilters>(DuckLakeRESTFilters::Write(*filter_info, table));
 	}
-	request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
-	auto response = GetClient().Select(request);
-	transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
-	AddPages<RESTSelectResponse>(
-	    transaction.GetCatalog(), response.page_tokens,
-	    [&](const string &page_token) {
-		    RESTSelectRequest page_request;
-		    page_request.table_id = table.GetTableId().index;
-		    page_request.page_token = page_token;
-		    return GetClient().Select(page_request);
-	    },
-	    [&](RESTSelectResponse &page) {
-		    AppendEntries(response.files, page.files);
-		    AppendEntries(response.extended_files, page.extended_files);
-	    });
-	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data));
+	// the inlined rows of an earlier scan at this snapshot can have the columns already
+	RESTInlinedRowsKey inlined_key {RESTInlinedRowsKind::SCAN, 0, snapshot.snapshot_id, table.GetTableId().index};
+	auto plan = PlanInlinedRows(inlined_key, projection);
+	RESTSelectResponse response;
+	shared_ptr<RESTInlinedRowsResponse> rows_response;
+	while (true) {
+		SetProjection(request, plan);
+		request.known_column_mappings = transaction.GetCatalog().GetLoadedNameMapIds();
+		response = GetClient().Select(request);
+		transaction.GetCatalog().AddNameMaps(std::move(response.column_mappings));
+		AddPages<RESTSelectResponse>(
+		    transaction.GetCatalog(), response.page_tokens,
+		    [&](const string &page_token) {
+			    RESTSelectRequest page_request;
+			    page_request.table_id = table.GetTableId().index;
+			    page_request.page_token = page_token;
+			    return GetClient().Select(page_request);
+		    },
+		    [&](RESTSelectResponse &page) {
+			    AppendEntries(response.files, page.files);
+			    AppendEntries(response.extended_files, page.extended_files);
+		    });
+		auto max_file_id =
+		    extended ? MaxFileId(response.extended_files, snapshot) : MaxFileId(response.files, snapshot);
+		if (plan.fetch) {
+			rows_response =
+			    AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data), max_file_id);
+			break;
+		}
+		if (!HasNewerFile(*plan.cached, max_file_id)) {
+			auto row_count = response.inlined_data ? response.inlined_data->rows.rows->Count() : 0;
+			VerifyInlinedRows(table, row_count != plan.cached->row_count);
+			rows_response = plan.cached;
+			break;
+		}
+		// a flush moved the cached rows into a file of this list, so the rows come with the files again
+		plan = InlinedRowsPlan {true, RESTInlinedField(), nullptr};
+	}
+	if (rows_response->rows_moved) {
+		// throws if the snapshot expired, an expiry removes rows that no file holds
+		GetSnapshotData(snapshot, false, false);
+	}
+	if (inlined_rows) {
+		(*inlined_rows)[InlinedTableName(table.GetTableId(), snapshot.schema_version)] = CommittedRows(*rows_response);
+	}
 	return response;
 }
 
-vector<DuckLakeFileListEntry>
-RESTMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
-                                      const FilterPushdownInfo *filter_info, bool include_local_changes,
-                                      optional_ptr<const vector<DuckLakeProjectedColumn>> projection) {
+vector<DuckLakeFileListEntry> RESTMetadataManager::GetFilesForTable(
+    DuckLakeTableEntry &table, DuckLakeSnapshot snapshot, const FilterPushdownInfo *filter_info,
+    bool include_local_changes, optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
+    optional_ptr<identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>>> inlined_rows) {
 	if (IsTransactionLocal(table.GetTableId())) {
 		return {};
 	}
-	return std::move(SelectFiles(table, snapshot, filter_info, projection, false).files);
+	return std::move(SelectFiles(table, snapshot, filter_info, projection, false, inlined_rows).files);
 }
 
 vector<DuckLakeFileListExtendedEntry>
@@ -469,11 +527,14 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
                                                                           DuckLakeSnapshot start_snapshot,
                                                                           DuckLakeSnapshot snapshot) {
 	unique_ptr<RESTInlinedRows> inlined_data;
+	optional_idx max_file_id;
 	if (key.kind == RESTInlinedRowsKind::SCAN) {
 		RESTSelectRequest request;
 		SetSnapshot(request, snapshot);
 		request.table_id = key.table_id;
-		inlined_data = std::move(GetClient().Select(request).inlined_data);
+		auto response = GetClient().Select(request);
+		max_file_id = MaxFileId(response.files, snapshot);
+		inlined_data = std::move(response.inlined_data);
 	} else {
 		// LCOV_EXCL_START
 		// the change feed fetches the inlined rows that it reads
@@ -485,7 +546,40 @@ shared_ptr<RESTInlinedRowsResponse> RESTMetadataManager::FetchInlinedRows(const 
 		inlined_data = std::move(GetClient().TableChanges(request).inlined_data);
 		// LCOV_EXCL_STOP
 	}
-	return inlined_rows_cache.Add(key, RESTInlinedField(), std::move(inlined_data));
+	return inlined_rows_cache.Add(key, RESTInlinedField(), std::move(inlined_data), max_file_id);
+}
+
+shared_ptr<DuckLakeCommittedInlinedRows> RESTMetadataManager::CommittedRows(RESTInlinedRowsResponse &response) {
+	lock_guard<mutex> guard(response.committed_lock);
+	if (response.committed_rows) {
+		return response.committed_rows;
+	}
+	auto committed = make_shared_ptr<DuckLakeCommittedInlinedRows>();
+	if (response.rows) {
+		auto col_names = InlinedColNames();
+		auto &rows = response.rows->rows;
+		vector<LogicalType> types;
+		for (auto &column : rows.columns) {
+			Identifier name(column.name);
+			auto expression = SQLIdentifier::ToString(name);
+			if (!(name == col_names.row_id) && !(name == col_names.begin_snapshot) &&
+			    !(name == col_names.end_snapshot)) {
+				// the reader of a scan casts the columns of the table the same way
+				expression = CastColumnToTarget(expression, column.type);
+			}
+			committed->columns.push_back(std::move(expression));
+			types.push_back(column.type);
+		}
+		auto &context = *transaction.GetConnection().context;
+		committed->rows = make_shared_ptr<DuckLakeInlinedData>();
+		committed->rows->data = DuckLakeInlinedData::CreateCollection(context, types);
+		lock_guard<mutex> read_guard(response.rows->read_lock);
+		for (auto &chunk : rows.rows.rows->Chunks()) {
+			committed->rows->data->Append(chunk);
+		}
+	}
+	response.committed_rows = committed;
+	return committed;
 }
 
 unique_ptr<QueryResult> RESTMetadataManager::ReadCachedInlinedRows(RESTInlinedRowsKind kind,
@@ -826,7 +920,7 @@ RESTMetadataManager::GetTableChanges(DuckLakeTableEntry &table, DuckLakeSnapshot
 		    AppendEntries(response.insertions, page.insertions);
 		    AppendEntries(response.deletions, page.deletions);
 	    });
-	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data));
+	AddInlinedRows(table, inlined_key, plan.projection, std::move(response.inlined_data), optional_idx());
 	return response;
 }
 

@@ -1,0 +1,75 @@
+# name: test/sql/quack/count_during_flush.test
+# description: A count from the catalog on a Quack catalog counts again after a commit between its two reads
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/count_during_flush', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.other (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100)
+
+statement ok
+INSERT INTO dl.t VALUES (-1), (-2)
+
+# a transaction that starts before the inlined rows are flushed
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.other
+----
+0
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+# the flush committed after the snapshot of the transaction, so its count reads the files and the inlined rows twice
+query I con1
+SELECT count(*) FROM dl.t
+----
+102
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SUM(record_count)%'), count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	2
+
+# a count at the newest snapshot reads them once, and then the newest snapshot once more
+query I
+SELECT count(*) FROM dl.t
+----
+102
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%SUM(record_count)%'), count(*) FILTER (WHERE query LIKE '%MAX(snapshot_id)%')
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+3	4
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM dl.t
+----
+102

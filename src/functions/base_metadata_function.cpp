@@ -1,12 +1,14 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry_retriever.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "common/ducklake_util.hpp"
 #include "common/ducklake_version.hpp"
 #include "storage/ducklake_catalog.hpp"
@@ -119,6 +121,18 @@ BoundAtClause DuckLakeTableFunctionUtil::VersionAtClauseFromValue(const Value &i
 	}
 }
 
+void DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog) {
+	catalog.VerifyWritable();
+	VerifyTransactionWritable(context, catalog);
+}
+
+void DuckLakeTableFunctionUtil::VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog) {
+	if (MetaTransaction::Get(context).IsReadOnly()) {
+		throw TransactionException("Cannot write to database %s - transaction is launched in read-only mode",
+		                           catalog.GetName());
+	}
+}
+
 void DuckLakeTableFunctionUtil::RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input,
                                                      DuckLakeCatalog &catalog, DatabaseModificationType modification) {
 	catalog.VerifyWritable();
@@ -179,50 +193,115 @@ idx_t DuckLakeTableFunctionUtil::SnapshotFromOptions(ClientContext &context, Tab
 	return transaction.GetSnapshot(at_clause.get()).snapshot_id;
 }
 
-void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog) {
+void DuckLakeTableFunctionUtil::RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog,
+                                                    const string &feature) {
 	if (DuckLakeTransaction::Get(context, catalog).GetMetadataManager().IsRemote()) {
-		throw NotImplementedException("DuckLake REST catalogs do not support branches");
+		throw NotImplementedException("DuckLake REST catalogs do not support %s", feature);
 	}
 }
 
-DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input) {
+DuckLakeCatalog &DuckLakeTableFunctionUtil::GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+                                                             const string &feature) {
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	RefuseRemoteCatalog(context, catalog);
+	RefuseRemoteCatalog(context, catalog, feature);
 	if (!catalog.SupportsBranching()) {
-		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), "branches");
+		ThrowUnsupportedByVersion(catalog.GetDuckLakeVersion(), feature);
 	}
 	return catalog;
 }
 
+//! The id of the committed branch a name stands for, main in any case is branch 0
+static idx_t BranchIdFromName(DuckLakeTransaction &transaction, const vector<DuckLakeBranchInfo> &branches,
+                              const string &name) {
+	if (StringUtil::CIEquals(name, "main")) {
+		return 0;
+	}
+	auto branch = DuckLakeBranchChain::FindBranch(branches, name);
+	if (branch && branch->branch_id == DConstants::INVALID_INDEX) {
+		throw InvalidInputException("Branch \"%s\" is %s by this transaction and can be compared after its commit",
+		                            name, transaction.ResetsBranch(name) ? "reset" : "created");
+	}
+	if (transaction.GetMetadataManager().NamesAttachedBranch(name, branches)) {
+		// the name of the attach names its row while the row of its id stands
+		return transaction.GetCatalog().AttachedBranchId();
+	}
+	if (!branch) {
+		throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+	}
+	return branch->branch_id;
+}
+
+//! Refuses a branch whose row is gone from the listing or holds no name any more
+static void VerifyBranchRow(const vector<DuckLakeBranchInfo> &branches, idx_t branch_id, const string &name) {
+	auto branch = DuckLakeBranchChain::FindBranch(branches, branch_id);
+	// a reset leaves the row without its name while another branch continues from it, main needs no name
+	if (branch && (branch_id == 0 || !branch->name.empty())) {
+		return;
+	}
+	// a rebase or a reset leaves the name under another id, a drop leaves no row of the name
+	if (DuckLakeBranchChain::FindBranch(branches, name)) {
+		throw InvalidInputException("Branch \"%s\" was reset by another connection: call the function again", name);
+	}
+	throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
+}
+
 DuckLakeBranchSide DuckLakeTableFunctionUtil::BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
-                                                                  const Value &base_branch) {
+                                                                  const Value &base_branch,
+                                                                  const TableFunctionBindInput &input) {
 	auto name = NameFromInput(base_branch, "Branch");
+	string described;
+	Value option;
+	if (TryGetNonNullOption(input, "branch", "string", option)) {
+		described = NameFromInput(option, "Branch");
+	}
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	// the side ends at the head the transaction reads
 	auto head = transaction.GetNewestVisibleSnapshotId();
 	auto branches = transaction.GetBranches();
-	idx_t base_id = 0;
-	if (!StringUtil::CIEquals(name, "main")) {
-		auto base = DuckLakeBranchChain::FindBranch(branches, name);
-		if (!base) {
-			throw InvalidInputException("A branch with the name \"%s\" does not exist", name);
-		}
-		if (base->branch_id == DConstants::INVALID_INDEX) {
-			throw InvalidInputException(
-			    "Branch \"%s\" is created by this transaction and can be compared after its commit", name);
-		}
-		base_id = base->branch_id;
-	}
+	auto base_id = BranchIdFromName(transaction, branches, name);
+	auto described_id =
+	    described.empty() ? catalog.AttachedBranchId() : BranchIdFromName(transaction, branches, described);
 	// the base can continue from a branch this transaction resets, which the listing leaves out
 	auto dropped = transaction.GetDroppedBranches();
 	branches.insert(branches.end(), dropped.begin(), dropped.end());
-	auto &chain = catalog.AttachedChain();
+	transaction.VerifyAttachedBranchRowIn(branches);
+	bool attached = described_id == catalog.AttachedBranchId();
+	auto chain = attached ? catalog.AttachedChain() : DuckLakeBranchChain::Resolve(branches, described_id);
+	if (!attached) {
+		// the snapshot of the transaction belongs to the attached branch
+		auto described_head = transaction.GetMetadataManager().GetHeadSnapshot(chain);
+		if (!described_head) {
+			// a concurrent drop is named ahead of a chain without a snapshot
+			VerifyBranchRow(transaction.GetMetadataManager().LoadBranches(), described_id, described);
+			throw InvalidInputException("Branch \"%s\" holds no snapshot", described);
+		}
+		head = described_head->snapshot_id;
+	}
 	optional_idx shared;
 	if (!DuckLakeBranchChain::SharedSnapshot(chain, DuckLakeBranchChain::Resolve(branches, base_id), shared)) {
-		throw InvalidInputException("Branch \"%s\" shares no snapshot with the attached branch", name);
+		throw InvalidInputException("Branch \"%s\" shares no snapshot with %s", name,
+		                            attached ? "the attached branch" : "branch \"" + described + "\"");
 	}
 	// one branch shares its head
-	return DuckLakeBranchSide(chain, shared.IsValid() ? shared.GetIndex() : head, head);
+	return DuckLakeBranchSide(std::move(chain), base_id, shared.IsValid() ? shared.GetIndex() : head, head);
+}
+
+void DuckLakeTableFunctionUtil::VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog,
+                                                 const DuckLakeBranchSide &side, const TableFunctionBindInput &input) {
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	if (side.chain.BranchId() == catalog.AttachedBranchId()) {
+		transaction.VerifyAttachedBranchRow();
+		return;
+	}
+	auto branches = transaction.GetMetadataManager().LoadBranches();
+	VerifyBranchRow(branches, side.chain.BranchId(), GetStringOption(input, "branch"));
+	// a merge of the base ahead of the read of the described head gives its commits to the described branch
+	if (side.base_id == catalog.AttachedBranchId()) {
+		// the name of the attach stands for its row while that row stands
+		transaction.VerifyAttachedBranchRowIn(branches);
+		return;
+	}
+	VerifyBranchRow(branches, side.base_id, NameFromInput(input.inputs[1], "Branch"));
 }
 
 DuckLakeCatalog &DuckLakeBaseMetadataFunction::GetCatalog(ClientContext &context, TableFunctionBindInput &input) {
@@ -329,8 +408,8 @@ unique_ptr<GlobalTableFunctionState> DuckLakeRunOnceState::Init(ClientContext &c
 }
 
 static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctionBindInput &input,
-                                            DuckLakeCatalog &catalog) {
-	catalog.VerifyWritable();
+                                            DuckLakeCatalog &catalog, DatabaseModificationType modification) {
+	DuckLakeTableFunctionUtil::RegisterCatalogWrite(context, input, catalog, modification);
 	if (input.inputs[1].IsNull()) {
 		throw InvalidInputException("Table name cannot be NULL");
 	}
@@ -339,9 +418,10 @@ static DuckLakeTableEntry &GetWritableTable(ClientContext &context, TableFunctio
 	                                                   StringValue::Get(input.inputs[1]));
 }
 
-DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input)
+DuckLakeDataFilesBindData::DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+                                                     DatabaseModificationType modification)
     : catalog(DuckLakeBaseMetadataFunction::GetCatalog(context, input)),
-      table(GetWritableTable(context, input, catalog)) {
+      table(GetWritableTable(context, input, catalog, modification)) {
 }
 
 void DuckLakeDataFilesBindData::BindPaths(const Value &input) {

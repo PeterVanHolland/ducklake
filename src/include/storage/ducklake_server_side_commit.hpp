@@ -3,7 +3,12 @@
 #include "common/ducklake_data_file.hpp"
 #include "common/ducklake_snapshot.hpp"
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/list.hpp"
+#include "duckdb/common/map.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/storage/object_cache.hpp"
+#include "storage/ducklake_commit_answers.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -11,6 +16,8 @@
 #include "storage/ducklake_transaction_changes.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <map>
 #include <vector>
 
@@ -21,6 +28,25 @@ struct DuckLakeServerSideCommitResult {
 	int64_t committed_snapshot_id = 0;
 	int64_t committed_schema_version = 0;
 	bool had_flushes = false;
+};
+
+//! The answers to the staged commits of a database, by the metadata schema of a commit and its id
+class DuckLakeCommitRegistry : public ObjectCacheEntry,
+                               public DuckLakeCommitAnswers<pair<string, string>, DuckLakeServerSideCommitResult> {
+public:
+	using commit_key_t = pair<string, string>;
+
+	static string ObjectType() {
+		return "ducklake_commit_registry";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+
+	static shared_ptr<DuckLakeCommitRegistry> Get(ClientContext &context);
 };
 
 //! Executes a DuckLake commit server-side from staged tables.

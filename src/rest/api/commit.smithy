@@ -42,6 +42,12 @@ structure CommitTransactionRequest with [SnapshotReference] {
 
     /// The changes, applied in order, e.g. `[{"create_table": {...}}, {"insert_rows": {...}}]`.
     requests: CommitRequestList = []
+
+    /// An id that the client chooses for the commit, e.g. a UUID.
+    /// A request with an id that the server has answered, or that it still runs, is not run again. It gets the answer
+    /// of the first request with that id, also if that request failed.
+    /// The server remembers the ids of its last commits for ten minutes at most, and not across a restart.
+    commit_id: String
 }
 
 /// The result of a commit.

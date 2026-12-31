@@ -1,6 +1,10 @@
 #include "storage/ducklake_delete_filter.hpp"
+#include "common/ducklake_util.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
+#include "duckdb/common/open_file_info.hpp"
+#include "duckdb/storage/caching_mode.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "storage/ducklake_deletion_vector.hpp"
 #include "storage/ducklake_puffin.hpp"
@@ -81,17 +85,37 @@ idx_t DuckLakeDeleteFilter::Filter(row_t start_row_index, idx_t count, Selection
 	return delete_data->Filter(start_row_index, count, result_sel, snapshot_filter);
 }
 
+static constexpr idx_t PUFFIN_READ_PIECE_BYTES = 2ULL * 1024 * 1024;
+
 DeleteFileScanResult DuckLakeDeleteFilter::ScanDeletionVectorFile(ClientContext &context,
                                                                   const DuckLakeFileData &delete_file,
                                                                   optional_idx snapshot_filter_min,
                                                                   optional_idx snapshot_filter_max) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto file_handle = fs.OpenFile(delete_file.path, FileOpenFlags::FILE_FLAGS_READ);
+	OpenFileInfo file(delete_file.path);
+	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	auto &options = file.extended_info->options;
+	if (delete_file.file_size_bytes > 0) {
+		options["file_size"] = Value::UBIGINT(delete_file.file_size_bytes);
+	}
+	for (auto &option : DuckLakeUtil::UnmodifiedFileOptions()) {
+		options[option.first] = std::move(option.second);
+	}
+	const bool use_cache = ExternalFileCache::Get(context).IsEnabled();
+	FileOpenFlags flags = FileOpenFlags::FILE_FLAGS_READ;
+	if (use_cache) {
+		flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+	}
+	auto file_handle = fs.OpenFile(file, flags);
 	auto file_size = NumericCast<idx_t>(file_handle->GetFileSize());
 
 	// a puffin file can be several times its deletion vector, so count it against memory_limit
 	auto buffer = BufferAllocator::Get(context).Allocate(MaxValue<idx_t>(file_size, 1));
-	file_handle->Read(buffer.get(), file_size);
+	// the cache hands out its blocks pinned, so a file is copied out of it in pieces
+	auto piece_size = use_cache ? PUFFIN_READ_PIECE_BYTES : MaxValue<idx_t>(file_size, 1);
+	for (idx_t offset = 0; offset < file_size; offset += piece_size) {
+		file_handle->Read(buffer.get() + offset, MinValue<idx_t>(piece_size, file_size - offset), offset);
+	}
 
 	DuckLakePuffinReader reader(buffer.get(), file_size, delete_file.path);
 	auto &blobs = reader.Blobs();

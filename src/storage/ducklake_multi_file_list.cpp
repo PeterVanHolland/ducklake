@@ -548,10 +548,9 @@ OpenFileInfo DuckLakeMultiFileList::GetFile(idx_t i) const {
 		}
 		// files written by DuckLake are never modified, the path of an added file can hold another file later
 		if (!file_entry.mapping_id.IsValid()) {
-			extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
-			// etag / last modified time can be set to dummy values
-			extended_info->options["etag"] = Value("");
-			extended_info->options["last_modified"] = Value::TIMESTAMP(timestamp_t(0));
+			for (auto &option : DuckLakeUtil::UnmodifiedFileOptions()) {
+				extended_info->options[option.first] = std::move(option.second);
+			}
 		}
 		if (!file_entry.delete_file.path.empty()) {
 			extended_info->options["has_deletes"] = Value::BOOLEAN(true);

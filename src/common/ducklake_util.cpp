@@ -249,6 +249,15 @@ void DuckLakeUtil::TryRemoveFiles(FileSystem &fs, const vector<string> &paths) {
 	}
 }
 
+vector<pair<string, Value>> DuckLakeUtil::UnmodifiedFileOptions() {
+	vector<pair<string, Value>> options;
+	// etag and last modified time can be dummy values
+	options.emplace_back("etag", Value(""));
+	options.emplace_back("last_modified", Value::TIMESTAMP(timestamp_t(0)));
+	options.emplace_back("validate_external_file_cache", Value::BOOLEAN(false));
+	return options;
+}
+
 bool DuckLakeUtil::IsRemotePath(const string &path) {
 	// one letter in front of the colon is a drive
 	auto slash = path.find_first_of("/\\");

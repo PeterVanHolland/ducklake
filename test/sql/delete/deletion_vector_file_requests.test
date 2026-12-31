@@ -1,0 +1,161 @@
+# name: test/sql/delete/deletion_vector_file_requests.test
+# description: A scan fetches a deletion vector file of an object store once and opens it by its recorded size
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require-env S3_TEST_SERVER_AVAILABLE 1
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/',
+    METADATA_CATALOG 'lake_meta')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (k)
+
+statement ok
+CALL lake.set_option('write_deletion_vectors', true, table_name => 't')
+
+statement ok
+INSERT INTO lake.t SELECT range, range % 4 FROM range(400)
+
+statement ok
+DELETE FROM lake.t WHERE id < 80
+
+query II
+SELECT count(*), count(*) FILTER (delete_file LIKE '%.puffin') FROM ducklake_list_files('lake', 't')
+----
+4	4
+
+statement ok
+CREATE MACRO puffin_requests() AS (
+	SELECT [count(*) FILTER (WHERE request.type = 'GET'), count(*) FILTER (WHERE request.type = 'HEAD')]
+	FROM duckdb_logs_parsed('HTTP') WHERE contains(request.url, '.puffin')
+)
+
+statement ok
+CALL enable_logging('HTTP', storage => 'memory')
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+320	76640
+
+# one GET per file and no HEAD, the catalog holds the size
+query I
+SELECT puffin_requests()
+----
+[4, 0]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+320	76640
+
+# the second scan reads the files from the cache
+query I
+SELECT puffin_requests()
+----
+[0, 0]
+
+# a file above the block size of the cache comes in two pieces
+statement ok
+CREATE TABLE lake.big (x TINYINT)
+
+statement ok
+CALL lake.set_option('write_deletion_vectors', true, table_name => 'big')
+
+statement ok
+INSERT INTO lake.big SELECT 0 FROM range(20000000)
+
+statement ok
+DELETE FROM lake.big WHERE rowid % 10 = 0
+
+query I
+SELECT delete_file_size_bytes > 2097152 FROM ducklake_list_files('lake', 'big')
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(rowid) FROM lake.big
+----
+18000000	180000000000000
+
+query I
+SELECT puffin_requests()
+----
+[2, 0]
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(rowid) FROM lake.big
+----
+18000000	180000000000000
+
+query I
+SELECT puffin_requests()
+----
+[0, 0]
+
+statement ok
+DROP TABLE lake.big
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# without the cache every scan fetches the files, still without a HEAD
+statement ok
+SET enable_external_file_cache=false
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+320	76640
+
+query I
+SELECT puffin_requests()
+----
+[4, 0]
+
+# a recorded size of 0 is looked up
+statement ok
+UPDATE lake_meta.ducklake_delete_file SET file_size_bytes = 0
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files/',
+    METADATA_CATALOG 'lake_meta')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+320	76640
+
+query I
+SELECT puffin_requests()
+----
+[4, 4]

@@ -1,0 +1,64 @@
+# name: test/sql/macros/macro_constant_arguments.test
+# description: Macro calls with a constant cast or a typed literal next to a column
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/macro_constant_arguments')
+
+statement ok
+CREATE TABLE ducklake.t (s VARCHAR, i INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES ('a', 1), ('', 2)
+
+statement ok
+CREATE MACRO ducklake.m2(a, b) AS a || b
+
+statement ok
+CREATE MACRO ducklake.m3(a, b, c) AS a || b || c
+
+query I
+SELECT nullif(i, 1::BIGINT) FROM ducklake.t ORDER BY ALL
+----
+2
+NULL
+
+query I
+SELECT nullif(NULL::VARCHAR, s) FROM ducklake.t
+----
+NULL
+NULL
+
+query I
+SELECT ducklake.m2('x'::VARCHAR, s) FROM ducklake.t ORDER BY ALL
+----
+x
+xa
+
+query I
+SELECT ducklake.m2(DATE '2024-01-01', s) FROM ducklake.t ORDER BY ALL
+----
+2024-01-01
+2024-01-01a
+
+query I
+SELECT ducklake.m3('x'::VARCHAR, 'x'::VARCHAR, s) FROM ducklake.t ORDER BY ALL
+----
+xx
+xxa
+
+statement ok
+DELETE FROM ducklake.t WHERE nullif(s, ''::VARCHAR) IS NULL
+
+query I
+SELECT s FROM ducklake.t
+----
+a

@@ -1,0 +1,120 @@
+# name: test/sql/delete/delete_files_in_parallel.test
+# description: DELETE, UPDATE and MERGE INTO write the delete files of the data files they touch side by side
+# group: [delete]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the memory limit bounds the files of a batch
+statement ok
+SET memory_limit='4GB'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+    (DATA_PATH '{DATA_PATH}/delete_files_in_parallel', DATA_INLINING_ROW_LIMIT 0)
+
+# every partition is one data file
+statement ok
+CREATE TABLE lake.t (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.t SELECT i, i % 16 FROM range(1600) r(i)
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+# one batch holds the delete files of all data files
+statement ok
+DELETE FROM lake.t WHERE i < 32
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 16
+----
+1
+
+# also when each file replaces a delete file
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+UPDATE lake.t SET i = i + 10000 WHERE i BETWEEN 32 AND 63
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 16
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+MERGE INTO lake.t USING (SELECT i FROM range(64, 96) r(i)) s ON t.i = s.i WHEN MATCHED THEN UPDATE SET i = t.i + 20000
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 16
+----
+1
+
+query IIII
+SELECT count(*), sum(i), count(*) FILTER (i >= 20000), (SELECT count(delete_file) FROM ducklake_list_files('lake', 't'))
+FROM lake.t
+----
+1568	2238704	32	16
+
+# a batch holds as many files as fit in an eighth of the memory limit
+statement ok
+CREATE TABLE lake.u (i INTEGER, p INTEGER)
+
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (p)
+
+statement ok
+INSERT INTO lake.u SELECT i, i % 4 FROM range(600000) r(i)
+
+statement ok
+SET memory_limit='200MB'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM lake.t WHERE i BETWEEN 96 AND 127
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC' AND task_count = 2
+----
+8
+
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+1536	2235136
+
+# the deletes of a file count against the limit too
+statement ok
+SET memory_limit='400MB'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+DELETE FROM lake.u WHERE i < 400000
+
+query II
+SELECT count(*) FILTER (task_count = 2), count(*) FILTER (task_count > 2)
+FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'SYNCHRONOUS_ASYNC'
+----
+2	0
+
+query II
+SELECT count(*), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'u')) FROM lake.u
+----
+200000	4

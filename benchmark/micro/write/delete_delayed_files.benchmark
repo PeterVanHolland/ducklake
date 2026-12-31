@@ -1,0 +1,29 @@
+# name: benchmark/micro/write/delete_delayed_files.benchmark
+# description: Delete a tenth of the rows of each of 1000 files with 2 ms per file call, with commit
+# group: [write]
+
+name Delete Delayed Files
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work delete_delayed_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Every open, read and write of a local file waits, the count answers without the delay
+run
+SET GLOBAL debug_local_file_system_delay_ms = 2;
+DELETE FROM lake.frag WHERE id % 10 = 0;
+SET GLOBAL debug_local_file_system_delay_ms = 0;
+SELECT count(*) AS remaining FROM lake.frag;
+
+result_query II
+SELECT remaining, (SELECT delete_file_count FROM ducklake_table_info('lake') WHERE table_name = 'frag') FROM __answer
+----
+1843200	1000

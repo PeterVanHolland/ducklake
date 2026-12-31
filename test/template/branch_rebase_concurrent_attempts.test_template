@@ -12,7 +12,7 @@ CALL ducklake_create_branch('dl', 'dev')
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
 INSERT INTO dev.t VALUES (10)
@@ -38,7 +38,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was dropped\n
+<REGEX>:.*transaction\.\nThe branch "dev" that DuckLake "dev" is attached at was reset: detach and attach it again\s*
 
 statement ok
 CALL disable_logging()
@@ -107,7 +107,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-attempting to rebase branch with name dev - but another transaction has dropped, merged or rebased it already
+attempting to rebase branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 statement ok
 CALL disable_logging()
@@ -141,7 +141,7 @@ CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 statement error con1
 COMMIT
 ----
-attempting to merge branch with name dev - but another transaction has dropped or merged it already
+attempting to merge branch with name dev - but another transaction has dropped, merged, rebased or reset it already
 
 statement ok
 CALL disable_logging()
@@ -239,7 +239,7 @@ FROM meta.ducklake_snapshot_remap
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
-    METADATA_CATALOG 'meta', BRANCH 'dev')
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
 query II
 SELECT (SELECT id FROM dev.current_snapshot()), (SELECT list(i ORDER BY i) FROM dev.t)

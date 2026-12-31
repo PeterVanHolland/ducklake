@@ -299,7 +299,6 @@
         "test/sql/settings/set_option_data_path_absolute_folder.test",
         "test/sql/settings/set_option_data_path_added_spelling.test",
         "test/sql/settings/set_option_data_path_dot_parts.test",
-        "test/sql/table_changes/table_changes_unordered_snapshot_times.test",
         "test/sql/settings/set_option_data_path_other_file.test",
         "test/sql/settings/set_option_data_path_other_store.test",
         "test/sql/stats/json_bounds_other_type.test",

@@ -1,0 +1,132 @@
+# name: test/sql/quack/branch_flush_between_change_feed_reads.test
+# description: The change feed of a branch through Quack sees the rows a concurrent flush of the branch moves to a file
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET threads = 1
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t SELECT range FROM range(3000000)
+
+# dev continues from snapshot 2
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+query I
+SELECT parent_branch_snapshot FROM ducklake_branches('dl') WHERE branch_name = 'dev'
+----
+2
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO dev.t VALUES (-1), (-2)
+
+query I
+SELECT id FROM ducklake_current_snapshot('dev')
+----
+3
+
+concurrentloop threadid 0 2
+
+# thread 0 reads the insertions of the file for seconds before it reads the inlined rows of dev
+onlyif threadid=0
+statement ok
+SELECT CASE WHEN c = 3000002 THEN true ELSE error('the feed read ' || c || ' insertions') END
+FROM (SELECT count(*) AS c FROM ducklake_table_insertions('dev', 'main', 't', 2, 3)
+      WHERE md5(md5(md5(md5(i::VARCHAR)))) <> 'x')
+
+# thread 1 flushes the inlined rows of dev while that scan runs
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 't')
+
+endloop
+
+statement ok
+DELETE FROM dev.t WHERE i >= 0
+
+statement ok
+INSERT INTO dev.t VALUES (-5)
+
+statement ok
+DELETE FROM dev.t WHERE i = -5
+
+statement ok
+INSERT INTO dev.t VALUES (-7)
+
+statement ok
+UPDATE dev.t SET i = -8 WHERE i = -7
+
+query I
+SELECT id FROM ducklake_current_snapshot('dev')
+----
+9
+
+concurrentloop threadid 0 2
+
+# thread 0 reads the deletions of the file for seconds before it reads the changes of the inlined rows of dev
+onlyif threadid=0
+statement ok
+CREATE TABLE changes AS SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dev', 'main', 't', 5, 9)
+WHERE md5(md5(md5(md5(i::VARCHAR)))) <> 'x'
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_flush_inlined_data('dev', table_name => 't')
+
+endloop
+
+query I
+SELECT count(*) FROM changes
+----
+3000005
+
+# the row deleted while inlined and both images of the row updated while inlined
+query IITI
+SELECT snapshot_id, rowid, change_type, i FROM changes WHERE i < 0 ORDER BY snapshot_id, change_type
+----
+6	3000002	insert	-5
+7	3000002	delete	-5
+8	3000003	insert	-7
+9	3000003	update_postimage	-8
+9	3000003	update_preimage	-7
+
+query II
+SELECT (SELECT count(*) FROM ducklake_table_insertions('dev', 'main', 't', 2, 9)),
+       (SELECT count(*) FROM ducklake_table_deletions('dev', 'main', 't', 2, 9))
+----
+3000005	3000002
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

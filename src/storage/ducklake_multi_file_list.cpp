@@ -650,15 +650,15 @@ static void ApplyLocalFileChanges(DuckLakeTransaction &transaction, TableIndex t
 	}
 }
 
-void DuckLakeMultiFileList::AddInlinedDataTables(DuckLakeTransaction &transaction) const {
-	if (read_info.chain) {
-		// the table entry lists the inlined data tables of the attached chain
-		return;
-	}
-	inlined_data_tables =
-	    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+void DuckLakeMultiFileList::AddInlinedDataTables(
+    const identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	for (auto &table : inlined_data_tables) {
-		files.push_back(InlinedDataEntry(table));
+		auto file_entry = InlinedDataEntry(table);
+		auto rows = inlined_rows.find(table.table_name);
+		if (rows != inlined_rows.end()) {
+			file_entry.inlined_rows = rows->second;
+		}
+		files.push_back(std::move(file_entry));
 	}
 }
 
@@ -741,14 +741,55 @@ void DuckLakeMultiFileList::SetScanColumns(const vector<MultiFileColumnDefinitio
 	}
 }
 
+vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ListCommittedFiles(DuckLakeTransaction &transaction,
+                                                                        bool include_file_ids) const {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	switch (read_info.scan_type) {
+	case DuckLakeScanType::SCAN_INSERTIONS:
+		return metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
+		                                           GetProjection(), read_info.chain.get(), include_file_ids);
+	case DuckLakeScanType::SCAN_DELETIONS: {
+		delete_scans =
+		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
+		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
+		vector<DuckLakeFileListEntry> result;
+		for (auto &file : delete_scans) {
+			if (read_info.dated_by_earlier_files &&
+			    file.snapshot_id.GetIndex() >= read_info.start_snapshot->snapshot_id) {
+				// a delete file that began before the start dates its own rows of the scan
+				file.dated_by_earlier_files = true;
+			}
+			DuckLakeFileListEntry file_entry;
+			file_entry.file = file.file;
+			file_entry.row_id_start = file.row_id_start;
+			file_entry.snapshot_id = file.snapshot_id;
+			file_entry.mapping_id = file.mapping_id;
+			file_entry.file_id = file.file_id;
+			// the rows of an inherited partial file past the cap of its writer's segment were never visible
+			file_entry.snapshot_filter_max = file.row_snapshot_max;
+			result.emplace_back(std::move(file_entry));
+		}
+		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);
+		return result;
+	}
+	case DuckLakeScanType::SCAN_TABLE:
+		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
+		                                         read_info.include_local_changes, GetProjection());
+	default:
+		throw InternalException("Unknown DuckLake scan type");
+	}
+}
+
 vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
     DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
+	// a branch attach at READ COMMITTED is read only and scans as at the default level
+	bool reads_latest_commits = metadata_manager.CommitsEachStatement() ||
+	                            (metadata_manager.ShowsConcurrentCommits() && !transaction.GetCatalog().OnBranch());
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
-		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                         read_info.include_local_changes, GetProjection());
+	if (!reads_latest_commits || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
+		return ListCommittedFiles(transaction);
 	}
 	// every query sees the latest commits, so the inlined rows are read first and again if a file was written since
 	for (idx_t attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -758,6 +799,10 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			// the flush can have dropped an inlined table it emptied
 			inlined_data_tables =
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+		}
+		if (!metadata_manager.CommitsEachStatement()) {
+			// one query can take several statements here, so the id is read before the rows instead of with them
+			next_file_id = metadata_manager.GetSnapshot()->next_file_id;
 		}
 		for (auto &table : inlined_data_tables) {
 			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);
@@ -773,8 +818,7 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			inlined_rows[table.table_name] =
 			    DuckLakeInlinedDataReader::ReadCommittedRows(read_info, table.table_name, columns, next_file_id);
 		}
-		auto result = metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
-		                                                read_info.include_local_changes, GetProjection());
+		auto result = ListCommittedFiles(transaction, true);
 		// without inlined rows a flush cannot move any, main checks its own files and a branch every listed file
 		bool on_branch = transaction.GetCatalog().OnBranch();
 		bool written_since = next_file_id.IsValid() &&
@@ -818,14 +862,7 @@ void DuckLakeMultiFileList::GetFilesForTable() const {
 		transaction_row_start += file.row_count;
 		files.emplace_back(std::move(file_entry));
 	}
-	for (auto &table : inlined_data_tables) {
-		auto file_entry = InlinedDataEntry(table);
-		auto rows = inlined_rows.find(table.table_name);
-		if (rows != inlined_rows.end()) {
-			file_entry.inlined_rows = rows->second;
-		}
-		files.push_back(std::move(file_entry));
-	}
+	AddInlinedDataTables(inlined_rows);
 	if (transaction_local_data) {
 		// we have transaction local inlined data - create the dummy file entry
 		DuckLakeFileListEntry file_entry;
@@ -842,32 +879,21 @@ void DuckLakeMultiFileList::GetTableChanges() const {
 	}
 	auto transaction_ref = read_info.GetTransaction();
 	auto &transaction = *transaction_ref;
-	auto &metadata_manager = transaction.GetMetadataManager();
-	if (read_info.scan_type == DuckLakeScanType::SCAN_INSERTIONS) {
-		files = metadata_manager.GetTableInsertions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                            GetProjection(), read_info.chain.get());
+	identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> inlined_rows;
+	if (read_info.chain) {
+		// the table entry lists the inlined data tables of the attached chain
+		files = ListCommittedFiles(transaction);
+	} else if (transaction.GetMetadataManager().IsRemote() || read_info.dated_by_earlier_files) {
+		// a remote list returns the inlined rows with it, a revert refuses inlined rows that a flush could move
+		files = ListCommittedFiles(transaction);
+		inlined_data_tables =
+		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
 	} else {
-		delete_scans =
-		    metadata_manager.GetTableDeletions(read_info.table, *read_info.start_snapshot, read_info.snapshot,
-		                                       read_info.include_local_changes, GetProjection(), read_info.chain.get());
-		for (auto &file : delete_scans) {
-			if (read_info.dated_by_earlier_files &&
-			    file.snapshot_id.GetIndex() >= read_info.start_snapshot->snapshot_id) {
-				// a delete file that began before the start dates its own rows of the scan
-				file.dated_by_earlier_files = true;
-			}
-			DuckLakeFileListEntry file_entry;
-			file_entry.file = file.file;
-			file_entry.row_id_start = file.row_id_start;
-			file_entry.snapshot_id = file.snapshot_id;
-			file_entry.mapping_id = file.mapping_id;
-			// the rows of an inherited partial file past the cap of its writer's segment were never visible
-			file_entry.snapshot_filter_max = file.row_snapshot_max;
-			files.emplace_back(std::move(file_entry));
-		}
-		DuckLakeMetadataManager::SetPreviousDeleteFiles(delete_scans);
+		inlined_data_tables =
+		    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+		files = ReadCommittedFiles(transaction, inlined_rows);
 	}
-	AddInlinedDataTables(transaction);
+	AddInlinedDataTables(inlined_rows);
 }
 
 bool DuckLakeMultiFileList::CanUseGlobalStats() const {

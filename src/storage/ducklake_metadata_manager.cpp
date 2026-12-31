@@ -6244,7 +6244,7 @@ vector<DuckLakeFileListEntry>
 DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot,
                                             DuckLakeSnapshot end_snapshot,
                                             optional_ptr<const vector<DuckLakeProjectedColumn>> projection,
-                                            optional_ptr<const DuckLakeBranchChain> read_chain) {
+                                            optional_ptr<const DuckLakeBranchChain> read_chain, bool include_file_ids) {
 	auto table_id = table.GetTableId();
 	auto &chain = ReadChain(read_chain);
 	bool on_branch = chain.OnBranch();
@@ -6254,6 +6254,9 @@ DuckLakeMetadataManager::GetTableInsertions(DuckLakeTableEntry &table, DuckLakeS
 	if (on_branch) {
 		// the segment of the add event bounds the rows of an inherited partial file
 		select_list += ", data.begin_segment";
+	}
+	if (include_file_ids) {
+		select_list += ", data.data_file_id";
 	}
 	// Files either match the exact snapshot range
 	// Or they have partial_max set, which means they are a file with many snapshot ids, and might contain
@@ -6300,6 +6303,9 @@ WHERE data.table_id=%d AND data.begin_snapshot <= {SNAPSHOT_ID} AND (
 		optional_idx begin_segment;
 		if (on_branch) {
 			begin_segment = row.GetValue<idx_t>(col_idx++);
+		}
+		if (include_file_ids) {
+			file_entry.file_id = DataFileIndex(row.GetValue<idx_t>(col_idx++));
 		}
 		if (partial_max.IsValid()) {
 			// the rows of an inherited partial file dated past the cap of its writer's segment were never visible

@@ -41,6 +41,27 @@ EXPLAIN ANALYZE SELECT count(*) FROM legacy.dates WHERE ts IS NULL
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1.*
 
+# a list of more than 20 values is looked up in the statistics, which leaves the same files out
+statement ok
+SET VARIABLE days = (SELECT string_agg('''' || day::DATE || '''', ', ')
+    FROM range(DATE '2019-12-20', DATE '2020-01-10', INTERVAL 1 DAY) r(day))
+
+statement ok
+SET VARIABLE ids = (SELECT string_agg(id::VARCHAR, ', ') FROM range(2, 30) r(id))
+
+query IIII
+SELECT (SELECT list(id ORDER BY id) FROM query('FROM legacy.dates WHERE ts IS NULL OR ts IN (' || getvariable('days') || ')')),
+       (SELECT count(*) FROM query('FROM legacy.dates WHERE ts IN (' || getvariable('days') || ')')),
+       (SELECT list(id ORDER BY id) FROM query('FROM legacy.dates WHERE ts IS NULL AND id IN (' || getvariable('ids') || ')')),
+       (SELECT list(id ORDER BY id) FROM query('FROM legacy.defaults WHERE ts IN (' || getvariable('days') || ')'))
+----
+[0, 1, 2]	0	[2]	[0, 1, 2]
+
+query II
+EXPLAIN ANALYZE FROM query('FROM legacy.dates WHERE ts IS NULL OR ts IN (' || getvariable('days') || ')')
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
 # the other column keeps its statistics
 query II
 SELECT DISTINCT (stats(id)).max, (stats(ts)).has_null FROM legacy.dates

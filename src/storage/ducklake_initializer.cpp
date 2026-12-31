@@ -61,6 +61,12 @@ string DuckLakeInitializer::GetAttachOptions() {
 	if (options.hide_metadata_catalog) {
 		attach_options.push_back("HIDDEN true");
 	}
+	// the busy timeout is an option of the SQLite scanner, an explicit META_BUSY_TIMEOUT takes precedence
+	bool is_sqlite = ExtensionHelper::ApplyExtensionAlias(metadata_type) == "sqlite_scanner";
+	bool user_set_busy_timeout = options.metadata_parameters.find("busy_timeout") != options.metadata_parameters.end();
+	if (is_sqlite && !user_set_busy_timeout) {
+		attach_options.push_back(StringUtil::Format("BUSY_TIMEOUT %llu", options.busy_timeout));
+	}
 
 	if (attach_options.empty()) {
 		return string();

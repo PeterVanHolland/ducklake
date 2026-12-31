@@ -4306,7 +4306,7 @@ void DuckLakeMetadataManager::SkipEmptyInlinedTables(vector<DuckLakeInlinedTable
 	for (idx_t first = 0; first < inlined_tables.size(); first += MAX_INLINED_TABLES_PER_PROBE) {
 		auto last = MinValue<idx_t>(first + MAX_INLINED_TABLES_PER_PROBE, inlined_tables.size());
 		auto result = Query(InlinedTablesWithRowsQuery(inlined_tables, first, last));
-		result->ThrowIfError("Failed to get the inlined data tables with rows from DuckLake: ");
+		CheckInlinedDataReadError(*result, Identifier());
 		for (auto &row : *result) {
 			with_rows.insert(row.GetValue<idx_t>(0));
 		}

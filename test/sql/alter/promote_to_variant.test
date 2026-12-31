@@ -1,0 +1,157 @@
+# name: test/sql/alter/promote_to_variant.test
+# description: only a NULL column changes its type to VARIANT
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/ducklake_promote_to_variant.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_promote_to_variant')
+
+statement ok
+USE ducklake
+
+# a column that can hold values does not widen to a VARIANT
+foreach type INTEGER DECIMAL(10,2) VARCHAR TIMESTAMPTZ JSON GEOMETRY
+
+statement ok
+CREATE OR REPLACE TABLE other (c {type}, m MAP({type}, VARCHAR), s STRUCT(a {type}), l {type}[]);
+
+statement error
+ALTER TABLE other ALTER c SET DATA TYPE VARIANT
+----
+only widening type promotions are allowed
+
+statement error
+ALTER TABLE other ALTER m SET DATA TYPE MAP(VARIANT, VARCHAR)
+----
+only widening type promotions are allowed
+
+statement error
+ALTER TABLE other ALTER s SET DATA TYPE STRUCT(a VARIANT)
+----
+only widening type promotions are allowed
+
+statement error
+ALTER TABLE other ALTER l SET DATA TYPE VARIANT[]
+----
+only widening type promotions are allowed
+
+endloop
+
+# nor to a UNION that has its type
+statement ok
+CREATE OR REPLACE TABLE other (c INTEGER, n "NULL");
+
+statement error
+ALTER TABLE other ALTER c SET DATA TYPE UNION(a INTEGER, b VARCHAR)
+----
+only widening type promotions are allowed
+
+# a UNION is a nested type
+statement error
+ALTER TABLE other ALTER n SET DATA TYPE UNION(a INTEGER, b VARCHAR)
+----
+promoting a NULL column to a nested type is not supported
+
+foreach inline_limit 0 10
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', '{inline_limit}');
+
+# a NULL column can become VARIANT
+statement ok
+CREATE OR REPLACE TABLE t (id INTEGER, n "NULL");
+
+statement ok
+INSERT INTO t VALUES (1, NULL), (2, NULL);
+
+statement ok
+ALTER TABLE t ALTER n SET DATA TYPE VARIANT
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE t)
+----
+id	INTEGER
+n	VARIANT
+
+statement ok
+INSERT INTO t VALUES (3, 30::VARIANT), (4, 'forty'::VARIANT), (5, {'a': 1}::VARIANT);
+
+query III
+SELECT id, n, variant_typeof(n) FROM t ORDER BY id
+----
+1	NULL	VARIANT_NULL
+2	NULL	VARIANT_NULL
+3	30	INT32
+4	forty	VARCHAR
+5	{'a': 1}	OBJECT(a)
+
+query III
+SELECT count(*), count(n), count(*) FILTER (WHERE n IS NULL) FROM t
+----
+5	3	2
+
+query I
+SELECT id FROM t WHERE n::VARCHAR = 'forty'
+----
+4
+
+statement ok
+UPDATE t SET n = 10::VARIANT WHERE id = 1
+
+statement ok
+DELETE FROM t WHERE id = 2
+
+statement ok
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+query II
+SELECT id, n FROM t ORDER BY id
+----
+1	10
+3	30
+4	forty
+5	{'a': 1}
+
+# also a field of a struct, an element of a list and a value of a map
+statement ok
+CREATE OR REPLACE TABLE nested (id INTEGER, s STRUCT(x "NULL", y INTEGER), l "NULL"[], m MAP(VARCHAR, "NULL"));
+
+statement ok
+INSERT INTO nested VALUES (1, {'x': NULL, 'y': 1}, [NULL, NULL], MAP {'k': NULL}), (2, NULL, NULL, NULL);
+
+statement ok
+ALTER TABLE nested ALTER s SET DATA TYPE STRUCT(x VARIANT, y INTEGER)
+
+statement ok
+ALTER TABLE nested ALTER l SET DATA TYPE VARIANT[]
+
+statement ok
+ALTER TABLE nested ALTER m SET DATA TYPE MAP(VARCHAR, VARIANT)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE nested)
+----
+id	INTEGER
+s	STRUCT(x VARIANT, y INTEGER)
+l	VARIANT[]
+m	MAP(VARCHAR, VARIANT)
+
+query IIII
+SELECT id, s, l, m FROM nested ORDER BY id
+----
+1	{'x': NULL, 'y': 1}	[NULL, NULL]	{k=NULL}
+2	NULL	NULL	NULL
+
+endloop

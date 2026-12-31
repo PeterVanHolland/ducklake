@@ -235,11 +235,11 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'duckdb' THEN statements = 2 AND cache_clears = 0
            WHEN 'sqlite' THEN statements = 2 AND cache_clears = 0
            WHEN 'postgres' THEN statements = 2 AND cache_clears = 0
-           WHEN 'quack' THEN statements = 3 AND cache_clears = 1 AND one_call AND clear_follows END
-FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
+           WHEN 'quack' THEN statements = 4 AND cache_clears = 1 AND one_call AND clear_follows END
+FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%refresh_catalog := true%') AS cache_clears,
              count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%CREATE TABLE IF NOT EXISTS %'
                               AND query LIKE '%ducklake_inlined_delete_2 VALUES %COMMIT;%') = 1 AS one_call,
-             max(position) FILTER (WHERE query LIKE '%quack_clear_cache()%')
+             max(position) FILTER (WHERE query LIKE '%refresh_catalog := true%')
                  > max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS clear_follows
       FROM attach_statements('dev'))
 ----
@@ -671,11 +671,11 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'duckdb' THEN statements = 2 AND cache_clears = 0
            WHEN 'sqlite' THEN statements = 2 AND cache_clears = 0
            WHEN 'postgres' THEN statements = 2 AND cache_clears = 0
-           WHEN 'quack' THEN statements = 3 AND cache_clears = 1 AND one_call AND clear_follows END
-FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
+           WHEN 'quack' THEN statements = 4 AND cache_clears = 1 AND one_call AND clear_follows END
+FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%refresh_catalog := true%') AS cache_clears,
              count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%CREATE TABLE IF NOT EXISTS %'
                               AND query LIKE '%ducklake_inlined_delete_1 VALUES %COMMIT;%') = 1 AS one_call,
-             max(position) FILTER (WHERE query LIKE '%quack_clear_cache()%')
+             max(position) FILTER (WHERE query LIKE '%refresh_catalog := true%')
                  > max(position) FILTER (WHERE query LIKE '%INSERT INTO %ducklake_snapshot_changes %') AS clear_follows
       FROM attach_statements('dev'))
 ----

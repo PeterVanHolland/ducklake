@@ -248,6 +248,8 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! That DuckLake, null if there is none
+	shared_ptr<AttachedDatabase> GetMetadataCatalogUser();
 	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
 	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
 	bool IsInitialized() const {

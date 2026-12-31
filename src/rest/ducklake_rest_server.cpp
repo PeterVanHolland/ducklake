@@ -748,6 +748,11 @@ optional_ptr<DuckLakeRESTServer> DuckLakeRESTServerRegistry::GetServer(const str
 	return entry->second.get();
 }
 
+bool DuckLakeRESTServerRegistry::HasServers() {
+	lock_guard<mutex> guard(lock);
+	return !servers.empty();
+}
+
 //===--------------------------------------------------------------------===//
 // Functions
 //===--------------------------------------------------------------------===//

@@ -689,6 +689,7 @@ public:
 	void VerifyNoCommitBesideMigration();
 	//! The names of the tables of the metadata catalog
 	virtual vector<string> GetMetadataTableNames();
+	virtual bool HasMetadataTable(const string &table_name);
 	//! The contents of a table of the metadata catalog
 	virtual unique_ptr<QueryResult> ReadMetadataTable(const string &table_name);
 

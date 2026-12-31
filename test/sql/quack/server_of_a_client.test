@@ -1,0 +1,208 @@
+# name: test/sql/quack/server_of_a_client.test
+# description: the process of the metadata server is a client of a server in the process of the DuckLake
+# group: [quack]
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require ducklake
+
+require parquet
+
+require httpfs
+
+require quack
+
+statement ok
+CREATE MACRO on_server(sql) AS TABLE FROM quack_query('{DUCKLAKE_CONNECTION}', sql)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+# a DuckLake in the process of the metadata server changes nothing while no other process uses this one
+statement ok
+FROM on_server('ATTACH ''ducklake:{TEST_DIR}/{BASE_TEST_NAME}.ducklake'' AS neighbour (
+    DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_neighbour'')')
+
+statement ok
+CREATE TABLE lake.a (i INTEGER)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_1_1
+----
+0
+
+statement ok
+FROM on_server('DETACH neighbour')
+
+# neither does a server in this process that the metadata server does not use
+statement ok
+SET VARIABLE rest_server = (SELECT listen_uri FROM ducklake_rest_serve('lake', token := 'a token of this test'))
+
+statement ok
+CREATE TABLE lake.b (i INTEGER)
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_data_2_2
+----
+0
+
+# each DuckLake asks what the server can do, here the first one gets no answer
+statement ok
+FROM on_server('CREATE MACRO no_functions(id, query) AS NOT contains(query, ''duckdb_functions()'')')
+
+statement ok
+FROM on_server('SET GLOBAL quack_authorization_function = ''no_functions''')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS first (METADATA_CATALOG 'meta_first')
+
+statement ok
+FROM on_server('RESET GLOBAL quack_authorization_function')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS second (METADATA_CATALOG 'meta_first')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+INSERT INTO first.b VALUES (1)
+
+statement ok
+INSERT INTO second.b VALUES (2)
+
+query II
+SELECT catalog, count(*) FILTER (query LIKE '%ducklake_commit(%') FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog IN ('first', 'second') GROUP BY catalog ORDER BY catalog
+----
+first	0
+second	1
+
+statement ok
+DETACH second
+
+# the metadata server lists the DuckLake through the REST server
+statement ok
+FROM on_server('ATTACH ''ducklake:rest:' || getvariable('rest_server') || ''' AS served (META_TOKEN ''a token of this test'')')
+
+statement ok
+CREATE TABLE lake.c (i INTEGER)
+
+statement ok
+INSERT INTO lake.c VALUES (1), (2)
+
+query I
+FROM on_server('SELECT count(*) FROM served.c')
+----
+2
+
+query I
+SELECT count(*) FROM ducklake_metadata_table('lake', 'ducklake_inlined_data_3_3')
+----
+2
+
+# then the next one over the same metadata catalog takes the answer over
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS third (METADATA_CATALOG 'meta_first')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fourth (METADATA_CATALOG 'meta')
+
+statement ok
+INSERT INTO third.c VALUES (3)
+
+statement ok
+INSERT INTO fourth.c VALUES (4)
+
+query II
+SELECT catalog, count(*) FILTER (query LIKE '%ducklake_commit(%') FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE catalog IN ('third', 'fourth') GROUP BY catalog ORDER BY catalog
+----
+fourth	1
+third	0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+DETACH third
+
+statement ok
+DETACH fourth
+
+query I
+SELECT i FROM lake.c ORDER BY i
+----
+1
+2
+3
+4
+
+# the metadata catalog does not list a metadata schema that an ATTACH has created
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS fifth (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_fifth', METADATA_CATALOG 'meta', METADATA_SCHEMA 'fifth')
+
+query I
+SELECT count(*) FROM ducklake_metadata_table('fifth', 'ducklake_snapshot')
+----
+1
+
+statement ok
+DETACH fifth
+
+statement ok
+FROM on_server('DETACH served')
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_server'), '^(.*://[^/]+)', 1))
+
+statement ok
+SET VARIABLE server = (SELECT listen_uri FROM quack_serve('quack:localhost:0', token := 'a token of this test'))
+
+# the metadata server loads the catalog of an attached Quack database again while it lists its databases
+statement ok
+FROM on_server('ATTACH ''' || getvariable('server') || ''' AS plain (TOKEN ''a token of this test'')')
+
+statement ok
+FROM on_server('FROM quack_query_by_name(''plain'', ''SELECT 1'', refresh_catalog := true)')
+
+statement ok
+CREATE TABLE lake.d (i INTEGER)
+
+statement ok
+FROM on_server('DETACH plain')
+
+# both processes serve the metadata of a DuckLake of the other one
+statement ok
+FROM on_server('ATTACH ''ducklake:' || getvariable('server') || ''' AS other (
+    DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_other'', META_TOKEN ''a token of this test'')')
+
+concurrentloop threadid 0 2
+
+loop i 0 20
+
+onlyif threadid=0
+statement ok
+CREATE TABLE lake.t{i} (i INTEGER)
+
+onlyif threadid=1
+statement ok
+FROM on_server('CREATE TABLE other.t{i} (i INTEGER)')
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+24
+
+query I
+FROM on_server('SELECT count(*) FROM duckdb_tables() WHERE database_name = ''other''')
+----
+20
+
+statement ok
+FROM on_server('DETACH other')

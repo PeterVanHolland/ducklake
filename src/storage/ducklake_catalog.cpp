@@ -2166,8 +2166,12 @@ void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool
 }
 
 bool DuckLakeCatalog::SharesMetadataCatalog() {
+	return GetMetadataCatalogUser() != nullptr;
+}
+
+shared_ptr<AttachedDatabase> DuckLakeCatalog::GetMetadataCatalogUser() {
 	if (!attached_catalogs) {
-		return false;
+		return nullptr;
 	}
 	auto &db_manager = DatabaseManager::Get(GetDatabase());
 	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
@@ -2183,10 +2187,10 @@ bool DuckLakeCatalog::SharesMetadataCatalog() {
 		lookups.emplace_back();
 		lookups.back() = db_manager.GetDatabase(other.GetAttached().GetName());
 		if (lookups.back().get() == &other.GetAttached()) {
-			return true;
+			return lookups.back();
 		}
 	}
-	return false;
+	return nullptr;
 }
 
 bool DuckLakeCatalog::UnregisterCatalog() {

@@ -1388,6 +1388,10 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto &col = table_info.columns.GetColumnMutable(GetColumnIndex(info.column_path[0]));
 	auto field_index = GetFieldId(col.Physical()).GetFieldIndex();
 	col.SetDefaultValue(std::move(info.expression));
+	// an INSERT or UPDATE binds the default of every column, so a default that does not bind is refused here
+	vector<unique_ptr<Expression>> bound_default;
+	Binder::CreateBinder(context)->BindDefaultValue(col, bound_default, ParentCatalog().GetName().GetIdentifierName(),
+	                                                ParentSchema().GetSchemaPath());
 	// ADD COLUMN with an expression default arrives as ADD COLUMN, UPDATE and SET DEFAULT
 	bool new_column = AddedColumn(field_index);
 

@@ -1,0 +1,201 @@
+# name: test/sql/migration/table_changes_rewrite_lost_files.test
+# description: the change feed reads a rewrite as a change when an earlier version expired the files that it ended
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6. Each table got inserts, a change, a rewrite and an insert. Then DuckDB 1.5.6 expired the
+# snapshots 5, 8, 9, 13, 18, 19, 20, 25, 29, 30, 37, 43 and 44, which removed delete files of the eight rewrites and
+# four of the data files they ended. Last it merged the files of two tables in the snapshots 47 and 48
+unzip data/old_ducklake/rewrite_lost_files.db.gz {TEST_DIR}/rewrite_lost_files.db
+
+unzip data/old_ducklake/rewrite_lost_files.db.gz {TEST_DIR}/rewrite_lost_files_migrated.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rewrite_lost_files.db' AS lake
+(DATA_PATH 'data/old_ducklake/rewrite_lost_files/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rewrite_lost_files_migrated.db' AS migrated
+(DATA_PATH 'data/old_ducklake/rewrite_lost_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT value FROM lake.options() WHERE option_name = 'version'),
+	(SELECT value FROM migrated.options() WHERE option_name = 'version')
+----
+1.0	2.0-dev1
+
+foreach catalog lake migrated
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM {catalog}.snapshots() WHERE snapshot_id <= 22
+----
+[0, 1, 2, 3, 4, 6, 7, 10, 11, 12, 14, 15, 16, 17, 21, 22]
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id) FROM {catalog}.snapshots() WHERE snapshot_id > 22
+----
+[23, 24, 26, 27, 28, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 45, 46, 47, 48]
+
+# the DELETE of snapshot 5 is gone with its delete file, the rewrite of snapshot 6 holds it. The rows of the file that
+# the rewrite ended go at the first snapshot after the last one that is left
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('deleted', 4, 7) WHERE snapshot_id > 4
+ORDER BY ALL
+----
+5	0	delete	1	one
+5	1	delete	2	two
+5	2	delete	3	three
+6	0	insert	1	one
+6	2	insert	3	three
+7	3	insert	4	four
+
+query I
+SELECT list((rowid, a) ORDER BY rowid) FROM {catalog}.deleted AT (VERSION => 7)
+----
+[(0, 1), (2, 3), (3, 4)]
+
+# the INSERT of snapshot 8 is gone with its data file, the rows are those the rewrite of snapshot 10 wrote
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('inserted', 7, 11) WHERE snapshot_id > 7
+ORDER BY ALL
+----
+10	0	insert	1	one
+10	2	insert	3	three
+11	3	insert	4	four
+
+# the old row of the UPDATE of snapshot 13 goes in front of the insert of its new version
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('updated', 12, 15) WHERE snapshot_id > 12
+ORDER BY ALL
+----
+13	0	delete	1	one
+13	1	update_postimage	2	TWO
+13	1	update_preimage	2	two
+13	2	delete	3	three
+14	0	insert	1	one
+14	2	insert	3	three
+15	4	insert	4	four
+
+query I
+SELECT list((rowid, v) ORDER BY rowid) FROM {catalog}.updated AT (VERSION => 15)
+----
+[(0, one), (1, TWO), (2, three), (4, four)]
+
+# the rewrite of snapshot 21 wrote three rows and the file that is left of the two it ended has three rows
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('two_files', 17, 22) WHERE snapshot_id > 17
+ORDER BY ALL
+----
+18	0	delete	1	one
+18	1	delete	2	two
+18	2	delete	3	three
+21	0	insert	1	one
+21	2	insert	3	three
+21	5	insert	6	six
+22	6	insert	7	seven
+
+# the merge put the rows that the rewrite of snapshot 26 wrote into a file of the snapshots 26 and 27
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('merged_deleted', 24, 27)
+WHERE snapshot_id > 24 ORDER BY ALL
+----
+25	0	delete	1	one
+25	1	delete	2	two
+25	2	delete	3	three
+26	0	insert	1	one
+26	2	insert	3	three
+27	3	insert	4	four
+
+# none of the files that the rewrite of snapshot 31 ended is left, and the rows that it wrote are in a merged file
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('merged_inserted', 28, 32)
+WHERE snapshot_id > 28 ORDER BY ALL
+----
+31	0	insert	1	one
+31	2	insert	3	three
+32	3	insert	4	four
+
+# the rewrite of snapshot 38 ended a merged file, whose rows are of the snapshots 34 and 35
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('several', 36, 39) WHERE snapshot_id > 36
+ORDER BY ALL
+----
+37	0	delete	1	one
+37	1	update_postimage	2	TWO
+37	1	update_preimage	2	two
+37	2	delete	3	three
+38	0	insert	1	one
+38	2	insert	3	three
+39	4	insert	4	four
+
+# one of the two files that the rewrite of snapshot 45 ended is gone, the other one has its delete file
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('one_of_two', 42, 46) WHERE snapshot_id > 42
+ORDER BY ALL
+----
+43	0	delete	1	one
+43	2	delete	3	three
+45	0	insert	1	one
+45	2	insert	3	three
+45	3	insert	4	four
+45	5	insert	6	six
+46	6	insert	7	seven
+
+query II
+SELECT (SELECT count(*) FROM {catalog}.table_changes('merged_deleted', 26, 27)),
+	(SELECT count(*) FROM {catalog}.table_changes('merged_inserted', 31, 32))
+----
+1	1
+
+# the changes that a rewrite lost are before a range that begins at the rewrite
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('deleted', 6, 7) ORDER BY ALL
+----
+7	3	insert	4	four
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM {catalog}.table_changes('updated', 14, 15) ORDER BY ALL
+----
+15	4	insert	4	four
+
+query I
+SELECT count(*) FROM ducklake_table_deletions('{catalog}', 'main', 'deleted', 6, 7)
+----
+0
+
+endloop
+
+# after an expiry of the snapshot that wrote the file, the rows that the rewrite ended go after their insert
+statement ok
+CALL ducklake_expire_snapshots('migrated', versions => [4, 35, 36])
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM migrated.table_changes('deleted', 3, 7) WHERE snapshot_id > 3
+ORDER BY ALL
+----
+4	0	insert	1	one
+4	1	insert	2	two
+4	2	insert	3	three
+5	0	delete	1	one
+5	1	delete	2	two
+5	2	delete	3	three
+6	0	insert	1	one
+6	2	insert	3	three
+7	3	insert	4	four
+
+# the rows of the merged file go after the last insert of one of them
+query IIIII
+SELECT snapshot_id, rowid, change_type, a, v FROM migrated.table_changes('several', 34, 39) WHERE snapshot_id > 34
+ORDER BY ALL
+----
+35	2	insert	3	three
+36	0	delete	1	one
+36	1	delete	2	two
+36	2	delete	3	three
+37	1	insert	2	TWO
+38	0	insert	1	one
+38	2	insert	3	three
+39	4	insert	4	four

@@ -615,8 +615,9 @@ public:
 	                            vector<DuckLakeDeleteScanEntry> &files, const vector<idx_t> &copied_entries,
 	                            const DuckLakeBranchChain &chain);
 	//! The snapshots of the range that rewrote data files of the table and still exist, memoized for the attached chain
-	set<idx_t> GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	DuckLakeRewriteSnapshots GetTableRewriteSnapshots(TableIndex table_id, DuckLakeSnapshot start_snapshot,
+	                                                  DuckLakeSnapshot snapshot,
+	                                                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
 	void ClearRewriteSnapshotsMemo();
 	virtual vector<DuckLakeFileListExtendedEntry>
@@ -1487,6 +1488,10 @@ protected:
 	//! The snapshots of the range in the chain that recorded a rewrite of the table and still exist
 	virtual string GetRewriteSnapshotsQuery(TableIndex table_id, idx_t first_snapshot, idx_t last_snapshot,
 	                                        const DuckLakeBranchChain &chain) const;
+	//! Reads into the verdicts which of the rewrites of the chain lost files to an expiry
+	void ReadLostFiles(TableIndex table_id, DuckLakeSnapshot snapshot, const set<idx_t> &rewrite_snapshots,
+	                   optional_ptr<const DuckLakeBranchChain> read_chain,
+	                   map<pair<idx_t, idx_t>, DuckLakeLostFiles> &verdicts);
 	//! Excludes the files a rewrite ended while the rewrite snapshot exists, the change feed reads its changes
 	string RewrittenFilesFilter();
 
@@ -1683,7 +1688,9 @@ protected:
 	bool rebuilds_snapshots = false;
 	bool read_file_counts = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
-	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
+	map<pair<idx_t, pair<idx_t, idx_t>>, DuckLakeRewriteSnapshots> rewrite_snapshots_memo;
+	//! What an expiry left of the files that a (table, rewrite snapshot) ended
+	map<pair<idx_t, idx_t>, DuckLakeLostFiles> lost_files_memo;
 	//! Guards the memo, held across a lookup
 	mutex rewrite_snapshots_memo_lock;
 };

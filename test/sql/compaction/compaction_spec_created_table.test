@@ -1,0 +1,145 @@
+# name: test/sql/compaction/compaction_spec_created_table.test
+# description: A table created with the statements of the queries page of the specification is compacted
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_spec_created_table', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+# "Snapshot Creation" and "CREATE TABLE" of the queries page, which names no other table
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_snapshot
+(snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id) VALUES (1, now(), 1, 2, 0)
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_snapshot_changes
+(snapshot_id, changes_made, author, commit_message, commit_extra_info)
+VALUES (1, 'created_table:"main"."spec_t"', NULL, NULL, NULL)
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_table
+(table_id, table_uuid, begin_snapshot, end_snapshot, schema_id, table_name, path, path_is_relative)
+VALUES (1, uuid(), 1, NULL, 0, 'spec_t', 'spec_t/', true)
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_column
+(column_id, begin_snapshot, end_snapshot, table_id, column_order, column_name, column_type, nulls_allowed)
+VALUES (1, 1, NULL, 1, 1, 'id', 'int32', true), (2, 1, NULL, 1, 2, 'name', 'varchar', true)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_spec_created_table', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dl.spec_t VALUES (1, 'a')
+
+statement ok
+INSERT INTO dl.spec_t VALUES (2, 'b')
+
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_schema_versions
+----
+0
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('dl')
+----
+main	spec_t	2	1
+
+statement ok
+DELETE FROM dl.spec_t WHERE id = 1
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+main	spec_t	1	1
+
+statement ok
+CHECKPOINT dl
+
+query II
+SELECT * FROM dl.spec_t ORDER BY id
+----
+2	b
+
+statement ok
+INSERT INTO dl.spec_t VALUES (3, 'c')
+
+statement ok
+SET VARIABLE before_drop = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+statement ok
+ALTER TABLE dl.spec_t DROP COLUMN name
+
+statement ok
+ALTER TABLE dl.spec_t RENAME TO spec_r
+
+statement ok
+INSERT INTO dl.spec_r VALUES (4)
+
+statement ok
+INSERT INTO dl.spec_r VALUES (5)
+
+# the files from before the drop are merged as the table was at its creation and keep the dropped column
+query IIII rowsort
+SELECT * FROM ducklake_merge_adjacent_files('dl')
+----
+main	spec_r	2	1
+main	spec_t	2	1
+
+statement ok
+DELETE FROM dl.spec_r WHERE id = 2
+
+statement ok
+DELETE FROM dl.spec_r WHERE id = 4
+
+query IIII rowsort
+SELECT * FROM ducklake_rewrite_data_files('dl', delete_threshold => 0)
+----
+main	spec_r	1	1
+main	spec_t	1	1
+
+query II
+SELECT list(id ORDER BY id), (SELECT list(name ORDER BY id) FROM dl.spec_t AT (VERSION => getvariable('before_drop')))
+FROM dl.spec_r
+----
+[3, 5]	[b, c]
+
+# the same table after the migration of the catalog
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/compaction_spec_created_table', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+INSERT INTO dl.spec_r VALUES (6)
+
+statement ok
+CALL ducklake_merge_adjacent_files('dl')
+
+query II
+SELECT list(id ORDER BY id), (SELECT list(name ORDER BY id) FROM dl.spec_t AT (VERSION => getvariable('before_drop')))
+FROM dl.spec_r
+----
+[3, 5, 6]	[b, c]
+
+statement ok
+CHECKPOINT dl
+
+query I
+SELECT list(id ORDER BY id) FROM dl.spec_r
+----
+[3, 5, 6]

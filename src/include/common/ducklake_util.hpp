@@ -58,6 +58,8 @@ public:
 	static bool TryGetMacroDefaultLiteral(const ParsedExpression &expr, Value &result);
 	static string ParseQuotedValue(const string &input, idx_t &pos);
 	static string ToQuotedList(const vector<Identifier> &input, char list_separator = ',');
+	//! Reads names separated by commas, each quoted or bare, with spaces around a name skipped
+	static bool TryParseNameList(const string &input, vector<string> &result);
 	static vector<string> ParseQuotedList(const string &input, char list_separator = ',');
 	static string StatsToString(const string &text);
 	//! Strips the quotes of a SQL string literal, returns the input if it is not one

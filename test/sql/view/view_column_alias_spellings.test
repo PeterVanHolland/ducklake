@@ -1,0 +1,140 @@
+# name: test/sql/view/view_column_alias_spellings.test
+# description: Column aliases of a view as another writer spells them, and aliases that cannot be read
+# group: [view]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/view_column_alias_spellings')
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 2)
+
+statement ok
+CREATE VIEW lake.v (x, y) AS SELECT a, b FROM t
+
+loop i 1 6
+
+statement ok
+CREATE VIEW lake.w{i} (x, y) AS SELECT a, b FROM t
+
+endloop
+
+loop i 1 5
+
+statement ok
+CREATE VIEW lake.u{i} (x, y) AS SELECT a, b FROM t
+
+endloop
+
+# the specification gives the aliases no form, DuckLake writes "x","y"
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_view SET column_aliases = CASE view_name
+    WHEN 'w1' THEN 'x, y' WHEN 'w2' THEN 'x,y' WHEN 'w3' THEN '"x", "y"' WHEN 'w4' THEN ' x , "a ""b"", c" '
+    WHEN 'w5' THEN '"", y'
+    WHEN 'u1' THEN '"x' WHEN 'u2' THEN 'x,,y' WHEN 'u3' THEN 'x,'
+    WHEN 'u4' THEN '"x"yz' ELSE column_aliases END
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/view_column_alias_spellings')
+
+loop i 1 4
+
+query II
+SELECT x, y FROM lake.w{i}
+----
+1	2
+
+endloop
+
+query T
+SELECT list(column_name) FROM (DESCRIBE lake.w4)
+----
+[x, 'a "b", c']
+
+# a quoted name can be empty
+query II
+SELECT "", y FROM lake.w5
+----
+1	2
+
+# a view whose aliases cannot be read is one that DuckDB cannot run
+statement error
+SELECT * FROM lake.u1
+----
+one of the dialect duckdb, but its column aliases cannot be read: "x
+
+statement error
+SELECT * FROM lake.u2
+----
+one of the dialect duckdb, but its column aliases cannot be read: x,,y
+
+statement error
+SELECT * FROM lake.u3
+----
+one of the dialect duckdb, but its column aliases cannot be read: x,
+
+statement error
+SELECT * FROM lake.u4
+----
+one of the dialect duckdb, but its column aliases cannot be read: "x"yz
+
+# also in a transaction that changed the schema, which reads a copy of the view
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement error
+SELECT * FROM lake.u1
+----
+one of the dialect duckdb, but its column aliases cannot be read: "x
+
+statement ok
+ROLLBACK
+
+# other reads and writes still work
+query II
+SELECT x, y FROM lake.v
+----
+1	2
+
+statement ok
+INSERT INTO lake.t VALUES (3, 4)
+
+# the same query without aliases replaces it
+statement ok
+CREATE OR REPLACE VIEW lake.u1 AS SELECT a, b FROM t
+
+query II
+SELECT a, b FROM lake.u1 ORDER BY a
+----
+1	2
+3	4
+
+statement ok
+DROP VIEW lake.u2
+
+statement ok
+DROP VIEW lake.u3
+
+statement ok
+DROP VIEW lake.u4
+
+query I
+SELECT count(*) FROM lake.w1
+----
+2

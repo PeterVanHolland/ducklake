@@ -11,6 +11,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
 #include "storage/ducklake_initializer.hpp"
@@ -180,13 +181,13 @@ void DuckLakeInitializer::VerifyCanChangeLayout() const {
 	}
 }
 
-void DuckLakeInitializer::ThrowDuckLakeDoesNotExist() {
+void DuckLakeInitializer::ThrowDuckLakeDoesNotExist(const string &reason) {
 	throw InvalidInputException("Existing DuckLake at metadata catalog \"%s\" does not exist - and creating a new "
-	                            "DuckLake is explicitly disabled",
-	                            options.metadata_path);
+	                            "DuckLake is explicitly disabled%s",
+	                            options.metadata_path, reason.empty() ? reason : " (" + reason + ")");
 }
 
-bool DuckLakeInitializer::MetadataFileIsMissing(DuckLakeTransaction &transaction) {
+bool DuckLakeInitializer::MetadataFileIsMissing(DuckLakeTransaction &transaction, string &reason) {
 	string path = options.metadata_path;
 	string storage_type;
 	auto type_parameter = options.metadata_parameters.find("type");
@@ -210,16 +211,30 @@ bool DuckLakeInitializer::MetadataFileIsMissing(DuckLakeTransaction &transaction
 	if (is_duckdb) {
 		return !fs.FileExists(fs.CanonicalizePath(path));
 	}
-	// SQLite resolves .. by name, only a path without it is the file that the file system finds
-	auto segments = StringUtil::Split(StringUtil::Replace(path, "\\", "/"), '/');
-	if (std::find(segments.begin(), segments.end(), "..") != segments.end()) {
+	// probe SQLite without creating the metadata file
+	Connection probe(*context.db);
+	AttachInfo info;
+	info.path = path;
+	info.name = GenerateInternalName("__ducklake_probe_");
+	info.options = {{"type", Value("sqlite")}, {"read_only", Value::BOOLEAN(true)}, {"hidden", Value::BOOLEAN(true)}};
+	auto busy_timeout = options.metadata_parameters.find("busy_timeout");
+	if (busy_timeout != options.metadata_parameters.end()) {
+		info.options["busy_timeout"] = busy_timeout->second;
+	}
+	AttachOptions attach_options(DBConfig::GetConfig(context).options);
+	attach_options.db_type = storage_type;
+	DatabaseManager::Get(context).GetDatabaseType(*probe.context, info, DBConfig::GetConfig(context), attach_options);
+	DuckLakeUtil::SetExtensionSetting(*probe.context, "sqlite_keep_database_open", Value::BOOLEAN(true));
+	Settings::Set<ErrorsAsJSONSetting>(*probe.context, SetScope::SESSION, Value::BOOLEAN(false));
+	auto result = probe.Query(info.ToString());
+	if (!result->HasError()) {
+		auto detach = probe.Query("DETACH " + KeywordHelper::WriteQuoted(info.name.GetIdentifierName(), '"'));
+		detach->ThrowIfError("Failed to detach the metadata file after the check: ");
 		return false;
 	}
-	if (StringUtil::StartsWith(path, "~")) {
-		// SQLite does not expand the home directory
-		path = "./" + path;
-	}
-	return !fs.FileExists(path);
+	// the writable attach can recover a hot journal, so other errors are left to it
+	reason = result->GetErrorObject().RawMessage();
+	return StringUtil::Contains(reason, "unable to open database file");
 }
 
 static bool PermanentLoadError(const ErrorData &error) {
@@ -323,11 +338,12 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	CheckMetadataCatalogName();
 	// another secret or link can lead the same path elsewhere, so a switch keeps what is attached
 	if (!catalog.VerifySwitchBranch(context)) {
+		string reason;
 		// an attach at a snapshot is read only, but not the attach of its metadata database
 		bool writable = options.access_mode == AccessMode::AUTOMATIC || !catalog.GetAttached().IsReadOnly();
-		if (!options.create_if_not_exists && writable && MetadataFileIsMissing(transaction)) {
+		if (!options.create_if_not_exists && writable && MetadataFileIsMissing(transaction, reason)) {
 			// a writable attach would create the file
-			ThrowDuckLakeDoesNotExist();
+			ThrowDuckLakeDoesNotExist(reason);
 		}
 		const string attach_query =
 		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();

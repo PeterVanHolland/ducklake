@@ -35,8 +35,8 @@ private:
 	//! Fails when the database that has the name of the metadata catalog cannot be the metadata database
 	void CheckMetadataCatalogName();
 	void RestartMetadataTransaction(DuckLakeTransaction &transaction);
-	[[noreturn]] void ThrowDuckLakeDoesNotExist();
-	bool MetadataFileIsMissing(DuckLakeTransaction &transaction);
+	[[noreturn]] void ThrowDuckLakeDoesNotExist(const string &reason = string());
+	bool MetadataFileIsMissing(DuckLakeTransaction &transaction, string &reason);
 	bool DuckLakeIsInitialized(DuckLakeTransaction &transaction);
 	void InitializeDataPath();
 	//! Throws unless the attach may create or migrate the DuckLake, which an attach at a branch never does

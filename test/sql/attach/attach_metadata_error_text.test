@@ -1,0 +1,21 @@
+# name: test/sql/attach/attach_metadata_error_text.test
+# description: The error of a failed attach of the metadata database gives the path and then the cause
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/attach_metadata_error_text.db' (FORMAT CSV)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/attach_metadata_error_text.db' AS lake (DATA_PATH '{TEST_DIR}/attach_metadata_error_text/',
+	METADATA_CATALOG 'error_text_meta')
+----
+<REGEX>:.*Failed to attach DuckLake MetaData "error_text_meta" at path "[^"]*attach_metadata_error_text.db": The file.*
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/attach_metadata_error_text_missing/meta.db' AS lake
+----
+<REGEX>:.*Failed to attach DuckLake MetaData "__ducklake_metadata_lake" at path "[^"]*missing/meta.db": Cannot open.*

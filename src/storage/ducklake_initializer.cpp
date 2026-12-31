@@ -287,7 +287,7 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
 		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
-		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
+		                     "\" at path \"" + catalog.MetadataPath() + "\": ");
 	}
 	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();
 	catalog.SetMetadataDatabase(transaction, opened);

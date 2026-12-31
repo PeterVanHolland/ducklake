@@ -195,6 +195,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 					auto delete_file = DuckLakeDeleteFileWriter::Write(file_input, use_deletion_vectors);
 					if (catalog.OnBranch()) {
 						SetNewestSnapshot(delete_file, deletes.MaxSnapshot());
+					} else {
+						delete_file.max_snapshot = deletes.MaxSnapshot();
 					}
 					file.delete_files.push_back(std::move(delete_file));
 				});

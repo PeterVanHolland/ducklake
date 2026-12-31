@@ -939,12 +939,15 @@ public:
 	//! Whether the metadata statements run on DuckDB itself, rather than through the scanner of another database
 	static bool IsDuckDBMetadataType(const string &metadata_type);
 	//! Throws when the newest expired snapshot a time travel by timestamp could see is its resolved snapshot or newer
+	//! The end of a change feed is an upper bound and is refused the same way
 	void CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
-	                                  idx_t newest_snapshot_id, const set<idx_t> &expired_in_transaction);
+	                                  idx_t newest_snapshot_id, const set<idx_t> &expired_in_transaction,
+	                                  SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
 	//! The same over the snapshots a given chain reads
 	void CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
 	                                  idx_t newest_snapshot_id, const set<idx_t> &expired_in_transaction,
-	                                  const DuckLakeBranchChain &chain);
+	                                  const DuckLakeBranchChain &chain,
+	                                  SnapshotBound bound = SnapshotBound::TIME_TRAVEL);
 	//! The tables whose values the snapshots after `after_snapshot` up to `last_snapshot` may have removed
 	//! Returns false if their changes cannot all be read
 	bool GetTablesWithRemovedValues(idx_t after_snapshot, idx_t last_snapshot, set<TableIndex> &result);

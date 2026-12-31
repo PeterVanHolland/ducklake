@@ -10483,16 +10483,18 @@ WHERE snapshot_id > %llu AND snapshot_id <= %llu%s;)",
 
 void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
                                                            idx_t newest_snapshot_id,
-                                                           const set<idx_t> &expired_in_transaction) {
+                                                           const set<idx_t> &expired_in_transaction,
+                                                           SnapshotBound bound) {
 	CheckSnapshotAfterExpiredGap(snapshot, timestamp, newest_snapshot_id, expired_in_transaction,
-	                             transaction.GetCatalog().AttachedChain());
+	                             transaction.GetCatalog().AttachedChain(), bound);
 }
 
 //! An expiry deletes the rows of snapshots and their commit times, and lists their ids in its own snapshot changes
 void DuckLakeMetadataManager::CheckSnapshotAfterExpiredGap(const DuckLakeSnapshot &snapshot, const Value &timestamp,
                                                            idx_t newest_snapshot_id,
                                                            const set<idx_t> &expired_in_transaction,
-                                                           const DuckLakeBranchChain &chain) {
+                                                           const DuckLakeBranchChain &chain, SnapshotBound bound) {
+	const bool feed_end = bound == SnapshotBound::UPPER_BOUND;
 	// the expiries after the snapshot, a concurrent one may have expired snapshots above the transaction's newest
 	// a parent records its expiries above the cap, each branch contributes the expired ids of its own segment
 	auto &catalog = transaction.GetCatalog();
@@ -10555,8 +10557,10 @@ LIMIT 1;)",
 			first_expired = *expired_ids.upper_bound(last_before_gap);
 			older =
 			    StringUtil::Format("; it also refuses the earlier times at which snapshot %llu or an older snapshot "
-			                       "was current. Use AT (VERSION => ...) to read a remaining older snapshot",
-			                       last_before_gap);
+			                       "was current. %s",
+			                       last_before_gap,
+			                       feed_end ? "Use a snapshot id to end the feed at a remaining older snapshot"
+			                                : "Use AT (VERSION => ...) to read a remaining older snapshot");
 		}
 		string expired;
 		if (first_expired == last_expired) {
@@ -10568,16 +10572,19 @@ LIMIT 1;)",
 		// a concurrent expiry can remove snapshots up to the transaction's newest one, the survivors are newer
 		string reach;
 		if (first_after_gap <= newest_snapshot_id) {
-			reach = StringUtil::Format("Time travel by timestamp reaches snapshot %llu (%s) and later", first_after_gap,
-			                           gap_time);
+			reach = StringUtil::Format("%s snapshot %llu (%s) and later",
+			                           feed_end ? "A change feed by timestamp can end at"
+			                                    : "Time travel by timestamp reaches",
+			                           first_after_gap, gap_time);
 		} else {
 			reach = StringUtil::Format("The snapshots after the gap, from snapshot %llu (%s) on, are newer than the "
 			                           "snapshot of this transaction",
 			                           first_after_gap, gap_time);
 		}
-		throw InvalidInputException("Cannot time travel to timestamp %s: %s, so the snapshot current at that time is "
+		throw InvalidInputException("Cannot %s timestamp %s: %s, so the snapshot current at that time is "
 		                            "unknown. %s%s.",
-		                            timestamp.ToString(), expired, reach, older);
+		                            feed_end ? "end a change feed at" : "time travel to", timestamp.ToString(), expired,
+		                            reach, older);
 	}
 	throw InvalidInputException("Corrupt DuckLake - no snapshot remains after expired snapshot %llu", *newest_expired);
 }

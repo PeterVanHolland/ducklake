@@ -1,0 +1,82 @@
+# name: test/sql/table_changes/table_changes_end_timestamp_expired.test
+# description: A change feed refuses an end time before the newest gap that expired snapshots left
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/table_changes_end_timestamp_expired.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS l (
+	DATA_PATH '{DATA_PATH}/table_changes_end_timestamp_expired', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE l.t(a INT)
+
+# the snapshots 2 to 6 insert the rows 1 to 5
+loop i 1 6
+
+statement ok
+INSERT INTO l.t VALUES ({i})
+
+statement ok
+SET VARIABLE t{i} = (SELECT max(snapshot_time) FROM l.snapshots())
+
+endloop
+
+query I
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t3'))
+----
+[1, 2, 3]
+
+# snapshot 4 expires, it inserted row 3 and its commit time is not kept
+statement ok
+CALL ducklake_expire_snapshots('l', versions => [4])
+
+statement error
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t3'))
+----
+Cannot end a change feed at timestamp
+
+statement error
+SELECT list(a ORDER BY a) FROM ducklake_table_insertions('l', 'main', 't', getvariable('t1'), getvariable('t3'))
+----
+snapshot 4 was expired and its commit time is not kept
+
+statement error
+SELECT count(*) FROM ducklake_table_deletions('l', 'main', 't', getvariable('t1'), getvariable('t3'))
+----
+A change feed by timestamp can end at snapshot 5
+
+# an end at an older snapshot is refused as well, the times of snapshots need not follow their ids
+statement error
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t2'))
+----
+Use a snapshot id to end the feed at a remaining older snapshot
+
+# the first snapshot behind the gap and every later time end a feed
+query I
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t4'))
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), now())
+----
+[1, 2, 3, 4, 5]
+
+# and so does a snapshot id
+query I
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', 2, 3)
+----
+[1, 2]
+
+query I
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('l', 'main', 't', 2, 5)
+----
+[1, 2, 3, 4]

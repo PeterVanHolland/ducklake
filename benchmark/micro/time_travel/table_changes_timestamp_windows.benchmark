@@ -1,0 +1,33 @@
+# name: benchmark/micro/time_travel/table_changes_timestamp_windows.benchmark
+# description: Six narrow change feed windows with timestamp bounds over a 300-commit history, cold
+# group: [time_travel]
+
+name Table Changes Timestamp Windows
+group micro
+subgroup time_travel
+
+require ducklake
+
+include benchmark/micro/fixtures/history300.benchmark.in
+
+run
+SELECT w, count(*) AS cnt, sum(x)::DECIMAL(18, 1) AS sum_x FROM (
+SELECT 'chg_a' AS w, x FROM lake.table_changes('events', getvariable('ts_a'), getvariable('ts_a'))
+UNION ALL SELECT 'chg_b', x FROM lake.table_changes('events', getvariable('ts_b'), getvariable('ts_b'))
+UNION ALL SELECT 'ins_a', x FROM lake.table_insertions('events', getvariable('ts_a'), getvariable('ts_a'))
+UNION ALL SELECT 'ins_b', x FROM lake.table_insertions('events', getvariable('ts_b'), getvariable('ts_b'))
+UNION ALL SELECT 'del_a', x FROM lake.table_deletions('events', getvariable('ts_a'), getvariable('ts_a'))
+UNION ALL SELECT 'del_b', x FROM lake.table_deletions('events', getvariable('ts_b'), getvariable('ts_b'))
+) GROUP BY ALL ORDER BY ALL;
+
+# Re-attaching gives every run cold schema, stats and snapshot caches; ts_a and ts_b survive the re-attach
+cleanup
+DETACH lake;
+@attach history300 AS lake (READ_ONLY)
+
+result III
+chg_a	1000	249798500.0
+chg_b	1066	285773534.0
+del_a	1000	249798500.0
+del_b	533	142886500.5
+ins_b	533	142887033.5

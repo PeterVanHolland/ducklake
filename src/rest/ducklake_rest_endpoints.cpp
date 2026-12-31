@@ -256,10 +256,10 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 	RESTSnapshotData result;
 	auto &metadata_manager = request.GetMetadataManager();
 	result.snapshot = *metadata_manager.GetSnapshot(at_clause, bound, newest_snapshot_id);
-	if (bound == SnapshotBound::TIME_TRAVEL && at_clause.Unit() == "timestamp" &&
+	if (bound != SnapshotBound::LOWER_BOUND && at_clause.Unit() == "timestamp" &&
 	    request.catalog->RecordsExpiredSnapshots()) {
-		// time travel by timestamp refuses times before expired snapshots
-		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>());
+		// time travel by timestamp and the end of a change feed refuse times before expired snapshots
+		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>(), bound);
 	}
 	AddSnapshotData(request, parameters, result);
 	return result;

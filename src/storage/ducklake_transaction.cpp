@@ -3963,9 +3963,8 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	}
 	auto snapshot_value = Value::STRUCT(std::move(values));
 
-	// time travel by timestamp refuses times before expired snapshots, which the catalog records from DuckLake 2.0 on
-	// a remote metadata manager checks this when it finds the snapshot
-	bool check_expired = bound == SnapshotBound::TIME_TRAVEL && at_clause->Unit() == "timestamp" &&
+	// expired snapshots are recorded from DuckLake 2.0 on, a remote metadata manager checks them on its server
+	bool check_expired = bound != SnapshotBound::LOWER_BOUND && at_clause->Unit() == "timestamp" &&
 	                     ducklake_catalog.RecordsExpiredSnapshots() && !metadata_manager->IsRemote();
 	lock_guard<mutex> guard(snapshot_lock);
 	auto entry = snapshot_cache.find(snapshot_value);
@@ -3973,7 +3972,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 		if (check_expired && metadata_manager->ShowsConcurrentCommits()) {
 			// a concurrent expiry may be visible to the next metadata read
 			metadata_manager->CheckSnapshotAfterExpiredGap(entry->second, version, newest_snapshot_id,
-			                                               expired_snapshot_ids);
+			                                               expired_snapshot_ids, bound);
 		}
 		// we already found this snapshot - return it
 		return entry->second;
@@ -3982,7 +3981,7 @@ DuckLakeSnapshot DuckLakeTransaction::GetSnapshot(optional_ptr<BoundAtClause> at
 	auto result_snapshot = *metadata_manager->GetSnapshot(*at_clause, bound, newest_snapshot_id, context);
 	if (check_expired) {
 		metadata_manager->CheckSnapshotAfterExpiredGap(result_snapshot, version, newest_snapshot_id,
-		                                               expired_snapshot_ids);
+		                                               expired_snapshot_ids, bound);
 	}
 	// a change feed start after the newest snapshot is not a snapshot that AT clauses can read
 	if (result_snapshot.snapshot_id <= newest_snapshot_id) {

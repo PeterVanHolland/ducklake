@@ -16,14 +16,9 @@ namespace duckdb {
 QuackMetadataManager::QuackMetadataManager(DuckLakeTransaction &transaction) : DuckLakeMetadataManager(transaction) {
 }
 
-unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
-	auto &ducklake_catalog = transaction.GetCatalog();
-	lock_guard<std::recursive_mutex> guard(ducklake_catalog.GetMetadataQueryLock());
-	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
-	SubstituteCatalogPlaceholders(query, schema_identifier);
-
+unique_ptr<QueryResult> QuackMetadataManager::QueryServer(const string &query) {
 	auto metadata_catalog_name_literal =
-	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
+	    SQLString::ToString(transaction.GetCatalog().MetadataDatabaseName().GetIdentifierName());
 	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
 	                                  SQLString(query));
 	auto result = transaction.ExecuteRaw(std::move(wrapper));
@@ -31,6 +26,61 @@ unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 		// cleanup
 		string reset = "ROLLBACK; BEGIN TRANSACTION;";
 		transaction.ExecuteRaw(reset);
+	}
+	return result;
+}
+
+DuckLakeQuackSession &QuackMetadataManager::SessionState() {
+	if (!session_state) {
+		auto &ducklake_catalog = transaction.GetCatalog();
+		auto name = StringUtil::Lower(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
+		auto &cache = ducklake_catalog.GetDatabase().GetObjectCache();
+		session_state = cache.GetOrCreateWithTypePrefix<DuckLakeQuackSession>(name);
+	}
+	return *session_state;
+}
+
+unique_ptr<QueryResult> QuackMetadataManager::RollbackServerTransaction() {
+	auto result = QueryServer("ROLLBACK;");
+	// a session outside a transaction refuses the rollback
+	bool in_transaction =
+	    result->HasError() && !StringUtil::Contains(result->GetErrorObject().RawMessage(), "no transaction is active");
+	SessionState().in_transaction = in_transaction;
+	return in_transaction ? std::move(result) : nullptr;
+}
+
+void QuackMetadataManager::RollbackFailedTransaction() {
+	// a rollback that keeps failing is sent again in front of the next statement
+	for (idx_t attempt = 0; attempt < ROLLBACK_ATTEMPTS; attempt++) {
+		if (!RollbackServerTransaction()) {
+			return;
+		}
+	}
+}
+
+unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
+	auto &ducklake_catalog = transaction.GetCatalog();
+	lock_guard<std::recursive_mutex> guard(ducklake_catalog.GetMetadataQueryLock());
+	lock_guard<std::recursive_mutex> session_guard(SessionState().lock);
+	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
+	SubstituteCatalogPlaceholders(query, schema_identifier);
+
+	if (SessionState().in_transaction) {
+		// a failed rollback is owed before anything else runs
+		auto failed_rollback = RollbackServerTransaction();
+		if (failed_rollback) {
+			failed_rollback->SetError(
+			    ErrorData(ExceptionType::TRANSACTION,
+			              "Current transaction is aborted on the metadata server, its ROLLBACK failed: " +
+			                  failed_rollback->GetErrorObject().RawMessage()));
+			return failed_rollback;
+		}
+	}
+	auto result = QueryServer(query);
+	if (result->HasError() &&
+	    StringUtil::Contains(result->GetErrorObject().RawMessage(), "Current transaction is aborted")) {
+		// roll the aborted transaction of the session back
+		RollbackServerTransaction();
 	}
 	return result;
 }
@@ -63,8 +113,9 @@ unique_ptr<QueryResult> QuackMetadataManager::Execute(DuckLakeSnapshot snapshot,
 }
 
 unique_ptr<QueryResult> QuackMetadataManager::ExecuteInTransaction(string &query) {
-	// hold the lock through the rollback
+	// hold the locks through the rollback
 	lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
+	lock_guard<std::recursive_mutex> session_guard(SessionState().lock);
 	return DuckLakeMetadataManager::ExecuteInTransaction(query);
 }
 
@@ -91,6 +142,7 @@ unordered_set<string> QuackMetadataManager::ListMetadataTables(const string &pre
 
 void QuackMetadataManager::ClearCache() {
 	lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
+	lock_guard<std::recursive_mutex> session_guard(SessionState().lock);
 	string clear = "CALL quack_clear_cache();";
 	transaction.ExecuteRaw(clear);
 }

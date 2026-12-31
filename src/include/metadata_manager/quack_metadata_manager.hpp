@@ -8,9 +8,28 @@
 
 #pragma once
 
+#include "duckdb/storage/object_cache.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 
 namespace duckdb {
+
+//! The server session of a Quack metadata catalog, shared by the DuckLakes of the instance that use the catalog
+struct DuckLakeQuackSession : public ObjectCacheEntry {
+	//! Serializes the statements of these DuckLakes on the session
+	std::recursive_mutex lock;
+	//! Whether a failed rollback left the session in a transaction
+	bool in_transaction = false;
+
+	static string ObjectType() {
+		return "ducklake_quack_session";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+};
 
 class QuackMetadataManager : public DuckLakeMetadataManager {
 public:
@@ -58,6 +77,15 @@ protected:
 		// the server's clock, the commit batch runs in a new server transaction
 		return "NOW()";
 	}
+
+	static constexpr idx_t ROLLBACK_ATTEMPTS = 3;
+
+	void RollbackFailedTransaction() override;
+	unique_ptr<QueryResult> QueryServer(const string &query);
+	//! Rolls the session of the metadata server back, returns the failure when it stays in its transaction
+	unique_ptr<QueryResult> RollbackServerTransaction();
+	DuckLakeQuackSession &SessionState();
+	shared_ptr<DuckLakeQuackSession> session_state;
 };
 
 } // namespace duckdb

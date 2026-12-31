@@ -1,0 +1,245 @@
+# name: test/sql/quack/rollback_of_failed_commit.test
+# description: A server session leaves the transaction of a failed commit also when its ROLLBACK fails
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'm0',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+CALL ducklake_create_branch('dl', 'b1')
+
+# a branch commits through a batch of the client, in a server session of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b1 (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'm1',
+    BRANCH 'b1', DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach of the branch shares its metadata catalog and with it the server session
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b1_again (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'm1', BRANCH 'b1', DATA_INLINING_ROW_LIMIT 0)
+
+# the server refuses the first ROLLBACK statements that DuckLake sends, as many as the table says
+statement ok
+CALL quack_query_by_name('m0', 'CREATE SCHEMA hooks')
+
+statement ok
+CALL quack_query_by_name('m0', 'CREATE TABLE hooks.refused_rollbacks AS SELECT 0 AS refused')
+
+statement ok
+CALL quack_query_by_name('m0', 'CREATE SEQUENCE hooks.rollbacks')
+
+statement ok
+CALL quack_query_by_name('m0', 'CREATE MACRO hooks.refuse_rollback(connection_id, query) AS
+    CASE WHEN query = ''ROLLBACK;'' THEN
+        CASE WHEN nextval(''hooks.rollbacks'') <= (SELECT refused FROM hooks.refused_rollbacks) THEN NULL ELSE query END
+    ELSE query END')
+
+statement ok
+CALL quack_query_by_name('m0', 'SET GLOBAL quack_authorization_function = ''hooks.refuse_rollback''')
+
+statement ok
+SET ducklake_max_retry_count = 0
+
+# the session of main holds the row of the id counter, the commit of the branch fails on it
+statement ok
+CALL quack_query_by_name('m0', 'BEGIN TRANSACTION')
+
+statement ok
+CALL quack_query_by_name('m0', 'UPDATE ducklake_id_counter SET next_file_id = next_file_id')
+
+statement ok
+CALL quack_query_by_name('m1', 'UPDATE hooks.refused_rollbacks SET refused = 1')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement error
+INSERT INTO b1.t VALUES (2)
+----
+Conflict on update
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL quack_query_by_name('m0', 'ROLLBACK')
+
+# the ROLLBACK is sent again at once, the cache clear of the failed commit comes behind both
+query II
+SELECT count(*) FILTER (WHERE contains(query, 'ROLLBACK;''')), count(*) FILTER (
+    WHERE contains(query, 'quack_clear_cache') AND timestamp < (SELECT max(timestamp)
+        FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ROLLBACK;''')))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+2	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the second ROLLBACK got through, the session of the branch is outside a transaction
+statement error
+CALL quack_query_by_name('m1', 'ROLLBACK')
+----
+no transaction is active
+
+statement ok
+INSERT INTO b1.t VALUES (3)
+
+# now the server refuses every ROLLBACK of the failed commit
+statement ok
+CALL quack_query_by_name('m0', 'BEGIN TRANSACTION')
+
+statement ok
+CALL quack_query_by_name('m0', 'UPDATE ducklake_id_counter SET next_file_id = next_file_id')
+
+statement ok
+CALL quack_query_by_name('m1', 'UPDATE hooks.refused_rollbacks SET refused = 1000000')
+
+statement error
+INSERT INTO b1.t VALUES (4)
+----
+Conflict on update
+
+statement ok
+CALL quack_query_by_name('m0', 'ROLLBACK')
+
+# as long as the ROLLBACK fails no statement of the session is sent, also not through the other attach
+statement error
+SELECT count(*) FROM b1_again.t
+----
+its ROLLBACK failed
+
+statement ok
+CALL quack_query_by_name('m0', 'UPDATE hooks.refused_rollbacks SET refused = 0')
+
+# the next statement of the branch sends the ROLLBACK first
+query I
+SELECT count(*) FROM b1.t
+----
+2
+
+statement error
+CALL quack_query_by_name('m1', 'ROLLBACK')
+----
+no transaction is active
+
+statement ok
+INSERT INTO b1.t VALUES (5)
+
+# a commit that misses a metadata table fails with its transaction still open, and every ROLLBACK is refused
+statement ok
+CALL quack_query_by_name('m0', 'ALTER TABLE ducklake_snapshot_changes RENAME TO renamed_snapshot_changes')
+
+statement ok
+CALL quack_query_by_name('m0', 'UPDATE hooks.refused_rollbacks SET refused = 1000000')
+
+statement error
+INSERT INTO b1.t VALUES (6)
+----
+ducklake_snapshot_changes
+
+statement ok
+CALL quack_query_by_name('m0', 'ALTER TABLE renamed_snapshot_changes RENAME TO ducklake_snapshot_changes')
+
+statement ok
+CALL quack_query_by_name('m0', 'UPDATE hooks.refused_rollbacks SET refused = 0')
+
+# the next statement of the session does not run in that transaction, also through the other attach
+query I
+SELECT count(*) FROM b1_again.t
+----
+3
+
+statement error
+CALL quack_query_by_name('m1', 'ROLLBACK')
+----
+no transaction is active
+
+# a statement of a session that owes no rollback sends none
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT count(*) FROM b1.t
+----
+3
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, 'ROLLBACK;''')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a session that something else left in an aborted transaction is rolled back by its next statement
+statement ok
+CALL quack_query_by_name('m0', 'BEGIN TRANSACTION')
+
+statement error
+CALL quack_query_by_name('m0', 'SELECT error(''the statement fails'')')
+----
+the statement fails
+
+# the server may refuse the statement that finds the session there, the one behind it runs
+statement maybe
+SELECT count(*) FROM dl.t
+----
+Current transaction is aborted
+
+query I
+SELECT count(*) FROM dl.t
+----
+1
+
+statement ok
+INSERT INTO b1.t VALUES (7)
+
+statement ok
+INSERT INTO dl.t VALUES (8)
+
+query II
+SELECT (SELECT count(*) FROM b1.t), (SELECT count(*) FROM dl.t)
+----
+4	2
+
+statement ok
+CALL quack_query_by_name('m0', 'RESET GLOBAL quack_authorization_function')
+
+# a commit that landed and whose lost answer names an aborted transaction is not sent again
+statement ok
+CALL quack_query_by_name('m0', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT error(''Current transaction is aborted (please ROLLBACK)'')
+FROM system.main.ducklake_commit(metadata_schema, schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement error
+INSERT INTO dl.t VALUES (9)
+----
+It is unknown whether the transaction was committed
+
+query TT
+SELECT list(i ORDER BY i), count(DISTINCT rowid) = count(*) FROM dl.t
+----
+[1, 8, 9]	true

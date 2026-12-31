@@ -1,0 +1,13 @@
+# name: test/sql/retry/retry_conflict_read_shapes.test
+# description: a retried commit reads the files other commits covered or ended from the file events directly
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+include test/template/retry_conflict_read_shapes.test_template

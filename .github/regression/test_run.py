@@ -246,7 +246,7 @@ class RegressionRunTest(unittest.TestCase):
         self.assertEqual(self.dropped(), self.created()[::-1])
         self.assertIs(signal.getsignal(signal.SIGTERM), handler)
 
-    def test_databases_survive_until_confirmation_finishes(self):
+    def test_a_regression_fails_after_one_comparison(self):
         def compare(script, root, passthrough, benchmarks):
             self.mocks["drop_database"].assert_not_called()
             self.assertEqual(len(self.created()), 2)
@@ -254,12 +254,11 @@ class RegressionRunTest(unittest.TestCase):
 
         self.compare.side_effect = compare
         self.assertEqual(self.main(), 1)
-        self.assertEqual(self.compare.call_count, 2)
-        self.assertEqual(self.compare.call_args_list[0].args[2], self.compare.call_args_list[1].args[2])
-        self.assertEqual([call.args[0] for call in self.compare.call_args_list], [run.COMPARE, run.RUNNER])
+        self.assertEqual(self.compare.call_count, 1)
+        self.assertEqual(self.compare.call_args.args[0], run.COMPARE)
         self.assertEqual(self.dropped(), self.created()[::-1])
         self.assertIn(
-            "::error::benchmark/example.benchmark (micro_postgres) is 10% or more slower in two runs in a row",
+            "::error::benchmark/example.benchmark (micro_postgres) is at least 10% and 5 ms slower",
             self.stdout.getvalue(),
         )
 
@@ -304,6 +303,32 @@ class RegressionRunTest(unittest.TestCase):
             self.main(catalog="sqlite")
         self.compare.assert_not_called()
         self.mocks["render_root"].assert_not_called()
+
+    def test_shards_take_turns(self):
+        benchmarks = [f"benchmark/{number}.benchmark" for number in range(5)]
+        (self.directory / "micro.csv").write_text("\n".join(benchmarks) + "\n")
+        for shard, expected in (("1/2", benchmarks[::2]), ("2/2", benchmarks[1::2]), ("1/1", benchmarks)):
+            with self.subTest(shard=shard):
+                self.assertEqual(self.main("--shard", shard), 0)
+                self.assertEqual(self.mocks["render_root"].call_args.args[2], expected)
+
+    def test_slow_benchmarks_are_spread_over_the_shards(self):
+        benchmarks = ["slowest", "slow", "a", "b", "c", "d"]
+        seconds = {"slowest": 4 * run.DEFAULT_SECONDS, "slow": 2 * run.DEFAULT_SECONDS}
+        shards = [run.select_shard(benchmarks, index, 2, seconds) for index in range(2)]
+        self.assertEqual(shards, [["slowest", "c"], ["slow", "a", "b", "d"]])
+
+    def test_every_slow_benchmark_is_in_the_list(self):
+        listed = (run.REPOSITORY / ".github" / "regression" / "micro.csv").read_text().split()
+        self.assertEqual(set(run.read_slow_benchmarks()) - set(listed), set())
+
+    def test_invalid_shards_are_rejected(self):
+        for shard in ("0/2", "3/2", "2", "a/b"):
+            with self.subTest(shard=shard), mock.patch.object(run.sys, "stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit):
+                    self.main("--shard", shard)
+                self.assertIn(f"{shard} is not a shard", stderr.getvalue())
+        self.compare.assert_not_called()
 
     def test_duckdb_does_not_create_postgres_databases(self):
         self.assertEqual(self.main(catalog="duckdb"), 0)

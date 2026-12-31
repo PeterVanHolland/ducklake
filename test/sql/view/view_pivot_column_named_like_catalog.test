@@ -1,0 +1,69 @@
+# name: test/sql/view/view_pivot_column_named_like_catalog.test
+# description: A view with a pivot keeps a struct column that has the name of its catalog
+# group: [view]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/view_pivot_column_named_like_catalog.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS shop (DATA_PATH '{DATA_PATH}/view_pivot_column_named_like_catalog')
+
+statement ok
+CREATE TABLE shop.sales (shop STRUCT(region STRUCT(id INTEGER)), region STRUCT(id INTEGER), year INTEGER,
+                         amount INTEGER)
+
+statement ok
+INSERT INTO shop.sales VALUES ({'region': {'id': 1}}, {'id': 7}, 2024, 100),
+                              ({'region': {'id': 2}}, {'id': 7}, 2024, 200)
+
+# shop is the struct column in the filter and the lake in front of the table
+statement ok
+CREATE VIEW shop.by_year AS
+SELECT * FROM (PIVOT (SELECT year, amount FROM shop.sales WHERE shop.region.id = 1) ON year IN (2024)
+               USING sum(amount))
+
+query I
+SELECT * FROM shop.by_year
+----
+100
+
+statement ok
+CREATE VIEW shop.unpivoted AS
+SELECT value FROM (UNPIVOT (SELECT shop.region.id AS id FROM shop.sales WHERE shop.region.id = 2)
+                   ON id INTO NAME name VALUE value)
+
+query I
+SELECT * FROM shop.unpivoted
+----
+2
+
+# a column that the table qualifies loses the lake in front of it
+statement ok
+CREATE VIEW shop.by_year_of_table AS
+SELECT * FROM (PIVOT (SELECT shop.sales.year, shop.sales.amount FROM shop.sales
+                      WHERE shop.sales.shop.region.id = 2) ON year IN (2024) USING sum(amount))
+
+query II
+SELECT view_name, regexp_extract_all(sql, '[a-z0-9_]+(\.[a-z0-9_]+)+') FROM duckdb_views()
+WHERE database_name = 'shop' ORDER BY view_name
+----
+by_year	[shop.region.id]
+by_year_of_table	[sales.amount, sales.shop.region.id]
+unpivoted	[shop.region.id, shop.region.id]
+
+# the views read the same when the lake has another name
+statement ok
+DETACH shop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/view_pivot_column_named_like_catalog')
+
+query III
+SELECT (SELECT * FROM other.by_year), (SELECT * FROM other.unpivoted), (SELECT * FROM other.by_year_of_table)
+----
+100	2	200

@@ -58,6 +58,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	vector<LogicalType> column_types;
 	DuckLakeSnapshot snapshot;
 	TableIndex table_id;
+	//! Whether an UPDATE of the table gets a row of this scan once at most, known when the statement is bound
+	bool update_rows_come_once = false;
 	DuckLakeScanType scan_type = DuckLakeScanType::SCAN_TABLE;
 	//! Start snapshot - only set for DuckLakeScanType::SCAN_INSERTIONS and DuckLakeScanType::SCAN_DELETIONS
 	unique_ptr<DuckLakeSnapshot> start_snapshot;

@@ -1,0 +1,40 @@
+# name: test/sql/update/update_all_rows_memory_limit.test
+# description: An UPDATE of every row of a table runs in less memory than a hash table of its row ids needs
+# group: [update]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/update_all_rows_memory_limit', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS id, (range % 1000)::INTEGER AS g FROM range(4000000)
+
+statement ok
+SET threads=2
+
+statement ok
+SET memory_limit='100MB'
+
+query I
+UPDATE ducklake.t SET g = g + 1
+----
+4000000
+
+statement ok
+RESET memory_limit
+
+statement ok
+RESET threads
+
+query II
+SELECT count(*), sum(g) FROM ducklake.t
+----
+4000000	2002000000

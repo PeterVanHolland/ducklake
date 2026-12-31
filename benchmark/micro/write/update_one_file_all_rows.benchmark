@@ -1,0 +1,26 @@
+# name: benchmark/micro/write/update_one_file_all_rows.benchmark
+# description: UPDATE every row of one data file of 10M rows, with commit
+# group: [write]
+
+name Update One File All Rows
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work update_one_file_work
+
+include benchmark/micro/fixtures/update_one_file.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+UPDATE lake.t SET g = g + 1;
+
+# A missed reset adds 1 to every row again
+result_query II
+SELECT count(*), sum(g) FROM lake.t
+----
+10000000	5005000000

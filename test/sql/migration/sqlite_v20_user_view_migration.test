@@ -55,8 +55,9 @@ SELECT value FROM meta.ducklake_metadata WHERE key = 'version'
 query I
 SELECT table_name FROM duckdb_tables() WHERE database_name = 'meta' AND
     (table_name LIKE 'ducklake_snapshot%' OR table_name LIKE 'ducklake_data_file%' OR
-     table_name LIKE 'ducklake_delete_file%') ORDER BY ALL
+     table_name LIKE 'ducklake_delete_file%' OR table_name LIKE 'ducklake_column_mapping%') ORDER BY ALL
 ----
+ducklake_column_mapping
 ducklake_data_file
 ducklake_delete_file
 ducklake_snapshot

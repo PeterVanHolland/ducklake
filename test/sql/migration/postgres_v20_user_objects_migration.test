@@ -58,8 +58,10 @@ SELECT * FROM postgres_query('pg',
 query I
 SELECT * FROM postgres_query('pg', 'SELECT tablename::VARCHAR FROM pg_tables
     WHERE schemaname = ''v20_user_objects'' AND (tablename LIKE ''ducklake_snapshot%'' OR
-    tablename LIKE ''ducklake_data_file%'' OR tablename LIKE ''ducklake_delete_file%'') ORDER BY 1')
+    tablename LIKE ''ducklake_data_file%'' OR tablename LIKE ''ducklake_delete_file%'' OR
+    tablename LIKE ''ducklake_column_mapping%'') ORDER BY 1')
 ----
+ducklake_column_mapping
 ducklake_data_file
 ducklake_delete_file
 ducklake_snapshot

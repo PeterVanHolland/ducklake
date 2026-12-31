@@ -1,0 +1,136 @@
+# name: test/sql/remove_orphans/orphan_cleanup_other_catalog.test
+# description: Without an argument the orphan cleanup keeps the files that another catalog over the data path wrote
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+# the live lake: a table in a file with an inlined deletion, a table with inlined rows
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/orphan_cleanup_other_catalog.db' AS live
+(DATA_PATH '{TEST_DIR}/orphan_cleanup_other_catalog', METADATA_CATALOG 'live_meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the catalog is ten seconds older than its files, so that only its last write stands between them and the cleanup
+statement ok
+UPDATE live_meta.ducklake_snapshot SET snapshot_time = to_timestamp(epoch_us(snapshot_time) / 1000000 - 10)
+
+statement ok
+CALL live.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+CREATE TABLE live.t (k BIGINT, v VARCHAR)
+
+statement ok
+INSERT INTO live.t SELECT range, 'a' FROM range(1000)
+
+statement ok
+DELETE FROM live.t WHERE k = 999
+
+statement ok
+CREATE TABLE live.inlined (k BIGINT)
+
+statement ok
+INSERT INTO live.inlined VALUES (1), (2), (3)
+
+# a backup of the catalog
+statement ok
+ATTACH '{TEST_DIR}/orphan_cleanup_other_catalog_backup.duckdb' AS backup
+
+statement ok
+COPY FROM DATABASE live_meta TO backup
+
+statement ok
+DETACH backup
+
+# the live lake goes on
+statement ok
+INSERT INTO live.t SELECT range + 1000, 'b' FROM range(1000)
+
+statement ok
+UPDATE live.t SET v = 'u' WHERE k < 20
+
+statement ok
+CREATE TABLE live.u AS SELECT range AS k FROM range(500)
+
+# the maintenance of the backup below is over a second younger than these files
+statement ok
+SELECT sleep_ms(1100)
+
+# the backup is attached with the data path it stores, its maintenance leaves the files it does not know
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/orphan_cleanup_other_catalog_backup.duckdb' AS restored
+
+query II
+SELECT count(*), sum(k) FROM restored.t
+----
+999	498501
+
+statement ok
+CHECKPOINT restored
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('restored')
+----
+0
+
+# the CHECKPOINT flushed the inlined deletion and the inlined rows, which is maintenance and no write of the backup
+query I
+SELECT changes_made FROM __ducklake_metadata_restored.ducklake_snapshot_changes ORDER BY snapshot_id DESC LIMIT 1
+----
+deleted_from_table:1,inline_flush:2
+
+statement ok
+CHECKPOINT restored
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('restored')
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM live.t
+----
+1999	1998001
+
+query II
+SELECT count(*), sum(k) FROM live.u
+----
+500	124750
+
+# a new catalog over the same data path leaves the files that were there before it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/orphan_cleanup_other_catalog_fresh.db' AS fresh
+(DATA_PATH '{TEST_DIR}/orphan_cleanup_other_catalog', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL fresh.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+CREATE TABLE fresh.t (k BIGINT)
+
+statement ok
+INSERT INTO fresh.t SELECT range FROM range(10)
+
+statement ok
+CHECKPOINT fresh
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('fresh')
+----
+0
+
+query II
+SELECT count(*), sum(k) FROM live.t
+----
+1999	1998001
+
+query II
+SELECT count(*), sum(k) FROM live.u
+----
+500	124750
+
+query II
+SELECT count(*), sum(k) FROM restored.inlined
+----
+3	6

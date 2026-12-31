@@ -1,0 +1,104 @@
+# name: test/sql/branches/branch_checkpoint_reset_orphans.test
+# description: a CHECKPOINT that is refused for a branch that was reset or dropped deletes no orphaned file
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL dl.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+CALL ducklake_create_branch('dl', 'gone')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS gone (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'gone', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (10)
+
+statement ok
+INSERT INTO dev.t VALUES (11)
+
+# a stray file from between the first snapshot of the lake and its last write is an orphan without an argument
+sleep 1100 milliseconds
+
+statement ok
+COPY (SELECT 1 AS i) TO '{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray.parquet' (FORMAT parquet)
+
+sleep 1100 milliseconds
+
+statement ok
+INSERT INTO dl.t VALUES (3)
+
+query II
+SELECT (SELECT COUNT(*) FROM ducklake_delete_orphaned_files('dev', dry_run => true)),
+    (SELECT COUNT(*) FROM ducklake_delete_orphaned_files('gone', dry_run => true))
+----
+1	1
+
+# the attaches of before maintain nothing any more, the orphan deletion their CHECKPOINT runs first deletes nothing
+statement ok
+CALL ducklake_reset_branch('dl', 'dev', version => 3)
+
+statement ok
+CALL ducklake_drop_branch('dl', 'gone')
+
+statement error
+CHECKPOINT dev
+----
+was reset: detach and attach it again
+
+statement error
+CHECKPOINT gone
+----
+was dropped
+
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*')
+----
+1
+
+# the CHECKPOINT of a new attach of the branch deletes the file
+statement ok
+DETACH dev
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CHECKPOINT dev
+
+query I
+SELECT COUNT(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/main/t/stray*')
+----
+0
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM dl.t), (SELECT list(i ORDER BY i) FROM dev.t)
+----
+[1, 2, 3]	[1, 2, 10]

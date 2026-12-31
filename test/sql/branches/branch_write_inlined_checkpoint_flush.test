@@ -1,5 +1,5 @@
 # name: test/sql/branches/branch_write_inlined_checkpoint_flush.test
-# description: a CHECKPOINT on a branch begins with the flush and moves the inlined rows of the branch into its files
+# description: a CHECKPOINT on a branch deletes the orphans first and moves the inlined rows of the branch to its files
 # group: [branches]
 
 require ducklake
@@ -79,16 +79,16 @@ CHECKPOINT dev
 statement ok
 CALL disable_logging()
 
-# the checkpoint of a branch runs the six steps of main in their order, the flush first
+# the checkpoint of a branch runs the six steps of main in their order, the orphans first
 query T
 SELECT message FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE 'CALL ducklake_%' ORDER BY timestamp
 ----
+CALL ducklake_delete_orphaned_files('dev')
 CALL ducklake_flush_inlined_data('dev')
 CALL ducklake_expire_snapshots('dev')
 CALL ducklake_merge_adjacent_files('dev')
 CALL ducklake_rewrite_data_files('dev')
 CALL ducklake_cleanup_old_files('dev')
-CALL ducklake_delete_orphaned_files('dev')
 
 # the steps run on one connection that is not the one of the checkpoint, each in a transaction of its own
 query III

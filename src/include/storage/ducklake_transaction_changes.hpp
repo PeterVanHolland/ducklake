@@ -137,6 +137,8 @@ struct SnapshotChangeInformation {
 	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
 	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables
 	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
+	//! A SQL condition on a changes_made column that holds when a user wrote rows or changed a table
+	static string TableWriteFilter(const string &column);
 };
 
 } // namespace duckdb

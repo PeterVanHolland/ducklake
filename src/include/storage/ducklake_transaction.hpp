@@ -180,6 +180,9 @@ public:
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
 	//! Records what the files written before the fields were added read for them
 	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
+	//! Gives the inlined rows the fields of the new table, dropped fields go and added ones read NULL
+	void ReshapeLocalInlinedData(ClientContext &context, TableIndex table_id, const DuckLakeTableEntry &table,
+	                             const DuckLakeTableEntry &new_table);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
 	//! Returns false without adding it when one of its source files is already compacted
@@ -317,7 +320,7 @@ public:
 	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
 	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
-	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void AlterEntry(ClientContext &context, CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 
 	DuckLakeCatalogSet &GetOrCreateTransactionLocalEntries(CatalogEntry &entry);
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalSchemas();
@@ -678,7 +681,7 @@ private:
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
-	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void AlterEntryInternal(ClientContext &context, DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &GetNewMacroMap(CatalogType type) const;
 	optional_ptr<map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>>> GetLocalEntryMap(CatalogType type) const;

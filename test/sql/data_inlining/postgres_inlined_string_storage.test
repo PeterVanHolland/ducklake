@@ -127,7 +127,7 @@ SELECT * FROM postgres_query('pg', 'SELECT id, s FROM inlined_string_storage.duc
 statement error
 SELECT x FROM dl.v
 ----
-variant_bytes_to_variant(VARCHAR)
+ducklake_decode_inlined_variant(VARCHAR)
 
 statement error
 INSERT INTO dl.v VALUES (2, 1::VARIANT)

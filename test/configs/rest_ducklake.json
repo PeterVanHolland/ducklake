@@ -128,6 +128,7 @@
         "test/sql/compaction/expire_snapshots_empty_versions.test",
         "test/sql/compaction/expire_snapshots_invalid_params.test",
         "test/sql/compaction/older_than_unsupported_timestamps.test",
+        "test/sql/compaction/older_than_unreadable_interval.test",
         "test/sql/general/read_only_attach_refuses_writes.test",
         "test/sql/stats/expire_snapshots_stats_cache_eviction.test",
         "test/sql/tags/tags_expire_open_conflict.test",

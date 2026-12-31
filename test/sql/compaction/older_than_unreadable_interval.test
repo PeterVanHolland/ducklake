@@ -1,0 +1,66 @@
+# name: test/sql/compaction/older_than_unreadable_interval.test
+# description: A stored age that is no interval names the option in the error
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/older_than_unreadable_interval.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/older_than_unreadable_interval')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL lake.set_option('expire_older_than', '1 day')
+
+statement ok
+CALL lake.set_option('delete_older_than', '1 day')
+
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_metadata SET value = 'P7D'
+WHERE key IN ('expire_older_than', 'delete_older_than')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/older_than_unreadable_interval')
+
+statement error
+SELECT * FROM ducklake_expire_snapshots('lake', dry_run => true)
+----
+Invalid Input Error: The expire_older_than option 'P7D' is not an interval
+
+statement error
+SELECT * FROM ducklake_cleanup_old_files('lake', dry_run => true)
+----
+Invalid Input Error: The delete_older_than option 'P7D' is not an interval
+
+statement error
+SELECT * FROM ducklake_delete_orphaned_files('lake', dry_run => true)
+----
+Invalid Input Error: The delete_older_than option 'P7D' is not an interval
+
+statement error
+CHECKPOINT lake
+----
+<REGEX>:Invalid Input Error: .*The expire_older_than option 'P7D' is not an interval.*
+
+# an age in the call skips the stored interval
+statement ok
+SELECT * FROM ducklake_expire_snapshots('lake', dry_run => true, older_than => now())
+
+statement ok
+CALL lake.set_option('expire_older_than', '7d')
+
+statement ok
+CALL lake.set_option('delete_older_than', '7d')
+
+statement ok
+CHECKPOINT lake

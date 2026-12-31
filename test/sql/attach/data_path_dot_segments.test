@@ -1,0 +1,71 @@
+# name: test/sql/attach/data_path_dot_segments.test
+# description: A data path with a dot segment or a doubled separator stores its files relative to their table
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/data_path_dot_segments.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/./data_path_dot_segments//files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT range AS id FROM range(100)
+
+statement ok
+DELETE FROM lake.t WHERE id < 50
+
+# the catalog keeps the spelling of the attach
+query I
+SELECT value LIKE '%/./data_path_dot_segments//files/' FROM ducklake_options('lake') WHERE option_name = 'data_path'
+----
+true
+
+query II
+SELECT count(*), bool_and(path_is_relative AND path NOT LIKE '%/%')
+FROM __ducklake_metadata_lake.ducklake_data_file
+----
+1	true
+
+query II
+SELECT count(*), bool_and(path_is_relative AND path NOT LIKE '%/%')
+FROM __ducklake_metadata_lake.ducklake_delete_file
+----
+1	true
+
+statement ok
+DETACH lake
+
+# the files follow a data path that is given in another spelling
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/data_path_dot_segments/files', OVERRIDE_DATA_PATH true)
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+50	3725
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/./data_path_dot_segments//files/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.t VALUES (1000)
+
+query II
+SELECT count(*), sum(id) FROM lake.t
+----
+51	4725
+
+query II
+SELECT count(*), bool_and(path_is_relative::BOOLEAN AND path NOT LIKE '%/%')
+FROM __ducklake_metadata_lake.ducklake_data_file
+----
+2	true

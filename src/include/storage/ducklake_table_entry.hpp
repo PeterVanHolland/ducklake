@@ -180,6 +180,7 @@ public:
 	//! The column id of the next added column, every column id the table gave out is below it
 	idx_t GetNextColumnId(DuckLakeTransaction &transaction);
 	optional_idx LocalNextColumnId() const {
+		lock_guard<mutex> guard(next_column_id_lock);
 		return next_column_id;
 	}
 
@@ -267,6 +268,7 @@ private:
 	string table_uuid;
 	string data_path;
 	shared_ptr<DuckLakeFieldData> field_data;
+	mutable mutex next_column_id_lock;
 	optional_idx next_column_id;
 	vector<DuckLakeInlinedTableInfo> inlined_data_tables;
 	LocalChange local_change;

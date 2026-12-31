@@ -1,0 +1,61 @@
+# name: test/sql/add_files/add_files_one_statement_ids.test
+# description: the table of a CREATE TABLE AS takes its id while the ducklake_add_data_files calls below it take theirs
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/add_files_one_statement_ids.db' AS lake (
+	DATA_PATH '{TEST_DIR}/add_files_one_statement_ids/')
+
+statement ok
+SET threads = 8
+
+# the files have no field ids and every table has columns of its own, so every table takes an id for its name map
+loop t 0 4
+
+statement ok
+CREATE TABLE lake.t{t} (a{t} INTEGER, b{t} INTEGER)
+
+loop k 0 4
+
+statement ok
+COPY (SELECT {k}::INTEGER AS a{t}, {k}0::INTEGER AS b{t})
+TO '{TEST_DIR}/one_statement_ids_t{t}_{k}.parquet' (FORMAT PARQUET)
+
+endloop
+
+endloop
+
+statement ok
+CREATE TABLE lake.added AS SELECT count(*) AS n FROM (
+	SELECT * FROM ducklake_add_data_files('lake', 't0', '{TEST_DIR}/one_statement_ids_t0_0.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't1', '{TEST_DIR}/one_statement_ids_t1_0.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't2', '{TEST_DIR}/one_statement_ids_t2_0.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't3', '{TEST_DIR}/one_statement_ids_t3_0.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't0', '{TEST_DIR}/one_statement_ids_t0_1.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't1', '{TEST_DIR}/one_statement_ids_t1_1.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't2', '{TEST_DIR}/one_statement_ids_t2_1.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't3', '{TEST_DIR}/one_statement_ids_t3_1.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't0', '{TEST_DIR}/one_statement_ids_t0_2.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't1', '{TEST_DIR}/one_statement_ids_t1_2.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't2', '{TEST_DIR}/one_statement_ids_t2_2.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't3', '{TEST_DIR}/one_statement_ids_t3_2.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't0', '{TEST_DIR}/one_statement_ids_t0_3.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't1', '{TEST_DIR}/one_statement_ids_t1_3.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't2', '{TEST_DIR}/one_statement_ids_t2_3.parquet') UNION ALL
+	SELECT * FROM ducklake_add_data_files('lake', 't3', '{TEST_DIR}/one_statement_ids_t3_3.parquet'))
+
+query I
+SELECT n FROM lake.added
+----
+0
+
+query IIIIIIII
+SELECT (SELECT sum(a0) FROM lake.t0), (SELECT sum(b0) FROM lake.t0), (SELECT sum(a1) FROM lake.t1),
+	(SELECT sum(b1) FROM lake.t1), (SELECT sum(a2) FROM lake.t2), (SELECT sum(b2) FROM lake.t2),
+	(SELECT sum(a3) FROM lake.t3), (SELECT sum(b3) FROM lake.t3)
+----
+6	60	6	60	6	60	6	60

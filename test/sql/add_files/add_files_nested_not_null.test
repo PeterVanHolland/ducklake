@@ -1,0 +1,163 @@
+# name: test/sql/add_files/add_files_nested_not_null.test
+# description: A file with a NULL struct, list or map is not added to a NOT NULL column
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (
+	DATA_PATH '{DATA_PATH}/add_files_nested_not_null', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE dl.t (
+	id INTEGER, s STRUCT(a INTEGER) NOT NULL, v INTEGER[] NOT NULL, m MAP(VARCHAR, INTEGER) NOT NULL
+)
+
+statement ok
+COPY (
+	SELECT 1 AS id, {'a': 1} AS s, [1] AS v, MAP {'k': 1} AS m
+	UNION ALL SELECT 2, NULL, [2], MAP {'k': 2}
+) TO '{DATA_PATH}/add_files_null_s.parquet'
+
+statement ok
+COPY (
+	SELECT 3 AS id, {'a': 3} AS s, [3] AS v, MAP {'k': 3} AS m
+	UNION ALL SELECT 4, {'a': 4}, NULL, MAP {'k': 4}
+) TO '{DATA_PATH}/add_files_null_v.parquet'
+
+statement ok
+COPY (
+	SELECT 5 AS id, {'a': 5} AS s, [5] AS v, MAP {'k': 5} AS m
+	UNION ALL SELECT 6, {'a': 6}, [6], NULL
+) TO '{DATA_PATH}/add_files_null_m.parquet'
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_null_s.parquet')
+----
+NOT NULL constraint failed: t.s
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_null_v.parquet')
+----
+NOT NULL constraint failed: t.v
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_null_m.parquet')
+----
+NOT NULL constraint failed: t.m
+
+query I
+SELECT count(*) FROM dl.t
+----
+0
+
+# NULL fields, NULL elements, an empty list and an empty map are no NULL of the column
+statement ok
+COPY (
+	SELECT 8 AS id, {'a': NULL::INTEGER} AS s, []::INTEGER[] AS v, MAP {'k': NULL::INTEGER} AS m
+	UNION ALL SELECT 9, {'a': 9}, [NULL], MAP([]::VARCHAR[], []::INTEGER[])
+) TO '{DATA_PATH}/add_files_null_children.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_null_children.parquet')
+
+statement ok
+COPY (SELECT 7 AS id, {'a': 7} AS s, [7] AS v, MAP {'k': 7} AS m) TO '{DATA_PATH}/add_files_no_nulls.parquet'
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_no_nulls.parquet')
+
+# every row can be updated
+statement ok
+UPDATE dl.t SET id = id + 10
+
+query IIII
+SELECT * FROM dl.t ORDER BY id
+----
+17	{'a': 7}	[7]	{k=7}
+18	{'a': NULL}	[]	{k=NULL}
+19	{'a': 9}	[NULL]	{}
+
+# a NULL in a later row group
+statement ok
+COPY (
+	SELECT range::INTEGER AS id, CASE WHEN range = 5000 THEN NULL ELSE {'a': range::INTEGER} END AS s,
+	       [1] AS v, MAP {'k': 1} AS m
+	FROM range(6000)
+) TO '{DATA_PATH}/add_files_null_later.parquet' (ROW_GROUP_SIZE 2048)
+
+statement error
+CALL ducklake_add_data_files('dl', 't', '{DATA_PATH}/add_files_null_later.parquet')
+----
+NOT NULL constraint failed: t.s
+
+# files of pyarrow without statistics, the column is read
+statement ok
+CREATE TABLE dl.no_stats (id INTEGER, s STRUCT(a INTEGER) NOT NULL)
+
+statement error
+CALL ducklake_add_data_files('dl', 'no_stats', 'data/parquet/nested_null_no_stats.parquet')
+----
+NOT NULL constraint failed: no_stats.s
+
+statement ok
+CALL ducklake_add_data_files('dl', 'no_stats', 'data/parquet/nested_no_stats.parquet')
+
+query II
+SELECT * FROM dl.no_stats
+----
+1	{'a': 1}
+
+# a file without the column reads it as NULL
+statement ok
+COPY (SELECT 10 AS id) TO '{DATA_PATH}/add_files_only_id.parquet'
+
+statement ok
+CREATE TABLE dl.only_s (id INTEGER, s STRUCT(a INTEGER) NOT NULL)
+
+statement ok
+CREATE TABLE dl.only_v (id INTEGER, v INTEGER[] NOT NULL)
+
+statement ok
+CREATE TABLE dl.only_m (id INTEGER, m MAP(VARCHAR, INTEGER) NOT NULL)
+
+statement error
+CALL ducklake_add_data_files('dl', 'only_s', '{DATA_PATH}/add_files_only_id.parquet', allow_missing => true)
+----
+NOT NULL constraint failed: only_s.s
+
+statement error
+CALL ducklake_add_data_files('dl', 'only_v', '{DATA_PATH}/add_files_only_id.parquet', allow_missing => true)
+----
+NOT NULL constraint failed: only_v.v
+
+statement error
+CALL ducklake_add_data_files('dl', 'only_m', '{DATA_PATH}/add_files_only_id.parquet', allow_missing => true)
+----
+NOT NULL constraint failed: only_m.m
+
+# a column that allows NULL values takes the same files
+statement ok
+CREATE TABLE dl.nullable (id INTEGER, s STRUCT(a INTEGER), v INTEGER[], m MAP(VARCHAR, INTEGER))
+
+foreach column s v m
+
+statement ok
+CALL ducklake_add_data_files('dl', 'nullable', '{DATA_PATH}/add_files_null_{column}.parquet')
+
+endloop
+
+statement ok
+CALL ducklake_add_data_files('dl', 'nullable', '{DATA_PATH}/add_files_only_id.parquet', allow_missing => true)
+
+query I
+SELECT list(id ORDER BY id) FROM dl.nullable WHERE s IS NULL OR v IS NULL OR m IS NULL
+----
+[2, 4, 6, 10]

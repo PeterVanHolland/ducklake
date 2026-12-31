@@ -46,6 +46,7 @@ public:
 		return true;
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
+	DuckLakeMetadataPresence ProbeMetadata() override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;

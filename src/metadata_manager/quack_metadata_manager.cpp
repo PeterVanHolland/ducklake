@@ -2,8 +2,10 @@
 #include "common/ducklake_row_helpers.hpp"
 #include "common/ducklake_util.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_staged_commit.hpp"
 #include "storage/ducklake_stats.hpp"
@@ -16,23 +18,71 @@ namespace duckdb {
 QuackMetadataManager::QuackMetadataManager(DuckLakeTransaction &transaction) : DuckLakeMetadataManager(transaction) {
 }
 
+static string QuackQueryByName(const Identifier &database_name, const string &query) {
+	return StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)",
+	                          SQLString::ToString(database_name.GetIdentifierName()), SQLString(query));
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::Query(string &query) {
 	auto &ducklake_catalog = transaction.GetCatalog();
 	lock_guard<std::recursive_mutex> guard(ducklake_catalog.GetMetadataQueryLock());
 	auto schema_identifier = SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName());
 	SubstituteCatalogPlaceholders(query, schema_identifier);
 
-	auto metadata_catalog_name_literal =
-	    SQLString::ToString(ducklake_catalog.MetadataDatabaseName().GetIdentifierName());
-	auto wrapper = StringUtil::Format("CALL system.main.quack_query_by_name(%s, %s)", metadata_catalog_name_literal,
-	                                  SQLString(query));
-	auto result = transaction.ExecuteRaw(std::move(wrapper));
+	auto result = transaction.ExecuteRaw(QuackQueryByName(ducklake_catalog.MetadataDatabaseName(), query));
 	if (result->HasError()) {
+		failed_query_database.reset();
+		has_failed_query_database = false;
+		auto &metadata_context = *transaction.GetConnection().context;
+		if (metadata_context.transaction.HasActiveTransaction()) {
+			// the cleanup ends the transaction that found the database
+			auto &meta_transaction = MetaTransaction::Get(metadata_context);
+			auto used_database = meta_transaction.GetReferencedDatabase(ducklake_catalog.MetadataDatabaseName());
+			if (used_database) {
+				failed_query_database = used_database->shared_from_this();
+				has_failed_query_database = true;
+			}
+		}
 		// cleanup
 		string reset = "ROLLBACK; BEGIN TRANSACTION;";
 		transaction.ExecuteRaw(reset);
 	}
 	return result;
+}
+
+void QuackMetadataManager::RollbackFailedTransaction() {
+	if (!has_failed_query_database) {
+		DuckLakeMetadataManager::RollbackFailedTransaction();
+		return;
+	}
+	auto metadata_database = AttachedDatabase::TryGetReference(failed_query_database);
+	failed_query_database.reset();
+	has_failed_query_database = false;
+	if (!metadata_database) {
+		// a closed database has no transaction left on the server
+		return;
+	}
+	try {
+		Connection rollback_connection(transaction.GetCatalog().GetDatabase());
+		auto &rollback_context = *rollback_connection.context;
+		// a global SET immediate_transaction_mode would begin a transaction in every attached database
+		Settings::Set<ImmediateTransactionModeSetting>(rollback_context, SetScope::SESSION, Value::BOOLEAN(false));
+		bool found = false;
+		for (idx_t attempt = 0; attempt < ROLLBACK_LOOKUP_ATTEMPTS && !found; attempt++) {
+			rollback_connection.BeginTransaction();
+			auto &meta_transaction = MetaTransaction::Get(rollback_context);
+			// the name finds this database in the transaction from here on
+			auto name = meta_transaction.UseDatabase(metadata_database).GetName();
+			// a rename between the two reads of the name means another attempt
+			found = meta_transaction.GetReferencedDatabase(name).get() == metadata_database.get();
+			if (found) {
+				transaction.ExecuteRaw(rollback_connection, QuackQueryByName(name, "ROLLBACK;"));
+			}
+			rollback_connection.Rollback();
+		}
+		AttachedDatabase::InvokeCloseIfLastReference(metadata_database, rollback_context);
+	} catch (std::exception &) { // NOLINT
+	}
 }
 
 unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attach_query) {

@@ -1,0 +1,97 @@
+# name: test/sql/quack/rejected_commit_metadata_replaced.test
+# description: A rejected commit leaves no transaction open on a metadata catalog whose name a second attach took
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_CATALOG 'quack_meta',
+    METADATA_SCHEMA 'rejected_commit_replaced', DATA_PATH '{DATA_PATH}/rejected_commit_replaced')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CREATE TABLE dl.w (i INTEGER)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+0
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE VIEW dl.vv AS SELECT 1
+
+# the second attach takes the name of the metadata catalog, the two transactions stay on the first one
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d2 (METADATA_CATALOG 'quack_meta',
+    METADATA_SCHEMA 'rejected_commit_replaced')
+
+# the first attempt of the commit of con2 is rejected after this one
+statement ok con3
+INSERT INTO d2.w VALUES (7)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok con2
+COMMIT
+
+statement ok
+CALL disable_logging()
+
+# the rollback of the rejected attempt is among the statements that are logged
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%''ROLLBACK;''%'
+----
+1
+
+# the transaction of con1 still reads the catalog
+query I con1
+SELECT count(*) >= 3 FROM dl.snapshots()
+----
+true
+
+statement ok con1
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM d2.w),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'd2' AND view_name = 'vv')
+----
+1	1
+
+# a transaction that is alone on the catalog that lost its name
+statement ok con2
+BEGIN
+
+statement ok con2
+CREATE VIEW d2.v3 AS SELECT 3
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d3 (METADATA_CATALOG 'quack_meta',
+    METADATA_SCHEMA 'rejected_commit_replaced')
+
+statement ok con3
+INSERT INTO d3.w VALUES (8)
+
+statement ok con2
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM d3.w),
+       (SELECT count(*) FROM duckdb_views() WHERE database_name = 'd3' AND view_name = 'v3')
+----
+2	1

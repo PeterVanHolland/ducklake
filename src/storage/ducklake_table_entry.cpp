@@ -327,6 +327,10 @@ unique_ptr<FunctionData> DuckLakeFunctions::BindDuckLakeScan(ClientContext &cont
 TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data,
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
+	if (!lookup_info.GetAtClause()) {
+		// a scan lists files at its bind and deletes at its start, a pick or a revert of its statement writes between
+		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
+	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
 		auto local_entry = transaction.GetTransactionLocalEntry(CatalogType::TABLE_ENTRY, GetSchemaId(), name);
 		if (!local_entry || local_entry->Cast<DuckLakeTableEntry>().GetTableId() != GetTableId()) {
@@ -453,6 +457,9 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
                                                                           DuckLakeSnapshot snapshot,
                                                                           bool include_local_changes) const {
 	vector<DuckLakeInlinedTableInfo> result;
+	if (include_local_changes) {
+		transaction.MarkBranchListing();
+	}
 	for (auto &inlined_table : transaction.GetMetadataManager().GetInlinedDataTables(*this, snapshot)) {
 		if (include_local_changes && transaction.InlinedTableFlushed(inlined_table.table_name)) {
 			continue;

@@ -81,11 +81,11 @@ string QuackMetadataManager::CastStatsToTarget(const string &stats, const Logica
 	return DuckLakeUtil::WithBinaryCollation(stats);
 }
 
-unordered_set<string> QuackMetadataManager::ListInlinedDeletionTables() {
+unordered_set<string> QuackMetadataManager::ListMetadataTables(const string &prefix) {
 	// duckdb_tables() builds a row for every table on the server
 	string query = "SELECT table_name FROM duckdb_tables() WHERE database_name = current_database() "
-	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, "
-	               "'ducklake_inlined_delete_')";
+	               "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} AND starts_with(table_name, '" +
+	               prefix + "')";
 	return ReadTableNames(*Query(query));
 }
 
@@ -100,6 +100,32 @@ bool QuackMetadataManager::ProbeMetadataColumns() {
 	return ProbeMetadataColumnsFromListing(
 	    "SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = current_database() "
 	    "AND schema_name = {METADATA_SCHEMA_NAME_LITERAL} ORDER BY table_name, column_index");
+}
+
+bool QuackMetadataManager::IsRetryableCommitError(const string &message) const {
+	// a reset or a drop of the attached branch takes the inlined tables of the batch, the next attempt finds it gone
+	if (transaction.GetCatalog().OnBranch() && StringUtil::Contains(message, "ducklake_inlined_data_") &&
+	    (StringUtil::Contains(message, "does not exist") ||
+	     StringUtil::Contains(message, "Attempting to modify table"))) {
+		return true;
+	}
+	return DuckLakeMetadataManager::IsRetryableCommitError(message);
+}
+
+void QuackMetadataManager::CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name) {
+	auto &catalog = transaction.GetCatalog();
+	if (catalog.OnBranch() && result.HasError() && StringUtil::Contains(result.GetError(), "does not exist")) {
+		// a reset or a drop of the attached branch takes its inlined tables between two reads of a statement
+		vector<DuckLakeBranchInfo> branches;
+		auto executor = [&](string query) {
+			return Query(query);
+		};
+		if (DuckLakeTransactionState::TryListBranches(executor, branches) &&
+		    !DuckLakeBranchChain::FindBranch(branches, catalog.AttachedBranchId())) {
+			catalog.VerifyAttachedBranch(branches);
+		}
+	}
+	DuckLakeMetadataManager::CheckInlinedDataReadError(result, inlined_table_name);
 }
 
 void QuackMetadataManager::ProbeServerCapabilities() {
@@ -119,12 +145,12 @@ void QuackMetadataManager::ProbeServerCapabilities() {
 
 //! Whether the commit has to take the client-side path
 static bool RequiresClientSideCommit(DuckLakeTransaction &transaction) {
-	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files or
-	// expire snapshots, and it commits on main
+	// the server-side commit cannot create inlined-data tables, delete flushed inlined data, rewrite delete files,
+	// expire snapshots or read the snapshots of a cherry pick or a revert, and it commits on main
 	return transaction.GetRequiresNewInlinedTable() || !transaction.GetFlushedInlinedTables().empty() ||
 	       !transaction.GetFlushedInlinedFileDeletions().empty() ||
 	       transaction.GetLocalChanges().HasDatedNewDeletes() || transaction.ExpiresSnapshotsOnCommit() ||
-	       transaction.GetCatalog().OnBranch();
+	       transaction.HasPickedCommits() || transaction.GetCatalog().OnBranch();
 }
 
 //! Whether the commit writes inlined file deletions, which create the deletion table of a table on first use
@@ -165,7 +191,17 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 		}
 		throw;
 	}
-	auto result = Query(batch);
+	unique_ptr<QueryResult> result;
+	{
+		annotated_shared_lock<StorageLock> attempt_guard(transaction.GetCatalog().GetCommitAttemptLock(),
+		                                                 std::defer_lock);
+		// a commit without retries does not wait, it can need the snapshot id that the expiry takes
+		if (retry_config.max_retry_count > 0) {
+			// the attempts of the server share the lock as well, no transaction is open there that the wait could block
+			attempt_guard.lock();
+		}
+		result = Query(batch);
+	}
 	if (!result) {
 		throw IOException("Failed to invoke server-side ducklake_commit: empty result");
 	}

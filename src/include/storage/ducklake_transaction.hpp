@@ -66,6 +66,15 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
+class DuckLakeSwitchBranchState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_switch_branch";
+	explicit DuckLakeSwitchBranchState(const DuckLakeCatalog &catalog) : catalog(catalog) {
+	}
+	const DuckLakeCatalog &catalog;
+};
+
 struct FlushedInlinedTableInfo {
 	DuckLakeInlinedTableInfo inlined_table;
 	idx_t flush_snapshot_id;
@@ -73,6 +82,13 @@ struct FlushedInlinedTableInfo {
 	bool wrote_files = true;
 	//! The ends of other branches on the moved versions, rehomed as deletion rows of the written files
 	vector<DuckLakeRehomedEnd> rehomed_ends;
+};
+
+//! The inlined file deletions of a table that a flush moved to delete files
+struct FlushedInlinedFileDeletions {
+	idx_t flush_snapshot_id;
+	//! The data files a flush on a branch wrote a delete file for, a flush of main names none
+	set<DataFileIndex> data_files;
 };
 
 struct DroppedDataFileStats {
@@ -140,7 +156,11 @@ public:
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);
-	void GetWrittenFiles(vector<string> &result) const;
+	//! Lists a file ahead of its creation, an orphan cleanup of the DuckDB instance keeps it from then on
+	void AddPendingFile(const string &path);
+	//! Lists a file that the transaction stores a new path for, an orphan cleanup keeps it like an added file
+	void AddMovedFile(const string &path);
+	void GetWrittenFiles(vector<string> &result, bool include_added_files) const;
 	bool HasTransactionLocalInserts(TableIndex table_id) const;
 	bool HasTransactionInlinedData(TableIndex table_id) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
@@ -181,18 +201,29 @@ public:
 	void TransactionLocalDelete(ClientContext &context, TableIndex table_id, const string &data_file_path,
 	                            DuckLakeDeleteFile delete_file);
 	void AddDeletes(ClientContext &context, TableIndex table_id, vector<DuckLakeDeleteFile> files);
+	//! Whether the transaction wrote a delete file for the data file
+	bool HasDeleteFileFor(const string &data_file_path) const;
 	bool HasDatedNewDeletes() const;
+	//! Whether a delete file of the changes was written by a delete
+	bool HasRegularDeleteFiles() const;
 	void SetDeleteCommitSnapshot(ClientContext &context, DuckLakeTransaction &transaction, idx_t commit_snapshot);
 	static void AddDeletesToMap(ClientContext &context, vector<DuckLakeDeleteFile> new_deletes,
 	                            unordered_map<string, vector<DuckLakeDeleteFile>> &delete_file_map);
 
 private:
+	//! Whether the predicate holds for a delete file of the changes
+	bool HasDeleteFile(const std::function<bool(const DuckLakeDeleteFile &)> &predicate) const;
+
 	optional_ptr<LocalTableDataChanges> Find(TableIndex table_id);
 	optional_ptr<const LocalTableDataChanges> Find(TableIndex table_id) const;
 
 private:
 	mutable mutex lock;
 	map<TableIndex, LocalTableDataChanges> changes;
+	//! The files that were created before a change could name them
+	vector<string> pending_files;
+	//! The files whose rows get a new path
+	vector<string> moved_files;
 };
 
 struct SnapshotAndStats {
@@ -234,7 +265,8 @@ public:
 		return *metadata_manager;
 	}
 
-	DuckLakeSnapshotCommit &GetCommitInfo();
+	//! The author, the message and the extra info that the commit of the transaction would take now
+	DuckLakeSnapshotCommit GetCommitInfo();
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Runs a read outside the metadata transaction, on a connection that sees every commit made so far
@@ -242,6 +274,8 @@ public:
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
+	//! Opens another metadata connection without starting a metadata transaction or reporting through DuckLakeMetadata
+	unique_ptr<Connection> NewMetadataConnection();
 	//! Releases the metadata transaction until the next metadata access
 	void ReleaseMetadataTransaction();
 
@@ -269,6 +303,8 @@ public:
 	bool HasLatestSnapshot();
 	//! Fails behind a read once the row of the attached branch is gone, allow_missing passes a dropped branch
 	void VerifyAttachedBranchRow(bool allow_missing = false);
+	//! The same check on branch rows the caller has listed, without them it lists the branches itself
+	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
 
@@ -278,6 +314,8 @@ public:
 	bool IsRenamed(CatalogEntry &entry);
 	optional_ptr<CatalogEntry> GetLocalEntryById(SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetLocalEntryById(TableIndex table_id);
+	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
+	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
 	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 
@@ -289,6 +327,8 @@ public:
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalEntries(CatalogType type, SchemaIndex schema_id);
 	optional_ptr<CatalogEntry> GetTransactionLocalEntry(CatalogType catalog_type, SchemaIndex schema_id,
 	                                                    const Identifier &entry_name);
+	void AddPendingFile(const string &path);
+	void AddMovedFile(const string &path);
 	void GetWrittenFiles(vector<string> &result) const;
 	vector<DuckLakeDataFile> GetTransactionLocalFiles(TableIndex table_id) const;
 	shared_ptr<DuckLakeInlinedData> GetTransactionLocalInlinedData(ClientContext &context, TableIndex table_id) const;
@@ -352,9 +392,19 @@ public:
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
-	//! Marks the inlined file deletions of the table flushed up to the snapshot, the commit deletes them
-	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id);
+	//! Marks the inlined file deletions of the table flushed up to the snapshot, on a branch those of the data files
+	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
+	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
+	//! Marks that the transaction plans a flush through an attach at a branch, a flush that is not alone is refused
+	void MarkBranchFlush(ClientContext &context);
+	bool HoldsBranchFlush();
+	//! Marks that the running query lists a table of the attached branch, a listing behind a flush is refused
+	void MarkBranchListing();
+	//! Refuses what a transaction that flushes on a branch holds beside its flush
+	[[noreturn]] void ThrowBranchFlushNotAlone() const;
+	//! Marks the inlined deletions of data files that left the catalog, they are deleted after the commit
+	void MarkUnlistedFileDeletions(TableIndex table_id);
 
 	bool ChangesMade() const;
 	//! Whether the transaction holds writes, also the options, expiries, cleanups and flushes that write no snapshot
@@ -413,22 +463,53 @@ public:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTags();
 	//! Creates a branch that continues from the snapshot of the attached branch
 	void CreateBranch(const string &name, idx_t parent_branch_snapshot);
+	//! Creates a branch that continues from the snapshot an AT clause names in the chain of a branch, or from its head
+	void CreateBranch(const string &name, const string &from_branch, optional_ptr<const BoundAtClause> at_clause);
 	//! Drops the branch of the name unless it is main, a named branch continues from it or this transaction reset it
 	void DropBranch(const string &name, optional_idx expected_branch_id = optional_idx());
 	//! Moves the name of a branch to a new branch at the snapshot of the AT clause in its lineage, at the expected head
 	void ResetBranch(const string &name, const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
-	//! The snapshots a merge of the branch gives main, the commit of the transaction merges unless it is a dry run
-	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, bool dry_run, bool changes_made);
+	//! The snapshots a merge of the branch gives into_branch, empty for main, the commit merges unless it is a dry run
+	vector<DuckLakeMergedSnapshot> MergeBranch(const string &name, const string &into_branch, bool dry_run,
+	                                           bool changes_made, const map<TableIndex, DuckLakeMergeAnswer> &answers);
 	//! The snapshots a rebase of the branch moves above the head of main, the commit rebases unless it is a dry run
 	vector<DuckLakeMergedSnapshot> RebaseBranch(const string &name, bool dry_run, bool changes_made);
+	//! The plan of a merge of the branch with every conflict it meets on main, nothing is merged
+	DuckLakeBranchMerge MergeConflicts(const string &name, const string &into_branch);
 	//! Whether the transaction changed or is to change anything besides the branches it merges or rebases
 	bool ChangesMadeBesidesMerges() const;
+	//! Gives the name of the branch this transaction merges to a new branch where the merge lands
+	void KeepMergedBranch();
 	//! The committed branches this transaction has not dropped or reset, ordered by id, then the branches it creates
 	vector<DuckLakeBranchInfo> GetBranches();
+	//! Binds a cherry pick or a revert, resolves the chain its commit is read over and returns the commit unread
+	shared_ptr<DuckLakePickedCommit> BindPickedCommit(const string &branch_name, idx_t snapshot_id, bool revert);
+	//! Reads the bound commit, with an end its range as well, over its chain, fails unless it is picked or reverted
+	void ReadPickedCommit(DuckLakePickedCommit &commit, optional_idx end_snapshot_id);
+	//! Refuses a revert whose snapshots this transaction expired, fails when the branch or a found snapshot row is gone
+	void CheckPickedSource(const DuckLakePickedCommit &commit);
+	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs
+	void PlanPickAlone(ClientContext &context, const string &function_name);
+	//! Whether a query that planned a cherry pick or a revert still runs in this transaction
+	bool QueryPlannedPick();
+	//! Notes that the client bound a function or a scan, its query fails while another client runs a pick or a revert
+	void BindWithoutPick(ClientContext &context, const string &function_name);
+	//! Whether the error refuses a function or a scan because a cherry pick or a revert runs beside it
+	static bool IsRefusedBesidePick(const std::exception &ex);
+	//! Notes that the steps of a call of the function begin to run, the transaction commits only once it is recorded
+	void BeginPick(const string &function_name);
+	//! Records a pick or a revert, refuses a revert whose snapshots this transaction expired, keeps the info of a pick
+	void AddPickedCommit(const DuckLakePickedCommit &commit);
+	//! Whether this transaction picked or reverted a commit, whose snapshots every attempt of its commit reads
+	bool HasPickedCommits() const;
+	//! Fails with the reason a commit is not picked or reverted
+	[[noreturn]] static void ThrowCannotCherryPick(const DuckLakePickedCommit &commit, const string &reason);
 	//! The branches this transaction creates in the order of their creation
 	const vector<DuckLakeBranchInfo> &GetNewBranches() const;
 	//! The committed branches this transaction drops or resets
 	vector<DuckLakeBranchInfo> GetDroppedBranches();
+	//! Whether this transaction resets the branch of the name
+	bool ResetsBranch(const string &name);
 
 	//! The catalog of the attached metadata database
 	Catalog &GetMetadataCatalog();
@@ -450,13 +531,15 @@ public:
 	const set<TableIndex> &GetTablesDeletedFrom() const;
 	const set<TableIndex> &GetTablesDeleteAttempted() const;
 	const vector<FlushedInlinedTableInfo> &GetFlushedInlinedTables() const;
-	const map<TableIndex, idx_t> &GetFlushedInlinedFileDeletions() const;
+	const map<TableIndex, FlushedInlinedFileDeletions> &GetFlushedInlinedFileDeletions() const;
 	const DuckLakeNameMapSet &GetNewNameMaps() const {
 		return new_name_maps;
 	}
 	bool FileIsDropped(DataFileIndex file_id) const;
 	//! Check if there are any uncommitted changes for this table (inserts, deletes, or dropped files)
 	bool HasAnyLocalChanges(TableIndex table_id) const;
+	//! Whether the files of the table may have changed since the running query was planned
+	bool FilesMayHaveChanged(TableIndex table_id) const;
 
 	string GenerateUUID() const;
 	static string GenerateUUIDv7();
@@ -497,7 +580,6 @@ private:
 	void VerifyBranchWrites(optional_ptr<bool> check_failed = nullptr) const;
 	//! Lists the branch rows and fails when they no longer give the attached branch its chain, which sets check_failed
 	void VerifyAttachedChain(optional_ptr<bool> check_failed = nullptr);
-	unique_ptr<Connection> NewMetadataConnection();
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
@@ -532,14 +614,34 @@ private:
 	vector<DuckLakeSnapshotTagInfo> GetSnapshotTagsInternal(bool with_snapshot_time = true);
 	//! The snapshot of a name under which this transaction changed a tag or a branch, unset when it changed neither
 	optional_idx ResolveChangedSnapshotName(const string &name);
+	//! The plan a merge and a rebase share at the snapshot its caller read before the tag lock, queued for a call
+	DuckLakeBranchMerge ReplayBranch(const string &name, bool collect_conflicts, bool queue, bool changes_made,
+	                                 const DuckLakeSnapshot &target_head,
+	                                 const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
+	                                 const string &into_branch);
+	//! The branch rows, refuses a new branch name that is main or taken
+	vector<DuckLakeBranchInfo> LoadBranchesForNewBranch(const string &name);
 	//! The version as the catalog looks it up, where a string can be the name of a tag or a branch
 	Value GetLookupVersion(const Value &version) const;
 	//! Forgets the snapshots of the versions that the catalog looks up as the name
 	void ForgetSnapshotName(const string &name);
+	//! Whether the expiry of this transaction removes the snapshot
+	bool ExpiredInTransaction(idx_t snapshot_id);
 	//! Fails when the expiry of this transaction removes the snapshot, the action names what was to be done with it
 	void CheckNotExpiredInTransaction(idx_t snapshot_id, const char *action);
-	//! Queues a branch that continues from the snapshot of its parent
-	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot);
+	//! Fails when the expiry of this transaction removes the snapshot of a reverted commit or the snapshot before it
+	void CheckRevertedSnapshotNotExpired(const DuckLakePickedCommit &commit, const pair<idx_t, idx_t> &snapshot);
+	//! Fails for a revert that undoes a commit a second time, notes the reverts it rests on and the compacted tables
+	void CheckNotReverted(DuckLakePickedCommit &commit);
+	//! Queues a branch that continues from the snapshot of its parent and notes whether that parent holds a name
+	void QueueNewBranch(const string &name, idx_t parent_id, idx_t parent_branch_snapshot,
+	                    const vector<DuckLakeBranchInfo> &branches);
+	//! Reads the head of the chain of a branch and returns the snapshot an AT clause names in it, else that head
+	unique_ptr<DuckLakeSnapshot> FindBranchSnapshot(const DuckLakeBranchChain &chain, const string &branch_name,
+	                                                optional_ptr<const BoundAtClause> at_clause, const char *action,
+	                                                unique_ptr<DuckLakeSnapshot> &head);
+	//! Loads the branches and returns the committed one of the name, fails for a name none has
+	const DuckLakeBranchInfo &LoadNamedBranch(const string &name, vector<DuckLakeBranchInfo> &branches);
 	//! Loads the branches and returns the committed one a drop or a reset names, fails for main, an unknown name or id
 	const DuckLakeBranchInfo &LoadCommittedBranch(const string &name, const char *change,
 	                                              vector<DuckLakeBranchInfo> &branches,
@@ -547,6 +649,14 @@ private:
 	//! Reads the head and the target of a listed branch over its chain and queues its reset, or refuses it
 	void ResetCommittedBranch(const vector<DuckLakeBranchInfo> &branches, const DuckLakeBranchInfo &committed,
 	                          const BoundAtClause &at_clause, optional_idx expected_snapshot_id);
+	//! Reads the commits from the bound one to the end of its range and the snapshot before them in one statement
+	void ReadPickedRange(DuckLakePickedCommit &commit, idx_t end_snapshot_id);
+	//! Plans the replay of a listed branch at the head of its target and queues it for a call, or refuses it
+	DuckLakeBranchMerge ReplayCommittedBranch(const vector<DuckLakeBranchInfo> &branches,
+	                                          const DuckLakeBranchInfo &committed, bool collect_conflicts, bool queue,
+	                                          bool changes_made, const DuckLakeSnapshot &target_head,
+	                                          const map<TableIndex, DuckLakeMergeAnswer> &answers, bool rebase,
+	                                          const string &into_branch);
 	//! Expires what a tag change releases, when an expiry of this transaction ran in its statements
 	void ExpireReleasedSnapshots();
 	//! The live tag of the name with the changes of this transaction, which fails when there is none
@@ -560,8 +670,8 @@ private:
 	bool SnapshotTagExpired(const DuckLakeSnapshotTagInfo &tag) const;
 	//! Fails when the expiry time has passed at the start of the transaction
 	void CheckSnapshotTagExpiry(const string &name, const Value &expires_at) const;
-	//! Fails when a tag written on a branch names a snapshot the branch inherits
-	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag) const;
+	//! Fails when a tag written on a branch names an inherited snapshot that an expiry can remove
+	void CheckSnapshotTagBranch(const DuckLakeSnapshotTagInfo &tag);
 	//! The tags of the attached branch whose expiry time has passed, which an expiry drops
 	vector<DuckLakeSnapshotTagInfo> ExpiredSnapshotTagsInternal();
 	//! What the commit attempt expires, what the statements expired for the first attempt
@@ -569,8 +679,6 @@ private:
 	bool ChangesMadeBesidesExpiry() const;
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
-	//! Plans the replay a merge and a rebase share and lists the branch for the commit unless it is a dry run
-	vector<DuckLakeMergedSnapshot> ReplayBranch(const string &name, bool dry_run, bool changes_made, bool rebase);
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
@@ -590,11 +698,15 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
-	//! The query the starting connection is running, if any
+	//! The base client of the starting connection, if it has one
+	weak_ptr<ClientContext> base_context;
+	//! The query the starting connection is running, else the one of its base client, if any
 	transaction_t GetActiveQuery() const;
 	unique_ptr<DuckLakeMetadataManager> metadata_manager;
 	mutex connection_lock;
 	bool metadata_transaction_released = false;
+	//! Whether the metadata transaction was ever released, as later reads can show newer commits
+	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
@@ -603,7 +715,9 @@ private:
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel
-	mutex snapshot_tag_lock;
+	mutable mutex snapshot_tag_lock;
+	//! A statement sets the commit info while its scans read it for the queries they send
+	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
 	//! The expiry criteria of this transaction, applied by its commit

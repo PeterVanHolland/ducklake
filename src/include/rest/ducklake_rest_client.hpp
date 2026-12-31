@@ -41,6 +41,12 @@ public:
 	//! The value of a property: the value of the server if it overrides it, the client value if it has one, else the
 	//! default
 	string GetProperty(const string &name, const string &client_value = string()) const;
+	//! Identifies the DuckLake and the branch that the client connected to, empty for main
+	const string &CatalogToken() const {
+		return catalog_token;
+	}
+	//! The server does not know the token of a branch, so it answers for whatever it serves
+	[[noreturn]] static void ThrowOlderServer(const string &branch_name);
 
 	//! The client has another view of the data path than the server: paths are mapped between the two
 	void SetPathMapping(string client_path, string server_path);
@@ -50,7 +56,8 @@ public:
 	//! Sends an HTTP request, returns the status code, and the body and the content type of the response. The request
 	//! has the accept header, if it is set
 	int32_t SendRaw(const string &method, const string &target, const string &body, string &response,
-	                string &content_type, const string &accept = string());
+	                string &content_type, const string &accept = string(),
+	                const string &request_content_type = "application/json");
 
 	//! The schema version and data version (next file id) of the latest catalog and statistics the client loaded
 	atomic<idx_t> loaded_metadata_version {DConstants::INVALID_INDEX};
@@ -82,6 +89,7 @@ private:
 	string token;
 	//! Whether the server confirmed the branch that the client named
 	bool at_branch = false;
+	string catalog_token;
 	//! The database for the contexts of the conversions of Arrow. A context holds its database, so the client, which
 	//! the database owns, cannot hold a context
 	weak_ptr<DatabaseInstance> db;

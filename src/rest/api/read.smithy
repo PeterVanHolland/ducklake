@@ -47,6 +47,10 @@ operation Config {
         /// The name of the branch that the catalog is attached at, absent for `main`.
         /// A client that named a branch does not connect unless the response has it.
         branch_name: String
+
+        /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+        /// A client returns it with every read of a snapshot, scan, request for changes and commit.
+        catalog_token: String
     }
 }
 
@@ -119,6 +123,11 @@ structure SnapshotIncludes {
     /// different next file id, its statistics are returned.
     @httpQuery("cached_data_version")
     cached_data_version: UInt64
+
+    /// The `catalog_token` that `config` returned, absent for `main`.
+    /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+    @httpQuery("catalog_token")
+    catalog_token: String
 }
 
 /// A snapshot with its catalog and statistics.
@@ -126,6 +135,9 @@ structure SnapshotData {
     /// The snapshot.
     @required
     snapshot: Snapshot
+
+    /// The `catalog_token` of the request, which a server that is too old to verify it does not return.
+    catalog_token: String
 
     /// The catalog of the snapshot.
     catalog: CatalogInfo
@@ -172,6 +184,11 @@ operation Select {
         /// Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`.
         aggregates: AggregateList = []
 
+        /// Ask the catalog to write the projected inline rows to its publication directory. The first response
+        /// acknowledges the request in `published_inlined_data`, even if there are no rows to publish.
+        /// Repeating the scan can create another object. Neither request changes the catalog.
+        publish_inlined_data: Boolean = false
+
         /// Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`.
         extended: Boolean = false
 
@@ -200,6 +217,9 @@ operation Select {
         @arrowOnly("inlined_data")
         inlined_data: InlinedRows
 
+        /// Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages.
+        published_inlined_data: PublishedInlinedData
+
         /// The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files
         /// of the response and the files of all its pages.
         page_tokens: StringList = []
@@ -211,6 +231,16 @@ operation Select {
         /// not have. They map the columns of files that were added with `ducklake_add_data_files` by name.
         column_mappings: NameMapList = []
     }
+}
+
+/// The inline rows returned by one scan. The stream has the same schema as the multipart `inlined_data` part.
+structure PublishedInlinedData {
+    /// The number of rows in the stream. Zero if the scan returns no inline rows.
+    @required
+    row_count: UInt64
+
+    /// The location of the completed Arrow IPC stream. Absent when the row count is zero.
+    path: DataPath
 }
 
 /// Returns the snapshots, optionally filtered.

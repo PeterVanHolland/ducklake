@@ -226,9 +226,58 @@ static void StageDataFiles(StagedRows &staged, const LocalTableChanges &local_ch
 	}
 }
 
+//! A control character that none of the values contains, empty when each of them occurs
+static string FindSeparator(const vector<string> &values) {
+	for (auto &separator : {string("\x1f"), string("\x1e"), string("\x1d"), string("\x1c")}) {
+		bool contained = std::any_of(values.begin(), values.end(),
+		                             [&](const string &value) { return StringUtil::Contains(value, separator); });
+		if (!contained) {
+			return separator;
+		}
+	}
+	return string();
+}
+
+//! One value per row, the server splits them out of one string literal
+static string SplitColumn(const string &values, const string &separator) {
+	return StringUtil::Format("unnest(string_split(%s, %s))", SQLString(values), SQLString(separator));
+}
+
+static string SplitRowIds(const string &row_ids) {
+	return "CAST(nullif(" + SplitColumn(row_ids, ",") + ", '') AS BIGINT)";
+}
+
+//! The row id that an inlined row keeps, empty for a row that gets a new one
+static string PreservedRowId(int64_t row_id) {
+	return DuckLakeConstants::IsTransactionLocalRowId(row_id) ? string() : std::to_string(row_id);
+}
+
+//! Stages the tuples of a table with the row ids they keep, if any
+static void StageInlinedRows(StagedRows &staged, string &statements, TableIndex table_id, const vector<string> &tuples,
+                             optional_ptr<const vector<int64_t>> row_ids) {
+	if (tuples.empty()) {
+		return;
+	}
+	auto separator = FindSeparator(tuples);
+	if (separator.empty()) {
+		for (idx_t row_order = 0; row_order < tuples.size(); row_order++) {
+			auto row_id = row_ids ? PreservedRowId((*row_ids)[row_order]) : string();
+			staged[DuckLakeStagedTableType::INLINED_ROW].push_back(
+			    StringUtil::Format("(%llu, %llu, %s, %s)", table_id.index, row_order,
+			                       row_id.empty() ? string("NULL") : row_id, SQLString(tuples[row_order])));
+		}
+		return;
+	}
+	auto preserved_row_ids = row_ids ? SplitRowIds(StringUtil::Join(*row_ids, ",", PreservedRowId)) : string("NULL");
+	statements += StringUtil::Format("INSERT INTO %s SELECT %llu, unnest(range(%llu)), %s, %s;",
+	                                 DuckLakeStagedTable::BaseName(DuckLakeStagedTableType::INLINED_ROW),
+	                                 table_id.index, tuples.size(), preserved_row_ids,
+	                                 SplitColumn(StringUtil::Join(tuples, separator), separator));
+}
+
 //! Stages the inlined rows as tuple literals, with their column stats
-static void StageInlinedData(ClientContext &context, StagedRows &staged, const LocalTableChanges &local_changes,
-                             DuckLakeTransaction &transaction) {
+static void StageInlinedData(ClientContext &context, StagedRows &staged, string &statements,
+                             const LocalTableChanges &local_changes, DuckLakeTransaction &transaction) {
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = entry.first;
 		auto &table_changes = entry.second;
@@ -239,19 +288,11 @@ static void StageInlinedData(ClientContext &context, StagedRows &staged, const L
 		const bool has_preserved = inlined.HasPreservedRowIds();
 		staged[DuckLakeStagedTableType::INLINED_DATA].push_back(
 		    StringUtil::Format("(%llu, %s)", table_id.index, DuckLakeUtil::BoolLiteral(has_preserved)));
-		auto rows = DuckLakeUtil::InlinedDataToSQL(context, transaction, *inlined.data);
-		for (idx_t row_order = 0; row_order < rows.size(); row_order++) {
-			string tuple = "(" + rows[row_order] + ")";
-			string preserved_row_id = "NULL";
-			if (has_preserved) {
-				auto rid = inlined.row_ids[row_order];
-				if (!DuckLakeConstants::IsTransactionLocalRowId(rid)) {
-					preserved_row_id = std::to_string(rid);
-				}
-			}
-			staged[DuckLakeStagedTableType::INLINED_ROW].push_back(StringUtil::Format(
-			    "(%llu, %llu, %s, %s)", table_id.index, row_order, preserved_row_id, SQLString(tuple)));
+		auto tuples = DuckLakeUtil::InlinedDataToSQL(context, transaction, *inlined.data);
+		for (auto &tuple : tuples) {
+			tuple = "(" + tuple + ")";
 		}
+		StageInlinedRows(staged, statements, table_id, tuples, has_preserved ? &inlined.row_ids : nullptr);
 		for (auto &stat : inlined.column_stats) {
 			staged[DuckLakeStagedTableType::INLINED_COLUMN_STATS].push_back(StringUtil::Format(
 			    "(%llu, %llu, %s)", table_id.index, stat.first.index, ColumnStatsValues(stat.second)));
@@ -260,26 +301,44 @@ static void StageInlinedData(ClientContext &context, StagedRows &staged, const L
 }
 
 //! Stages the deletes of inlined rows and the inlined deletes of file rows
-static void StageInlinedDeletes(StagedRows &staged, const LocalTableChanges &local_changes) {
+static void StageInlinedDeletes(string &statements, const LocalTableChanges &local_changes) {
+	auto row_id_to_string = [](idx_t row_id) {
+		return std::to_string(row_id);
+	};
 	for (auto &entry : local_changes.Changes()) {
 		auto table_id = entry.first;
 		auto &table_changes = entry.second;
 		for (auto &deletes_entry : table_changes.new_inlined_data_deletes) {
-			auto inlined_table_name = SQLString(deletes_entry.first.GetIdentifierName());
-			for (auto &row_id : deletes_entry.second->rows) {
-				staged[DuckLakeStagedTableType::INLINED_DELETE].push_back(
-				    StringUtil::Format("(%llu, %s, %llu)", table_id.index, inlined_table_name, row_id));
+			auto &rows = deletes_entry.second->rows;
+			if (rows.empty()) {
+				continue;
 			}
+			statements += StringUtil::Format("INSERT INTO %s SELECT %llu, %s, %s;",
+			                                 DuckLakeStagedTable::BaseName(DuckLakeStagedTableType::INLINED_DELETE),
+			                                 table_id.index, SQLString(deletes_entry.first.GetIdentifierName()),
+			                                 SplitRowIds(StringUtil::Join(rows, ",", row_id_to_string)));
 		}
 		if (!table_changes.new_inlined_file_deletes) {
 			continue;
 		}
+		string file_ids;
+		string row_ids;
 		for (auto &file_entry : table_changes.new_inlined_file_deletes->file_deletes) {
 			for (auto &row_id : file_entry.second) {
-				staged[DuckLakeStagedTableType::INLINED_FILE_DELETE].push_back(
-				    StringUtil::Format("(%llu, %llu, %llu)", table_id.index, file_entry.first, row_id));
+				if (!row_ids.empty()) {
+					file_ids += ",";
+					row_ids += ",";
+				}
+				file_ids += std::to_string(file_entry.first);
+				row_ids += std::to_string(row_id);
 			}
 		}
+		if (row_ids.empty()) {
+			continue;
+		}
+		statements += StringUtil::Format("INSERT INTO %s SELECT %llu, %s, %s;",
+		                                 DuckLakeStagedTable::BaseName(DuckLakeStagedTableType::INLINED_FILE_DELETE),
+		                                 table_id.index, SplitRowIds(file_ids), SplitRowIds(row_ids));
 	}
 }
 
@@ -387,8 +446,9 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	idx_t local_file_id = 0;
 	StageDataFiles(staged, local_changes, local_file_id);
 	StageCompactions(staged, local_changes, local_file_id);
-	StageInlinedData(context, staged, local_changes, transaction);
-	StageInlinedDeletes(staged, local_changes);
+	string statements;
+	StageInlinedData(context, staged, statements, local_changes, transaction);
+	StageInlinedDeletes(statements, local_changes);
 	StageDeleteFiles(staged, local_changes);
 	StageDroppedData(staged, transaction);
 	StageNameMaps(staged, transaction.GetNewNameMaps());
@@ -397,6 +457,7 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	for (auto &entry : staged) {
 		batch += DuckLakeMetadataManager::InsertValuesIntoSql(DuckLakeStagedTable::BaseName(entry.first), entry.second);
 	}
+	batch += statements;
 	int64_t schema_version_param = transaction_snapshot.snapshot_id != DConstants::INVALID_INDEX
 	                                   ? static_cast<int64_t>(transaction_snapshot.schema_version)
 	                                   : -1;

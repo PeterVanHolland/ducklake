@@ -1,5 +1,5 @@
 # name: test/sql/quack/staged_commit_value_lists.test
-# description: A staged Quack commit sends its inlined rows and deleted rows in a few multi-row statements
+# description: A staged Quack commit sends the inlined rows and the deleted rows of a table in one statement each
 # group: [quack]
 
 require ducklake
@@ -27,6 +27,10 @@ CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'f')
 statement ok
 INSERT INTO dl.f SELECT range FROM range(10000)
 
+# a second file, so that the deletes of file rows span two files
+statement ok
+INSERT INTO dl.f SELECT range FROM range(10000, 10100)
+
 statement ok
 CALL dl.set_option('data_inlining_row_limit', 100000, table_name => 'f')
 
@@ -52,14 +56,15 @@ DELETE FROM dl.f WHERE a % 2 = 0
 statement ok
 CALL disable_logging()
 
-# each staged table gets a few statements instead of one per row
-query III
-SELECT sum(len(string_split(query, 'ducklake_staged_inlined_row VALUES')) - 1) BETWEEN 1 AND 99,
-    sum(len(string_split(query, 'ducklake_staged_inlined_delete VALUES')) - 1) BETWEEN 1 AND 99,
-    sum(len(string_split(query, 'ducklake_staged_inlined_file_delete VALUES')) - 1) BETWEEN 1 AND 99
+# each staged table gets one statement that splits a string literal, and no list of VALUES
+query IIII
+SELECT sum(len(string_split(query, 'ducklake_staged_inlined_row SELECT')) - 1),
+    sum(len(string_split(query, 'ducklake_staged_inlined_delete SELECT')) - 1),
+    sum(len(string_split(query, 'ducklake_staged_inlined_file_delete SELECT')) - 1),
+    sum(len(regexp_extract_all(query, 'ducklake_staged_inlined_(row|delete|file_delete) VALUES')))
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-true	true	true
+1	1	1	0
 
 query III
 SELECT count(*), sum(a), count(DISTINCT b) FROM dl.t
@@ -69,7 +74,7 @@ SELECT count(*), sum(a), count(DISTINCT b) FROM dl.t
 query II
 SELECT count(*), sum(a) FROM dl.f
 ----
-5000	25000000
+5050	25502500
 
 query I
 SELECT count(*) FROM dl.t AT (VERSION => getvariable('insert_snapshot'))
@@ -80,3 +85,122 @@ query II
 SELECT a, b FROM dl.t WHERE a = 19999
 ----
 19999	value_19999
+
+# an update keeps the row ids of the rows it writes again
+query II
+SELECT rowid, b FROM dl.t WHERE a IN (1, 19999) ORDER BY a
+----
+1	value_1
+19999	value_19999
+
+statement ok
+UPDATE dl.t SET b = concat('updated_', a) WHERE a % 4 = 1
+
+query III
+SELECT count(*), count(*) FILTER (starts_with(b, 'updated_')), sum(rowid) FROM dl.t
+----
+10000	5000	100000000
+
+query II
+SELECT rowid, b FROM dl.t WHERE a IN (1, 19999) ORDER BY a
+----
+1	updated_1
+19999	value_19999
+
+# a commit of rows that keep their row id and rows that get a new one
+statement ok
+BEGIN
+
+statement ok
+UPDATE dl.t SET b = 'both' WHERE a = 3
+
+statement ok
+INSERT INTO dl.t VALUES (20001, 'new')
+
+statement ok
+COMMIT
+
+query III
+SELECT a, rowid, b FROM dl.t WHERE a IN (3, 20001) ORDER BY a
+----
+3	3	both
+20001	20000	new
+
+# the same with the new row first
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t VALUES (20002, 'new first')
+
+statement ok
+UPDATE dl.t SET b = 'kept second' WHERE a = 5
+
+statement ok
+COMMIT
+
+query III
+SELECT a, rowid, b FROM dl.t WHERE a IN (5, 20002) ORDER BY a
+----
+5	5	kept second
+20002	20001	new first
+
+# a value with one separator moves the split to the next one, a value with all four falls back to VALUES
+statement ok
+CREATE TABLE dl.s (a BIGINT, b VARCHAR)
+
+statement ok
+INSERT INTO dl.s SELECT range, concat('it''s, (', range, ')') FROM range(20)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO dl.s VALUES (100, concat('a', chr(31), 'b')), (101, ''), (102, NULL), (103, chr(10))
+
+statement ok
+INSERT INTO dl.s VALUES (200, concat(chr(31), chr(30), chr(29), chr(28))), (201, 'plain')
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT sum(len(string_split(query, 'ducklake_staged_inlined_row SELECT')) - 1),
+    sum(len(string_split(query, 'ducklake_staged_inlined_row VALUES')) - 1)
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	1
+
+query IIII
+SELECT a, b = concat('a', chr(31), 'b'), b = '', b = chr(10) FROM dl.s WHERE a BETWEEN 100 AND 103 ORDER BY a
+----
+100	true	false	false
+101	false	true	false
+102	NULL	NULL	NULL
+103	false	false	true
+
+query II
+SELECT a, hex(b) FROM dl.s WHERE a >= 200 ORDER BY a
+----
+200	1F1E1D1C
+201	706C61696E
+
+query II
+SELECT count(*), count(*) FILTER (b = concat('it''s, (', a, ')')) FROM dl.s WHERE a < 100
+----
+20	20
+
+# the VALUES form keeps the row id of an updated row as well
+statement ok
+SET VARIABLE kept_rowid = (SELECT rowid FROM dl.s WHERE a = 200)
+
+statement ok
+UPDATE dl.s SET b = concat(b, 'x') WHERE a = 200
+
+query II
+SELECT rowid = getvariable('kept_rowid'), hex(b) FROM dl.s WHERE a = 200
+----
+true	1F1E1D1C78

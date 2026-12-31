@@ -1,0 +1,170 @@
+# name: test/sql/alter/struct_field_added_to_null_struct.test
+# description: A field of a struct type that is added to a struct with NULL rows reads as NULL, the NULL rows stay NULL
+# group: [alter]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/struct_field_added_to_null_struct')
+
+statement ok
+USE ducklake
+
+foreach inline_limit 0 10
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', '{inline_limit}');
+
+# a struct column with a NULL row gets a field that is a struct
+statement ok
+CREATE OR REPLACE TABLE t (i INTEGER, c STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO t VALUES (1, {'a': 1}), (2, NULL)
+
+statement ok
+ALTER TABLE t ADD COLUMN c.b STRUCT(z INTEGER)
+
+query IT
+SELECT * FROM t ORDER BY i
+----
+1	{'a': 1, 'b': NULL}
+2	NULL
+
+query II
+SELECT i, c.a FROM t ORDER BY i
+----
+1	1
+2	NULL
+
+statement ok
+INSERT INTO t VALUES (3, {'a': 3, 'b': {'z': 3}})
+
+query IT
+SELECT * FROM t ORDER BY i
+----
+1	{'a': 1, 'b': NULL}
+2	NULL
+3	{'a': 3, 'b': {'z': 3}}
+
+# the field is added by a type change
+statement ok
+CREATE OR REPLACE TABLE e (i INTEGER, c STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO e VALUES (1, {'a': 1}), (2, NULL)
+
+statement ok
+ALTER TABLE e ALTER c TYPE STRUCT(a INTEGER, b STRUCT(z INTEGER))
+
+query IT
+SELECT * FROM e ORDER BY i
+----
+1	{'a': 1, 'b': NULL}
+2	NULL
+
+# the structs of a list with a NULL element
+statement ok
+CREATE OR REPLACE TABLE l (i INTEGER, c STRUCT(a INTEGER)[])
+
+statement ok
+INSERT INTO l VALUES (1, [{'a': 1}, NULL])
+
+statement ok
+ALTER TABLE l ADD COLUMN c.element.b STRUCT(z INTEGER)
+
+query IT
+SELECT * FROM l ORDER BY i
+----
+1	[{'a': 1, 'b': NULL}, NULL]
+
+# a struct below the root of the column with a NULL row
+statement ok
+CREATE OR REPLACE TABLE n (i INTEGER, c STRUCT(s STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO n VALUES (1, {'s': {'a': 1}}), (2, {'s': NULL}), (3, NULL)
+
+statement ok
+ALTER TABLE n ADD COLUMN c.s.b STRUCT(z INTEGER)
+
+query IT
+SELECT * FROM n ORDER BY i
+----
+1	{'s': {'a': 1, 'b': NULL}}
+2	{'s': NULL}
+3	NULL
+
+# the structs that are the values of a map with a NULL value
+statement ok
+CREATE OR REPLACE TABLE m (i INTEGER, c MAP(INTEGER, STRUCT(a INTEGER)))
+
+statement ok
+INSERT INTO m VALUES (1, MAP {1: {'a': 1}, 2: NULL}), (2, NULL)
+
+statement ok
+ALTER TABLE m ADD COLUMN c.value.b STRUCT(z INTEGER)
+
+query IT
+SELECT * FROM m ORDER BY i
+----
+1	{1={'a': 1, 'b': NULL}, 2=NULL}
+2	NULL
+
+# a field that is dropped and added again with the same type is a new field
+statement ok
+CREATE OR REPLACE TABLE r (i INTEGER, c STRUCT(a INTEGER, b STRUCT(z INTEGER)))
+
+statement ok
+INSERT INTO r VALUES (1, {'a': 1, 'b': {'z': 99}}), (2, NULL)
+
+statement ok
+ALTER TABLE r DROP COLUMN c.b
+
+statement ok
+ALTER TABLE r ADD COLUMN c.b STRUCT(z INTEGER)
+
+query IT
+SELECT * FROM r ORDER BY i
+----
+1	{'a': 1, 'b': NULL}
+2	NULL
+
+# every field of a struct column is replaced, the new one is a struct
+statement ok
+CREATE OR REPLACE TABLE q (i INTEGER, c STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO q VALUES (1, {'a': 1}), (2, NULL)
+
+statement ok
+ALTER TABLE q ALTER c TYPE STRUCT(b STRUCT(z INTEGER))
+
+query IT
+SELECT * FROM q ORDER BY i
+----
+1	{'b': NULL}
+2	NULL
+
+# a struct with a NULL row in the keys of a map
+statement ok
+CREATE OR REPLACE TABLE k (i INTEGER, c MAP(STRUCT(s STRUCT(a INTEGER)), INTEGER))
+
+statement ok
+INSERT INTO k VALUES (1, MAP([{'s': {'a': 1}}, {'s': NULL}], [10, 20]))
+
+statement ok
+ALTER TABLE k ADD COLUMN c.key.s.b STRUCT(z INTEGER)
+
+query ITT
+SELECT i, map_keys(c), map_values(c) FROM k ORDER BY i
+----
+1	[{'s': {'a': 1, 'b': NULL}}, {'s': NULL}]	[10, 20]
+
+endloop

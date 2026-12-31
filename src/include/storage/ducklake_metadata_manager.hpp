@@ -238,6 +238,9 @@ struct PartitionFiles {
 	set<idx_t> settled_columns;
 };
 
+//! Whether the metadata database has a DuckLake, and whether its attached catalog shows it
+enum class DuckLakeMetadataPresence : uint8_t { MISSING, VISIBLE, HIDDEN };
+
 //! The DuckLake metadata manger is the communication layer between the system and the metadata catalog
 class DuckLakeMetadataManager {
 public:
@@ -397,6 +400,9 @@ public:
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
 
 	virtual bool MetadataExists();
+	virtual DuckLakeMetadataPresence ProbeMetadata() {
+		return MetadataExists() ? DuckLakeMetadataPresence::VISIBLE : DuckLakeMetadataPresence::MISSING;
+	}
 
 	virtual string MetadataExistsQuery() const;
 

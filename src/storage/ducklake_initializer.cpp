@@ -109,9 +109,15 @@ void DuckLakeInitializer::Initialize() {
 	// directly query a known ducklake metadata table to avoid scanning all attached catalogs via duckdb_tables()
 	// this prevents a corrupted ducklake catalog from blocking initialization of unrelated ducklake databases
 	// FIXME: verify that all ducklake tables are in the correct format
-	if (transaction.GetMetadataManager().MetadataExists()) {
+	auto metadata_presence = transaction.GetMetadataManager().ProbeMetadata();
+	if (metadata_presence == DuckLakeMetadataPresence::VISIBLE) {
 		LoadExistingDuckLakeWithRetries(transaction);
 	} else {
+		if (metadata_presence == DuckLakeMetadataPresence::HIDDEN) {
+			throw InvalidInputException("Cannot attach the DuckLake in schema \"%s\" because the metadata database "
+			                            "does not show this schema, its attach is limited to other schemas",
+			                            options.metadata_schema.GetIdentifierName());
+		}
 		if (options.takes_metadata_catalog && !has_explicit_schema) {
 			throw InvalidInputException("No DuckLake exists in the schema %s of metadata catalog %s - name the "
 			                            "METADATA_SCHEMA of the DuckLake to attach or to create",

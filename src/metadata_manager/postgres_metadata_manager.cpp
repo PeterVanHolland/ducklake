@@ -409,6 +409,18 @@ bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 
+DuckLakeMetadataPresence PostgresMetadataManager::ProbeMetadata() {
+	if (MetadataExists()) {
+		return DuckLakeMetadataPresence::VISIBLE;
+	}
+	if (ListMetadataTables("ducklake_metadata").count("ducklake_metadata") == 0) {
+		return DuckLakeMetadataPresence::MISSING;
+	}
+	// a catalog that read its tables before another attach created the DuckLake shows it after a refresh
+	ClearCache();
+	return MetadataExists() ? DuckLakeMetadataPresence::VISIBLE : DuckLakeMetadataPresence::HIDDEN;
+}
+
 unordered_set<string> PostgresMetadataManager::ListMetadataTables(const string &prefix) {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();

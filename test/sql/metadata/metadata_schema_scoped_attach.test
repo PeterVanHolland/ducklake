@@ -62,6 +62,68 @@ SELECT COUNT(*) FROM duckdb_schemas() WHERE database_name='pgmeta' AND schema_na
 statement ok
 DETACH lake
 
+# a DuckLake in a schema that the metadata attach hides is refused by name
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hidden (DATA_PATH '{DATA_PATH}/scoped_files',
+	METADATA_SCHEMA 'scoped_meta_1064', META_SCHEMA 'junk_1064')
+----
+Cannot attach the DuckLake in schema "scoped_meta_1064" because the metadata database does not show this schema
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hidden (METADATA_SCHEMA 'scoped_meta_1064', META_SCHEMA 'junk_1064')
+----
+Cannot attach the DuckLake in schema "scoped_meta_1064" because the metadata database does not show this schema
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS hidden (METADATA_SCHEMA 'scoped_meta_1064', META_SCHEMA 'junk_1064',
+	CREATE_IF_NOT_EXISTS false)
+----
+Cannot attach the DuckLake in schema "scoped_meta_1064" because the metadata database does not show this schema
+
+# a metadata catalog read before another attach created the DuckLake finds it
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg_early
+
+statement ok
+CALL postgres_execute('pg_early', 'DROP SCHEMA IF EXISTS late_meta_1064 CASCADE')
+
+query I
+SELECT COUNT(*) FROM duckdb_schemas() WHERE database_name='pg_early' AND schema_name='late_meta_1064'
+----
+0
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late_writer (DATA_PATH '{DATA_PATH}/late_files',
+	METADATA_SCHEMA 'late_meta_1064')
+
+statement ok
+CREATE TABLE late_writer.tbl AS SELECT 7 AS i
+
+statement ok
+DETACH late_writer
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS late (METADATA_SCHEMA 'late_meta_1064', METADATA_CATALOG 'pg_early',
+	CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT * FROM late.tbl
+----
+7
+
+statement ok
+DETACH late
+
+# the DuckLake took the metadata database with it
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg_late
+
+statement ok
+CALL postgres_execute('pg_late', 'DROP SCHEMA late_meta_1064 CASCADE')
+
+statement ok
+DETACH pg_late
+
 # re-attaching an existing DuckLake is scoped as well
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake2 (DATA_PATH '{DATA_PATH}/scoped_files', METADATA_SCHEMA 'scoped_meta_1064', METADATA_CATALOG 'pgmeta2')

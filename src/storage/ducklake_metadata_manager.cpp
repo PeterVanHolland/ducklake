@@ -4038,19 +4038,6 @@ static bool HasStoredFields(const LogicalType &type, const LogicalType &stored_t
 	}
 }
 
-//! Whether a field or one of its nested fields has a field id that another field of field_ids has
-static bool RepeatsFieldId(const DuckLakeFieldId &field, set<idx_t> &field_ids) {
-	if (!field_ids.insert(field.GetFieldIndex().index).second) {
-		return true;
-	}
-	for (auto &child : field.Children()) {
-		if (RepeatsFieldId(*child, field_ids)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedTableSnapshot(TableIndex table_id, idx_t schema_version,
                                                                   DuckLakeSnapshot created, bool require_columns,
                                                                   bool &unresolved) {
@@ -4291,30 +4278,9 @@ DuckLakeSnapshot DuckLakeMetadataManager::GetInlinedTableSnapshot(TableIndex tab
 				}
 			}
 			for (auto renamed : GetRenamedColumnSnapshots(table_id, stored_names, written.snapshot_id, changes)) {
-				DuckLakeSnapshot snapshot(renamed, DConstants::INVALID_INDEX, 0, 0);
-				optional_ptr<CatalogEntry> entry;
-				// DuckDB 1.3 ended every earlier row of a renamed column at its last rename, so a table between two
-				// renames has the column more than once and does not load
-				try {
-					entry = catalog.GetEntryById(transaction, snapshot, table_id);
-				} catch (CatalogException &) {
-					continue;
-				} catch (InvalidInputException &) {
-					continue;
-				}
-				if (!entry) {
-					continue;
-				}
-				// a nested field that was renamed loads under two names there, and is read as the first of them
-				auto &renamed_table = entry->Cast<DuckLakeTableEntry>();
-				set<idx_t> field_ids;
-				bool repeated_field = false;
-				for (auto &column : renamed_table.GetColumns().Physical()) {
-					repeated_field =
-					    RepeatsFieldId(renamed_table.GetFieldId(column.Physical()), field_ids) || repeated_field;
-				}
-				if (!repeated_field && reads_as_written(renamed_table)) {
-					return snapshot;
+				auto renamed_table = TryGetTable(transaction, renamed, table_id);
+				if (renamed_table && reads_as_written(*renamed_table)) {
+					return DuckLakeSnapshot(renamed, DConstants::INVALID_INDEX, 0, 0);
 				}
 			}
 		}

@@ -1,0 +1,143 @@
+# name: test/sql/stats/postgres_aggregate_read_committed.test
+# description: A Postgres transaction at READ COMMITTED answers no aggregate with the statistics of a later commit
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS writer
+(DATA_PATH '{DATA_PATH}/aggregate_read_committed', METADATA_CATALOG 'aggregate_read_committed_meta',
+ META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# a second attach caches statistics of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader
+(DATA_PATH '{DATA_PATH}/aggregate_read_committed', METADATA_CATALOG 'aggregate_read_committed_meta',
+ META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE writer.limits (i INTEGER)
+
+statement ok
+INSERT INTO writer.limits VALUES (1), (2)
+
+statement ok con1
+BEGIN
+
+# fixes the snapshot of the transaction before it reads the table
+query I con1
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'reader' AND table_name = 'limits'
+----
+1
+
+# replaces the rows by as many others, the statistics keep the count and get other bounds
+query I
+DELETE FROM writer.limits
+----
+2
+
+statement ok
+INSERT INTO writer.limits VALUES (10), (20)
+
+query III con1
+SELECT count(*), min(i), max(i) FROM reader.limits
+----
+2	1	2
+
+# the same with a filter
+query III con1
+SELECT count(*), min(i), max(i) FROM reader.limits WHERE i > -1000000
+----
+2	1	2
+
+statement ok con1
+COMMIT
+
+# the subquery of a DELETE reads the minimum of the snapshot, no order is below it
+statement ok
+CREATE TABLE writer.orders (id INTEGER)
+
+statement ok
+INSERT INTO writer.orders SELECT range FROM range(1, 31)
+
+statement ok
+CREATE TABLE writer.delete_limits (i INTEGER)
+
+statement ok
+INSERT INTO writer.delete_limits VALUES (1), (2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'reader' AND table_name = 'delete_limits'
+----
+1
+
+query I
+DELETE FROM writer.delete_limits
+----
+2
+
+statement ok
+INSERT INTO writer.delete_limits VALUES (10), (20)
+
+query I con1
+DELETE FROM reader.orders WHERE id < (SELECT min(i) FROM reader.delete_limits)
+----
+0
+
+statement ok con1
+COMMIT
+
+query III
+SELECT count(*), min(id), max(id) FROM reader.orders
+----
+30	1	30
+
+# an INSERT stores the minimum of the snapshot
+statement ok
+CREATE TABLE writer.lowest (i INTEGER)
+
+statement ok
+CREATE TABLE writer.insert_limits (i INTEGER)
+
+statement ok
+INSERT INTO writer.insert_limits VALUES (1), (2)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'reader' AND table_name = 'insert_limits'
+----
+1
+
+query I
+DELETE FROM writer.insert_limits
+----
+2
+
+statement ok
+INSERT INTO writer.insert_limits VALUES (10), (20)
+
+statement ok con1
+INSERT INTO reader.lowest SELECT min(i) FROM reader.insert_limits
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM reader.lowest
+----
+1

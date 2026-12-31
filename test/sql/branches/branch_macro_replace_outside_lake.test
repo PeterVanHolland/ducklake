@@ -1,0 +1,56 @@
+# name: test/sql/branches/branch_macro_replace_outside_lake.test
+# description: a macro of main leaves the lake once no table of main calls it, a branch keeps the macro of its fork
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE MACRO session_m(x) AS x + 100
+
+statement ok
+CREATE MACRO dl.f(x) AS x + 1
+
+statement ok
+CREATE TABLE dl.t (i INTEGER DEFAULT f(1), j INTEGER)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev')
+
+# a branch refuses every macro
+statement error
+CREATE OR REPLACE MACRO dev.f(x) AS session_m(x)
+----
+A DuckLake attached at a branch does not support schema changes yet
+
+statement error
+CREATE OR REPLACE MACRO dl.f(x) AS session_m(x)
+----
+Cannot create macro f. The default of column i of table t calls macro session_m of database memory
+
+# only the branch still has a table that calls the macro
+statement ok
+DROP TABLE dl.t
+
+statement ok
+CREATE OR REPLACE MACRO dl.f(x) AS session_m(x)
+
+statement ok
+INSERT INTO dev.t (j) VALUES (1)
+
+query III
+SELECT i, j, dl.f(1) FROM dev.t
+----
+2	1	101

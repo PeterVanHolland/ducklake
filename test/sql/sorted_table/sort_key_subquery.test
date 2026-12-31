@@ -25,9 +25,15 @@ INSERT INTO ducklake.t VALUES (3), (1), (2)
 statement ok
 ALTER TABLE ducklake.t SET SORTED BY (sort_key(i))
 
-# the macro now expands to a subquery, which the flush cannot sort the inlined rows by
-statement ok
+# a macro that expands to a subquery cannot replace the one of the sort key
+statement error
 CREATE OR REPLACE MACRO ducklake.sort_key(x) AS x + (SELECT 0)
+----
+Cannot create macro sort_key. The sort key of table t does not bind
+
+# the flush cannot sort the inlined rows by a subquery
+statement ok
+ALTER TABLE ducklake.t SET SORTED BY (i + (SELECT 0))
 
 statement error
 CALL ducklake_flush_inlined_data('ducklake')

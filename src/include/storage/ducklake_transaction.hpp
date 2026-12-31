@@ -241,6 +241,23 @@ struct DuckLakeRetryConfig {
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
 };
 
+//! The names that a default or a sort key of a table resolves, with the error for an entry outside the lake
+struct DuckLakeExpressionCalls {
+	identifier_set_t names;
+	//! Whether one of them does not bind, any macro can change what it resolves then
+	bool unbound = false;
+	//! Why the expression does not bind
+	string bind_error;
+	string error;
+	//! The macro of the error, which hides a macro of its name in the lake
+	Identifier outside_macro;
+
+	//! Whether a macro of this name can change what the expression resolves
+	bool CanResolve(const Identifier &name) const {
+		return unbound || names.find(name) != names.end();
+	}
+};
+
 class DuckLakeTransaction : public Transaction, public enable_shared_from_this<DuckLakeTransaction> {
 	friend class DuckLakeTransactionState;
 	friend class DuckLakeInitializer;
@@ -317,7 +334,11 @@ public:
 	//! The table of the id as the transaction holds it, its own version or else the committed entry of the id
 	optional_ptr<CatalogEntry> GetLatestEntryById(TableIndex table_id);
 
-	void AlterEntry(CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void AlterEntry(ClientContext &context, CatalogEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	//! Tracks what a created table calls, the commit refuses a macro of another database
+	void TrackExpressionCalls(ClientContext &context, DuckLakeTableEntry &table);
+	//! Tracks the created tables again that call this name or have an expression that does not bind
+	void RetrackExpressionCalls(ClientContext &context, const Identifier &name);
 
 	DuckLakeCatalogSet &GetOrCreateTransactionLocalEntries(CatalogEntry &entry);
 	optional_ptr<DuckLakeCatalogSet> GetTransactionLocalSchemas();
@@ -682,7 +703,7 @@ private:
 	//! Whether this transaction added a name map
 	bool HasNewNameMaps() const;
 
-	void AlterEntryInternal(DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
+	void AlterEntryInternal(ClientContext &context, DuckLakeTableEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	void AlterEntryInternal(DuckLakeViewEntry &old_entry, unique_ptr<CatalogEntry> new_entry);
 	map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &GetNewMacroMap(CatalogType type) const;
 	optional_ptr<map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>>> GetLocalEntryMap(CatalogType type) const;
@@ -720,6 +741,7 @@ private:
 	mutex commit_info_lock;
 	//! The ducklake_add_data_files calls of one statement read the next column id of a table in parallel
 	mutex next_column_id_lock;
+	map<TableIndex, DuckLakeExpressionCalls> created_table_calls;
 	//! The expiry criteria of this transaction, applied by its commit
 	vector<DuckLakeSnapshotFilter> expiry_filters;
 	//! The snapshots the statements of this transaction expired, and the latest snapshot the first expiry saw

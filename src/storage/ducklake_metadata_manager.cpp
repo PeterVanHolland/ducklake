@@ -8807,16 +8807,17 @@ WITH bounds AS (
 		WHERE schema_version >= this.schema_version%s) AS first_snapshot,
 		(SELECT MIN(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version >= (
 			SELECT MIN(idt.schema_version) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
-			WHERE idt.table_id = %d AND idt.schema_version > this.schema_version)%s) AS superseded_snapshot
+			WHERE idt.table_id = %d AND idt.schema_version > this.schema_version%s)%s) AS superseded_snapshot
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables this
-	WHERE this.table_id = %d AND this.table_name = %s
+	WHERE this.table_id = %d AND this.table_name = %s%s
 )
 SELECT first_snapshot, superseded_snapshot,
 	(SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_snapshot
 	 WHERE snapshot_id + 1 >= first_snapshot AND snapshot_id <= superseded_snapshot%s)
 FROM bounds)",
-	                                       main_filter, table_id.index, main_filter, table_id.index,
-	                                       SQLString::ToString(inlined_table_name.GetIdentifierName()), main_filter));
+	                                       main_filter, table_id.index, main_filter, main_filter, table_id.index,
+	                                       SQLString::ToString(inlined_table_name.GetIdentifierName()), main_filter,
+	                                       main_filter));
 	if (bounds->HasError()) {
 		return false;
 	}

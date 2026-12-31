@@ -79,6 +79,8 @@ public:
 	void TryDropSchema(CatalogTransaction transaction, bool cascade);
 
 	static bool CatalogTypeIsSupported(CatalogType type);
+	//! The schema name or nested path that the functions of DuckLake take
+	string GetFunctionArgument() const;
 
 private:
 	DuckLakeCatalogSet &GetCatalogSet(CatalogType type);

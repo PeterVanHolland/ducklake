@@ -23,6 +23,8 @@ class DuckLakeTableEntry;
 class DuckLakeTransaction;
 class Serializer;
 class Deserializer;
+struct BoundStatement;
+struct PlannerExtensionInput;
 
 class DuckLakeFunctions {
 public:
@@ -42,6 +44,9 @@ public:
 void DuckLakeScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                            const BoundTableFunction &function);
 unique_ptr<FunctionData> DuckLakeScanDeserialize(Deserializer &deserializer, BoundTableFunction &function);
+
+//! Stops the scans of an older version from reporting their table once the statement is bound
+void DuckLakeScanPostBind(PlannerExtensionInput &input, BoundStatement &statement);
 
 enum class DuckLakeScanType { SCAN_TABLE, SCAN_INSERTIONS, SCAN_DELETIONS, SCAN_FOR_FLUSH };
 
@@ -67,6 +72,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	shared_ptr<DuckLakeInlinedRowEnds> flush_row_ends;
 	//! Whether the scan sees the uncommitted changes of its transaction, which an AT clause excludes
 	bool include_local_changes = true;
+	//! Whether DuckDB is told the table of the scan, its rewrites take two scans of one table for the same rows
+	bool reports_table = true;
 	//! The chain a scan of insertions or deletions reads, the attached chain when unset, not written by the serializer
 	unique_ptr<DuckLakeBranchChain> chain;
 	//! Whether the files before a delete file date the rows it copied, set for a revert, not written by the serializer

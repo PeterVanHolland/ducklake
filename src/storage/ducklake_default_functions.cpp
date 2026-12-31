@@ -23,11 +23,14 @@ static const DefaultTableMacro ducklake_table_macros[] = {
 };
 // clang-format on
 
+string DuckLakeSchemaEntry::GetFunctionArgument() const {
+	return catalog.SupportsNestedSchemas() ? GetSchemaName() : name.GetIdentifierName();
+}
+
 optional_ptr<CatalogEntry> DuckLakeSchemaEntry::LoadBuiltInFunction(DefaultTableMacro macro) {
 	string macro_def = macro.macro;
 	macro_def = StringUtil::Replace(macro_def, "{CATALOG}", SQLString::ToString(catalog.GetName().GetIdentifierName()));
-	auto schema_name = catalog.SupportsNestedSchemas() ? GetSchemaName() : name.GetIdentifierName();
-	macro_def = StringUtil::Replace(macro_def, "{SCHEMA}", SQLString::ToString(schema_name));
+	macro_def = StringUtil::Replace(macro_def, "{SCHEMA}", SQLString::ToString(GetFunctionArgument()));
 	macro.macro = macro_def.c_str();
 	auto table_macro = DefaultTableFunctionGenerator::CreateTableMacroEntry(catalog, *this, macro);
 	auto result = table_macro.get();

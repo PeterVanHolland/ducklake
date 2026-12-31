@@ -39,7 +39,11 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto result = make_uniq<CleanupBindData>(ducklake_catalog, type);
 
-	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
+	// an empty value means the default
+	auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "");
+	if (older_than_default.empty()) {
+		older_than_default = "2 days";
+	}
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
@@ -48,8 +52,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
 	bool has_timestamp = DuckLakeTableFunctionUtil::TryGetTimestampOption(input, "older_than", older_than);
-	if ((cleanup_all == has_timestamp && cleanup_all == true) ||
-	    (cleanup_all == has_timestamp && cleanup_all == false && older_than_default.empty())) {
+	if (cleanup_all && has_timestamp) {
 		throw InvalidInputException(
 		    "%s: either cleanup_all OR older_than must be specified.\nYou can also set a default value for file "
 		    "deletion via e.g., CALL ducklake.set_option('delete_older_than', '1 week');",
@@ -59,7 +62,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 	if (has_timestamp) {
 		auto from_timestamp = older_than.GetValue<timestamp_tz_t>();
 		result->timestamp_filter = DuckLakeTableFunctionUtil::FormatTimestampISO8601(timestamp_t(from_timestamp.value));
-	} else if (!cleanup_all && !older_than_default.empty()) {
+	} else if (!cleanup_all) {
 		result->timestamp_filter =
 		    DuckLakeTableFunctionUtil::FormatTimestampOlderThan("delete_older_than", older_than_default);
 	}

@@ -847,6 +847,11 @@ bool DuckLakeFileProcessor::TryMapHiveColumn(ParquetFileMetadata &file_metadata,
 	if (hive_entry == hive_partitions.end()) {
 		return false;
 	}
+	if (identity_key == identity_hive_keys.end() &&
+	    StringUtil::CIFind(partition_key_names, hive_key) != DConstants::INVALID_INDEX) {
+		// the key holds the value of a partition key
+		return false;
+	}
 	auto hive_value = HivePartitioning::GetValue(context, hive_key, hive_entry->second, field_id.Type());
 	column_maps.push_back(MapHiveColumn(file_metadata, field_id, hive_key, hive_value));
 	return true;

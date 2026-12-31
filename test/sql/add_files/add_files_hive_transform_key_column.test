@@ -1,0 +1,79 @@
+# name: test/sql/add_files/add_files_hive_transform_key_column.test
+# description: a hive key named like a transform partition key is not the value of a column with that name
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/transform_key_column/');
+
+statement ok
+USE dl;
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0);
+
+statement ok
+CREATE TABLE own (dt DATE, year INTEGER);
+
+statement ok
+ALTER TABLE own SET PARTITIONED BY (year(dt));
+
+statement ok
+INSERT INTO own VALUES (DATE '2021-03-03', 5);
+
+# the directory DuckLake writes holds the year of dt
+query I
+SELECT regexp_extract(data_file, 'year=[0-9]+') FROM ducklake_list_files('dl', 'own')
+----
+year=2021
+
+statement ok
+CREATE TABLE added (dt DATE, year INTEGER);
+
+statement ok
+ALTER TABLE added SET PARTITIONED BY (year(dt));
+
+statement ok
+COPY (SELECT 0 AS k, 2021 AS year) TO '{DATA_PATH}/transform_key_column/ext' (FORMAT parquet, PARTITION_BY (year));
+
+statement ok
+COPY (SELECT DATE '2021-03-03' AS dt, 5 AS year) TO '{DATA_PATH}/transform_key_column/ext/year=2021/f.parquet';
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/transform_key_column/ext/year=2021/f.parquet');
+
+query II
+SELECT dt, year FROM added
+----
+2021-03-03	5
+
+query I
+SELECT count(*) FROM added WHERE year = 5
+----
+1
+
+# a file without the column does not take it from the directory
+statement ok
+COPY (SELECT DATE '2021-04-04' AS dt) TO '{DATA_PATH}/transform_key_column/ext/year=2021/g.parquet';
+
+statement error
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/transform_key_column/ext/year=2021/g.parquet');
+----
+Column "year" exists in table "added" but was not found in file
+
+statement ok
+CALL ducklake_add_data_files('dl', 'added', '{DATA_PATH}/transform_key_column/ext/year=2021/g.parquet',
+                             allow_missing => true);
+
+query II
+SELECT dt, year FROM added ORDER BY dt
+----
+2021-03-03	5
+2021-04-04	NULL

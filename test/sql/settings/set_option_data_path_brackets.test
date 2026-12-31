@@ -1,0 +1,47 @@
+# name: test/sql/settings/set_option_data_path_brackets.test
+# description: set_option of the data path finds the added files in a folder with brackets in its name
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/set_option_data_path_brackets.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach folder brackets_old brackets_new[1]
+
+statement ok
+COPY (SELECT 7 AS i) TO '{DATA_PATH}/{folder}' (FORMAT parquet, PER_THREAD_OUTPUT)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/brackets_old')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/brackets_old/data_0.parquet')
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/brackets_new[1]', OVERRIDE_DATA_PATH true)
+
+statement ok
+CALL lake.set_option('data_path', '{DATA_PATH}/brackets_new[1]')
+
+query I
+SELECT parse_path(data_file)[-2] FROM ducklake_list_files('lake', 't')
+----
+brackets_new[1]
+
+# the file is no orphan at its new place
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+0

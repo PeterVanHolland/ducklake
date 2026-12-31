@@ -11117,12 +11117,12 @@ vector<DuckLakeFileForCleanup> DuckLakeMetadataManager::GetOrphanFilesForCleanup
 	vector<string> written_files;
 	transaction_manager.GetWrittenFiles(written_files);
 
+	auto data_path_glob = DuckLakeUtil::EscapeGlob(transaction.GetCatalog().DataPath()) + "**";
 	auto query = StringUtil::Format(R"(SELECT filename
-FROM read_blob({DATA_PATH} || '**') files
+FROM read_blob(%s) files
 WHERE (suffix(filename, '.parquet') OR suffix(filename, '.puffin'))
 %s)",
-	                                filter);
-	SubstituteCatalogPlaceholders(query);
+	                                SQLString::ToString(data_path_glob), filter);
 	auto res = transaction.ExecuteRaw(query);
 	res->ThrowIfError("Failed to get files scheduled for deletion from DuckLake: ");
 	auto known_files = GetKnownFiles(CleanupType::ORPHANED_FILES, older_than);
@@ -12555,8 +12555,10 @@ WHERE path IS NOT NULL AND old_path <> %s
 	}
 	unordered_set<string> remote_files;
 	if (DuckLakeUtil::IsRemotePath(new_folder)) {
+		// a secret is found by the pattern, so only a folder that would not match itself is escaped
+		auto pattern = StringUtil::Contains(new_folder, "[") ? DuckLakeUtil::EscapeGlob(new_folder) : new_folder;
 		// one request lists many files
-		for (auto &file : fs.GlobFiles(new_folder + "**", FileGlobOptions::ALLOW_EMPTY)) {
+		for (auto &file : fs.GlobFiles(pattern + "**", FileGlobOptions::ALLOW_EMPTY)) {
 			remote_files.insert(CanonicalFilePath(file.path));
 		}
 	}

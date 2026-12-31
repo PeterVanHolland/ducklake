@@ -1174,6 +1174,27 @@ MappingIndex DuckLakeCatalog::TryGetCompatibleNameMap(DuckLakeTransaction &trans
 	return name_maps.TryGetCompatibleNameMap(name_map);
 }
 
+shared_ptr<const DuckLakeColumnSet> DuckLakeCatalog::GetFolderStatsColumns(DuckLakeTransaction &transaction,
+                                                                           DuckLakeSnapshot snapshot) {
+	// kept with the loaded tables, a lookup behind an expiry misses the tables of older schema versions
+	auto schema = GetSchemaCacheEntry(transaction, snapshot);
+	{
+		lock_guard<mutex> guard(schema->folder_stats_lock);
+		// the versions that store folder values cannot write to a catalog from version 1.1 on
+		if (schema->folder_stats_columns &&
+		    (SupportsV1_1Metadata() || schema->folder_stats_file_id >= snapshot.next_file_id)) {
+			return schema->folder_stats_columns;
+		}
+	}
+	auto next_file_id = transaction.GetSnapshot().next_file_id;
+	auto columns =
+	    make_shared_ptr<const DuckLakeColumnSet>(transaction.GetMetadataManager().GetPartitionColumnsMissingInFiles());
+	lock_guard<mutex> guard(schema->folder_stats_lock);
+	schema->folder_stats_columns = columns;
+	schema->folder_stats_file_id = next_file_id;
+	return columns;
+}
+
 unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
                                                              DuckLakeCatalogSet &schema) {
 	auto lake_stats = make_uniq<DuckLakeStats>();

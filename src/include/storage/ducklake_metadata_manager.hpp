@@ -111,6 +111,8 @@ struct CTERequirement {
 	idx_t column_field_index;
 	unordered_set<string> referenced_stats;
 	StatsListLookups lookups;
+	//! Whether to skip the statistics of files without the column, which may hold a folder value
+	bool skip_folder_stats = false;
 
 	CTERequirement(idx_t col_idx, unordered_set<string> stats)
 	    : column_field_index(col_idx), referenced_stats(std::move(stats)) {
@@ -976,6 +978,8 @@ public:
 	virtual idx_t GetNextColumnId(TableIndex table_id);
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
+	//! The source columns of date part partitions that a column mapping of their table lacks
+	DuckLakeColumnSet GetPartitionColumnsMissingInFiles();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
 	                                                const vector<string> &columns_to_read);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
@@ -1622,6 +1626,9 @@ protected:
 	                                  const FilterPushdownInfo &filter_info, const string &metadata_table_prefix);
 	//! The ids of files as a list
 	static string FileIdList(const set<idx_t> &file_ids);
+	//! Drops the statistics of columns that may count a folder value for the rows of files without the column
+	void RemoveFolderStats(DuckLakeSnapshot snapshot, vector<DuckLakeGlobalStatsInfo> &stats);
+	virtual string PartitionColumnsMissingInFilesQuery() const;
 	//! Select the files that match every key, false to list the files without the partition values
 	virtual bool SelectPartitionFiles(TableIndex table_id, idx_t partition_id, const vector<PartitionKeyFilter> &keys,
 	                                  DuckLakeSnapshot snapshot, const string &metadata_table_prefix,

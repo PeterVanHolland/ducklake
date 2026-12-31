@@ -1,0 +1,75 @@
+# name: test/sql/stats/old_stats_missing_partition_column_catalogs.test
+# description: DuckDB 1.5 adds files without the source column of a date part partition while the DuckLake is attached
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/old_stats_missing_partition_column_catalogs.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/old_stats_missing_partition_column_catalogs',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+foreach part day hour
+
+statement ok
+CREATE TABLE dl.by_{part} (id INTEGER, ts TIMESTAMP)
+
+statement ok
+ALTER TABLE dl.by_{part} SET PARTITIONED BY ({part}(ts))
+
+statement ok
+INSERT INTO dl.by_{part} VALUES (10, '2023-03-04 05:00:00')
+
+query II
+SELECT count(ts), count(*) FROM dl.by_{part}
+----
+1	1
+
+statement ok
+COPY (SELECT range::INTEGER AS id, 7 AS {part} FROM range(3))
+TO '{DATA_PATH}/old_stats_missing_partition_column_catalogs_{part}' (FORMAT parquet, PARTITION_BY ({part}))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'by_{part}',
+    '{DATA_PATH}/old_stats_missing_partition_column_catalogs_{part}/{part}=7/*.parquet', allow_missing => true)
+
+# what DuckDB 1.5.6 stores for the file
+statement ok
+UPDATE meta.ducklake_file_column_stats SET value_count = 3, null_count = 0, min_value = '7', max_value = '7'
+WHERE column_size_bytes = 0
+
+statement ok
+UPDATE meta.ducklake_table_column_stats SET contains_null = false, min_value = NULL, max_value = NULL
+WHERE column_id = 2
+
+query III
+SELECT (SELECT list(id ORDER BY id) FROM dl.by_{part} WHERE ts IS NULL), count(ts), count(*) FROM dl.by_{part}
+----
+[0, 1, 2]	1	4
+
+endloop
+
+# a file with the column keeps the statistics
+statement ok
+CREATE TABLE dl.present (id INTEGER, ts TIMESTAMP)
+
+statement ok
+ALTER TABLE dl.present SET PARTITIONED BY (year(ts))
+
+statement ok
+COPY (SELECT 1 AS id, TIMESTAMP '2024-03-04' AS ts, 2024 AS year)
+TO '{DATA_PATH}/old_stats_missing_partition_column_catalogs_present' (FORMAT parquet, PARTITION_BY (year))
+
+statement ok
+CALL ducklake_add_data_files('dl', 'present',
+    '{DATA_PATH}/old_stats_missing_partition_column_catalogs_present/*/*.parquet')
+
+query II
+SELECT (stats(ts)).has_null, (stats(ts)).min FROM dl.present
+----
+false	2024-03-04 00:00:00

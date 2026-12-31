@@ -849,6 +849,9 @@ struct DuckLakeInlinedFileDeletionEntry {
 	idx_t delete_file_begin_snapshot = 0;
 };
 
+//! Columns by the id of their table and their field id
+using DuckLakeColumnSet = set<pair<TableIndex, FieldIndex>>;
+
 //! End snapshots of deleted inlined row versions, keyed by row id and begin snapshot
 using DuckLakeDeletedRowVersions = map<pair<int64_t, int64_t>, int64_t>;
 

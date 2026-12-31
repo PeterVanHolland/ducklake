@@ -3903,6 +3903,26 @@ static set<FieldIndex> ReadSkippedStatsFields(TableIndex table_id, const DuckLak
 	return result;
 }
 
+//! Whether the stats row of a table lost its column rows in a catalog whose readers need them
+static bool ColumnStatsMissing(const DuckLakeTableStats &current_stats, const DuckLakeCommitContext &context) {
+	return current_stats.column_rows_missing && !ReadersAcceptMissingColumnStats(context.catalog_version);
+}
+
+//! A field with children gets no stats row
+static vector<DuckLakeColumnSchemaEntry> FieldsWithoutStatsRow(TableIndex table_id,
+                                                               const DuckLakeTableStats &current_stats,
+                                                               const DuckLakeCommitContext &context) {
+	vector<DuckLakeColumnSchemaEntry> result;
+	for (auto &column : context.get_table_column_schema(table_id)) {
+		if (DuckLakeTypes::IsNested(column.column_type) ||
+		    current_stats.column_stats.find(column.field_index) != current_stats.column_stats.end()) {
+			continue;
+		}
+		result.push_back(column);
+	}
+	return result;
+}
+
 //! The stats of a column of a file in a row of the file column stats of a table
 static DuckLakeColumnStats ReadFileColumnStats(const QueryResultRow &row, const LogicalType &type, bool has_exactness) {
 	DuckLakeColumnStats col_stats(type);
@@ -4152,6 +4172,8 @@ static optional_ptr<DuckLakeTableStats> GetCurrentTableStats(TableIndex table_id
 
 static string WriteGlobalTableStatsSql(TableIndex table_id, DuckLakeNewGlobalStats &new_globals,
                                        bool clear_column_stats, const DuckLakeCommitContext &context) {
+	// a table that gets its column rows back holds none to clear
+	clear_column_stats = clear_column_stats && !new_globals.column_stats_missing;
 	if (clear_column_stats) {
 		new_globals.stats.column_stats.clear();
 	}
@@ -4576,13 +4598,8 @@ string DuckLakeTransactionState::LeftOutStatsSql(TableIndex table_id, optional_p
 	// an insert of main updates the column stats rows it finds, the stats row of the branch came without any
 	DuckLakeNewGlobalStats new_globals;
 	auto &column_stats = new_globals.stats.column_stats;
-	for (auto &column : context.get_table_column_schema(table_id)) {
+	for (auto &column : FieldsWithoutStatsRow(table_id, *current_stats, context)) {
 		auto &type = column.column_type;
-		bool has_children = type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::LIST ||
-		                    type.id() == LogicalTypeId::MAP || type.id() == LogicalTypeId::ARRAY;
-		if (has_children || current_stats->column_stats.find(column.field_index) != current_stats->column_stats.end()) {
-			continue;
-		}
 		column_stats.emplace(column.field_index, DuckLakeColumnStats::FromConstant(type, Value(type), 0));
 	}
 	if (column_stats.empty() || MainHoldsRows(table_id, inlined_table_ids, context)) {
@@ -4995,6 +5012,16 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 			batch_query += DuckLakeMetadataManager::MoveRowCounterSql(
 			    DuckLakeTransaction::ConvertNewGlobalStats(table_id, new_globals));
 			continue;
+		}
+		if (current_stats && ColumnStatsMissing(*current_stats, context) && !adds_fields) {
+			// no bounds, the readers of such a catalog prune every snapshot with them
+			new_globals.column_stats_missing = true;
+			new_stats.column_stats.clear();
+			for (auto &column : FieldsWithoutStatsRow(table_id, *current_stats, context)) {
+				new_stats.column_stats.emplace(
+				    column.field_index,
+				    DuckLakeColumnStats::FromGlobalStats(column.column_type, DuckLakeGlobalColumnStatsInfo(), true));
+			}
 		}
 		// update the global stats for this table based on the newly written data
 		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);

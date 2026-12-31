@@ -69,6 +69,7 @@ DuckLakeTableStats::FromGlobalStats(const DuckLakeGlobalStatsInfo &stats,
 		result->column_stats.emplace(col_stats.column_id,
 		                             DuckLakeColumnStats::FromGlobalStats(*type, col_stats, stats.MayHaveRows()));
 	}
+	result->column_rows_missing = stats.column_stats.empty();
 	return result;
 }
 

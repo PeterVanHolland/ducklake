@@ -1,0 +1,95 @@
+# name: test/sql/rest/rest_column_stats_rows_restored.test
+# description: a REST server on a 1.0 catalog writes the column statistics rows of a table again when none is left
+# group: [rest]
+
+require ducklake
+
+require json
+
+statement ok rest_db:rest_server_con
+SET ducklake_default_version = '1.0'
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE MACRO column_rows() AS TABLE
+SELECT column_id, contains_null, min_value, max_value FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats
+ORDER BY column_id
+
+statement ok con1
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok con1
+CREATE TABLE dl.t (id BIGINT, v VARCHAR)
+
+statement ok con1
+INSERT INTO dl.t SELECT i, 'a' || i FROM range(100) r(i)
+
+statement ok con1
+INSERT INTO dl.t VALUES (1000, 'b')
+
+statement ok con1
+INSERT INTO dl.t VALUES (2000, 'c')
+
+query I rest_db:rest_server_con
+SELECT value FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE key = 'version'
+----
+1.0
+
+# the state an older writer leaves behind a dropped data file
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats
+
+# an insert writes the rows again, without bounds as the readers of a 1.0 catalog prune every snapshot with them
+statement ok con1
+INSERT INTO dl.t VALUES (3000, 'd')
+
+query IIII rest_db:rest_server_con
+FROM column_rows()
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+# a later insert finds the rows
+statement ok con1
+INSERT INTO dl.t VALUES (3001, 'e')
+
+query IIII rest_db:rest_server_con
+FROM column_rows()
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+# a file committed without column statistics brings the rows back as well
+statement ok
+COPY (SELECT 4000::BIGINT AS id, 'f' AS v) TO '{TEST_DIR}/{BASE_TEST_NAME}_data.parquet'
+    (FORMAT PARQUET, FIELD_IDS {id: 1, v: 2})
+
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_table_column_stats
+
+statement ok
+SET VARIABLE body = (SELECT '{"requests": [{"insert_files": {"table_id": 1, "files": [' ||
+    json_object('path', file_name, 'file_size_bytes', file_size_bytes, 'footer_size', footer_size,
+        'record_count', 1) || ']}}]}' FROM parquet_file_metadata('{TEST_DIR}/{BASE_TEST_NAME}_data.parquet'))
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', getvariable('body'))
+----
+200
+
+query IIII rest_db:rest_server_con
+FROM column_rows()
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query III con1
+SELECT count(*), min(id), max(id) FROM dl.t
+----
+105	0	4000
+
+statement ok con1
+DETACH dl
+
+include test/template/rest_teardown.test_template

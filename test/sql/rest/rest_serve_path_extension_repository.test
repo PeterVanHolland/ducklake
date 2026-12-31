@@ -1,0 +1,69 @@
+# name: test/sql/rest/rest_serve_path_extension_repository.test
+# description: The database of a DuckLake served by path gets its extensions from the repository of the session
+# group: [rest]
+
+require json
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+LOAD ducklake
+
+statement ok rest_db:rest_server_con
+SET autoinstall_known_extensions = true
+
+statement ok rest_db:rest_server_con
+SET autoload_known_extensions = true
+
+# an empty directory and a repository of its own, so that no azure of the machine is found
+statement ok rest_db:rest_server_con
+SET extension_directories = ['{TEST_DIR}/session_extensions']
+
+statement ok rest_db:rest_server_con
+SET autoinstall_extension_repository = '{TEST_DIR}/session_repository'
+
+# the database of the server looks for azure in the repository of the session
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_remote.db',
+    attach_options := 'DATA_PATH ''azure://ducklake/served/''')
+----
+session_repository
+
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS client (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE client.t(i INTEGER)
+
+statement ok
+INSERT INTO client.t VALUES (1), (2)
+
+statement ok
+INSERT INTO client.t VALUES (3)
+
+# the server reads the data files in its own database
+statement ok
+CALL ducklake_merge_adjacent_files('client')
+
+query I
+SELECT count(*) FROM ducklake_list_files('client', 't')
+----
+1
+
+query II
+SELECT count(*), sum(i) FROM client.t
+----
+3	6
+
+statement ok
+DETACH client
+
+include test/template/rest_teardown.test_template

@@ -31,17 +31,17 @@ SELECT (SELECT file_count FROM ducklake_table_info('lake') WHERE table_id = getv
 ----
 1	2
 
-# the delete drops the file and deletes the inlined row, the column stats rows stay with unknown bounds
+# the delete drops the file and deletes the inlined row, the column stats rows stay with the bounds of that row
 query I
 DELETE FROM lake.t
 ----
 101
 
 query III
-SELECT column_id, min_value IS NULL, max_value IS NULL FROM __ducklake_metadata_lake.ducklake_table_column_stats WHERE table_id = getvariable('t_id') ORDER BY column_id
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_lake.ducklake_table_column_stats WHERE table_id = getvariable('t_id') ORDER BY column_id
 ----
-1	true	true
-2	true	true
+1	1000	1000
+2	b	b
 
 query I
 SELECT count(*) FROM lake.t

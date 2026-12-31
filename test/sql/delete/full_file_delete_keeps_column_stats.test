@@ -164,7 +164,7 @@ SELECT count(*), min(id), max(id) FROM lake.w
 ----
 110	0	2009
 
-# the drop and a widened column type in one transaction, the bounds of the snapshot's files are not recomputed
+# the drop and a widened column type in one transaction, the bounds come from the file that stays
 statement ok
 CREATE TABLE lake.f (id BIGINT, v FLOAT)
 
@@ -192,10 +192,10 @@ statement ok
 COMMIT
 
 query III
-SELECT column_id, min_value IS NULL, max_value IS NULL FROM __ducklake_metadata_lake.ducklake_table_column_stats WHERE table_id = getvariable('f_id') ORDER BY column_id
+SELECT column_id, min_value, max_value FROM __ducklake_metadata_lake.ducklake_table_column_stats WHERE table_id = getvariable('f_id') ORDER BY column_id
 ----
-1	true	true
-2	true	true
+1	0	99
+2	0.10000000149011612	0.10000000149011612
 
 query III
 SELECT count(*), min(v), max(v) FROM lake.f

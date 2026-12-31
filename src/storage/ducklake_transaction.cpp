@@ -937,6 +937,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 			    "Cannot commit: %s ended with an error in this transaction, which was rolled back", function_name);
 		}
 	}
+	SetAppliesCommit();
 	if (connection) {
 		GetConnection();
 	}
@@ -1785,6 +1786,14 @@ void DuckLakeTransaction::SetFilesOwnedByClient() {
 
 bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
+}
+
+void DuckLakeTransaction::SetAppliesCommit() {
+	applies_commit = true;
+}
+
+bool DuckLakeTransaction::AppliesCommit() const {
+	return applies_commit;
 }
 
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {
@@ -3457,6 +3466,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 			if (snapshot.first == ducklake_catalog.AttachedBranchId()) {
 				protected_snapshots.insert(snapshot.second);
 			}
+		}
+	}
+	if (!GetMetadataManager().CommitsEachStatement()) {
+		// an expiry in the metadata transaction keeps the snapshot this transaction reads at
+		lock_guard<mutex> guard(snapshot_lock);
+		if (snapshot) {
+			protected_snapshots.insert(snapshot->snapshot_id);
 		}
 	}
 	auto lineage_filter = filter;

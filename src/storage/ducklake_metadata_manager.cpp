@@ -2477,6 +2477,8 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 		return probed;
 	};
 	auto layout = probe_layout();
+	// renames that the catalog already holds are another attach's, which may be in its second batch
+	bool holds_renames = !V2_0RenameUndoSql(layout).empty();
 	VerifyV2_0RowCompanions(layout.rows);
 	VerifyV2_0RefusingSteps(layout, from_version);
 	auto rename_query = V2_0SnapshotRenameSql(layout.additions) + V2_0ColumnMappingRenameSql(layout.mapping) +
@@ -2497,7 +2499,20 @@ void DuckLakeMetadataManager::MigrateV11(bool from_dev1) {
 	migrate_query += V2_0IdCounterSql(layout.id_counter);
 	migrate_query += V2_0ColumnIdCounterSql(layout.column_id_counter);
 	migrate_query += "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = '2.0-dev1' WHERE key = 'version';\n";
-	ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
+	try {
+		ExecuteMigration(migrate_query, false, from_version, "2.0-dev1");
+	} catch (std::exception &) {
+		// renames of another attach stay, and so do those of a batch that the catalog committed in part
+		if (!rename_query.empty() && !holds_renames && !CommitsEachStatement()) {
+			try {
+				transaction.RollbackMetadataTransaction();
+				UndoV2_0Renames(probe_layout(), from_version);
+			} catch (std::exception &) {
+				// the failure of the batch is the error to report
+			}
+		}
+		throw;
+	}
 }
 
 string DuckLakeMetadataManager::VisibilityEventBackfillSql(const string &visibility_table, const string &file_table,
@@ -3100,17 +3115,21 @@ string DuckLakeMetadataManager::V2_0RenameUndoSql(const V2_0Layout &layout) {
 	return query;
 }
 
+void DuckLakeMetadataManager::UndoV2_0Renames(const V2_0Layout &layout, const string &from_version) {
+	auto undo_query = V2_0RenameUndoSql(layout);
+	if (!undo_query.empty()) {
+		ExecuteMigration(undo_query, false, from_version, "2.0-dev1");
+		transaction.ReleaseMetadataTransaction();
+	}
+}
+
 void DuckLakeMetadataManager::VerifyV2_0RefusingSteps(const V2_0Layout &layout, const string &from_version) {
 	try {
 		VerifyV2_0InlinedCompanion(layout);
 		VerifyV2_0ColumnMapping(layout.mapping);
 	} catch (std::exception &) {
 		// a writer of the previous layout can commit until the first batch, its rows are flushed at that version
-		auto undo_query = V2_0RenameUndoSql(layout);
-		if (!undo_query.empty()) {
-			ExecuteMigration(undo_query, false, from_version, "2.0-dev1");
-			transaction.ReleaseMetadataTransaction();
-		}
+		UndoV2_0Renames(layout, from_version);
 		throw;
 	}
 }

@@ -1011,9 +1011,7 @@ void DuckLakeTransaction::Rollback() {
 	if (connection) {
 		// rollback any changes made to the metadata catalog
 		try {
-			if (connection->HasActiveTransaction()) {
-				connection->Rollback();
-			}
+			RollbackMetadataTransaction();
 		} catch (std::exception &) {
 			// nothing references the written files, so they are removed also when the rollback fails
 			connection.reset();
@@ -1096,6 +1094,15 @@ void DuckLakeTransaction::ReleaseMetadataTransaction() {
 	lock_guard<mutex> lock(connection_lock);
 	if (connection && connection->HasActiveTransaction()) {
 		connection->Commit();
+		metadata_transaction_released = true;
+		metadata_transaction_ever_released = true;
+	}
+}
+
+void DuckLakeTransaction::RollbackMetadataTransaction() {
+	lock_guard<mutex> lock(connection_lock);
+	if (connection && connection->HasActiveTransaction()) {
+		connection->Rollback();
 		metadata_transaction_released = true;
 		metadata_transaction_ever_released = true;
 	}

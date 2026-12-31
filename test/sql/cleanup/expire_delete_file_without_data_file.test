@@ -1,0 +1,81 @@
+# name: test/sql/cleanup/expire_delete_file_without_data_file.test
+# description: An expiry removes a delete file whose data file another expiry took out of the catalog
+# group: [cleanup]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/expire_delete_file_without_data_file',
+DATA_INLINING_ROW_LIMIT 10, METADATA_CATALOG 'ducklake_meta')
+
+statement ok
+CREATE TABLE ducklake.t AS SELECT range AS i FROM range(100)
+
+# the deletion of the file is inlined, then the file leaves the table
+statement ok
+DELETE FROM ducklake.t WHERE i = 5
+
+statement ok
+SET VARIABLE data_file = (SELECT data_file FROM ducklake_list_files('ducklake', 't'))
+
+statement ok
+CALL ducklake_remove_data_files('ducklake', 't', getvariable('data_file'))
+
+# the flush stages a delete file for the removed file, and commits after another connection expired that file
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake_flush_inlined_data('ducklake')
+
+statement ok con2
+CALL ducklake_expire_snapshots('ducklake', older_than => TIMESTAMPTZ '2999-01-01')
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_delete_file
+----
+1
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_data_file
+----
+0
+
+# the next expiry removes the delete file and schedules it for deletion
+statement ok
+INSERT INTO ducklake.t VALUES (1000)
+
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => TIMESTAMPTZ '2999-01-01')
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_delete_file
+----
+0
+
+query I
+SELECT count(*) FROM ducklake_meta.ducklake_files_scheduled_for_deletion WHERE path LIKE '%-delete.%'
+----
+1
+
+statement ok
+CALL ducklake_cleanup_old_files('ducklake', cleanup_all => true)
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/expire_delete_file_without_data_file/main/t/*-delete.*')
+----
+0
+
+query I
+SELECT i FROM ducklake.t
+----
+1000

@@ -567,7 +567,8 @@ static void FlushInlinedFileDeletions(ClientContext &context, DuckLakeCatalog &c
 				replaced_file_size += file_info.local_delete_file->file_size_bytes;
 			}
 			if (table_info.use_deletion_vectors && catalog.SupportsV1_1Metadata() &&
-			    (file_info.existing_delete_file_id.IsValid() || file_info.deletions->HasMultipleSnapshots())) {
+			    (file_info.existing_delete_file_id.IsValid() ||
+			     file_info.deletions->HasMultipleSnapshots(snapshot.snapshot_id))) {
 				// ahead of the task, it runs on the async pool that the metadata query of a remote catalog needs
 				transaction.GetOldestSnapshotId();
 			}

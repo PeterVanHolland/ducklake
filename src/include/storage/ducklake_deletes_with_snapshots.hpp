@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/operator/numeric_cast.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "storage/ducklake_deleted_rows.hpp"
 
 namespace duckdb {
@@ -51,10 +52,18 @@ public:
 		return entries.empty() ? 0 : NumericCast<idx_t>(entries.back().position) + 1;
 	}
 
-	bool HasMultipleSnapshots() const {
+	//! Whether several snapshots deleted positions, counting only those before the given one
+	bool HasMultipleSnapshots(idx_t before = DConstants::INVALID_INDEX) const {
 		D_ASSERT(finalized);
+		optional_idx first_snapshot;
 		for (auto &entry : entries) {
-			if (entry.snapshot_id != entries.front().snapshot_id) {
+			auto snapshot_id = NumericCast<idx_t>(entry.snapshot_id);
+			if (snapshot_id >= before) {
+				continue;
+			}
+			if (!first_snapshot.IsValid()) {
+				first_snapshot = snapshot_id;
+			} else if (first_snapshot.GetIndex() != snapshot_id) {
 				return true;
 			}
 		}

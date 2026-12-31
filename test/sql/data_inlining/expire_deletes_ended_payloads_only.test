@@ -1,0 +1,104 @@
+# name: test/sql/data_inlining/expire_deletes_ended_payloads_only.test
+# description: an expiry deletes from the inlined data tables of the tables with an end that no snapshot spans
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2), (3)
+
+statement ok
+DELETE FROM dl.t WHERE i = 2
+
+statement ok
+CREATE TABLE dl.v (i INTEGER)
+
+statement ok
+INSERT INTO dl.v VALUES (6)
+
+# the statements that delete versions from a payload, all of them and those of each table
+statement ok
+CREATE MACRO payload_deletes() AS TABLE
+    SELECT count(*), count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_1_1% AS r%'),
+        count(*) FILTER (WHERE query LIKE '%ducklake_inlined_data_2_2% AS r%')
+    FROM duckdb_logs_parsed('DuckLakeMetadata')
+    WHERE query LIKE '%DELETE FROM%ducklake_inlined_data_% AS r WHERE%'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# snapshot 2 alone read the deleted version of the first table
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [2])
+
+query III
+FROM payload_deletes()
+----
+1	1	0
+
+query III
+SELECT (SELECT count(*) FROM meta.ducklake_inlined_data_1_1), (SELECT count(*) FROM meta.ducklake_inlined_data_2_2),
+    (SELECT count(*) FROM meta.ducklake_inlined_data_visibility)
+----
+2	1	0
+
+# an expiry without an end to delete
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL ducklake_expire_snapshots('dl', versions => [1])
+
+query III
+FROM payload_deletes()
+----
+0	0	0
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT (SELECT sum(i) FROM dl.t), (SELECT sum(i) FROM dl.v)
+----
+4	6
+
+# a catalog of version 1.0 keeps the ends in the payloads, each of them is asked
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_old.db' AS old (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_old_files',
+    METADATA_CATALOG 'old_meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE old.a (i INTEGER)
+
+statement ok
+INSERT INTO old.a VALUES (1), (2)
+
+statement ok
+DELETE FROM old.a WHERE i = 1
+
+statement ok
+CREATE TABLE old.b (i INTEGER)
+
+statement ok
+INSERT INTO old.b VALUES (3), (4)
+
+statement ok
+DELETE FROM old.b WHERE i = 3
+
+statement ok
+CALL ducklake_expire_snapshots('old', versions => [2, 5])
+
+query II
+SELECT (SELECT count(*) FROM old_meta.ducklake_inlined_data_1_1),
+    (SELECT count(*) FROM old_meta.ducklake_inlined_data_2_2)
+----
+1	1

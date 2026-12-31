@@ -1,0 +1,99 @@
+# name: test/sql/migration/migrated_schema_versions_rewrite.test
+# description: a rewrite on main keeps the column a table got before DuckDB 1.5.1 migrated its schema versions
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4 and migrated by DuckDB 1.5.1, which began every schema version of t at its creation
+unzip data/old_ducklake/migrated_schema_versions.db.gz {TEST_DIR}/migrated_schema_versions_rewrite_merged.db
+
+unzip data/old_ducklake/migrated_schema_versions.db.gz {TEST_DIR}/migrated_schema_versions_rewrite_branch.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_rewrite_merged.db' AS merged
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_rewrite_merged', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE,
+	DATA_INLINING_ROW_LIMIT 0)
+
+# another table moves the schema version of the catalog past the versions of t
+statement ok
+CREATE TABLE merged.other (i INTEGER)
+
+statement ok
+INSERT INTO merged.t VALUES (1, 10), (2, 20), (3, 30)
+
+statement ok
+INSERT INTO merged.t VALUES (4, 40), (5, 50), (6, 60)
+
+query IIII
+CALL ducklake_merge_adjacent_files('merged', 't')
+----
+main	t	2	1
+
+statement ok
+DELETE FROM merged.t WHERE a IN (1, 4)
+
+# the rewrite reads the merged file with the table that has b
+query IIII
+CALL ducklake_rewrite_data_files('merged', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+query II
+SELECT a, b FROM merged.t ORDER BY a
+----
+2	20
+3	30
+5	50
+6	60
+
+# the same rewrite behind the two files of a merged branch
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_rewrite_branch.db' AS lake
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_rewrite_branch', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta',
+	AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_rewrite_branch.db' AS dev
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_rewrite_branch', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta',
+	BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (4, 40), (5, 50), (6, 60)
+
+statement ok
+INSERT INTO dev.t VALUES (7, 70), (8, 80), (9, 90)
+
+query IIII
+CALL ducklake_merge_adjacent_files('dev', 't')
+----
+main	t	2	1
+
+statement ok
+DETACH dev
+
+statement ok
+CALL ducklake_merge_branch('lake', 'dev')
+
+statement ok
+DELETE FROM lake.t WHERE a IN (4, 7)
+
+query IIII
+CALL ducklake_rewrite_data_files('lake', 't', delete_threshold => 0)
+----
+main	t	1	1
+
+query II
+SELECT a, b FROM lake.t ORDER BY a
+----
+5	50
+6	60
+8	80
+9	90

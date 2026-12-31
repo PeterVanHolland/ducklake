@@ -1,0 +1,75 @@
+# name: test/sql/migration/v11_stored_arrow_operands.test
+# description: Arrow chains of DuckDB 2.0.0 with a column, a parameter or a number in the middle are read as chains
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+# written by DuckDB 2.0.0, which printed j -> key ->> 'b' as j -> (key ->> 'b')
+unzip data/old_ducklake/stored_arrow_operands.db.gz {TEST_DIR}/v11_stored_arrow_operands.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v11_stored_arrow_operands.db' AS lake (
+	DATA_PATH '{TEST_DIR}/v11_stored_arrow_operands_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta',
+	DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT sql FROM meta.ducklake_view WHERE view_name = 'v_index'
+----
+SELECT k, ((j -> 'arr') -> (idx ->> 'n')) AS x FROM o
+
+statement ok
+INSERT INTO lake.o VALUES
+	(1, '{"a": {"b": "x1"}, "2024": {"b": 10}, "arr": [{"n": "p"}]}', 'a', 0),
+	(2, '{"a": {"b": "x2"}, "2024": {"b": 20}, "arr": [{"n": "q"}]}', '2024', -1)
+
+query ITTT
+SELECT k, i.x, "(j -> (""key"" ->> 'b'))", n.x
+FROM lake.v_index i JOIN lake.v_key USING (k) JOIN lake.v_number n USING (k) ORDER BY k
+----
+1	p	x1	10
+2	q	20	20
+
+# a list of paths does not bind behind a column or a key, so only DuckDB 2.0.0 stored this view
+query ITTTTTT
+SELECT * FROM lake.v_lists ORDER BY k
+----
+1	[x1]	[]	[x1]	[x1, NULL]	[x1]	[x1]
+2	[20]	[]	[20]	[20, NULL]	[20]	[x2]
+
+query T
+SELECT DISTINCT typeof(lowered) FROM lake.v_lists
+----
+VARCHAR[]
+
+query ITT
+SELECT k, lake.pick(j, 'a'), lake.pick(j, '2024') FROM lake.o ORDER BY k
+----
+1	x1	10
+2	x2	20
+
+statement ok
+INSERT INTO lake.s VALUES (1, '{"a": {"b": "z"}}', 'a'), (2, '{"7": {"b": "y"}}', '7')
+
+query I
+SELECT k FROM lake.s
+----
+2
+1
+
+statement ok
+DETACH lake
+
+# the migration leaves the text as it is
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v11_stored_arrow_operands.db' AS lake (
+	DATA_PATH '{TEST_DIR}/v11_stored_arrow_operands_files', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query ITT
+SELECT k, x, lake.pick((SELECT j FROM lake.o WHERE k = i.k), 'a') FROM lake.v_index i ORDER BY k
+----
+1	p	x1
+2	q	x2

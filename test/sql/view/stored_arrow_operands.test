@@ -1,0 +1,517 @@
+# name: test/sql/view/stored_arrow_operands.test
+# description: A stored j -> (key ->> 'b') is read by the type and the value of key as an arrow chain or as stored
+# group: [view]
+
+require ducklake
+
+require parquet
+
+require json
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/stored_arrow_operands')
+
+statement ok
+CREATE TABLE lake.o (k INTEGER, j JSON, key VARCHAR, idx INTEGER, doc VARCHAR, m JSON)
+
+statement ok
+INSERT INTO lake.o VALUES
+	(1, '{"a": {"b": "x1"}, "2024": {"b": 10}, "arr": [{"n": "p1"}], "own": "A"}', 'a', 0, '{"key": "a"}', '{"key": "a"}'),
+	(2, '{"a": {"b": "x2"}, "2024": {"b": 20}, "arr": [1, {"n": "q2"}]}', '2024', -1, '{"key": "a"}', '["a"]'),
+	(3, '{"a": {"b": "x3"}}', NULL, NULL, NULL, NULL)
+
+# DuckDB 2.0.0 stored j -> key ->> 'b' and the other chains as the text of this view
+statement ok
+CREATE VIEW lake.v_chain AS
+SELECT k, j -> (key ->> 'b') AS by_key, (j -> 'arr') -> (idx ->> 'n') AS by_index,
+       coalesce(j -> (lower(key) ->> '$.b'), 'none') AS by_path,
+       (j -> (lower(j ->> 'own') ->> 'b')) || '!' AS by_own, j -> ('2024' ->> '$.b') AS by_number,
+       j -> ('2024' ->> '$.*') AS members
+FROM lake.o
+
+query ITTTTTT
+SELECT * FROM lake.v_chain ORDER BY k
+----
+1	x1	p1	x1	x1!	10	[10]
+2	20	q2	20	NULL	20	[20]
+3	NULL	NULL	none	NULL	NULL	NULL
+
+query TT
+SELECT DISTINCT typeof(by_key), typeof(by_index) FROM lake.v_chain
+----
+VARCHAR	VARCHAR
+
+# text of another type, the result of the chain has no collation
+statement ok
+CREATE VIEW lake.v_text AS
+SELECT j -> (key COLLATE NOCASE ->> 'b') AS by_collated, j -> (CAST(key AS ENUM ('a', '2024')) ->> 'b') AS by_enum,
+       j -> (CAST(key AS VARIANT) ->> 'b') AS by_variant
+FROM lake.o WHERE k < 3 ORDER BY k
+
+query TTTI
+SELECT *, by_collated = 'X1' FROM lake.v_text
+----
+x1	x1	x1	false
+20	20	20	false
+
+# a JSON document in the middle is what the ->> extracts from, JSON and nested types keep their result type
+statement ok
+CREATE VIEW lake.v_document AS
+SELECT k, j -> (doc ->> 'key') AS text, j -> (m ->> 'key') AS json, j -> ({'key': 'a'} ->> 'key') AS struct,
+       j -> ([CAST(key AS ENUM ('a', '2024'))] ->> 0) AS enums, typeof(j -> (m ->> 'key')) AS json_type,
+       typeof(j -> ({'key': 'a'} ->> 'key')) AS struct_type
+FROM lake.o
+
+query ITTTTTT
+SELECT * FROM lake.v_document ORDER BY k
+----
+1	{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	JSON	JSON
+2	{"b":"x2"}	NULL	{"b":"x2"}	{"b":20}	JSON	JSON
+3	NULL	NULL	{"b":"x3"}	NULL	JSON	JSON
+
+# an array and a string are documents as well, a text in braces is none, a star in a key is no list of paths
+statement ok
+CREATE VIEW lake.v_text_document AS
+SELECT j -> (('["' || key || '"]') ->> 0) AS arr, j -> (('"' || key || '"') ->> '$') AS str,
+       '{"{a}": {"b": "braces"}}' -> (('{' || key || '}') ->> 'b') AS braces,
+       j -> (('{"k*": "' || key || '"}') ->> '$.k*') AS star,
+       j -> (('{"k\".*": "' || key || '"}') ->> '$."k\".*"') AS quoted_star
+FROM lake.o WHERE k = 1
+
+query TTTTT
+SELECT * FROM lake.v_text_document
+----
+{"b":"x1"}	{"b":"x1"}	braces	{"b":"x1"}	{"b":"x1"}
+
+# a list of paths comes from a constant document, or a ->> behind it reads one path out of it
+statement ok
+CREATE VIEW lake.v_list AS
+SELECT j -> ('{"p": "a"}'::JSON ->> '$.*') AS members, j -> (('{"p": ' || '"a"}') ->> ['$.p', 'p']) AS fields,
+       j -> ((m ->> '$.*') ->> 0) AS first_member
+FROM lake.o WHERE k = 1
+
+query TTT
+SELECT * FROM lake.v_list
+----
+[{"b":"x1"}]	[{"b":"x1"}, {"b":"x1"}]	{"b":"x1"}
+
+query TT
+SELECT typeof(members), typeof(fields) FROM lake.v_list
+----
+JSON[]	JSON[]
+
+# two ->> operators, a chain in a chain, a subquery, an aggregate and a group
+statement ok
+CREATE VIEW lake.v_nested AS
+SELECT '{"a": {"n": "{\"u\": 5}"}}' -> ((key ->> 'n') ->> 'u') AS two,
+       ('{"a": {"n": "{\"a\": {\"b\": \"deep\"}}"}}' -> (key ->> 'n')) -> (key ->> 'b') AS deep,
+       (SELECT max(i.j -> (i.key ->> 'b')) FROM lake.o i WHERE i.k = o.k) AS sub
+FROM lake.o o WHERE k = 1
+
+query TTT
+SELECT * FROM lake.v_nested
+----
+5	deep	x1
+
+# an operand is evaluated once, also one that gives another value each time
+statement ok
+CREATE VIEW lake.v_volatile AS
+SELECT ('{"1": {"b": "o"}, "2": {"b": "o"}, "3": {"b": "o"}, "{\"b\":4}": {"b": "wrong"}, "4": "d"}' -> (
+	(['1', '2', '3', '{"b":4}'])[CAST(floor(random() * 4) AS INTEGER) + 1] ->> 'b')) AS x FROM range(1000)
+
+query T
+SELECT DISTINCT x FROM lake.v_volatile ORDER BY x
+----
+"d"
+o
+
+# the operands of ten arrows in each other
+statement ok
+CREATE VIEW lake.v_deep AS
+SELECT (((((((((('{"7": 1}' ->
+	(k ->> 'b')) -> (k ->> 'b')) -> (k ->> 'b')) ->
+	(k ->> 'b')) -> (k ->> 'b')) -> (k ->> 'b')) ->
+	(k ->> 'b')) -> (k ->> 'b')) -> (k ->> 'b')) ->
+	(k ->> 'b')) AS documents,
+	'{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> ((
+	'{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> ((
+	'{"a": {"b": "a"}}' -> (('{"a": {"b": "a"}}' -> (key ->> 'b')) ->> 'b')) ->> 'b')) ->> 'b')) ->> 'b'))
+	->> 'b')) ->> 'b')) ->> 'b')) ->> 'b')) ->> 'b') AS keys
+FROM lake.o WHERE k = 1
+
+query TT
+SELECT * FROM lake.v_deep
+----
+NULL	a
+
+# a reading of the wrong type does not fail
+statement ok
+CREATE VIEW lake.v_unused AS
+SELECT '[{"b": "x"}]' -> ((CAST(k - 1 AS VARCHAR) ->> 'b') ->> 'c') AS index_of_text,
+       '{"1": {"b": "x"}}' -> ((k ->> 'b') ->> 'c') AS key_of_index
+FROM lake.o WHERE k = 1
+
+query TT
+SELECT * FROM lake.v_unused
+----
+NULL	NULL
+
+statement ok
+CREATE VIEW lake.v_group AS
+SELECT j -> (key ->> 'b') AS x, count(*) AS c FROM lake.o GROUP BY j -> (key ->> 'b') ORDER BY j -> (key ->> 'b')
+
+query TI
+SELECT * FROM lake.v_group
+----
+20	1
+x1	1
+NULL	1
+
+# a column without an alias keeps the name of the stored text, which another view can use
+statement ok
+CREATE VIEW lake.v_unnamed AS SELECT k, j -> (key ->> 'b') FROM lake.o
+
+statement ok
+CREATE VIEW lake.v_names AS SELECT k, "(j -> (""key"" ->> 'b'))" AS x FROM lake.v_unnamed
+
+query IT
+SELECT * FROM lake.v_names ORDER BY k
+----
+1	x1
+2	20
+3	NULL
+
+# a subquery in the middle keeps the names of its columns as well
+statement ok
+CREATE VIEW lake.v_named_key AS
+SELECT j -> ((SELECT min("(i.j -> (""key"" ->> 'n'))") FROM (SELECT i.j -> (key ->> 'n') FROM (
+	SELECT '{"a": {"n": "a"}}' AS j) i)) ->> 'b') AS x
+FROM lake.o WHERE k = 1
+
+query T
+SELECT x FROM lake.v_named_key
+----
+x1
+
+# COLUMNS gives the names of the columns
+statement ok
+CREATE VIEW lake.v_columns AS SELECT j -> (COLUMNS('^key|^doc') ->> 'key') FROM lake.o WHERE k = 1
+
+query TT
+SELECT key, doc FROM lake.v_columns
+----
+NULL	{"b":"x1"}
+
+# a NULL document or path gives NULL, the other operands are not computed then
+statement ok
+CREATE VIEW lake.v_null AS
+SELECT CAST(key AS JSON) -> (key ->> NULL) AS no_path,
+       CAST(NULL AS JSON) -> (lower(key ->> 'b') ->> 'b') AS no_document,
+       typeof(CAST(NULL AS JSON) -> (m ->> '$.*')) AS members
+FROM lake.o
+
+query TTT
+SELECT DISTINCT * FROM lake.v_null
+----
+NULL	NULL	VARCHAR
+
+# the parameter of a macro is a key, an index or a document by its argument
+statement ok
+CREATE MACRO lake.pick(j, p) AS j -> (p ->> 'b')
+
+statement ok
+CREATE MACRO lake.picks(p) AS TABLE SELECT k, j -> (p ->> 'b') AS x FROM lake.o
+
+query ITTTTTT
+SELECT k, lake.pick(j, 'a'), lake.pick(j, '2024'), lake.pick('[{"b": "z"}]'::JSON, 0), lake.pick(j, '{"b": "a"}'),
+       lake.pick(j, NULL), (SELECT x FROM lake.picks('a') WHERE k = o.k)
+FROM lake.o o ORDER BY k
+----
+1	x1	10	z	{"b":"x1"}	NULL	x1
+2	x2	20	z	{"b":"x2"}	NULL	x2
+3	x3	NULL	z	{"b":"x3"}	NULL	x3
+
+# only a call that every value has to decide stays in the plan
+query II
+EXPLAIN SELECT lake.pick(j, 'a'), lake.pick(j, idx), lake.pick(j, m) FROM lake.o
+----
+physical_plan	<!REGEX>:.*ducklake_stored_arrow.*
+
+query II
+EXPLAIN SELECT lake.pick(j, key) FROM lake.o
+----
+physical_plan	<REGEX>:.*ducklake_stored_arrow.*
+
+# the parameter is also replaced in an arrow in front of the stored one, and an argument can be an arrow
+statement ok
+CREATE MACRO lake.element(p, i) AS (p -> 'arr') -> (i ->> 'n')
+
+query TTT
+SELECT lake.element(j, idx), lake.pick(w -> 'o', key), lake.pick(o.j, w -> 'key')
+FROM lake.o, LATERAL (SELECT json_object('o', o.j, 'key', key) AS w) WHERE k < 3 ORDER BY k
+----
+p1	x1	NULL
+q2	20	NULL
+
+statement ok
+PREPARE by_parameter AS SELECT lake.pick(j, $1), typeof(lake.pick(j, $1)) FROM lake.o WHERE k = 1
+
+query TT
+EXECUTE by_parameter('a')
+----
+x1	VARCHAR
+
+query TT
+EXECUTE by_parameter('{"b": "a"}')
+----
+{"b":"x1"}	JSON
+
+# DuckDB has no index of the first three types
+query TTTT
+SELECT typeof(lake.pick('[]', 0::UBIGINT)), typeof(lake.pick('[]', 0::HUGEINT)), typeof(lake.pick('[]', 0::UHUGEINT)),
+       typeof(lake.pick('[]', NULL))
+----
+JSON	JSON	JSON	VARCHAR
+
+statement error
+SELECT lake.pick('no JSON', key) FROM lake.o
+----
+Malformed JSON
+
+# the path can be a parameter as well
+statement ok
+CREATE MACRO lake.pick_path(j, p, q) AS j -> (p ->> q)
+
+query TTT
+SELECT lake.pick_path(j, key, '$.b'), lake.pick_path(j, '{"p": "a"}', '$.*'), lake.pick_path(j, 'a', '$.*')
+FROM lake.o WHERE k = 1
+----
+x1	[{"b":"x1"}]	[x1]
+
+# a list with a missing path, the number is no document
+query TT
+SELECT lake.pick_path(j, '2024', ['b', 'c']), lake.pick_path('[{"b": "z"}]'::JSON, 0, ['b', 'c'])
+FROM lake.o WHERE k = 1
+----
+[10, NULL]	[z, NULL]
+
+# a prepared statement does not keep the text of a constant that depends on a setting
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+PREPARE by_setting AS SELECT lake.pick_path({'t': make_timestamptz(0)}, 't', '$')
+
+query T
+EXECUTE by_setting
+----
+1970-01-01 00:00:00+00
+
+statement ok
+SET TimeZone = 'Asia/Tokyo'
+
+query T
+EXECUTE by_setting
+----
+1970-01-01 09:00:00+09
+
+# nor does an index take a key that depends on one
+statement ok
+CREATE TABLE memory.times AS SELECT {'t': make_timestamptz(0)} AS s, 't' AS key
+
+statement error
+CREATE INDEX by_column ON memory.times ((lake.pick_path(s, key, '$')))
+----
+cannot depend on settings
+
+statement error
+CREATE INDEX by_constant ON memory.times ((lake.pick_path({'t': make_timestamptz(0)}, key, '$')))
+----
+cannot depend on settings
+
+# the argument is read and not a column with the name of the parameter
+query I
+SELECT lake.pick(payload, 'a') FROM (SELECT '{"a": {"b": "column"}}' AS j, '{"a": {"b": "argument"}}' AS payload)
+----
+argument
+
+statement ok
+DELETE FROM lake.o WHERE lake.pick(j, 'a') IS NULL
+
+query I
+SELECT count(*) FROM lake.o
+----
+3
+
+# an argument with the arrow can be a lambda
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW'
+
+statement ok
+CREATE MACRO lake.apply_to(l, f) AS list_transform(l, f)
+
+statement ok
+CREATE MACRO lake.apply_first(l, f) AS first(list_transform(l, f))
+
+statement ok
+CREATE VIEW lake.v_lambda AS
+SELECT list_transform(['{"b": "l"}'], e -> (e ->> 'b')) AS l,
+       list_transform([doc], (e, i) -> (e ->> ('k' || 'ey'))) AS t, list_transform([1, 2], e -> (doc ->> 'key')) AS c,
+       lake.apply_to(['{"b": "m"}'], e -> (e ->> 'b')) AS m, invoke(e -> (doc ->> 'key'), 1) AS i,
+       lake.apply_first(['{"b": "w"}'], e -> (e ->> 'b')) OVER () AS w,
+       lake.apply_to(['{"b": "r"}'], e -> (e.lower() ->> 'b')) AS r, docs.list_transform(e -> (doc ->> 'key')) AS d,
+       lake.apply_to(docs, (e, i) -> (doc ->> 'key')) AS p, docs.list_reduce((a, e) -> (doc ->> 'key'), 'z') AS f,
+       list_transform([docs], lambda main: main.list_transform(e -> (e ->> 'key'))) AS n
+FROM (SELECT doc, [doc] AS docs FROM lake.o WHERE k = 1)
+
+query TTTTTTTTTTT
+SELECT * FROM lake.v_lambda
+----
+[l]	[a]	[a, a]	[m]	a	[w]	[r]	[a]	[a]	a	[[a]]
+
+statement ok
+RESET lambda_syntax
+
+# the arrow is no lambda in a call of a macro that only has the name of a lambda function
+statement ok
+CREATE SCHEMA lake.other
+
+statement ok
+CREATE MACRO lake.apply(x) AS x || '!'
+
+statement ok
+CREATE MACRO lake.other.filter(a, b) AS a || b
+
+statement ok
+ATTACH ':memory:' AS macros
+
+statement ok
+CREATE MACRO macros.main.filter(a, b) AS a || b
+
+statement ok
+CREATE VIEW lake.v_call AS
+SELECT lake.apply(j -> (key ->> 'b')) AS m, lake.apply(j -> ('a' ->> 'b')) AS c,
+       lake.other.filter('a ', j -> (key ->> 'b')) AS s, macros.main.filter('b ', j -> (key ->> 'b')) AS d,
+       lake.other.filter(j -> (key ->> 'b'), ' a') AS t, upper(lower -> (lower('A') ->> 'b')) AS f,
+       lower(j.j -> (j.key ->> 'b')) AS q, max(k) OVER (ORDER BY j -> (lower(j ->> 'own') ->> 'b')) AS o
+FROM (SELECT *, j AS lower FROM lake.o) AS j WHERE k = 1
+
+query TTTTTTTI
+SELECT * FROM lake.v_call
+----
+x1!	x1!	a x1	b x1	x1 a	X1	x1	1
+
+statement ok
+DROP VIEW lake.v_call
+
+statement ok
+DROP SCHEMA lake.other CASCADE
+
+# the key is the result of a chain with a literal, also after the text of the view is stored again
+statement ok
+CREATE VIEW lake.v_key AS SELECT k, j -> ((m -> ('$' ->> 'key')) ->> 'b') AS x FROM lake.o
+
+statement ok
+ALTER VIEW lake.v_key RENAME TO v_chain_key
+
+query IT
+SELECT * FROM lake.v_chain_key ORDER BY k
+----
+1	x1
+2	NULL
+3	NULL
+
+# nested constant arrows, also around a constant that fails
+statement ok
+CREATE MACRO lake.nested(d, m) AS
+	(d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> (
+	(d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> ((d -> (m
+	->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p'))
+	->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p')) ->> 'p'))
+	->> 'p')) ->> 'p'))
+
+query I
+SELECT lake.nested('{"a": {"p": "a"}}', '{"p": "a"}'::JSON)
+----
+{"p":"a"}
+
+statement error
+SELECT lake.nested('{"a": {"p": "a"}}', lower('{')::JSON)
+----
+<REGEX>:.*Malformed JSON.*
+
+# the sort key of a table and a default
+statement ok
+CREATE TABLE lake.s (
+	k INTEGER, j JSON, key VARCHAR, x VARCHAR DEFAULT (CAST('{"a": {"b": "dflt"}}' AS JSON) -> (lower('A') ->> 'b')))
+
+statement ok
+ALTER TABLE lake.s SET SORTED BY (j -> (key ->> 'b'))
+
+statement ok
+INSERT INTO lake.s (k, j, key) VALUES
+	(1, '{"a": {"b": "z"}}', 'a'), (2, '{"7": {"b": "y"}}', '7'), (3, '{"a": {"b": "x"}}', 'a')
+
+query IT
+SELECT k, x FROM lake.s
+----
+3	dflt
+2	dflt
+1	dflt
+
+# a copy of the view gives the same in a database without a lake
+statement ok
+ATTACH ':memory:' AS copy
+
+statement ok
+COPY FROM DATABASE lake TO copy
+
+query ITTTTTT nosort copied
+SELECT * FROM lake.v_chain ORDER BY k
+----
+
+query ITTTTTT nosort copied
+SELECT * FROM copy.v_chain ORDER BY k
+----
+
+# the chain of a literal in front of a ->> and at the right of an arrow
+statement ok
+CREATE VIEW lake.v_literal AS
+SELECT (j -> ('a' ->> '$')) ->> 'b' AS in_front, j -> (m -> ('$' ->> 'key')) AS at_the_right FROM lake.o WHERE k = 1
+
+# a database file keeps the text of the arrow, which DuckDB reads as written after it opens the file again
+statement ok
+DROP VIEW lake.v_lambda
+
+statement ok
+ATTACH '{TEST_DIR}/stored_arrow_operands_copy.db' AS copy_file
+
+statement ok
+COPY FROM DATABASE lake TO copy_file
+
+statement ok
+DETACH copy_file
+
+statement ok
+ATTACH '{TEST_DIR}/stored_arrow_operands_copy.db' AS copy_file
+
+query T
+SELECT json FROM copy_file.v_document WHERE k = 1
+----
+{"b":"x1"}
+
+query TT
+SELECT * FROM copy_file.v_literal
+----
+x1	{"b":"x1"}
+
+statement error
+SELECT by_key FROM copy_file.v_chain
+----
+Malformed JSON

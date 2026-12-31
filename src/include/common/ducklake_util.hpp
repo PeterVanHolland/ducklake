@@ -30,6 +30,7 @@ class DuckLakeTransaction;
 class FileSystem;
 class Expression;
 class LogicalType;
+class QueryNode;
 
 struct ParsedCatalogEntry {
 	vector<Identifier> schema_path;
@@ -56,6 +57,9 @@ public:
 	static unique_ptr<ParsedExpression> LiteralDefaultExpression(const Value &text, const LogicalType &type);
 	//! Extracts a macro parameter default that can be stored as a literal of its DuckLake type
 	static bool TryGetMacroDefaultLiteral(const ParsedExpression &expr, Value &result);
+	//! Reads a -> (b ->> c) in stored text as the arrow chain that DuckDB 2.0.0 printed that way
+	static void RestoreArrowChains(unique_ptr<ParsedExpression> &expr);
+	static void RestoreArrowChains(QueryNode &node);
 	static string ParseQuotedValue(const string &input, idx_t &pos);
 	static string ToQuotedList(const vector<Identifier> &input, char list_separator = ',');
 	static vector<string> ParseQuotedList(const string &input, char list_separator = ',');

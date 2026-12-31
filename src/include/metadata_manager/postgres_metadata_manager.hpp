@@ -47,6 +47,8 @@ public:
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
+	vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
+	                                          const vector<LogicalType> &types) override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;

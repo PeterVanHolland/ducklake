@@ -1,0 +1,55 @@
+# name: test/sql/remove_orphans/orphan_cleanup_lake_name_replaced.test
+# description: The orphan cleanup of an open transaction reads its lake with every commit after ATTACH OR REPLACE put another lake under the name
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS k
+
+# a call without cleanup_all takes every file older than this
+statement ok
+CALL lake.set_option('delete_older_than', '1 millisecond')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT k FROM lake.t
+----
+42
+
+# connection 2 commits a file, then one statement puts another lake under the name
+statement ok con2
+INSERT INTO lake.t VALUES (44)
+
+statement ok con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files')
+
+# the cleanup of connection 1 reads the first lake as it is now, neither file of the table is an orphan
+query I con1
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake')
+----
+0
+
+query I con1
+SELECT k FROM lake.t
+----
+42
+
+statement ok con1
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_a.db' AS lake_a
+
+query I
+SELECT k FROM lake_a.t ORDER BY k
+----
+42
+44

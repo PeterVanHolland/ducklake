@@ -571,13 +571,10 @@ unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string
 
 unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
 	// the transaction that asks can hold up the lock request this read would wait behind
-	auto result = QueryAtHead("BEGIN TRANSACTION;\nCALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, "
-	                          "'SET LOCAL lock_timeout = 1');");
-	if (!result->HasError()) {
-		result = QueryAtHead(std::move(query));
-	}
-	QueryAtHead("ROLLBACK;");
-	return result;
+	string lock_timeout = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1')";
+	SubstituteCatalogPlaceholders(lock_timeout);
+	SubstituteCatalogPlaceholders(query);
+	return transaction.ExecuteRawAtHead(std::move(query), lock_timeout);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {

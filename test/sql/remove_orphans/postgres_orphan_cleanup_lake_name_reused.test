@@ -1,0 +1,48 @@
+# name: test/sql/remove_orphans/postgres_orphan_cleanup_lake_name_reused.test
+# description: On a Postgres catalog the orphan cleanup of an open transaction is refused after another connection attached another lake under the name
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_a_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS k
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT k FROM lake.t
+----
+42
+
+# connection 2 detaches the lake and attaches a lake on a DuckDB file under its name, with the schema name of the first
+statement ok con2
+DETACH lake
+
+statement ok con2
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_b.db' AS lake (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_b_files', METADATA_SCHEMA 'public')
+
+# the catalog of the first lake cannot be read under its name any more, the call fails and removes nothing
+statement error con1
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+Failed to get files scheduled for deletion from DuckLake
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_a_files/main/t/*.parquet')
+----
+1

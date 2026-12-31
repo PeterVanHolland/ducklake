@@ -270,7 +270,8 @@ public:
 	//! Execute SQL on the metadata connection without placeholder substitution or metadata-manager wrapping.
 	unique_ptr<QueryResult> ExecuteRaw(string query);
 	//! Runs a read outside the metadata transaction, on a connection that sees every commit made so far
-	unique_ptr<QueryResult> ExecuteRawAtHead(string query);
+	//! A first statement runs in front of the read in the same transaction
+	unique_ptr<QueryResult> ExecuteRawAtHead(string query, const string &first_statement = string());
 	//! Execute a statement on the metadata connection, logged with its query text like ExecuteRaw.
 	unique_ptr<QueryResult> ExecuteStatement(unique_ptr<SQLStatement> statement);
 	Connection &GetConnection();
@@ -708,8 +709,6 @@ private:
 	//! Whether the metadata transaction was ever released, as later reads can show newer commits
 	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
-	//! Reads at the head of the catalog, it holds no transaction between two statements
-	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel

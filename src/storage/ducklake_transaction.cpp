@@ -3735,17 +3735,36 @@ unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRaw(string query) {
 	return std::move(result);
 }
 
-unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query) {
-	{
-		lock_guard<mutex> lock(connection_lock);
-		if (!head_connection) {
-			head_connection = NewMetadataConnection();
+unique_ptr<QueryResult> DuckLakeTransaction::ExecuteRawAtHead(string query, const string &first_statement) {
+	// another database can have the name of the metadata database by now
+	auto metadata_database = GetMetadataCatalog().GetAttached().shared_from_this();
+	// the connection goes with the read, and with it the transaction that the statement runs in
+	auto head_connection = NewMetadataConnection();
+	auto &head_context = *head_connection->context;
+	head_context.transaction.BeginTransaction();
+	auto &head_transaction = MetaTransaction::Get(head_context);
+	head_transaction.UseDatabase(metadata_database);
+	auto &name = ducklake_catalog.MetadataDatabaseName();
+	if (head_transaction.GetReferencedDatabase(name).get() != metadata_database.get()) {
+		throw TransactionException("Cannot read the catalog of DuckLake %s at its head: its metadata database %s "
+		                           "was renamed while this transaction was open",
+		                           ducklake_catalog.GetName(), name);
+	}
+	auto run = [&](const string &statement) {
+		auto start = std::chrono::steady_clock::now();
+		auto result = head_connection->Query(statement);
+		ReportMetadataQuery(statement, std::chrono::steady_clock::now() - start);
+		return result;
+	};
+	if (!first_statement.empty()) {
+		// both statements share the transaction, which ends with the connection
+		head_context.transaction.SetAutoCommit(false);
+		auto first_result = run(first_statement);
+		if (first_result->HasError()) {
+			return std::move(first_result);
 		}
 	}
-	auto start = std::chrono::steady_clock::now();
-	auto result = head_connection->Query(query);
-	ReportMetadataQuery(query, std::chrono::steady_clock::now() - start);
-	return std::move(result);
+	return run(query);
 }
 
 unique_ptr<QueryResult> DuckLakeTransaction::ExecuteStatement(unique_ptr<SQLStatement> statement) {

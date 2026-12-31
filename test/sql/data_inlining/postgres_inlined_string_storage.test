@@ -139,6 +139,28 @@ INSERT INTO dl.e VALUES (2, 'b')
 ----
 ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_4_4" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, 'UTF8')
 
+# a merge copies the rows of a branch inside PostgreSQL, which would store the hex text as well
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} client_encoding=utf8' AS dev (DATA_PATH '{DATA_PATH}/inlined_string_storage',
+METADATA_SCHEMA 'inlined_string_storage', DATA_INLINING_ROW_LIMIT 200, BRANCH 'dev')
+
+statement ok
+INSERT INTO dev.e VALUES (3, 'c')
+
+statement ok
+DETACH dev
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+ALTER TABLE "inlined_string_storage"."ducklake_inlined_data_4_4" ALTER COLUMN "s" TYPE BYTEA USING convert_to("s"::TEXT, 'UTF8')
+
+statement ok
+CALL ducklake_drop_branch('dl', 'dev')
+
 # no statement for the table of another layout, its insert fails in PostgreSQL
 statement error
 INSERT INTO dl.r VALUES (2, 'b')

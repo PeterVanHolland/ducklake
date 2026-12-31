@@ -44,7 +44,7 @@ CREATE TABLE lake.t SORTED BY (temp_m(i)) AS SELECT 1 AS i
 ----
 The sort keys of table t use database "temp"
 
-# without a sort before the insert only the commit binds the sort key
+# without a sort before the insert only the commit refuses the sort key
 statement error
 CREATE TABLE lake.t SORTED BY (temp_m(i)) WITH (sort_on_insert = false, data_inlining_row_limit = 0)
 AS SELECT 1 AS i

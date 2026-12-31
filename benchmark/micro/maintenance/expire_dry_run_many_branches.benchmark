@@ -1,0 +1,52 @@
+# name: benchmark/micro/maintenance/expire_dry_run_many_branches.benchmark
+# description: Ten dry runs of an expiry of main beside 200 branches, 20 tags that they read and 20 that they do not
+# group: [maintenance]
+
+name Expire Dry Run Many Branches
+group micro
+subgroup maintenance
+
+require ducklake
+
+require parquet
+
+cache_file expire_many_branches_ready.marker
+
+# The branches inherit the seen tags at snapshot 41, main drops them later and adds the late tags
+load
+@create expire_many_branches
+@attach expire_many_branches AS lake (DATA_PATH '${BENCHMARK_DIR}/expire_many_branches_files')
+CREATE TABLE lake.t (id BIGINT);
+@for k in range(20)
+INSERT INTO lake.t VALUES (@{k});
+@end
+@for k in range(20)
+CALL ducklake_create_tag('lake', 'seen@{k}', version => @{k + 2});
+@end
+INSERT INTO __ducklake_metadata_lake.ducklake_branch SELECT i + 1, 'b' || i, 0, 41 FROM range(200) r(i);
+@for k in range(20)
+CALL ducklake_drop_tag('lake', 'seen@{k}');
+@end
+@for k in range(20)
+CALL ducklake_create_tag('lake', 'late@{k}', version => 1);
+CALL ducklake_drop_tag('lake', 'late@{k}');
+@end
+DETACH lake;
+@seal expire_many_branches
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/expire_many_branches_ready.marker' (FORMAT CSV);
+@attach expire_many_branches AS lake (READ_ONLY)
+
+reload
+@attach expire_many_branches AS lake (READ_ONLY)
+
+run
+SELECT count(*) AS expirable FROM ducklake_expire_snapshots('lake', older_than => now(), dry_run => true);
+@for k in range(9)
+SELECT count(*) FROM ducklake_expire_snapshots('lake', older_than => now(), dry_run => true);
+@end
+
+# The head, the fork and the snapshots 2 to 21, which the branches read through their tags, stay
+result_query I
+SELECT expirable FROM __answer
+----
+80

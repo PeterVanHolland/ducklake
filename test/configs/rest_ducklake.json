@@ -1228,6 +1228,8 @@
         "test/sql/branches/branch_expire_inherited_tag.test",
         "test/sql/branches/branch_expire_inlined_deletions.test",
         "test/sql/branches/branch_expire_inlined_end_only.test",
+        "test/sql/branches/branch_expire_tag_views.test",
+        "test/sql/branches/branch_expire_named_chains.test",
         "test/sql/branches/branch_expire_inlined_rows.test",
         "test/sql/branches/branch_expire_keeps_files_of_reset_branch.test",
         "test/sql/branches/branch_expire_keeps_files_of_writing_branch.test",

@@ -196,11 +196,9 @@ idx_t EstimateTableEntryMemory(const DuckLakeTableEntry &table) {
 		estimate += EstimateColumnMemory(column);
 	}
 	estimate += table.GetConstraints().size() * sizeof(Constraint);
-	if (!table.HasLoadError()) {
-		for (const auto &field_id : table.GetFieldData().GetFieldIds()) {
-			// the column type shares its type info with the field id
-			estimate += EstimateFieldIdMemory(*field_id) + EstimateTypeInfoMemory(field_id->Type());
-		}
+	for (const auto &field_id : table.GetFieldData().GetFieldIds()) {
+		// the column type shares its type info with the field id
+		estimate += EstimateFieldIdMemory(*field_id) + EstimateTypeInfoMemory(field_id->Type());
 	}
 	estimate += table.GetInlinedDataTables().size() * sizeof(DuckLakeInlinedTableInfo);
 	for (const auto &inlined_table : table.GetInlinedDataTables()) {
@@ -598,6 +596,16 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	return &entry->Cast<DuckLakeTableEntry>();
 }
 
+static bool HasBrokenTable(const DuckLakeCatalogSet &catalog_set) {
+	for (auto &entry : catalog_set.GetTableIdMap()) {
+		auto &table = entry.second.get();
+		if (table.type == CatalogType::TABLE_ENTRY && table.Cast<DuckLakeTableEntry>().HasLoadError()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
                                                                           DuckLakeSnapshot snapshot) {
 	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
@@ -614,6 +622,12 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
+			if (HasBrokenTable(*catalog_set)) {
+				// a broken table can be repaired within the schema version, so this load is not shared
+				auto loaded = make_shared_ptr<DuckLakeSchemaCacheEntry>(std::move(catalog_set),
+				                                                        GetNewUncommittedCatalogVersion());
+				return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(loaded));
+			}
 			lock_guard<mutex> guard(cache_entries_lock);
 			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
 			                                                     GetNewUncommittedCatalogVersion());

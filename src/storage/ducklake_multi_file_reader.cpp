@@ -543,8 +543,10 @@ DuckLakeMultiFileReader::GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 		// read the table at the specified version
 		auto transaction = read_info.GetTransaction();
 		auto &catalog = transaction->GetCatalog();
+		// a flush reads its rows with the columns that its plan was allowed to use
+		bool flush = read_info.scan_type == DuckLakeScanType::SCAN_FOR_FLUSH;
 		auto entry = catalog.GetTableAtSchemaVersion(*transaction, read_info.table.GetTableId(),
-		                                             inlined_table.schema_version, inlined_table.branch_id);
+		                                             inlined_table.schema_version, inlined_table.branch_id, flush);
 		if (!entry) {
 			throw InvalidInputException(
 			    "Failed to read inlined data from DuckLake table %s: table %s does not exist at schema version %llu",

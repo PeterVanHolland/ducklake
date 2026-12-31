@@ -576,7 +576,11 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 			                "application/json");
 		}
 	});
-	server->set_socket_options(SetListenSocketOptions);
+	auto bound_socket = make_shared_ptr<socket_t>(INVALID_SOCKET);
+	server->set_socket_options([bound_socket](socket_t sock) {
+		SetListenSocketOptions(sock);
+		*bound_socket = sock;
+	});
 	auto address = ListenAddress(host);
 	int32_t bound_port;
 	if (port == 0) {
@@ -589,6 +593,8 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 		                  "or not valid",
 		                  host, port);
 	}
+	// the longest queue of the system, a failure keeps the one of the library
+	::listen(*bound_socket, NumericLimits<int32_t>::Maximum());
 	listen_uri = StringUtil::Format("http://%s:%d", host, bound_port);
 	server_thread = std::thread([this]() { server->listen_after_bind(); });
 	return NumericCast<idx_t>(bound_port);

@@ -163,8 +163,8 @@ static string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value
 	case LogicalTypeId::VARIANT: {
 		if (!use_native_type) {
 			// LCOV_EXCL_START
-			throw InternalException("VARIANT values must be encoded as Parquet Variant blobs before being "
-			                        "inlined in this catalog type");
+			throw InternalException(
+			    "VARIANT values must be encoded as blobs before being inlined in this catalog type");
 			// LCOV_EXCL_STOP
 		}
 		return value.ToSQLString();
@@ -265,6 +265,12 @@ string DuckLakeUtil::PathSeparator(FileSystem &fs, const string &path) {
 		return "/";
 	}
 	return fs.PathSeparator(path);
+}
+
+string DuckLakeUtil::NormalizeDataPath(string data_path, const string &separator) {
+	StringUtil::RTrim(data_path, "/\\");
+	data_path += separator;
+	return data_path;
 }
 
 string DuckLakeUtil::JoinPath(FileSystem &fs, const string &a, const string &b) {
@@ -561,14 +567,8 @@ string DuckLakeUtil::InlinedVariantExpression(const string &expression, const Lo
 		return expression;
 	}
 	switch (type.id()) {
-	case LogicalTypeId::VARIANT: {
-		if (!encode) {
-			return "variant_bytes_to_variant(" + expression + ")";
-		}
-		auto parquet = "(CAST(variant_to_parquet_variant(" + expression + ") AS STRUCT(metadata BLOB, value BLOB)))";
-		return "CASE WHEN " + expression + " IS NULL THEN NULL ELSE " + parquet + ".metadata || " + parquet +
-		       ".value END";
-	}
+	case LogicalTypeId::VARIANT:
+		return (encode ? "ducklake_encode_inlined_variant(" : "ducklake_decode_inlined_variant(") + expression + ")";
 	case LogicalTypeId::LIST: {
 		auto element = "__ducklake_element_" + to_string(depth);
 		return "list_transform(" + expression + ", lambda " + element + ": " +
@@ -788,6 +788,15 @@ static string ParseSkippedStatsColumns(ClientContext &, const string &, const Va
 	return string();
 }
 
+//! checked against the attached data path by the caller
+static string ParseDataPath(ClientContext &, const string &, const Value &val) {
+	auto data_path = val.ToString();
+	if (data_path.empty()) {
+		throw BinderException("The data_path option can't be empty.");
+	}
+	return data_path;
+}
+
 struct DuckLakeOptionDefinition {
 	const char *name;
 	const char *description;
@@ -808,7 +817,7 @@ static constexpr DuckLakeOptionDefinition DUCKLAKE_OPTIONS[] = {
     {"target_file_size", "The target data file size for insertion and compaction operations", ParseMemorySize},
     {"version", "DuckLake format version", nullptr},
     {"created_by", "Tool used to write the DuckLake", nullptr},
-    {"data_path", "Path to data files", nullptr},
+    {"data_path", "Path to data files", ParseDataPath},
     {"require_commit_message", "If an explicit commit message is required for a snapshot commit.", ParseBoolean},
     {"rewrite_delete_threshold",
      "A threshold that determines the minimum amount of data that must be removed from a file before a rewrite is "
@@ -867,7 +876,8 @@ string DuckLakeUtil::ParseConfigOptionValue(ClientContext &context, const string
 }
 
 void DuckLakeUtil::ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table) {
-	if ((has_schema || has_table) && (option == "expire_older_than" || option == "delete_older_than")) {
+	if ((has_schema || has_table) &&
+	    (option == "expire_older_than" || option == "delete_older_than" || option == "data_path")) {
 		throw InvalidInputException("The '%s' option can only be set globally, not for a specific schema or table",
 		                            option);
 	}

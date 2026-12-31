@@ -72,6 +72,8 @@ struct DuckLakeFunctionInfo : public TableFunctionInfo {
 	//! Whether the files before a delete file date the rows it copied, set for a revert, not written by the serializer
 	bool dated_by_earlier_files = false;
 
+	//! An estimate of the committed rows at the snapshot of a table scan, invalid when not known
+	optional_idx GetSnapshotRowCount();
 	shared_ptr<DuckLakeTransaction> GetTransaction();
 	bool CanUseGlobalStats();
 };

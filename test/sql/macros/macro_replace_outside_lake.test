@@ -192,7 +192,7 @@ CREATE OR REPLACE MACRO lake.f(x) AS session_m(x)
 Cannot create macro f
 
 statement error
-INSERT INTO lake.t (j) VALUES (9)
+INSERT INTO lake.indirect (j) VALUES (9)
 ----
 Current transaction is aborted
 

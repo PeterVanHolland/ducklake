@@ -170,7 +170,7 @@ SELECT dev.status, json_keys(dev.response), dev.response->>'$.overrides.prefix',
 FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake_dev&branch=dev', '') dev,
     ducklake_rest_request('{rest_server}', 'GET', '/v1/config?catalog=rest_lake', '') main
 ----
-200	[defaults, overrides, endpoints, branch_name, catalog_token]	rest_lake_dev	true
+200	[defaults, overrides, endpoints, features, branch_name, catalog_token]	rest_lake_dev	true
 
 # the name is compared without case and returned as the catalog was attached, a slash is a character of the name
 query II

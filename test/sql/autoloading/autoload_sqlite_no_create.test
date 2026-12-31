@@ -1,0 +1,32 @@
+# name: test/sql/autoloading/autoload_sqlite_no_create.test
+# description: A missing SQLite file is refused and not created when the check is what loads the sqlite extension
+# group: [autoloading]
+
+require ducklake
+
+require parquet
+
+# builds without the sqlite extension fail the attach too, the require below skips the rest of the test for them
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/autoload_no_dir/../{BASE_TEST_NAME}.db' AS ducklake
+(DATA_PATH '{TEST_DIR}/autoload_sqlite_no_create', CREATE_IF_NOT_EXISTS false)
+----
+<REGEX>:.*(explicitly disabled|sqlite).*
+
+require sqlite_scanner
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}.db*')
+----
+0
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/autoload_no_dir/../{BASE_TEST_NAME}.db' AS ducklake
+(DATA_PATH '{TEST_DIR}/autoload_sqlite_no_create', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled (Unable to open database
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}.db*')
+----
+0

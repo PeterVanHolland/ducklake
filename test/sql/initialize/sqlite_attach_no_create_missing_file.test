@@ -74,3 +74,134 @@ query I
 SELECT i FROM lake.t
 ----
 42
+
+statement ok
+DETACH lake
+
+# a missing file behind .. is refused with what SQLite says, behind directories that are missing or that exist
+statement ok
+SET GLOBAL errors_as_json = true
+
+statement ok
+SET errors_as_json = false
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_no_dir/../sqlite_attach_no_create_dots.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+<REGEX>:.*explicitly disabled \(Unable to open database .*: unable to open database file\).*
+
+statement ok
+RESET GLOBAL errors_as_json
+
+statement ok
+RESET errors_as_json
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing/../sqlite_attach_no_create_dots.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/no_dir_a/../no_dir_b/../sqlite_attach_no_create_dots.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+# the scanner opens every file at its attach with this setting
+statement ok
+SET GLOBAL sqlite_keep_database_open = true
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_no_dir/../sqlite_attach_no_create_dots.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+statement ok
+RESET GLOBAL sqlite_keep_database_open
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/sqlite_attach_no_create_dots.db*')
+----
+0
+
+# a file that is no database is not taken for a missing file
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/sqlite_attach_no_create_plain.csv'
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_plain.csv' AS lake (CREATE_IF_NOT_EXISTS false)
+----
+file is not a database
+
+# the check has the busy timeout of the attach
+statement ok
+CALL enable_logging('QueryLog', storage = 'memory')
+
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_dots.db' AS lake
+(DATA_PATH '{TEST_DIR}/sqlite_attach_no_create_missing', CREATE_IF_NOT_EXISTS false, META_BUSY_TIMEOUT 0)
+----
+does not exist - and creating a new DuckLake is explicitly disabled
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE '%__ducklake_probe_%'
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE type = 'QueryLog' AND message LIKE 'ATTACH%__ducklake_probe_%' AND message ILIKE '%busy_timeout 0%'
+----
+1
+
+# the check detaches a file that it opened
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing.db' AS lake (CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT count(*) FROM duckdb_logs WHERE type = 'QueryLog' AND message LIKE 'DETACH%__ducklake_probe_%'
+----
+1
+
+statement ok
+DETACH lake
+
+statement ok
+CALL disable_logging()
+
+# the DuckLake behind a directory that exists is found, and behind more than one ..
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing/../sqlite_attach_no_create_missing.db' AS lake
+(CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+42
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/no_dir_a/../no_dir_b/../sqlite_attach_no_create_missing.db' AS lake
+(CREATE_IF_NOT_EXISTS false)
+
+query I
+SELECT i FROM lake.t
+----
+42
+
+statement ok
+DETACH lake
+
+# SQLite on Windows gives the error of a missing file for a directory
+require notwindows
+
+# another error of the check leaves the decision to the attach
+statement error
+ATTACH 'ducklake:sqlite:{TEST_DIR}/sqlite_attach_no_create_missing' AS lake (CREATE_IF_NOT_EXISTS false)
+----
+Failed to probe DuckLake metadata

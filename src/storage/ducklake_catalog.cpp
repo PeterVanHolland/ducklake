@@ -678,10 +678,7 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLak
 	shared_ptr<set<TableIndex>> loads;
 	if (!IsREST()) {
 		lock_guard<mutex> guard(cache_entries_lock);
-		auto &version_loads = table_loads[schema_version];
-		if (!version_loads) {
-			version_loads = make_shared_ptr<set<TableIndex>>();
-		}
+		auto &version_loads = table_loads.emplace(schema_version, make_shared_ptr<set<TableIndex>>()).first->second;
 		if (version_loads->size() < MAX_TABLE_LOADS || version_loads->find(table_id) != version_loads->end()) {
 			version_loads->insert(table_id);
 			loads = version_loads;

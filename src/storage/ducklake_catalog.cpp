@@ -596,10 +596,13 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 	return &entry->Cast<DuckLakeTableEntry>();
 }
 
+static bool IsBrokenTable(const CatalogEntry &entry) {
+	return entry.type == CatalogType::TABLE_ENTRY && entry.Cast<DuckLakeTableEntry>().HasLoadError();
+}
+
 static bool HasBrokenTable(const DuckLakeCatalogSet &catalog_set) {
 	for (auto &entry : catalog_set.GetTableIdMap()) {
-		auto &table = entry.second.get();
-		if (table.type == CatalogType::TABLE_ENTRY && table.Cast<DuckLakeTableEntry>().HasLoadError()) {
+		if (IsBrokenTable(entry.second.get())) {
 			return true;
 		}
 	}
@@ -1324,6 +1327,10 @@ DuckLakeCatalog::LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapsh
 		}
 		if (current_id == table_id) {
 			requested_entry = entry;
+		}
+		if (IsBrokenTable(table_map.find(current_id)->second.get())) {
+			// these stats lack the columns, which a repair within the schema version brings back
+			continue;
 		}
 		cache_entries_to_put.emplace_back(current_id, std::move(entry));
 	}

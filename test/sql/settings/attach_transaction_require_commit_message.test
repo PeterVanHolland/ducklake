@@ -1,0 +1,67 @@
+# name: test/sql/settings/attach_transaction_require_commit_message.test
+# description: The transaction that attaches a lake asks for the commit message that the lake requires
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_require_commit_message.db' AS lake (
+	DATA_PATH '{TEST_DIR}/attach_transaction_require_commit_message_files')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL lake.set_option('require_commit_message', true)
+
+statement ok
+DETACH lake
+
+# a commit without a message is refused in the transaction of the attach as in a later one
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_require_commit_message.db' AS lake
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(1000)
+
+statement error
+COMMIT
+----
+Commit Information for the snapshot is required but has not been provided
+
+statement ok
+ATTACH IF NOT EXISTS 'ducklake:{TEST_DIR}/attach_transaction_require_commit_message.db' AS lake
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+DETACH lake
+
+# with a message the transaction of the attach commits
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/attach_transaction_require_commit_message.db' AS lake
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(1000)
+
+statement ok
+CALL lake.set_commit_message('author', 'thousand rows')
+
+statement ok
+COMMIT
+
+query III
+SELECT (SELECT count(*) FROM lake.t), author, commit_message FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1
+----
+1000	author	thousand rows

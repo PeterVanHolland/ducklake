@@ -1110,6 +1110,7 @@ void DuckLakeFileProcessor::DetermineMapping(ParquetFileMetadata &file) {
 DuckLakeDataFile DuckLakeFileProcessor::AddFileToTable(ParquetFileMetadata &file) {
 	DuckLakeDataFile result;
 	result.file_name = file.filepath;
+	result.stored_name = transaction.GetCatalog().RespellPath(file.filepath, table.DataPath());
 	result.row_count = file.row_count.GetIndex();
 	result.file_size_bytes = file.file_size_bytes.GetIndex();
 	result.footer_size = file.footer_size.GetIndex();

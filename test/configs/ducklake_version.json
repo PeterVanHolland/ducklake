@@ -1157,6 +1157,8 @@
         "test/sql/branches/branch_snapshot_tags_checkpoint.test",
         "test/sql/branches/branch_snapshot_tags_maintenance_transaction.test",
         "test/sql/branches/branch_snapshot_tags_expiry_concurrent.test",
+        "test/sql/settings/attach_transaction_drop_branch.test",
+        "test/sql/settings/session_home_directory_switch_branch.test",
         "test/sql/branches/sqlite_wal_branch_snapshot_tags_expiry_concurrent.test",
         "test/sql/branches/branch_drop_inlined_tables.test",
         "test/sql/branches/branch_drop_inlined_tables_postgres.test",

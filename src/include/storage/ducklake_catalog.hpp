@@ -223,6 +223,20 @@ public:
 	const string &DataPath() const {
 		return options.data_path;
 	}
+	//! The data path as the ATTACH gives it, in the form in which the catalog stores it
+	const string &GivenDataPath() const {
+		return options.given_data_path;
+	}
+	//! Resolves a stored whole path in the data path as given, table_path turns an added file's path back for storage
+	string RespellPath(const string &path, optional_ptr<const string> table_path = nullptr) const {
+		auto &from = table_path ? options.data_path : options.given_data_path;
+		auto &to = table_path ? options.given_data_path : options.data_path;
+		auto keep = !StringUtil::StartsWith(path, from) || (table_path && StringUtil::StartsWith(path, *table_path));
+		return keep ? path : to + path.substr(from.size());
+	}
+	const string &HomeDirectory() const {
+		return options.home_directory;
+	}
 	const case_insensitive_map_t<Value> &MetadataParameters() const {
 		return options.metadata_parameters;
 	}

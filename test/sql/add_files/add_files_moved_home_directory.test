@@ -1,0 +1,97 @@
+# name: test/sql/add_files/add_files_moved_home_directory.test
+# description: The files in a data path below ~ move with the home directory
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/add_files_moved_home_directory.db
+
+# a COPY creates one level of directories
+foreach directory home_1 home_1/moved_home_data home_2 home_2/moved_home_data home_2/moved_home_data/main home_2/moved_home_data/main/inserted
+
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/added_file_{directory}' (FORMAT csv, PER_THREAD_OUTPUT)
+
+endloop
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/added_file_home_1/'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '~/./moved_home_data/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.inserted AS SELECT range AS i FROM range(10)
+
+statement ok
+CREATE TABLE lake.added (i BIGINT)
+
+statement ok
+COPY (SELECT range AS i FROM range(10)) TO '{TEST_DIR}/added_file_home_1/moved_home_data/added.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'added', '{TEST_DIR}/added_file_home_1/moved_home_data/added.parquet')
+
+statement ok
+CALL lake.set_option('delete_older_than', '1 millisecond')
+
+statement ok
+DETACH lake
+
+# the files move to another home directory
+foreach file added main/inserted/*
+
+statement ok
+SET VARIABLE file = (SELECT file FROM glob('{TEST_DIR}/added_file_home_1/moved_home_data/{file}.parquet'))
+
+statement ok
+COPY (SELECT content FROM read_blob(getvariable('file'))) TO (replace(getvariable('file'), 'home_1', 'home_2')) (FORMAT BLOB)
+
+endloop
+
+statement ok
+COPY (SELECT 1) TO '{TEST_DIR}/added_file_home_1/moved_home_data' (FORMAT csv, PER_THREAD_OUTPUT, OVERWRITE)
+
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/added_file_home_2/'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query II
+SELECT (SELECT sum(i) FROM lake.added), (SELECT sum(i) FROM lake.inserted)
+----
+45	45
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0
+
+statement ok
+CHECKPOINT lake
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/added_file_home_2/moved_home_data/**/*.parquet')
+----
+2
+
+# the attach resolved the path, a later change of the session does not move the files
+statement ok
+SET home_directory = '{TEST_DIR}/added_file_home_1'
+
+query II
+SELECT (SELECT sum(i) FROM lake.added), (SELECT sum(i) FROM lake.inserted)
+----
+45	45
+
+# the file is also found by the path as it is stored
+statement ok
+CALL ducklake_remove_data_files('lake', 'added', '~/./moved_home_data/added.parquet')
+
+query I
+SELECT count(*) FROM lake.added
+----
+0

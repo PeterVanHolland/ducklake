@@ -23,6 +23,8 @@ public:
 
 public:
 	void Initialize();
+	//! Resolves a data path below the home directory with the home directory of the attaching session
+	void ResolveDataPath();
 	//! Whether this database can be the metadata database of the DuckLake
 	static bool IsMetadataDatabase(const DuckLakeCatalog &catalog, AttachedDatabase &database);
 

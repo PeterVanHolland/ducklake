@@ -8754,7 +8754,7 @@ WHERE %s OR data.data_file_id IS NULL
 		DuckLakeInlinedFileDeletionEntry entry;
 		entry.file_id = DataFileIndex(row.GetValue<idx_t>(0));
 		DuckLakePath data_file_path {row.GetValue<string>(1), row.GetValue<bool>(2)};
-		entry.data_file_path = FromRelativePath(data_file_path, table.DataPath(), separator);
+		entry.data_file_path = FromRelativePath(data_file_path, table.DataPath());
 		entry.row_id = NumericCast<idx_t>(row.GetValue<int64_t>(3));
 		entry.begin_snapshot = row.GetValue<idx_t>(4);
 		if (!row.IsNull(5)) {
@@ -8937,7 +8937,7 @@ string DuckLakeMetadataManager::LoadPath(string path) {
 }
 
 string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const string &base_path) {
-	return LoadPath(path.path_is_relative ? base_path + path.path : path.path);
+	return LoadPath(path.path_is_relative ? base_path + path.path : transaction.GetCatalog().RespellPath(path.path));
 }
 
 string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path) {
@@ -11099,6 +11099,11 @@ unordered_set<string> DuckLakeMetadataManager::GetKnownFiles(CleanupType type, c
 	unordered_set<string> known_files;
 	for (auto &path : GetKnownFilePaths(type, older_than)) {
 		known_files.insert(CanonicalFilePath(path, directories));
+		if (StringUtil::StartsWith(path, "~")) {
+			// the data path has the home directory of the attach, which can differ from the one of the database
+			auto expanded = FileSystem::ExpandPathWithHome(path, transaction.GetCatalog().HomeDirectory());
+			known_files.insert(CanonicalFilePath(expanded, directories));
+		}
 	}
 	for (auto &path : written_files) {
 		known_files.insert(CanonicalFilePath(path, directories));
@@ -12476,7 +12481,7 @@ void DuckLakeMetadataManager::UpdateMovedFilePaths(bool as_spelled) {
 		                                            table_index, table[1],
 		                                            has_size ? "COALESCE(file_size_bytes, -1)" : "-1", table[0]));
 	}
-	auto new_path = StorePath(transaction.GetCatalog().DataPath());
+	auto &new_path = transaction.GetCatalog().GivenDataPath();
 	// a server can compare text under another default collation
 	auto stored_path = DuckLakeUtil::WithBinaryCollation("if(suffix(value, '/'), value, value || '/')");
 	auto query = StringUtil::Format(R"(
@@ -12492,7 +12497,12 @@ WHERE path IS NOT NULL AND old_path <> %s
 	auto canonical_path = [&](const string &path) {
 		// the names of one store begin with the same letter, as in s3:// and s3a://
 		auto store = StringUtil::Lower(path.substr(0, DuckLakeUtil::IsRemotePath(path) ? 1 : 0));
-		return store + StorePath(CanonicalFilePath(path, directories, true), DuckLakeUtil::PathSeparator(fs, path));
+		auto expanded = FileSystem::ExpandPathWithHome(path, transaction.GetCatalog().HomeDirectory());
+		return store + StorePath(CanonicalFilePath(expanded, directories, true), DuckLakeUtil::PathSeparator(fs, path));
+	};
+	// the path with which the tables read a stored path
+	auto load_path = [&](const string &path) {
+		return FromRelativePath(DuckLakePath {path, false});
 	};
 	// DuckDB writes files to a remote data path without its empty parts, so rows can have it in both forms
 	auto folder_path = [&](const string &path) {
@@ -12535,7 +12545,7 @@ WHERE path IS NOT NULL AND old_path <> %s
 			                              "path below the stored data path, got \"%s\"",
 			                              path);
 		}
-		if (transaction.GetLocalChanges().HasDeleteFileFor(LoadPath(path))) {
+		if (transaction.GetLocalChanges().HasDeleteFileFor(load_path(path))) {
 			// the transaction finds its deletes by the path of the file
 			throw InvalidInputException(
 			    "The data_path option cannot be set in a transaction that deleted rows from the "
@@ -12544,7 +12554,7 @@ WHERE path IS NOT NULL AND old_path <> %s
 		}
 		// a cleanup of another transaction still reads the old path
 		for (auto &moved_path : new_paths) {
-			transaction.AddMovedFile(LoadPath(moved_path));
+			transaction.AddMovedFile(load_path(moved_path));
 		}
 		// ".." behind a link leads to another file when the link did not move
 		file_rows.push_back({table_index, StringUtil::Format("%llu, %s", row.GetValue<idx_t>(1), SQLString(path)),
@@ -12564,11 +12574,11 @@ WHERE path IS NOT NULL AND old_path <> %s
 	for (auto &row : file_rows) {
 		for (auto &path : row.new_paths) {
 			if (DuckLakeUtil::IsRemotePath(path) ? !remote_files.count(CanonicalFilePath(path))
-			                                     : !fs.FileExists(LoadPath(path))) {
+			                                     : !fs.FileExists(load_path(path))) {
 				continue;
 			}
 			if (row.compare_size) {
-				auto stats = fs.GetStatsIfExists(LoadPath(path));
+				auto stats = fs.GetStatsIfExists(load_path(path));
 				if (!stats || stats->file_size != row.file_size) {
 					continue;
 				}

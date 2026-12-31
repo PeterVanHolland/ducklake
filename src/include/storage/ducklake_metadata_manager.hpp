@@ -1311,6 +1311,8 @@ public:
 		bool has_old = false;
 	};
 	V2_0ColumnMapping ProbeV2_0ColumnMapping();
+	//! The column mapping table that holds every mapping, the renamed one until the rebuild drops it
+	string CompleteColumnMappingTable();
 	//! The first batch of the rebuild, which takes the column mapping table away by name and commits
 	static string V2_0ColumnMappingRenameSql(const V2_0ColumnMapping &mapping);
 	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id
@@ -1459,7 +1461,12 @@ public:
 	//! Restores the defaults that older versions dropped when they renamed a struct field
 	void MigrateRenamedFieldDefaults();
 	//! Clears the bounds that older versions may have stored in the type of a file or of an earlier column type
-	void MigrateRetypedBounds();
+	void MigrateRetypedBounds(bool legacy_rows = false, const string &data_file_table = "ducklake_data_file",
+	                          bool file_events = false);
+	//! Clears the bounds a migration to v1.1 without MigrateRetypedBounds left
+	void RepairV10Bounds(bool migrating);
+	//! The live version row of a column, in the shape the row companions step left ducklake_column in
+	string LiveColumnSql(const string &alias);
 	//! Rewrites inlined tables whose columns were created with the storage types of an older DuckLake version
 	virtual void MigrateInlinedDataTypes() {
 	}

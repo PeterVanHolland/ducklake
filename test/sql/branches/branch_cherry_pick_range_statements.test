@@ -46,6 +46,7 @@ CREATE MACRO statement_kind(statement) AS CASE
     WHEN statement LIKE 'SELECT next_catalog_id, next_file_id FROM %' THEN 'id counter'
     WHEN statement LIKE '%SELECT table_id, column_id, record_count, next_row_id,%' THEN 'statistics'
     WHEN statement LIKE '%SELECT table_id, next_row_id%' THEN 'row counters'
+    WHEN statement LIKE '%AS bounds(table_id, column_id, %' THEN 'narrow bounds'
     WHEN statement LIKE 'INSERT INTO %ducklake_snapshot (%' THEN 'batch'
     ELSE 'other' END
 
@@ -178,10 +179,11 @@ CALL truncate_duckdb_logs()
 query TIT
 SELECT step, count(*), list(DISTINCT attach) FROM logged WHERE step LIKE '%on main' GROUP BY step ORDER BY step
 ----
-call on main	23	[lake]
+call on main	25	[lake]
 commit on main	5	[lake]
 
 # the head, the branch rows, the commit, its two snapshot rows, the columns, seven listings of dev, the reads of main
+# a data file of dev exceeds the bounds of t, so a second query compares them with the files of main alone
 query ITT
 FROM step_statements('call on main')
 ----
@@ -205,9 +207,11 @@ FROM step_statements('call on main')
 18	rewrites	as 6
 19	deletions	as 7
 20	statistics	\nSELECT table_id, column_id, record_count, next_row_id, file_size_bytes, contains_null, contains_nan, min_value, max_value, extra_stats, min_is_exact, max_is_exact\nFROM "meta"."main".ducklake_table_stats\nLEFT JOIN "meta"."main".ducklake_table_column_stats USING (table_id)\nORDER BY table_id ASC\n;\n
-21	files of the delete	\nSELECT data.data_file_id, del.delete_file_id, data.record_count, data.path AS data_path, data.path_is_relative AS data_path_is_relative, data.file_size_bytes AS data_file_size_bytes, data.footer_size AS data_footer_size, CASE WHEN data.file_format = 'parquet' THEN NULL ELSE data.file_format END AS data_unsupported_format, data.row_id_start, data.mapping_id, del.path AS del_path, del.path_is_relative AS del_path_is_relative, del.file_size_bytes AS del_file_size_bytes, del.footer_size AS del_footer_size, del.format AS del_format, del.begin_snapshot\nFROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_data_file f JOIN (SELECT data_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY data_file_id) v ON v.data_file_id = f.data_file_id) data\n\nLEFT JOIN (\n    SELECT *\n    FROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_delete_file f JOIN (SELECT delete_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_delete_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY delete_file_id) v ON v.delete_file_id = f.delete_file_id) del_src\n    WHERE table_id=1  AND 4 >= begin_snapshot\n          AND (4 < end_snapshot OR end_snapshot IS NULL)\n    ) del ON del.data_file_id = data.data_file_id\nWHERE data.table_id=1 AND 4 >= data.begin_snapshot AND (4 < data.end_snapshot OR data.end_snapshot IS NULL)\n\t\t
-22	files of a scan	\nSELECT data.data_file_id, data.path AS data_path, data.path_is_relative AS data_path_is_relative, data.file_size_bytes AS data_file_size_bytes, data.footer_size AS data_footer_size, CASE WHEN data.file_format = 'parquet' THEN NULL ELSE data.file_format END AS data_unsupported_format, data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, del.path AS del_path, del.path_is_relative AS del_path_is_relative, del.file_size_bytes AS del_file_size_bytes, del.footer_size AS del_footer_size, del.format AS del_format\nFROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_data_file f JOIN (SELECT data_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY data_file_id) v ON v.data_file_id = f.data_file_id) data\n\nLEFT JOIN (\n    SELECT *\n    FROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_delete_file f JOIN (SELECT delete_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_delete_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY delete_file_id) v ON v.delete_file_id = f.delete_file_id) del_src\n    WHERE table_id=1  AND 4 >= begin_snapshot\n          AND (4 < end_snapshot OR end_snapshot IS NULL)\n    ) del ON del.data_file_id = data.data_file_id\nWHERE data.table_id=1 AND 4 >= data.begin_snapshot AND (4 < data.end_snapshot OR data.end_snapshot IS NULL)\n\t\t
-23	files of a scan	as 22
+21	narrow bounds	\nSELECT DISTINCT file_stats.table_id, file_stats.column_id\nFROM (SELECT stats.table_id, stats.column_id, stats.value_count, stats.null_count, stats.min_value, stats.max_value FROM "meta"."main".ducklake_file_column_stats stats WHERE stats.table_id IN (1) AND stats.column_id IN (1, 2)) AS file_stats\nJOIN (VALUES (1, 1, 'INTEGER', CAST('1' AS VARCHAR), CAST('4' AS VARCHAR), true), (1, 2, 'VARCHAR', CAST('a' AS VARCHAR), CAST('d' AS VARCHAR), true)) AS bounds(table_id, column_id, column_type, min_value, max_value, no_null)\n\tON bounds.table_id = file_stats.table_id AND bounds.column_id = file_stats.column_id\nWHERE (((bounds.min_value IS NOT NULL AND file_stats.min_value IS NULL)\n\tOR (bounds.max_value IS NOT NULL AND file_stats.max_value IS NULL))\n\tAND NOT COALESCE(file_stats.value_count = 0 AND file_stats.null_count > 0, FALSE))\n\tOR (bounds.no_null AND file_stats.null_count > 0)\n\tOR CASE bounds.column_type WHEN 'INTEGER' THEN COALESCE(TRY_CAST(file_stats.min_value AS INTEGER) < TRY_CAST(bounds.min_value AS INTEGER), bounds.min_value IS NOT NULL AND file_stats.min_value IS NOT NULL) OR COALESCE(TRY_CAST(file_stats.max_value AS INTEGER) > TRY_CAST(bounds.max_value AS INTEGER), bounds.max_value IS NOT NULL AND file_stats.max_value IS NOT NULL) WHEN 'VARCHAR' THEN COALESCE((file_stats.min_value COLLATE "C") < (bounds.min_value COLLATE "C"), bounds.min_value IS NOT NULL AND file_stats.min_value IS NOT NULL) OR COALESCE((file_stats.max_value COLLATE "C") > (bounds.max_value COLLATE "C"), bounds.max_value IS NOT NULL AND file_stats.max_value IS NOT NULL) END
+22	narrow bounds	\nSELECT DISTINCT file_stats.table_id, file_stats.column_id\nFROM (SELECT stats.table_id, stats.column_id, stats.value_count, stats.null_count, stats.min_value, stats.max_value FROM "meta"."main".ducklake_file_column_stats stats JOIN (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_data_file f JOIN (SELECT data_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY data_file_id) v ON v.data_file_id = f.data_file_id) file ON file.data_file_id = stats.data_file_id AND file.table_id IN (1) AND 4 >= file.begin_snapshot AND (4 < file.end_snapshot OR file.end_snapshot IS NULL) WHERE stats.table_id IN (1) AND stats.column_id IN (1, 2)) AS file_stats\nJOIN (VALUES (1, 1, 'INTEGER', CAST('1' AS VARCHAR), CAST('4' AS VARCHAR), true), (1, 2, 'VARCHAR', CAST('a' AS VARCHAR), CAST('d' AS VARCHAR), true)) AS bounds(table_id, column_id, column_type, min_value, max_value, no_null)\n\tON bounds.table_id = file_stats.table_id AND bounds.column_id = file_stats.column_id\nWHERE (((bounds.min_value IS NOT NULL AND file_stats.min_value IS NULL)\n\tOR (bounds.max_value IS NOT NULL AND file_stats.max_value IS NULL))\n\tAND NOT COALESCE(file_stats.value_count = 0 AND file_stats.null_count > 0, FALSE))\n\tOR (bounds.no_null AND file_stats.null_count > 0)\n\tOR CASE bounds.column_type WHEN 'INTEGER' THEN COALESCE(TRY_CAST(file_stats.min_value AS INTEGER) < TRY_CAST(bounds.min_value AS INTEGER), bounds.min_value IS NOT NULL AND file_stats.min_value IS NOT NULL) OR COALESCE(TRY_CAST(file_stats.max_value AS INTEGER) > TRY_CAST(bounds.max_value AS INTEGER), bounds.max_value IS NOT NULL AND file_stats.max_value IS NOT NULL) WHEN 'VARCHAR' THEN COALESCE((file_stats.min_value COLLATE "C") < (bounds.min_value COLLATE "C"), bounds.min_value IS NOT NULL AND file_stats.min_value IS NOT NULL) OR COALESCE((file_stats.max_value COLLATE "C") > (bounds.max_value COLLATE "C"), bounds.max_value IS NOT NULL AND file_stats.max_value IS NOT NULL) END
+23	files of the delete	\nSELECT data.data_file_id, del.delete_file_id, data.record_count, data.path AS data_path, data.path_is_relative AS data_path_is_relative, data.file_size_bytes AS data_file_size_bytes, data.footer_size AS data_footer_size, CASE WHEN data.file_format = 'parquet' THEN NULL ELSE data.file_format END AS data_unsupported_format, data.row_id_start, data.mapping_id, del.path AS del_path, del.path_is_relative AS del_path_is_relative, del.file_size_bytes AS del_file_size_bytes, del.footer_size AS del_footer_size, del.format AS del_format, del.begin_snapshot\nFROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_data_file f JOIN (SELECT data_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY data_file_id) v ON v.data_file_id = f.data_file_id) data\n\nLEFT JOIN (\n    SELECT *\n    FROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_delete_file f JOIN (SELECT delete_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_delete_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY delete_file_id) v ON v.delete_file_id = f.delete_file_id) del_src\n    WHERE table_id=1  AND 4 >= begin_snapshot\n          AND (4 < end_snapshot OR end_snapshot IS NULL)\n    ) del ON del.data_file_id = data.data_file_id\nWHERE data.table_id=1 AND 4 >= data.begin_snapshot AND (4 < data.end_snapshot OR data.end_snapshot IS NULL)\n\t\t
+24	files of a scan	\nSELECT data.data_file_id, data.path AS data_path, data.path_is_relative AS data_path_is_relative, data.file_size_bytes AS data_file_size_bytes, data.footer_size AS data_footer_size, CASE WHEN data.file_format = 'parquet' THEN NULL ELSE data.file_format END AS data_unsupported_format, data.row_id_start, data.begin_snapshot, data.partial_max, data.mapping_id, del.path AS del_path, del.path_is_relative AS del_path_is_relative, del.file_size_bytes AS del_file_size_bytes, del.footer_size AS del_footer_size, del.format AS del_format\nFROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_data_file f JOIN (SELECT data_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY data_file_id) v ON v.data_file_id = f.data_file_id) data\n\nLEFT JOIN (\n    SELECT *\n    FROM (SELECT f.*, v.begin_snapshot, v.end_snapshot FROM "meta"."main".ducklake_delete_file f JOIN (SELECT delete_file_id, MIN(CASE WHEN is_delete THEN NULL ELSE snapshot_id END) AS begin_snapshot, MAX(CASE WHEN is_delete THEN snapshot_id ELSE NULL END) AS end_snapshot FROM "meta"."main".ducklake_delete_file_visibility WHERE branch_id = 0 AND table_id = 1 GROUP BY delete_file_id) v ON v.delete_file_id = f.delete_file_id) del_src\n    WHERE table_id=1  AND 4 >= begin_snapshot\n          AND (4 < end_snapshot OR end_snapshot IS NULL)\n    ) del ON del.data_file_id = data.data_file_id\nWHERE data.table_id=1 AND 4 >= data.begin_snapshot AND (4 < data.end_snapshot OR data.end_snapshot IS NULL)\n\t\t
+25	files of a scan	as 24
 
 # the commit reads the snapshot rows of the pick again, behind its conflict read and ahead of the counters
 query ITT
@@ -483,9 +487,11 @@ FROM step_statements('call with its end')
 18	rewrites	as 6 of the call on main
 19	deletions	as 7 of the call on main
 20	statistics	as 20 of the call on main
-21	files of the delete	as 21 of the call on main
-22	files of a scan	as 22 of the call on main
-23	files of a scan	as 22 of the call on main
+21	narrow bounds	as 21 of the call on main
+22	narrow bounds	as 22 of the call on main
+23	files of the delete	as 23 of the call on main
+24	files of a scan	as 24 of the call on main
+25	files of a scan	as 24 of the call on main
 
 query ITT
 FROM step_statements('commit with its end')
@@ -502,7 +508,7 @@ SELECT count(*), count(*) FILTER (WHERE a.statement = b.statement)
 FROM logged a JOIN logged b ON b.position = a.position AND b.step = replace(a.step, 'on main', 'with its end')
 WHERE a.step LIKE '%on main'
 ----
-28	28
+30	30
 
 # the range of the snapshots 4 and 5 of dev on main, its call and its commit logged apart
 statement ok
@@ -761,11 +767,11 @@ INSERT INTO logged FROM logged_as('commit of a folded range')
 statement ok
 CALL truncate_duckdb_logs()
 
-# the call issues 34 statements through the attach of main, eleven more than the pick of one commit
+# the call issues 36 statements through the attach of main, eleven more than the pick of one commit
 query TIT
 SELECT step, count(*), list(DISTINCT attach) FROM logged WHERE step = 'call of a folded range' GROUP BY step
 ----
-call of a folded range	34	[lake]
+call of a folded range	36	[lake]
 
 # the head, the branch rows, the commits of the range, the columns, thirteen listings of dev, the reads of main
 query ITT
@@ -802,9 +808,11 @@ FROM step_statements('call of a folded range')
 29	rewrites	as 6
 30	deletions	as 8
 31	statistics	as 20 of the call on main
-32	files of the delete	as 21 of the call on main
-33	files of a scan	as 22 of the call on main
-34	files of a scan	as 22 of the call on main
+32	narrow bounds	as 21 of the call on main
+33	narrow bounds	as 22 of the call on main
+34	files of the delete	as 23 of the call on main
+35	files of a scan	as 24 of the call on main
+36	files of a scan	as 24 of the call on main
 
 # the thirteen listings in their order, a scan of the net change lists the feed it filters by ahead of its own
 query IT
@@ -932,12 +940,12 @@ INSERT INTO logged FROM logged_as('range with a later delete file')
 statement ok
 CALL truncate_duckdb_logs()
 
-# the delete file began behind the first commit of the range, so the call issues 40 statements for its thirteen listings
+# the delete file began behind the first commit of the range, so the call issues 42 statements for its thirteen listings
 query II
 SELECT count(*), count(*) FILTER (WHERE kind IN ('insertions', 'deletions'))
 FROM step_statements('range with a later delete file')
 ----
-40	13
+42	13
 
 # a deletion listing is three statements there, behind its file list it reads the delete files that began before
 query ITT

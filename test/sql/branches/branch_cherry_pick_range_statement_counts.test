@@ -142,7 +142,7 @@ endloop
 
 # a folded range reads the earlier delete files in each deletion listing where a delete file begins behind its start
 statement ok
-SELECT count(*) FROM lake.t
+SELECT count(*) FROM lake.t WHERE i > 0
 
 statement ok
 BEGIN
@@ -276,7 +276,7 @@ JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branc
 
 # a range of deletes reads the earlier delete files where a file without dates begins behind its first commit
 statement ok
-SELECT count(*) FROM lake.u
+SELECT count(*) FROM lake.u WHERE i > 0
 
 statement ok
 BEGIN

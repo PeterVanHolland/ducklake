@@ -1,0 +1,188 @@
+# name: test/sql/macros/table_macro_builtin_name.test
+# description: Table macros of a schema shadow the built-in table macros of the lake
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/table_macro_builtin_name.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/table_macro_builtin_name')
+
+query I
+SELECT count(*) > 0 FROM lake.options() WHERE option_name = 'version'
+----
+true
+
+statement ok
+CREATE MACRO lake.options() AS TABLE SELECT 42 AS answer
+
+query I
+FROM lake.options()
+----
+42
+
+# other parameters than the built-in
+statement ok
+CREATE MACRO lake.settings(env) AS TABLE SELECT env AS answer
+
+query I
+FROM lake.settings('prod')
+----
+prod
+
+# the built-in is not an overload beside it
+statement error
+FROM lake.settings()
+----
+does not support the supplied arguments
+
+# another schema has its own macros and the built-ins
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE MACRO lake.s.snapshots() AS TABLE SELECT 42 AS answer
+
+query I
+FROM lake.s.snapshots()
+----
+42
+
+query I
+SELECT count(snapshot_id) > 0 FROM lake.snapshots()
+----
+true
+
+query I
+SELECT count(*) > 0 FROM lake.s.options() WHERE option_name = 'version'
+----
+true
+
+statement ok
+CREATE OR REPLACE MACRO lake.options() AS TABLE SELECT 43 AS answer
+
+query I
+FROM lake.options()
+----
+43
+
+# the other built-in names
+foreach name merge_adjacent_files set_option set_commit_message current_snapshot last_committed_snapshot table_info
+
+statement ok
+CREATE MACRO lake.{name}(x) AS TABLE SELECT x AS answer
+
+query I
+FROM lake.{name}(7)
+----
+7
+
+endloop
+
+foreach name table_changes table_deletions table_insertions
+
+statement ok
+CREATE MACRO lake.{name}() AS TABLE SELECT 8 AS answer
+
+query I
+FROM lake.{name}()
+----
+8
+
+endloop
+
+# a macro of a transaction that is rolled back
+statement ok
+BEGIN
+
+statement ok
+CREATE MACRO lake.snapshots() AS TABLE SELECT 44 AS answer
+
+query I
+FROM lake.snapshots()
+----
+44
+
+statement ok
+ROLLBACK
+
+query I
+SELECT count(snapshot_id) > 0 FROM lake.snapshots()
+----
+true
+
+statement ok
+BEGIN
+
+statement ok
+DROP MACRO TABLE lake.options
+
+query I
+SELECT count(*) > 0 FROM lake.options() WHERE option_name = 'version'
+----
+true
+
+statement ok
+ROLLBACK
+
+query I
+FROM lake.options()
+----
+43
+
+# a macro whose body calls its own name is refused when it is called
+statement ok
+CREATE MACRO lake.s.table_info() AS TABLE SELECT count(*) AS tables FROM lake.s.table_info()
+
+statement error
+FROM lake.s.table_info()
+----
+infinite recursion detected
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/table_macro_builtin_name')
+
+query I
+FROM lake.options()
+----
+43
+
+query I
+FROM lake.settings('prod')
+----
+prod
+
+query I
+FROM lake.s.snapshots()
+----
+42
+
+# the built-in is back when the macro is dropped
+statement ok
+DROP MACRO TABLE lake.options
+
+query I
+SELECT count(*) > 0 FROM lake.options() WHERE option_name = 'version'
+----
+true
+
+statement error
+DROP MACRO TABLE lake.options
+----
+does not exist
+
+statement ok
+DROP MACRO TABLE lake.settings
+
+query I
+SELECT count(catalog_type) > 0 FROM lake.settings()
+----
+true

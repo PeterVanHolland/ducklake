@@ -2291,8 +2291,7 @@ void DuckLakeTransaction::ClearMaintenanceChanges() {
 }
 
 string DuckLakeTransaction::ConfigOptionLockSql() const {
-	// a commit that failed on the lock would restore expired snapshots whose files are gone, so it takes none
-	if (config_option_undo.empty() || removed_files_after_expiry) {
+	if (config_option_undo.empty()) {
 		return string();
 	}
 	return metadata_manager->ConfigOptionLockSql();
@@ -3527,12 +3526,9 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 		}
 		// the commit deletes the inlined rows, after its snapshot or after it committed
 		metadata_manager.DeleteSnapshots(expired, !metadata_manager.CommitsEachStatement());
-		if (!metadata_manager.CommitsEachStatement()) {
-			snapshots_expired = true;
-			if (!ExpiresSnapshotsOnCommit()) {
-				// without snapshot tags a retried commit does not expire again
-				MarkMetadataWritten();
-			}
+		if (!metadata_manager.CommitsEachStatement() && !ExpiresSnapshotsOnCommit()) {
+			// without snapshot tags a retried commit does not expire again
+			MarkMetadataWritten();
 		}
 	}
 	if (latest_snapshot_id.IsValid()) {
@@ -3585,9 +3581,6 @@ void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 	metadata_manager.RemoveFilesScheduledForCleanup(files);
 	removed_scheduled_files = true;
 	MarkMetadataWritten();
-	if (snapshots_expired) {
-		removed_files_after_expiry = true;
-	}
 	if (!metadata_manager.CommitsEachStatement()) {
 		// a retried commit removes them from the schedule again
 		lock_guard<mutex> guard(maintenance_lock);

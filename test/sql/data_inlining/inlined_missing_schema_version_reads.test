@@ -1,0 +1,153 @@
+# name: test/sql/data_inlining/inlined_missing_schema_version_reads.test
+# description: the statements a read issues for an inlined table whose schema version has no version row
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+# the reads of the version row at or below a version, of the version row above an inlined table, of the first row of
+# an inlined table and of the schemas of a catalog, since the last truncate of the log
+statement ok
+CREATE MACRO lookup_statements() AS TABLE
+SELECT count(*) FILTER (WHERE regexp_matches(query, 'WHERE table_id = \d+ AND schema_version <= \d+')),
+    count(*) FILTER (WHERE regexp_matches(query, 'inlined_data_tables idt\s+JOIN \S+ducklake_schema_versions sv')),
+    count(*) FILTER (WHERE regexp_matches(query, 'SELECT MIN\("\w*begin_snapshot"\) FROM')),
+    count(*) FILTER (WHERE regexp_matches(query, 'FROM \S+ducklake_schema sch'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', METADATA_CATALOG 'meta', DUCKLAKE_VERSION '{version}',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (a INTEGER)
+
+statement ok
+CREATE TABLE dl.u (a INTEGER)
+
+# the first inlined insert behind the creation registers the inlined table at a schema version without a version row
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+statement ok
+ALTER TABLE dl.u ADD COLUMN b INTEGER
+
+# start from an empty schema cache
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# t has no version row above its inlined table, so it is the table of the snapshot and no version row is read
+query I
+SELECT * FROM dl.t
+----
+1
+
+query IIII
+FROM lookup_statements()
+----
+0	0	0	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query I
+SELECT * FROM dl.t
+----
+1
+
+query IIII
+FROM lookup_statements()
+----
+0	0	0	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the row of u is older than the version row above its inlined table, so the catalog of the version row below is loaded
+query II
+SELECT * FROM dl.u
+----
+1	NULL
+
+query IIII
+FROM lookup_statements()
+----
+1	1	1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT * FROM dl.u
+----
+1	NULL
+
+query IIII
+FROM lookup_statements()
+----
+0	0	0	0
+
+statement ok
+DETACH dl
+
+endloop
+
+# DuckDB 1.5.6 registered the inlined table of m below the version row of the commit that wrote its row
+unzip data/old_ducklake/inlined_schema_versions.db.gz {TEST_DIR}/{BASE_TEST_NAME}_commit.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_commit.db' AS lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_commit', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta')
+
+# loads the catalog of the snapshot
+query I
+SELECT a FROM lake.n
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the row of m begins at the version row above its inlined table, which the snapshot has, so no catalog is loaded
+query II
+SELECT a, b FROM lake.m
+----
+100	5
+
+query IIII
+FROM lookup_statements()
+----
+1	1	1	0
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT a, b FROM lake.m
+----
+100	5
+
+query IIII
+FROM lookup_statements()
+----
+0	0	0	0

@@ -3808,16 +3808,110 @@ LIMIT 1)",
 	                                table_id.index, schema_version, SchemaVersionsLineageFilter(""));
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get the version row of a schema version from DuckLake: ");
+	DuckLakeSnapshot snapshot;
+	optional_idx begin_below;
 	for (auto &row : *result) {
-		DuckLakeSnapshot snapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
-		// only cache rows that are already committed - a schema version written by this transaction can still
-		// be rolled back
-		if (!transaction.ChangesMade()) {
-			catalog.CacheSchemaVersionRowSnapshot(table_id, schema_version, snapshot);
-		}
-		return snapshot;
+		snapshot = DuckLakeSnapshot(row.GetValue<idx_t>(0), row.GetValue<idx_t>(1), 0, 0);
+		begin_below = snapshot.snapshot_id;
 	}
-	return GetTableCreationSnapshot(table_id, schema_version);
+	bool has_row = begin_below.IsValid();
+	if (!has_row || snapshot.schema_version != schema_version) {
+		// an inlined table registered at the version can hold the table as of the row above
+		has_row = TryGetInlinedCommitRowSnapshot(table_id, schema_version, begin_below, snapshot) || has_row;
+	}
+	if (!has_row) {
+		return GetTableCreationSnapshot(table_id, schema_version);
+	}
+	// only cache rows that are already committed - a schema version written by this transaction can still
+	// be rolled back
+	if (!transaction.ChangesMade()) {
+		catalog.CacheSchemaVersionRowSnapshot(table_id, schema_version, snapshot);
+	}
+	return snapshot;
+}
+
+bool DuckLakeMetadataManager::TryGetInlinedCommitRowSnapshot(TableIndex table_id, idx_t schema_version,
+                                                             optional_idx begin_below, DuckLakeSnapshot &result) {
+	// a branch can register an inlined table of its own at the version
+	auto registered_by_main =
+	    BirthChainFilter(transaction.GetCatalog().SupportsRowVisibility(), DuckLakeBranchChain::Main(), "idt");
+	auto query =
+	    StringUtil::Format(R"(
+SELECT idt.table_name, sv.begin_snapshot, sv.schema_version
+FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+JOIN {METADATA_CATALOG}.ducklake_schema_versions sv
+	ON sv.table_id = idt.table_id AND sv.schema_version > idt.schema_version%s
+WHERE idt.table_id = %d AND idt.schema_version = %d%s
+ORDER BY sv.schema_version
+LIMIT 1)",
+	                       SchemaVersionsLineageFilter("sv"), table_id.index, schema_version, registered_by_main);
+	auto rows_above = Query(query);
+	rows_above->ThrowIfError("Failed to get the version row above an inlined data table from DuckLake: ");
+	Identifier inlined_table_name;
+	DuckLakeSnapshot row_above;
+	for (auto &row : *rows_above) {
+		inlined_table_name = row.GetValue<Identifier>(0);
+		row_above = DuckLakeSnapshot(row.GetValue<idx_t>(1), row.GetValue<idx_t>(2), 0, 0);
+	}
+	if (inlined_table_name.empty()) {
+		return false;
+	}
+	auto col_names = InlinedColNames();
+	auto first_rows = Query(StringUtil::Format("SELECT MIN(%s) FROM %s inlined_data", col_names.begin_snapshot,
+	                                           InlinedRowSource(inlined_table_name)));
+	CheckInlinedDataReadError(*first_rows, inlined_table_name);
+	optional_idx first_begin;
+	for (auto &row : *first_rows) {
+		first_begin = OptIdx(row, 0);
+	}
+	if (first_begin.IsValid()) {
+		// rows from before the commit of the row above hold the table as of the version row below
+		if (first_begin.GetIndex() < row_above.snapshot_id) {
+			return false;
+		}
+		result = row_above;
+		return true;
+	}
+	// an empty table of that commit holds the columns of the row above and not the columns below it
+	auto layout = Query(StringUtil::Format("SELECT * FROM {METADATA_CATALOG}.%s LIMIT 0", inlined_table_name));
+	CheckInlinedDataReadError(*layout, inlined_table_name);
+	identifier_map_t<LogicalType> held_columns;
+	for (idx_t i = 0; i < layout->ColumnCount(); i++) {
+		Identifier column(layout->GetNames()[i]);
+		if (!col_names.ConflictsWith(column)) {
+			held_columns.emplace(std::move(column), layout->GetTypes()[i]);
+		}
+	}
+	auto &chain = transaction.GetCatalog().AttachedChain();
+	auto holds_columns_at = [&](idx_t snapshot_id) {
+		idx_t column_count = 0;
+		for (auto &entry : GetTableColumnRows(table_id, DuckLakeSnapshot(snapshot_id, 0, 0, 0), chain)) {
+			auto &column = entry.second;
+			if (column.parent_column.IsValid()) {
+				continue;
+			}
+			auto held = held_columns.find(column.name);
+			if (held == held_columns.end()) {
+				return false;
+			}
+			// the type of a column that a read does not cast has to be the stored one
+			auto name = SQLIdentifier::ToString(column.name);
+			if (held->second != column.type && CastColumnToTarget(name, column.type) == name) {
+				return false;
+			}
+			column_count++;
+		}
+		return column_count == held_columns.size();
+	};
+	if (!holds_columns_at(row_above.snapshot_id)) {
+		return false;
+	}
+	auto below_snapshot = begin_below.IsValid() ? begin_below.GetIndex() : GetBeginSnapshotForTable(table_id);
+	if (holds_columns_at(below_snapshot)) {
+		return false;
+	}
+	result = row_above;
+	return true;
 }
 
 DuckLakeSnapshot DuckLakeMetadataManager::GetTableCreationSnapshot(TableIndex table_id, idx_t schema_version) {
@@ -4094,11 +4188,17 @@ string DuckLakeMetadataManager::GetInlinedTableColumnsSql(optional_idx table_id,
 	if (row_visibility && lineage_columns) {
 		table_filter += (table_id.IsValid() ? " AND " : "\n\tWHERE ") + ChainConjunct(chain, "idt", "begin_snapshot");
 	}
-	// each inlined table supplies the read snapshot of its columns, the begin of its schema version
+	// each inlined table reads its columns at its version row, at the latest row below it or at its creation
 	return StringUtil::Format(
 	    R"(
 WITH inlined AS (
 	SELECT idt.table_id, idt.table_name, COALESCE(sv.begin_snapshot, (
+		SELECT below.begin_snapshot
+		FROM {METADATA_CATALOG}.ducklake_schema_versions below
+		WHERE below.table_id = idt.table_id AND below.schema_version < idt.schema_version%s
+		ORDER BY below.schema_version DESC
+		LIMIT 1
+	), (
 		SELECT MIN(t.begin_snapshot) FROM {METADATA_CATALOG}.ducklake_table t WHERE t.table_id = idt.table_id%s
 	)) AS snapshot_id
 	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
@@ -4110,6 +4210,7 @@ FROM inlined
 JOIN {METADATA_CATALOG}.ducklake_column col ON col.table_id = inlined.table_id AND col.parent_column IS NULL%s
 WHERE %s
 )",
+	    BirthChainFilter(row_visibility && lineage_columns, chain, "below"),
 	    BirthChainFilter(row_visibility, chain, "t"), BirthChainFilter(row_visibility && lineage_columns, chain, "sv"),
 	    table_filter, column_filter, LiveRowFilter(row_visibility, chain, "col", "column", "inlined.snapshot_id"));
 }

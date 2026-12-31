@@ -7237,35 +7237,30 @@ vector<DuckLakeCompactionFileEntry> DuckLakeMetadataManager::GetFilesForCompacti
 		partition_value_filter = "\n\tWHERE data_file_id IN (SELECT data_file_id FROM candidate_files)";
 	}
 
-	// a version row that misses a change of a column does not have the columns of all its files at its begin
+	// a version row is inexact if a column changed between it and the next one, a change at its begin sorts before it
 	auto query = StringUtil::Format(R"(
 WITH %ssnapshot_ranges AS (
-	SELECT
-		begin_snapshot,
-		COALESCE(
-			LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC, schema_version ASC),
-			9223372036854775807
-		) AS end_snapshot,
-		schema_version,
-		CASE WHEN LAG(begin_snapshot) OVER (ORDER BY begin_snapshot ASC, schema_version ASC) = begin_snapshot
-			THEN COALESCE(LEAD(begin_snapshot) OVER (ORDER BY begin_snapshot ASC, schema_version ASC),
-				9223372036854775807)
-		END AS shared_begin_end
-	FROM {METADATA_CATALOG}.ducklake_schema_versions
-	WHERE table_id=%d%s
-	ORDER BY begin_snapshot ASC
-), column_changes AS (%s
-), column_ranges AS (
 	SELECT begin_snapshot, end_snapshot, schema_version,
-		COALESCE(shared_begin_end, CASE WHEN EXISTS (
-			SELECT 1 FROM column_changes
-			WHERE changed_at > snapshot_ranges.begin_snapshot AND changed_at < snapshot_ranges.end_snapshot
-		) THEN end_snapshot END) AS inexact_end
-	FROM snapshot_ranges
+		CASE WHEN earlier_begin = begin_snapshot OR next_change < end_snapshot THEN end_snapshot END AS inexact_end
+	FROM (
+		SELECT begin_snapshot, schema_version,
+			COALESCE(LEAD(version_begin IGNORE NULLS) OVER history, 9223372036854775807) AS end_snapshot,
+			LAG(version_begin IGNORE NULLS) OVER history AS earlier_begin,
+			LEAD(begin_snapshot) OVER history AS next_change
+		FROM (
+			SELECT begin_snapshot, schema_version, begin_snapshot AS version_begin
+			FROM {METADATA_CATALOG}.ducklake_schema_versions
+			WHERE table_id=%d%s
+			UNION ALL
+			SELECT changed_at, NULL, NULL FROM (%s)
+		)
+		WINDOW history AS (ORDER BY begin_snapshot ASC, schema_version ASC NULLS FIRST)
+	)
+	WHERE schema_version IS NOT NULL
 )
 SELECT %s
 FROM %s
-LEFT JOIN column_ranges sr
+LEFT JOIN snapshot_ranges sr
 	ON COALESCE(data.partial_max, data.begin_snapshot) >= sr.begin_snapshot
 	AND COALESCE(data.partial_max, data.begin_snapshot) < sr.end_snapshot
 LEFT JOIN (

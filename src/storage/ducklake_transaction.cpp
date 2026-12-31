@@ -909,6 +909,10 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEnt
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }
 
+void DuckLakeTransaction::KeepSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	schema_pins->Keep(std::move(entry));
+}
+
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
 }
@@ -1878,6 +1882,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
 	                                    string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
+	};
+	context.merged_inlined_rows_obstacle = [&](const DuckLakeMergedInlinedTable &table, const Identifier &target) {
+		return metadata_manager->GetMergedInlinedRowsObstacle(table, target);
 	};
 	context.move_inlined_tables = [&](const DuckLakeBranchMerge &merge) {
 		return metadata_manager->MoveInlinedTablesSql(merge, context.bounded_lock_wait_sql);

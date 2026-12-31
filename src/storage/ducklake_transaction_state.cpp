@@ -3616,8 +3616,17 @@ string DuckLakeTransactionState::MergedInlinedRowsSql(const DuckLakeBranchMerge 
 			// a table without a row goes with the branch
 			continue;
 		}
+		string new_table;
 		auto payload =
-		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, result);
+		    context.merged_inlined_target(commit_state.commit_snapshot, table.table_id, first_snapshot, new_table);
+		// only a table that main has already can store its columns as another manager created them
+		auto obstacle = new_table.empty() ? context.merged_inlined_rows_obstacle(table, payload) : string();
+		if (!obstacle.empty()) {
+			// the text of the refusal holds names
+			merge_refused = true;
+			throw NotImplementedException("Cannot merge branch \"%s\" yet, %s", merge.branch.name, obstacle);
+		}
+		result += new_table;
 		merged_inlined_targets[table.table_id].push_back(payload);
 		string column_list;
 		for (auto &column : table.columns) {

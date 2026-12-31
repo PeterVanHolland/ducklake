@@ -1,0 +1,108 @@
+# name: test/sql/data_inlining/postgres_generic_inlined_layout_merge.test
+# description: the merge of a branch into inlined tables that the generic metadata manager created on PostgreSQL
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/postgres_generic_inlined_layout_merge', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.txt (id INTEGER, v VARCHAR)
+
+statement ok
+CREATE TABLE dl.vrt (id INTEGER, v VARIANT)
+
+statement ok
+CREATE TABLE dl.same (id INTEGER, v VARCHAR)
+
+foreach table txt vrt same
+
+statement ok
+INSERT INTO dl.{table} VALUES (1, 'main')
+
+statement ok
+CALL ducklake_create_branch('dl', 'on_{table}')
+
+endloop
+
+# the generic metadata manager, which META_TYPE 'POSTGRES' selected, stored text and VARIANT values as text
+foreach inlined_table ducklake_inlined_data_1_1 ducklake_inlined_data_2_2
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+	'ALTER TABLE {inlined_table} ALTER COLUMN v TYPE VARCHAR USING ''main''')
+
+endloop
+
+statement ok
+DETACH dl
+
+foreach table txt vrt same
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS on_{table} (BRANCH 'on_{table}', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO on_{table}.{table} VALUES (2, 'branch')
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# the server would store the bytes of the branch as their hex digits
+statement error
+CALL ducklake_merge_branch('dl', 'on_txt')
+----
+Cannot merge branch "on_txt" yet, column "v" is BLOB in its inlined data table "ducklake_inlined_data_1_4_1" and VARCHAR in "ducklake_inlined_data_1_1" of main, flush its rows with ducklake_flush_inlined_data on an attach of the branch first
+
+statement error
+CALL ducklake_merge_branch('dl', 'on_vrt')
+----
+Cannot merge branch "on_vrt" yet, column "v" is BLOB in its inlined data table "ducklake_inlined_data_2_4_2" and VARCHAR in "ducklake_inlined_data_2_2" of main, flush its rows with ducklake_flush_inlined_data on an attach of the branch first
+
+query III
+SELECT (SELECT string_agg(v, ',' ORDER BY id) FROM dl.txt),
+	(SELECT string_agg(v::VARCHAR, ',' ORDER BY id) FROM dl.vrt),
+	(SELECT string_agg(branch_name, ',' ORDER BY branch_id) FROM ducklake_branches('dl') WHERE branch_id > 0)
+----
+main	main	on_txt,on_vrt,on_same
+
+# behind a flush at the branch the merge takes over a file
+foreach table txt vrt
+
+statement ok
+CALL ducklake_flush_inlined_data('on_{table}')
+
+statement ok
+CALL ducklake_merge_branch('dl', 'on_{table}')
+
+query II
+SELECT id, v::VARCHAR FROM dl.{table} ORDER BY id
+----
+1	main
+2	branch
+
+endloop
+
+# a table that stores both sides alike takes the rows as before
+statement ok
+CALL ducklake_merge_branch('dl', 'on_same')
+
+query III
+SELECT id, v, (SELECT count(*) FROM ducklake_list_files('dl', 'same')) FROM dl.same ORDER BY id
+----
+1	main	0
+2	branch	0

@@ -1,0 +1,35 @@
+# name: test/sql/transaction/failed_statement_files_inherited_transaction.test
+# description: The files that a connection which inherits the transaction wrote stay when that connection closes
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+require tpch
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{TEST_DIR}/failed_files_inherited', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+# dbgen loads each table through a connection of its own, closed before the transaction ends
+statement ok
+CALL dbgen(sf=0.001, catalog='ducklake')
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake.lineitem
+----
+6005
+
+# one file per table
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/failed_files_inherited/**/*.parquet')
+----
+8

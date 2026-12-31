@@ -51,6 +51,7 @@ public:
 	                                          const vector<LogicalType> &types) override;
 	bool InlinedTableStoresColumnCount(const Identifier &inlined_table_name, idx_t column_count) override;
 	string GetInlinedTableObstacle(const DuckLakeTableEntry &table) override;
+	string GetMergedInlinedRowsObstacle(const DuckLakeMergedInlinedTable &table, const Identifier &target) override;
 	string DecodeInlinedVariants(const string &column, const string &stored, const LogicalType &type) override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;

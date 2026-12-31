@@ -399,6 +399,10 @@ public:
 	virtual string GetInlinedTableObstacle(const DuckLakeTableEntry &table) {
 		return string();
 	}
+	//! Why the rows of an inlined table of a merged branch cannot be copied into the target, empty when they can be
+	virtual string GetMergedInlinedRowsObstacle(const DuckLakeMergedInlinedTable &table, const Identifier &target) {
+		return string();
+	}
 	//! The columns of an inlined table that are not stored as the storage type of their type, empty without any
 	virtual vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
 	                                                  const vector<LogicalType> &types) {

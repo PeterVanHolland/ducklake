@@ -39,6 +39,8 @@ struct DuckLakeCommitContext {
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
+	//! Why the inlined rows of a merged branch cannot be copied into an existing table of main, empty when they can be
+	std::function<string(const DuckLakeMergedInlinedTable &, const Identifier &)> merged_inlined_rows_obstacle;
 	//! The statements that move the inlined data tables of a rebased branch
 	std::function<string(const DuckLakeBranchMerge &)> move_inlined_tables;
 	//! The files that only the given branches name by an event, a branch drop removes them

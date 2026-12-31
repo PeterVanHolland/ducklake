@@ -158,6 +158,7 @@
         "test/sql/migration/postgres_dev1_migration_skips_present_ddl.test",
         "test/sql/migration/postgres_row_companions_index_names.test",
         "test/sql/data_inlining/postgres_generic_inlined_layout.test",
+        "test/sql/data_inlining/postgres_generic_inlined_layout_merge.test",
         "test/sql/data_inlining/postgres_identifier_limit.test",
         "test/sql/data_inlining/postgres_inlined_stored_types.test",
         "test/sql/data_inlining/postgres_inlined_stored_types_flush.test",

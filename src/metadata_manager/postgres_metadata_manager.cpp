@@ -551,6 +551,24 @@ string PostgresMetadataManager::GetInlinedTableObstacle(const DuckLakeTableEntry
 	return string();
 }
 
+string PostgresMetadataManager::GetMergedInlinedRowsObstacle(const DuckLakeMergedInlinedTable &table,
+                                                             const Identifier &target) {
+	auto stored_types = GetStoredInlinedTypes(table.table_name);
+	auto target_types = GetStoredInlinedTypes(target);
+	if (stored_types.size() != table.columns.size() || target_types.size() != table.columns.size()) {
+		return string();
+	}
+	for (idx_t i = 0; i < stored_types.size(); i++) {
+		// the server stores bytes in a text column as their hex digits, without an error
+		if (stored_types[i].id() == LogicalTypeId::BLOB && target_types[i].id() == LogicalTypeId::VARCHAR) {
+			return StringUtil::Format("column %s is %s in its inlined data table %s and %s in %s of main, flush its "
+			                          "rows with ducklake_flush_inlined_data on an attach of the branch first",
+			                          table.columns[i], stored_types[i], table.table_name, target_types[i], target);
+		}
+	}
+	return string();
+}
+
 string PostgresMetadataManager::DecodeInlinedVariants(const string &column, const string &stored,
                                                       const LogicalType &type) {
 	// another manager stored the values themselves, in a column that is not the blob or the text of this one

@@ -254,4 +254,10 @@ bool QuackMetadataManager::MetadataExists() {
 	return chunk->GetValue(0, 0).GetValue<int64_t>() > 0;
 }
 
+idx_t QuackMetadataManager::PlanDepthBudget() const {
+	// the server plans every statement, with its own stack and its own max_expression_depth
+	auto server_depth = Settings::GetDefaultValue<MaxExpressionDepthSetting>().GetValue<idx_t>();
+	return DuckLakeUtil::BindDepthBudget(transaction.GetCatalog().GetDatabase(), server_depth);
+}
+
 } // namespace duckdb

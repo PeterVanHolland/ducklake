@@ -2689,8 +2689,8 @@ void DuckLakeTransactionState::PlanBranchMerge(DuckLakeBranchMerge &merge, const
 
 //! Whether one of the inlined data tables holds a row of the segment
 static bool HoldsInlinedRows(const vector<Identifier> &payloads, const DuckLakeBranchSegment &rows,
-                             const std::function<unique_ptr<QueryResult>(string)> &executor) {
-	for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(payloads, rows)) {
+                             const std::function<unique_ptr<QueryResult>(string)> &executor, idx_t plan_depth_budget) {
+	for (auto &query : DuckLakeMetadataManager::BranchInlinedRowsQueries(payloads, rows, plan_depth_budget)) {
 		auto held = executor(query);
 		held->ThrowIfError("Failed to read the inlined rows of a merged branch from DuckLake: ");
 		for (auto &row : *held) {
@@ -2705,19 +2705,20 @@ static bool HoldsInlinedRows(const vector<Identifier> &payloads, const DuckLakeB
 void DuckLakeTransactionState::ReadMergedInlinedTables(DuckLakeBranchMerge &merge,
                                                        const DuckLakeInlinedTables &inlined_tables,
                                                        const std::function<bool(const Identifier &)> &table_exists,
-                                                       const std::function<unique_ptr<QueryResult>(string)> &executor) {
+                                                       const std::function<unique_ptr<QueryResult>(string)> &executor,
+                                                       idx_t plan_depth_budget) {
 	auto source = merge.branch.branch_id;
 	auto fork = merge.branch.parent_branch_snapshot.GetIndex();
 	auto &name = merge.branch.name;
 	merge.inlined_tables.clear();
 	for (auto &rows : merge.source.Segments()) {
-		if (HoldsInlinedRows(inlined_tables.payloads, rows, executor)) {
+		if (HoldsInlinedRows(inlined_tables.payloads, rows, executor, plan_depth_budget)) {
 			throw NotImplementedException("Cannot %s branch \"%s\" yet, an inlined data table of main holds rows of "
 			                              "the branch",
 			                              merge.Verb(), name);
 		}
 		if (rows.branch_id != source &&
-		    HoldsInlinedRows(inlined_tables.BranchPayloads(rows.branch_id), rows, executor)) {
+		    HoldsInlinedRows(inlined_tables.BranchPayloads(rows.branch_id), rows, executor, plan_depth_budget)) {
 			// the rows of one row of the branch move, the row that holds its name
 			throw NotImplementedException(
 			    "Cannot merge branch \"%s\" yet, the commits its reset kept hold inlined rows", name);
@@ -5631,7 +5632,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	for (auto &merge : branch_merges) {
 		try {
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
-			                        context.conflict_query_executor);
+			                        context.conflict_query_executor, context.plan_depth_budget());
 			if (!merge.rebase) {
 				CheckMergedInlinedColumns(merge, merged_chains.at(merge.branch.branch_id), commit_state.commit_snapshot,
 				                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);

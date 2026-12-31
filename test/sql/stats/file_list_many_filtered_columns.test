@@ -1,0 +1,117 @@
+# name: test/sql/stats/file_list_many_filtered_columns.test
+# description: A scan with filters on more columns than the file list query joins statistics for prunes by the first ones and returns the rows of all
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/file_list_many_filtered_columns', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.w AS SELECT range + 1 AS c1, range + 2 AS c2, range + 3 AS c3, range + 4 AS c4, range + 5 AS c5, range + 6 AS c6, range + 7 AS c7, range + 8 AS c8, range + 9 AS c9, range + 10 AS c10, range + 11 AS c11, range + 12 AS c12, range + 13 AS c13, range + 14 AS c14, range + 15 AS c15, range + 16 AS c16, range + 17 AS c17, range + 18 AS c18, range + 19 AS c19, range + 20 AS c20, range + 21 AS c21, range + 22 AS c22, range + 23 AS c23, range + 24 AS c24, range + 25 AS c25, range + 26 AS c26, range + 27 AS c27, range + 28 AS c28, range + 29 AS c29, range + 30 AS c30, range + 31 AS c31, range + 32 AS c32, range + 33 AS c33, range + 34 AS c34, range + 35 AS c35, range + 36 AS c36, range + 37 AS c37, range + 38 AS c38, range + 39 AS c39, range + 40 AS c40 FROM range(100)
+
+statement ok
+INSERT INTO dl.w SELECT range + 1 AS c1, range + 2 AS c2, range + 3 AS c3, range + 4 AS c4, range + 5 AS c5, range + 6 AS c6, range + 7 AS c7, range + 8 AS c8, range + 9 AS c9, range + 10 AS c10, range + 11 AS c11, range + 12 AS c12, range + 13 AS c13, range + 14 AS c14, range + 15 AS c15, range + 16 AS c16, range + 17 AS c17, range + 18 AS c18, range + 19 AS c19, range + 20 AS c20, range + 21 AS c21, range + 22 AS c22, range + 23 AS c23, range + 24 AS c24, range + 25 AS c25, range + 26 AS c26, range + 27 AS c27, range + 28 AS c28, range + 29 AS c29, range + 30 AS c30, range + 31 AS c31, range + 32 AS c32, range + 33 AS c33, range + 34 AS c34, range + 35 AS c35, range + 36 AS c36, range + 37 AS c37, range + 38 AS c38, range + 39 AS c39, range + 40 AS c40 FROM range(1000, 1100)
+
+# filters on 32 columns
+query I
+SELECT count(*) FROM dl.w WHERE c1 < 500 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500
+----
+100
+
+# the statistics of the first columns leave the second file out
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM dl.w WHERE c1 < 500 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# a filter on the last column decides the rows without the statistics
+query I
+SELECT count(*) FROM dl.w WHERE c1 < 500 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500 AND c33 < 500 AND c34 < 500 AND c35 < 500 AND c36 < 500 AND c37 < 500 AND c38 < 500 AND c39 < 500 AND c40 >= 100
+----
+40
+
+query I
+SELECT count(*) FROM dl.w WHERE c1 > 500 AND c2 > 500 AND c3 > 500 AND c4 > 500 AND c5 > 500 AND c6 > 500 AND c7 > 500 AND c8 > 500 AND c9 > 500 AND c10 > 500 AND c11 > 500 AND c12 > 500 AND c13 > 500 AND c14 > 500 AND c15 > 500 AND c16 > 500 AND c17 > 500 AND c18 > 500 AND c19 > 500 AND c20 > 500 AND c21 > 500 AND c22 > 500 AND c23 > 500 AND c24 > 500 AND c25 > 500 AND c26 > 500 AND c27 > 500 AND c28 > 500 AND c29 > 500 AND c30 > 500 AND c31 > 500 AND c32 > 500 AND c33 > 500 AND c34 > 500 AND c35 > 500 AND c36 > 500 AND c37 > 500 AND c38 > 500 AND c39 > 500 AND c40 >= 1100
+----
+40
+
+# filters on all 40 columns
+query I
+SELECT count(*) FROM dl.w WHERE c1 < 500 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500 AND c33 < 500 AND c34 < 500 AND c35 < 500 AND c36 < 500 AND c37 < 500 AND c38 < 500 AND c39 < 500 AND c40 < 500
+----
+100
+
+# the file order of a top-N and its runtime filter join statistics as well
+query I
+SELECT c40 FROM dl.w WHERE c1 < 5000 AND c2 < 5000 AND c3 < 5000 AND c4 < 5000 AND c5 < 5000 AND c6 < 5000 AND c7 < 5000 AND c8 < 5000 AND c9 < 5000 AND c10 < 5000 AND c11 < 5000 AND c12 < 5000 AND c13 < 5000 AND c14 < 5000 AND c15 < 5000 AND c16 < 5000 AND c17 < 5000 AND c18 < 5000 AND c19 < 5000 AND c20 < 5000 AND c21 < 5000 AND c22 < 5000 AND c23 < 5000 AND c24 < 5000 AND c25 < 5000 AND c26 < 5000 AND c27 < 5000 AND c28 < 5000 AND c29 < 5000 AND c30 < 5000 AND c31 < 5000 AND c32 < 5000 AND c33 < 5000 AND c34 < 5000 AND c35 < 5000 AND c36 < 5000 AND c37 < 5000 AND c38 < 5000 AND c39 < 5000 ORDER BY c40 DESC LIMIT 3
+----
+1139
+1138
+1137
+
+# filters that are trees over two columns each, and one tree over all columns
+query I
+SELECT count(*) FROM dl.w WHERE (c1 < 500 OR c2 < 400) AND (c3 < 500 OR c4 < 400) AND (c5 < 500 OR c6 < 400) AND (c7 < 500 OR c8 < 400) AND (c9 < 500 OR c10 < 400) AND (c11 < 500 OR c12 < 400) AND (c13 < 500 OR c14 < 400) AND (c15 < 500 OR c16 < 400) AND (c17 < 500 OR c18 < 400) AND (c19 < 500 OR c20 < 400) AND (c21 < 500 OR c22 < 400) AND (c23 < 500 OR c24 < 400) AND (c25 < 500 OR c26 < 400) AND (c27 < 500 OR c28 < 400) AND (c29 < 500 OR c30 < 400) AND (c31 < 500 OR c32 < 400) AND (c33 < 500 OR c34 < 400) AND (c35 < 500 OR c36 < 400) AND (c37 < 500 OR c38 < 400) AND (c39 < 500 OR c40 < 400)
+----
+100
+
+query I
+SELECT count(*) FROM dl.w WHERE c1 < 500 OR c2 < 500 OR c3 < 500 OR c4 < 500 OR c5 < 500 OR c6 < 500 OR c7 < 500 OR c8 < 500 OR c9 < 500 OR c10 < 500 OR c11 < 500 OR c12 < 500 OR c13 < 500 OR c14 < 500 OR c15 < 500 OR c16 < 500 OR c17 < 500 OR c18 < 500 OR c19 < 500 OR c20 < 500 OR c21 < 500 OR c22 < 500 OR c23 < 500 OR c24 < 500 OR c25 < 500 OR c26 < 500 OR c27 < 500 OR c28 < 500 OR c29 < 500 OR c30 < 500 OR c31 < 500 OR c32 < 500 OR c33 < 500 OR c34 < 500 OR c35 < 500 OR c36 < 500 OR c37 < 500 OR c38 < 500 OR c39 < 500 OR c40 < 500
+----
+100
+
+# the runtime filters of a join on every column
+query I
+SELECT count(*) FROM dl.w JOIN (SELECT * FROM dl.w WHERE c1 <= 3) s USING (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23, c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38, c39, c40)
+----
+3
+
+# every bucket-partitioned column with an equality filter adds a subquery to the file list query
+statement ok
+CREATE TABLE dl.b (c1 BIGINT, c2 BIGINT, c3 BIGINT, c4 BIGINT, c5 BIGINT, c6 BIGINT, c7 BIGINT, c8 BIGINT, c9 BIGINT, c10 BIGINT, c11 BIGINT, c12 BIGINT, c13 BIGINT, c14 BIGINT, c15 BIGINT, c16 BIGINT, c17 BIGINT, c18 BIGINT, c19 BIGINT, c20 BIGINT, c21 BIGINT, c22 BIGINT, c23 BIGINT, c24 BIGINT, c25 BIGINT, c26 BIGINT, c27 BIGINT, c28 BIGINT, c29 BIGINT, c30 BIGINT)
+
+statement ok
+ALTER TABLE dl.b SET PARTITIONED BY (bucket(4, c1), bucket(4, c2), bucket(4, c3), bucket(4, c4), bucket(4, c5), bucket(4, c6), bucket(4, c7), bucket(4, c8), bucket(4, c9), bucket(4, c10), bucket(4, c11), bucket(4, c12), bucket(4, c13), bucket(4, c14), bucket(4, c15), bucket(4, c16), bucket(4, c17), bucket(4, c18), bucket(4, c19), bucket(4, c20), bucket(4, c21), bucket(4, c22), bucket(4, c23), bucket(4, c24), bucket(4, c25), bucket(4, c26), bucket(4, c27), bucket(4, c28), bucket(4, c29), bucket(4, c30))
+
+statement ok
+INSERT INTO dl.b SELECT range AS c1, range AS c2, range AS c3, range AS c4, range AS c5, range AS c6, range AS c7, range AS c8, range AS c9, range AS c10, range AS c11, range AS c12, range AS c13, range AS c14, range AS c15, range AS c16, range AS c17, range AS c18, range AS c19, range AS c20, range AS c21, range AS c22, range AS c23, range AS c24, range AS c25, range AS c26, range AS c27, range AS c28, range AS c29, range AS c30 FROM range(8)
+
+query I
+SELECT count(*) FROM dl.b WHERE c1 = 5 AND c2 = 5 AND c3 = 5 AND c4 = 5 AND c5 = 5 AND c6 = 5 AND c7 = 5 AND c8 = 5 AND c9 = 5 AND c10 = 5 AND c11 = 5 AND c12 = 5 AND c13 = 5 AND c14 = 5 AND c15 = 5 AND c16 = 5 AND c17 = 5 AND c18 = 5 AND c19 = 5 AND c20 = 5 AND c21 = 5 AND c22 = 5 AND c23 = 5 AND c24 = 5 AND c25 = 5 AND c26 = 5 AND c27 = 5 AND c28 = 5 AND c29 = 5 AND c30 = 5
+----
+1
+
+query I
+SELECT count(*) FROM dl.b WHERE c1 = 50 AND c2 = 50 AND c3 = 50 AND c4 = 50 AND c5 = 50 AND c6 = 50 AND c7 = 50 AND c8 = 50 AND c9 = 50 AND c10 = 50 AND c11 = 50 AND c12 = 50 AND c13 = 50 AND c14 = 50 AND c15 = 50 AND c16 = 50 AND c17 = 50 AND c18 = 50 AND c19 = 50 AND c20 = 50 AND c21 = 50 AND c22 = 50 AND c23 = 50 AND c24 = 50 AND c25 = 50 AND c26 = 50 AND c27 = 50 AND c28 = 50 AND c29 = 50 AND c30 = 50
+----
+0
+
+# a DELETE finds its files with the same filters
+query I
+DELETE FROM dl.w WHERE c1 <= 3 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500 AND c33 < 500 AND c34 < 500 AND c35 < 500 AND c36 < 500 AND c37 < 500 AND c38 < 500 AND c39 < 500 AND c40 < 500
+----
+3
+
+query I
+SELECT count(*) FROM dl.w
+----
+197
+
+# a statistics join takes two levels of DuckDB's limit of the expression depth, the budget stays below the limit
+statement ok
+SET GLOBAL max_expression_depth = 80
+
+query I
+SELECT count(*) FROM dl.w WHERE c1 < 500 AND c2 < 500 AND c3 < 500 AND c4 < 500 AND c5 < 500 AND c6 < 500 AND c7 < 500 AND c8 < 500 AND c9 < 500 AND c10 < 500 AND c11 < 500 AND c12 < 500 AND c13 < 500 AND c14 < 500 AND c15 < 500 AND c16 < 500 AND c17 < 500 AND c18 < 500 AND c19 < 500 AND c20 < 500 AND c21 < 500 AND c22 < 500 AND c23 < 500 AND c24 < 500 AND c25 < 500 AND c26 < 500 AND c27 < 500 AND c28 < 500 AND c29 < 500 AND c30 < 500 AND c31 < 500 AND c32 < 500 AND c33 < 500 AND c34 < 500 AND c35 < 500 AND c36 < 500 AND c37 < 500 AND c38 < 500 AND c39 < 500 AND c40 < 500
+----
+97
+
+statement ok
+RESET GLOBAL max_expression_depth

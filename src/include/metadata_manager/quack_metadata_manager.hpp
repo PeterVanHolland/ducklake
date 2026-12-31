@@ -29,6 +29,7 @@ public:
 	bool CommitsEachStatement() const override {
 		return true;
 	}
+	idx_t PlanDepthBudget() const override;
 	void ProbeServerCapabilities() override;
 	bool ProbeMetadataColumns() override;
 	bool IsRetryableCommitError(const string &message) const override;

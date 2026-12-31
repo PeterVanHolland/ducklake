@@ -1,0 +1,36 @@
+# name: test/sql/stats/file_list_five_hundred_filtered_columns.test_slow
+# description: A scan with filters on 500 columns joins the statistics of as many as DuckDB binds and returns the rows
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/file_list_five_hundred_filtered_columns', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+SET VARIABLE wide_columns = (SELECT string_agg('range AS c' || i, ', ' ORDER BY i) FROM range(1, 501) t(i))
+
+set variable wide_columns <variable:wide_columns>
+
+statement ok
+CREATE TABLE dl.w AS SELECT {wide_columns} FROM range(100)
+
+statement ok
+INSERT INTO dl.w SELECT {wide_columns} FROM range(5)
+
+statement ok
+SET VARIABLE wide_filters = (SELECT string_agg('c' || i || ' >= 10', ' AND ' ORDER BY i) FROM range(1, 501) t(i))
+
+set variable wide_filters <variable:wide_filters>
+
+# a join for each of the 500 columns is deeper than DuckDB's limit of the expression depth
+query I
+SELECT count(*) FROM dl.w WHERE {wide_filters}
+----
+90

@@ -37,6 +37,8 @@ struct DuckLakeCommitContext {
 	std::function<DuckLakeInlinedTables(const vector<idx_t> &)> list_inlined_tables;
 	//! Whether a registered inlined data table exists
 	std::function<bool(const Identifier &)> registered_inlined_table_exists;
+	//! How many joins or subqueries a statement of conflict_query_executor can have
+	std::function<idx_t()> plan_depth_budget;
 	//! The inlined data table of main that takes the inlined rows a merge moves for a table
 	std::function<Identifier(DuckLakeSnapshot &, TableIndex, idx_t, string &)> merged_inlined_target;
 	//! The statements that move the inlined data tables of a rebased branch
@@ -407,7 +409,8 @@ public:
 	//! Reads the inlined data tables a replayed branch registered and refuses the rows its merge or rebase leaves
 	static void ReadMergedInlinedTables(DuckLakeBranchMerge &merge, const DuckLakeInlinedTables &inlined_tables,
 	                                    const std::function<bool(const Identifier &)> &table_exists,
-	                                    const std::function<unique_ptr<QueryResult>(string)> &executor);
+	                                    const std::function<unique_ptr<QueryResult>(string)> &executor,
+	                                    idx_t plan_depth_budget);
 	//! Refuses a merge where a table its branch registered was bound at other columns than main reads
 	static void
 	CheckMergedInlinedColumns(DuckLakeBranchMerge &merge, const DuckLakeBranchChain &chain,

@@ -1887,6 +1887,9 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	context.registered_inlined_table_exists = [&](const Identifier &table_name) {
 		return metadata_manager->RegisteredInlinedTableExists(table_name);
 	};
+	context.plan_depth_budget = [&]() {
+		return metadata_manager->PlanDepthBudget();
+	};
 	context.merged_inlined_target = [&](DuckLakeSnapshot &snapshot, TableIndex table_id, idx_t first_snapshot,
 	                                    string &batch_query) {
 		return metadata_manager->MergedInlinedTarget(snapshot, table_id, first_snapshot, batch_query);
@@ -2915,7 +2918,8 @@ DuckLakeBranchMerge DuckLakeTransaction::ReplayCommittedBranch(const vector<Duck
 	DuckLakeTransactionState::ReadMergedInlinedTables(
 	    merge, GetMetadataManager().ListInlinedTables(branch_rows),
 	    [&](const Identifier &table_name) { return GetMetadataManager().RegisteredInlinedTableExists(table_name); },
-	    [&](string query) { return GetMetadataManager().Query(std::move(query)); });
+	    [&](string query) { return GetMetadataManager().Query(std::move(query)); },
+	    GetMetadataManager().PlanDepthBudget());
 	auto newest_snapshot_id = GetNewestVisibleSnapshotId();
 	if (target_head.snapshot_id != newest_snapshot_id) {
 		// the file reads of the plan have no bound at an older snapshot

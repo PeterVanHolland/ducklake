@@ -586,7 +586,7 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
                                                                           TableIndex table_id, idx_t schema_version,
                                                                           idx_t registrar) {
 	// a catalog opened at a snapshot can predate the version asked for
-	if (!OnBranch() && !CatalogSnapshot()) {
+	if (!OnBranch() && schema_version <= transaction.GetSnapshot().schema_version) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {

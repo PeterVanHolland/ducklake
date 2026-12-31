@@ -12,7 +12,7 @@ test-env DATA_PATH {TEST_DIR}
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
-	DATA_PATH '{DATA_PATH}/insertions_retyped_row_groups', DATA_INLINING_ROW_LIMIT 0
+	DATA_PATH '{DATA_PATH}/insertions_retyped_row_groups', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1'
 )
 
 statement ok

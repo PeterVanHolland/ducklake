@@ -1,0 +1,9 @@
+# name: benchmark/micro/write/rest_update_inlined_commits.benchmark
+# description: The REST update commits on inlined rows
+# group: [write]
+
+template benchmark/micro/write/rest_update_commits.benchmark.in
+title=REST Update Inlined Commits
+work_name=rest_update_inlined_work
+first_row_limit=100000
+data_files=0

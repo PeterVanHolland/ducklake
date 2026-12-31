@@ -1,0 +1,9 @@
+# name: benchmark/micro/write/rest_update_file_rows_commits.benchmark
+# description: The REST update commits on the rows of a data file
+# group: [write]
+
+template benchmark/micro/write/rest_update_commits.benchmark.in
+title=REST Update File Rows Commits
+work_name=rest_update_file_rows_work
+first_row_limit=0
+data_files=1

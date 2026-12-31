@@ -1,0 +1,79 @@
+# name: test/sql/view/view_function_kept_catalog.test
+# description: A view calls the macro of its lake that a WITH macro or a lambda parameter could take
+# group: [view]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/view_function_kept_catalog.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/view_function_kept_catalog')
+
+statement ok
+CREATE MACRO lake.m(x) AS x + 100
+
+statement ok
+CREATE MACRO lake.tm(x) AS TABLE SELECT x + 100 AS i
+
+statement ok
+CREATE SCHEMA lake.fmt
+
+statement ok
+CREATE MACRO lake.fmt.abs() AS 99
+
+statement ok
+CREATE TABLE lake.t AS FROM (VALUES (2), (99)) t(i)
+
+# a WITH macro with the name of the macro, the schema stands in for the name of the lake
+statement ok
+CREATE VIEW lake.v AS WITH MACRO m(x) AS x + 1 SELECT lake.m(1) + m(1) AS r
+
+statement ok
+CREATE VIEW lake.v_table AS WITH MACRO tm(x) AS TABLE SELECT x + 1 AS i SELECT i AS r FROM lake.tm(1)
+
+# a lambda parameter with the name of the schema of the macro, the call keeps the name of the lake
+statement ok
+CREATE VIEW lake.v_lambda AS SELECT list_transform([-2], lambda fmt: lake.fmt.abs()) AS r
+
+# a lambda parameter of another name
+statement ok
+CREATE VIEW lake.v_other AS SELECT list_transform([-2], lambda x: lake.fmt.abs()) AS r
+
+query II
+SELECT view_name, regexp_extract_all(sql, '([a-z0-9_.]+)\(', 1) FROM duckdb_views() WHERE database_name = 'lake'
+ORDER BY ALL
+----
+v	[m, main.m, m]
+v_lambda	[list_transform, list_value, lake.fmt.abs]
+v_other	[list_transform, list_value, fmt.abs]
+v_table	[tm, main.tm]
+
+query IIII
+SELECT (SELECT r FROM lake.v), (SELECT r FROM lake.v_table), (SELECT r FROM lake.v_lambda),
+       (SELECT r FROM lake.v_other)
+----
+103	101	[99]	[99]
+
+# a statement through the view acts on the row of the macro
+statement ok
+DELETE FROM lake.t WHERE i IN (SELECT unnest(r) FROM lake.v_lambda)
+
+query I
+SELECT i FROM lake.t
+----
+2
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/view_function_kept_catalog')
+
+query III
+SELECT (SELECT r FROM other.v), (SELECT r FROM other.v_table), (SELECT r FROM other.v_other)
+----
+103	101	[99]

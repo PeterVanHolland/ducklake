@@ -1,0 +1,232 @@
+# name: test/sql/branches/branch_merge_null_file_stats.test
+# description: a merge of a branch beside a file without a record count or a size in the metadata
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# a file the branch added has no record count
+statement ok
+CREATE TABLE dl.added (i INTEGER)
+
+statement ok
+INSERT INTO dl.added VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.added VALUES (3), (4), (5)
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'added') AND record_count = 3
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+3	4	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+3	4	NULL
+
+# the merged count is unknown, a count of the table reads the files
+query II
+SELECT stats.record_count, stats.file_size_bytes IS NOT NULL
+FROM meta.ducklake_table_stats stats JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name = 'added'
+----
+NULL	true
+
+query II
+SELECT (SELECT count(*) FROM dl.added), (SELECT list(i ORDER BY i) FROM dl.added)
+----
+5	[1, 2, 3, 4, 5]
+
+# a file of main that the branch ended has no record count
+statement ok
+CREATE TABLE dl.ended (i INTEGER)
+
+statement ok
+INSERT INTO dl.ended VALUES (1), (2)
+
+statement ok
+INSERT INTO dl.ended VALUES (3), (4), (5)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.ended WHERE i <= 2
+
+statement ok
+DETACH dev
+
+statement ok
+UPDATE meta.ducklake_data_file SET record_count = NULL
+WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = 'ended') AND record_count = 2
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+9	10	NULL
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+9	10	NULL
+
+query II
+SELECT stats.record_count, stats.file_size_bytes IS NOT NULL
+FROM meta.ducklake_table_stats stats JOIN meta.ducklake_table t USING (table_id) WHERE t.table_name = 'ended'
+----
+NULL	true
+
+query II
+SELECT (SELECT count(*) FROM dl.ended), (SELECT list(i ORDER BY i) FROM dl.ended)
+----
+3	[3, 4, 5]
+
+# a file the branch compacted has no size, the merge reads the file to write it again
+statement ok
+CREATE TABLE dl.compacted (i INTEGER)
+
+statement ok
+INSERT INTO dl.compacted VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.compacted VALUES (10)
+
+statement ok
+INSERT INTO dev.compacted VALUES (11)
+
+statement ok
+INSERT INTO dev.compacted VALUES (12)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 'compacted')
+----
+3	1
+
+statement ok
+DETACH dev
+
+statement ok
+SET VARIABLE data_file_size = (SELECT file_size_bytes FROM meta.ducklake_data_file WHERE partial_max IS NOT NULL)
+
+statement ok
+UPDATE meta.ducklake_data_file SET file_size_bytes = NULL WHERE partial_max IS NOT NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+has no file_size_bytes in the DuckLake metadata
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+has no file_size_bytes in the DuckLake metadata
+
+# main is as it was, and the branch merges once the file has its size
+query I
+SELECT list(i ORDER BY i) FROM dl.compacted
+----
+[1, 2]
+
+statement ok
+UPDATE meta.ducklake_data_file SET file_size_bytes = getvariable('data_file_size') WHERE partial_max IS NOT NULL
+
+query IIIT
+SELECT source_snapshot, snapshot, rewritten_files, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+14	15	1	NULL
+15	16	0	NULL
+16	17	0	NULL
+17	18	0	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.compacted
+----
+[1, 2, 10, 11, 12]
+
+# a delete file of the branch has no size
+statement ok
+CREATE TABLE dl.deleted (i INTEGER)
+
+statement ok
+INSERT INTO dl.deleted VALUES (1), (2), (3)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM dev.deleted WHERE i = 2
+
+statement ok
+DETACH dev
+
+statement ok
+SET VARIABLE delete_file_size = (SELECT file_size_bytes FROM meta.ducklake_delete_file)
+
+statement ok
+UPDATE meta.ducklake_delete_file SET file_size_bytes = NULL
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev', dry_run => true)
+----
+has no file_size_bytes in the DuckLake metadata
+
+statement error
+CALL ducklake_merge_branch('dl', 'dev')
+----
+has no file_size_bytes in the DuckLake metadata
+
+query I
+SELECT list(i ORDER BY i) FROM dl.deleted
+----
+[1, 2, 3]
+
+statement ok
+UPDATE meta.ducklake_delete_file SET file_size_bytes = getvariable('delete_file_size')
+
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('dl', 'dev')
+----
+22	23	NULL
+
+query I
+SELECT list(i ORDER BY i) FROM dl.deleted
+----
+[1, 3]

@@ -57,13 +57,16 @@ public:
 	static constexpr const char *KEY = "ducklake_internal_connection";
 };
 
-//! Marks the connection that runs the steps of a CHECKPOINT with the catalog it was called on
+//! Marks the connection of a CHECKPOINT or a REST compaction with the catalog it was called on
 class DuckLakeCheckpointState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "ducklake_checkpoint";
-	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog) : catalog(catalog) {
-	}
+	explicit DuckLakeCheckpointState(const DuckLakeCatalog &catalog, const char *caller = "CHECKPOINT");
+
 	const DuckLakeCatalog &catalog;
+	//! The name of the catalog at the call, a rename can leave it to another attach
+	const Identifier name;
+	const char *caller;
 };
 
 //! Marks the connection that switches the branch of a DuckLake with the catalog that is attached

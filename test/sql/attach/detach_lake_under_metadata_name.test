@@ -1,0 +1,43 @@
+# name: test/sql/attach/detach_lake_under_metadata_name.test
+# description: the detach of a DuckLake leaves another DuckLake that was attached under the name of its metadata catalog
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_lake_under_metadata_name_a.db' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_lake_under_metadata_name_a/', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_lake_under_metadata_name_c.db' AS meta
+    (DATA_PATH '{TEST_DIR}/detach_lake_under_metadata_name_c/')
+
+statement ok
+CREATE TABLE meta.t AS SELECT 3 AS i
+
+statement ok
+DETACH lake
+
+query I
+SELECT i FROM meta.t
+----
+3
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_lake_under_metadata_name_a.db' AS lake
+
+query I
+SELECT i FROM lake.t
+----
+1

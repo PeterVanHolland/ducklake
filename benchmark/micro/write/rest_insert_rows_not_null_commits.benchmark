@@ -1,0 +1,8 @@
+# name: benchmark/micro/write/rest_insert_rows_not_null_commits.benchmark
+# description: The REST insert rows commits with a table whose columns are all NOT NULL
+# group: [write]
+
+template benchmark/micro/write/rest_insert_rows_commits.benchmark.in
+title=REST Insert Rows Not Null Commits
+work_name=rest_insert_rows_not_null_work
+constraint=NOT NULL

@@ -1,0 +1,126 @@
+# name: test/sql/time_travel/postgres_at_timestamp_expired_shared_read_committed.test
+# description: An attach that shares a READ COMMITTED metadata attachment checks its cached timestamps again
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS l
+(DATA_PATH '{DATA_PATH}/at_timestamp_expired_shared_rc', METADATA_CATALOG 'shared_rc_meta',
+ META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+# reuses the metadata attachment of the first attach, which stays at READ COMMITTED
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS r (METADATA_CATALOG 'shared_rc_meta')
+
+statement ok
+CREATE TABLE l.t(a INT)
+
+statement ok
+INSERT INTO l.t VALUES (1)
+
+# a transaction whose newest snapshot is 2 resolves the timestamp
+statement ok con2
+BEGIN
+
+statement ok con2
+SET VARIABLE t2 = (SELECT snapshot_time FROM r.snapshots() WHERE snapshot_id = 2)
+
+query I con2
+SELECT list(a) FROM r.t AT (TIMESTAMP => getvariable('t2'))
+----
+[1]
+
+# meanwhile snapshots 3 and 4 are committed and snapshot 2 expired
+statement ok
+INSERT INTO l.t VALUES (2)
+
+statement ok
+INSERT INTO l.t VALUES (3)
+
+statement ok
+CALL ducklake_expire_snapshots('l', versions => [2])
+
+# the metadata reads of the transaction see the expiry
+statement error con2
+SELECT list(a) FROM r.t AT (TIMESTAMP => getvariable('t2'))
+----
+snapshot 2 was expired
+
+statement ok con2
+ROLLBACK
+
+# opens a metadata attachment at the default level, which stays there when an attach names READ COMMITTED on it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS d (METADATA_CATALOG 'shared_default_meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS m
+(METADATA_CATALOG 'shared_default_meta', META_ISOLATION_LEVEL 'READ COMMITTED')
+
+query TT
+SELECT (SELECT * FROM postgres_query('shared_rc_meta', 'SELECT current_setting(''transaction_isolation'')')),
+       (SELECT * FROM postgres_query('shared_default_meta', 'SELECT current_setting(''transaction_isolation'')'))
+----
+read committed	repeatable read
+
+# snapshot 6 inlines two rows
+statement ok
+INSERT INTO d.t VALUES (4), (5)
+
+# a transaction whose newest snapshot is 6 resolves the timestamp through both metadata attachments
+statement ok con2
+BEGIN
+
+statement ok con2
+SET VARIABLE t6 = (SELECT snapshot_time FROM r.snapshots() WHERE snapshot_id = 6)
+
+query I con2
+SELECT list(a ORDER BY a) FROM r.t AT (TIMESTAMP => getvariable('t6'))
+----
+[1, 2, 3, 4, 5]
+
+query I con2
+SELECT list(a ORDER BY a) FROM m.t AT (TIMESTAMP => getvariable('t6'))
+----
+[1, 2, 3, 4, 5]
+
+# meanwhile an inlined row is deleted and snapshot 6 expired, which removes the row
+statement ok
+DELETE FROM d.t WHERE a = 4
+
+statement ok
+CALL ducklake_expire_snapshots('l', versions => [6])
+
+# the reads at the default level do not see the expiry, so the cached timestamp is not checked again
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I con2
+SELECT list(a ORDER BY a) FROM m.t AT (TIMESTAMP => getvariable('t6'))
+----
+[1, 2, 3, 4, 5]
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'm' AND query LIKE '%expired_snapshot:%'
+----
+0
+
+# the reads at READ COMMITTED see the expiry
+statement error con2
+SELECT list(a ORDER BY a) FROM r.t AT (TIMESTAMP => getvariable('t6'))
+----
+snapshot 6 was expired
+
+statement ok con2
+ROLLBACK

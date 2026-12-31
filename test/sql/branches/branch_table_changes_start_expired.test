@@ -1,0 +1,74 @@
+# name: test/sql/branches/branch_table_changes_start_expired.test
+# description: a change feed of a branch that starts at the time of an expired snapshot starts behind its own lineage
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+# dev continues from snapshot 2, main commits its snapshots 3 and 4 ahead of those of dev
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+loop i 3 6
+
+statement ok
+INSERT INTO dev.t VALUES ({i}0)
+
+statement ok
+SET VARIABLE t{i} = (SELECT snapshot_time FROM dev.snapshots() WHERE snapshot_id = {i})
+
+endloop
+
+query II
+SELECT snapshot_id, i FROM dev.table_changes('t', getvariable('t4'), getvariable('t5')) ORDER BY ALL
+----
+4	40
+5	50
+
+query I
+SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [3, 4]) ORDER BY snapshot_id
+----
+3
+4
+
+# the last snapshot that dev reads before that time is the fork, not a later one of main
+query II
+SELECT snapshot_id, i FROM dev.table_changes('t', getvariable('t4'), getvariable('t5')) ORDER BY ALL
+----
+3	30
+4	40
+5	50
+
+# snapshot 5 remains and has the time itself
+query II
+SELECT snapshot_id, i FROM dev.table_changes('t', getvariable('t5'), getvariable('t5')) ORDER BY ALL
+----
+5	50
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH dl

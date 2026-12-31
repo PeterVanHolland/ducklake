@@ -4346,8 +4346,7 @@ WHERE %s
 	    {"value", "value"},
 	};
 
-	auto in_chain =
-	    BirthChainFilter(row_visibility, chain, "inlined_data_tables") + table_filter("inlined_data_tables.table_id");
+	auto in_chain = BirthChainFilter(row_visibility, chain, "inlined_data_tables");
 	// load the table information
 	result = query_executor(
 	    snapshot, StringUtil::Format(

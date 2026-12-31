@@ -594,8 +594,7 @@ public:
 	DuckLakeCatalogInfo GetTablesForSnapshot(DuckLakeSnapshot snapshot, const set<TableIndex> &table_ids);
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
-	//! data path and separator used for resolving stored relative paths, the rows are those of the chain.
-	//! With `only_tables` it holds the schemas and these tables
+	//! data path and separator used for resolving stored relative paths, the rows are those of the chain
 	static DuckLakeCatalogInfo
 	BuildCatalogForSnapshot(DuckLakeSnapshot snapshot,
 	                        const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,

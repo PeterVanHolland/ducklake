@@ -103,11 +103,17 @@ CREATE OR REPLACE MACRO lake.g(x) AS session_m(x)
 ----
 Cannot create macro g. The sort key of table sorted_only calls macro session_m of database memory
 
-# a function that a macro of the system calls for the default
-statement error
+# a macro of the system calls functions of the system, not a macro of the lake with the name of one
+statement ok
 CREATE MACRO lake.floor(x) AS session_m(x)
+
+statement ok
+INSERT INTO lake.expanded (j) VALUES (1)
+
+query I
+SELECT i FROM lake.expanded
 ----
-Cannot create macro floor. The default of column i of table expanded calls macro session_m of database memory
+2
 
 # a value function that is written without a call
 statement error
@@ -186,7 +192,7 @@ CREATE OR REPLACE MACRO lake.f(x) AS session_m(x)
 Cannot create macro f
 
 statement error
-INSERT INTO lake.t (j) VALUES (9)
+INSERT INTO lake.indirect (j) VALUES (9)
 ----
 Current transaction is aborted
 

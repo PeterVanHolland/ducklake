@@ -368,8 +368,8 @@ enum SnapshotBound {
     /// The last snapshot before the timestamp.
     UPPER = "upper"
 
-    /// The snapshot that the changes from the timestamp on start with. After an expiry this can be the id behind the
-    /// last snapshot that remains before the timestamp, which is no snapshot itself.
+    /// The start of a change feed from the timestamp on. This can be the id of an expired snapshot, which comes with
+    /// the schema version and the catalog of the first snapshot after the timestamp.
     LOWER = "lower"
 
     /// The last snapshot before the timestamp, for time travel: refuses timestamps before the newest snapshot that an

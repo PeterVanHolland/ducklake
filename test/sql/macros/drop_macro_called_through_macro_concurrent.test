@@ -1,0 +1,501 @@
+# name: test/sql/macros/drop_macro_called_through_macro_concurrent.test
+# description: DROP MACRO conflicts with a concurrent transaction whose default reaches the macro through another macro
+# group: [macros]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/drop_macro_called_through_macro_concurrent')
+
+statement ok
+USE lake
+
+statement ok con1
+USE lake
+
+statement ok con2
+USE lake
+
+# the drop is open while a table whose default reaches the macro is created
+statement ok
+CREATE MACRO lake.inner8(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer8(x) AS inner8(x)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.inner8
+
+statement ok con2
+CREATE TABLE lake.t8 (i INTEGER DEFAULT outer8(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "inner8" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t8 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t8
+----
+2	1
+
+# the table is open while the macro that its default reaches is dropped
+statement ok
+CREATE MACRO lake.inner9(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer9(x) AS inner9(x)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.t9 (i INTEGER DEFAULT outer9(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.inner9
+
+statement error con1
+COMMIT
+----
+attempting to call macro "inner9" in a default or a sort key of table "t9" - but another transaction has dropped
+
+# a macro created in the transaction of the table reaches the dropped macro
+statement ok
+CREATE MACRO lake.inner10(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE MACRO lake.outer10(x) AS inner10(x)
+
+statement ok con1
+CREATE TABLE lake.t10 (i INTEGER DEFAULT outer10(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.inner10
+
+statement error con1
+COMMIT
+----
+attempting to call macro "inner10" in a default or a sort key of table "t10" - but another transaction has dropped
+
+# another transaction creates the macro that reaches the dropped macro, and a table that calls it
+statement ok
+CREATE MACRO lake.inner11(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.inner11
+
+statement ok con2
+CREATE MACRO lake.outer11(x) AS inner11(x)
+
+statement ok con2
+CREATE MACRO lake.top11(x) AS outer11(x)
+
+statement ok con2
+CREATE TABLE lake.t11 (i INTEGER DEFAULT top11(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "inner11" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t11 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t11
+----
+2	1
+
+# a macro that another transaction creates over the dropped macro without a table does not keep it
+statement ok
+CREATE MACRO lake.inner12(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.inner12
+
+statement ok con2
+CREATE MACRO lake.outer12(x) AS inner12(x)
+
+statement ok con2
+CREATE TABLE lake.t12 (i INTEGER DEFAULT inner11(1), j INTEGER)
+
+statement ok con1
+COMMIT
+
+# another transaction replaces a macro on the way from its new table to the dropped macro
+statement ok
+CREATE MACRO lake.leaf13(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.bridge13(x) AS x
+
+statement ok
+CREATE MACRO lake.outer13(x) AS bridge13(x)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.leaf13
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.bridge13(x) AS leaf13(x)
+
+statement ok con2
+CREATE TABLE lake.t13 (i INTEGER DEFAULT outer13(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "leaf13" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t13 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t13
+----
+2	1
+
+# another transaction replaces the macro that called the dropped macro by one that does not
+statement ok
+CREATE MACRO lake.leaf14(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.bridge14(x) AS leaf14(x)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.leaf14
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.bridge14(x) AS x
+
+statement ok con2
+CREATE TABLE lake.t14 (i INTEGER DEFAULT bridge14(1), j INTEGER)
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.t14 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t14
+----
+1	1
+
+# another transaction replaces the macro of a committed default by one that calls the dropped macro
+statement ok
+CREATE MACRO lake.leaf15(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer15(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t15 (i INTEGER DEFAULT outer15(1), j INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.leaf15
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.outer15(x) AS leaf15(x)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "leaf15" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t15 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t15
+----
+2	1
+
+# the transaction replaces the macro of a committed default by one that calls a macro that is dropped meanwhile
+statement ok
+CREATE MACRO lake.leaf16(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer16(x) AS x + 1
+
+statement ok
+CREATE TABLE lake.t16 (i INTEGER DEFAULT outer16(1), j INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE OR REPLACE MACRO lake.outer16(x) AS leaf16(x)
+
+statement ok con2
+DROP MACRO lake.leaf16
+
+statement error con1
+COMMIT
+----
+attempting to call macro "leaf16" in a default or a sort key - but another transaction has dropped the macro
+
+statement ok
+INSERT INTO lake.t16 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t16
+----
+2	1
+
+# the transaction that drops the macro meanwhile also creates a table that calls the replaced macro
+statement ok
+CREATE MACRO lake.leaf17(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.wrapper17(x) AS x
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE OR REPLACE MACRO lake.wrapper17(x) AS leaf17(x)
+
+statement ok con2
+DROP MACRO lake.leaf17
+
+statement ok con2
+CREATE TABLE lake.t17 (i INTEGER DEFAULT wrapper17(1), j INTEGER)
+
+statement error con1
+COMMIT
+----
+attempting to call macro "leaf17" in a default or a sort key - but another transaction has dropped the macro
+
+statement ok
+INSERT INTO lake.t17 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t17
+----
+1	1
+
+# another transaction replaces the macro of a committed default and alters its table otherwise
+statement ok
+CREATE MACRO lake.leaf18(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.wrapper18(x) AS x
+
+statement ok
+CREATE TABLE lake.t18 (i INTEGER DEFAULT wrapper18(1), j INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.leaf18
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.wrapper18(x) AS leaf18(x)
+
+statement ok con2
+COMMENT ON TABLE lake.t18 IS 'a comment'
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "leaf18" - but another transaction has set a default or a sort key that calls it
+
+statement ok
+INSERT INTO lake.t18 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t18
+----
+2	1
+
+# another transaction replaces a macro on the way from the new table of the transaction to the macro it drops
+statement ok
+CREATE MACRO lake.leaf19(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.bridge19(x) AS x
+
+statement ok
+CREATE MACRO lake.outer19(x) AS bridge19(x)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+DROP MACRO lake.leaf19
+
+statement ok con1
+CREATE TABLE lake.t19 (i INTEGER DEFAULT outer19(1), j INTEGER)
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.bridge19(x) AS leaf19(x)
+
+statement error con1
+COMMIT
+----
+attempting to drop macro "leaf19" - but another transaction has made a default or a sort key of table "t19" call it
+
+# another transaction creates a macro, replaces the macro of the new table by one that calls it, and drops it again
+statement ok
+CREATE MACRO lake.wrapper20(x) AS x
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.t20 (i INTEGER DEFAULT wrapper20(1), j INTEGER)
+
+statement ok con2
+CREATE MACRO lake.leaf20(x) AS x + 1
+
+statement ok con2
+CREATE OR REPLACE MACRO lake.wrapper20(x) AS leaf20(x)
+
+statement ok con2
+DROP MACRO lake.leaf20
+
+statement error con1
+COMMIT
+----
+attempting to call macro "leaf20" in a default or a sort key of table "t20" - but another transaction has dropped
+
+# a schema that the transaction read through time travel still has the macro that was replaced since
+statement ok
+CREATE MACRO lake.leaf21(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer21(x) AS leaf21(x)
+
+statement ok
+CREATE TABLE lake.old21 AS SELECT 1 AS i
+
+statement ok con1
+SET VARIABLE old_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+CREATE OR REPLACE MACRO lake.outer21(x) AS x + 1
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT * FROM lake.old21 AT (VERSION => getvariable('old_version'))
+----
+1
+
+statement ok con1
+CREATE TABLE lake.t21 (i INTEGER DEFAULT outer21(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.leaf21
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.t21 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t21
+----
+2	1
+
+# a table macro with the name of the macro that reaches the dropped macro
+statement ok
+CREATE MACRO lake.leaf22(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.outer22(x) AS leaf22(x)
+
+statement ok
+CREATE MACRO lake.outer22(x) AS TABLE SELECT x AS y
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TABLE lake.t22 (i INTEGER DEFAULT outer22(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.leaf22
+
+statement error con1
+COMMIT
+----
+attempting to call macro "leaf22" in a default or a sort key of table "t22" - but another transaction has dropped
+
+# a macro of an older version that the transaction read through time travel and creates again
+statement ok
+CREATE MACRO lake.leaf23(x) AS x + 1
+
+statement ok
+CREATE MACRO lake.bridge23(x) AS leaf23(x)
+
+statement ok
+CREATE TABLE lake.old23 AS SELECT 1 AS i
+
+statement ok con1
+SET VARIABLE old_version = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+DROP MACRO lake.bridge23
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT * FROM lake.old23 AT (VERSION => getvariable('old_version'))
+----
+1
+
+statement ok con1
+CREATE MACRO lake.bridge23(x) AS x
+
+statement ok con1
+CREATE TABLE lake.t23 (i INTEGER DEFAULT bridge23(1), j INTEGER)
+
+statement ok con2
+DROP MACRO lake.leaf23
+
+statement ok con1
+COMMIT
+
+statement ok
+INSERT INTO lake.t23 (j) VALUES (1)
+
+query II
+SELECT * FROM lake.t23
+----
+1	1

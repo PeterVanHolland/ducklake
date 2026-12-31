@@ -1,0 +1,88 @@
+# name: test/sql/branches/postgres_branch_superseded_inlined_table_missing.test
+# description: the inlined table of a branch does not prove a dropped inlined table of main empty
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lk (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE lk.t (i INTEGER)
+
+statement ok
+CALL ducklake_create_branch('lk', 'dev')
+
+# the first insert of the branch registers an inlined table of its own at the schema version 2
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+	METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+INSERT INTO dev.t VALUES (100)
+
+statement ok
+DETACH dev
+
+# another table takes the schema version 2 on main before the first rows of t
+statement ok
+CREATE TABLE lk.other (i INTEGER)
+
+statement ok
+INSERT INTO lk.t SELECT i FROM range(10) r(i)
+
+statement ok
+ALTER TABLE lk.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO lk.t VALUES (20, 1)
+
+query TII
+SELECT table_name, schema_version, branch_id FROM meta.ducklake_inlined_data_tables
+WHERE table_id = 1 ORDER BY schema_version
+----
+ducklake_inlined_data_1_1	1	0
+ducklake_inlined_data_1_2_1	2	1
+ducklake_inlined_data_1_3	3	0
+
+# con1 fixes its snapshot before the flush, then the first table is unregistered and dropped by hand
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lk.other
+----
+0
+
+statement ok
+CALL ducklake_flush_inlined_data('lk', table_name => 't')
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables WHERE table_name = 'ducklake_inlined_data_1_1'
+
+statement ok
+DROP TABLE meta.ducklake_inlined_data_1_1
+
+statement error con1
+SELECT count(*), sum(i) FROM lk.t
+----
+a concurrent flush dropped the inlined table ducklake_inlined_data_1_1 while the snapshot of this transaction still reads it, retry the statement
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT count(*), sum(i) FROM lk.t
+----
+11	65

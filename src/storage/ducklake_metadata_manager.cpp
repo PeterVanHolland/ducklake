@@ -7212,6 +7212,10 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteDropInTransaction(string
 	return ExecuteInTransaction(query);
 }
 
+bool DuckLakeMetadataManager::DropDeferred(const string &) const {
+	return false;
+}
+
 unique_ptr<QueryResult> DuckLakeMetadataManager::ExecuteInTransaction(string &query) {
 	auto batch = "BEGIN TRANSACTION;\n" + query + "\nCOMMIT;";
 	auto result = Query(batch);
@@ -8763,6 +8767,105 @@ shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::TransformInlinedData(Qu
 static string InlinedBirthView(const DuckLakeBranchChain &chain, const DuckLakeInlinedColNames &col_names) {
 	return ChainView(chain, "inlined_data", col_names.begin_snapshot.GetIdentifierName(), "{SNAPSHOT_ID}",
 	                 col_names.branch_id.GetIdentifierName());
+}
+
+bool DuckLakeMetadataManager::InlinedTableDropped(const DuckLakeTableEntry &table, const Identifier &inlined_table_name,
+                                                  DuckLakeSnapshot snapshot) {
+	if (!table.InlinedTableMayBeDropped(transaction, inlined_table_name, snapshot)) {
+		return false;
+	}
+	return InlinedTableDropped(table.GetTableId(), inlined_table_name, snapshot);
+}
+
+bool DuckLakeMetadataManager::InlinedTableDropped(TableIndex table_id, const Identifier &inlined_table_name,
+                                                  DuckLakeSnapshot snapshot) {
+	if (!InlinedTableMissing(inlined_table_name)) {
+		return false;
+	}
+	if (transaction.GetCatalog().SupportsRowVisibility()) {
+		// a name that this build cannot read keeps the error of its read
+		InlinedTableId(inlined_table_name);
+	}
+	if (!InlinedTableEmptyAtSnapshot(inlined_table_name, table_id, snapshot)) {
+		throw InvalidInputException(
+		    "Failed to read inlined data from DuckLake: a concurrent flush dropped the inlined "
+		    "table %s while the snapshot of this transaction still reads it, retry the statement",
+		    inlined_table_name.GetIdentifierName());
+	}
+	return true;
+}
+
+bool DuckLakeMetadataManager::InlinedTableMissing(const Identifier &) {
+	// the catalog of a DuckDB or SQLite transaction keeps the tables its snapshot has
+	return false;
+}
+
+bool DuckLakeMetadataManager::InlinedTableEmptyAtSnapshot(const Identifier &inlined_table_name, TableIndex table_id,
+                                                          DuckLakeSnapshot snapshot) {
+	// the first snapshot of the table's schema version, the first one of the version that superseded it, and how
+	// many snapshots remain from the one before the first to the superseding one
+	auto main_filter = MainSnapshotFilter();
+	auto bounds = Query(StringUtil::Format(R"(
+WITH bounds AS (
+	SELECT (SELECT MIN(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot
+		WHERE schema_version >= this.schema_version%s) AS first_snapshot,
+		(SELECT MIN(snapshot_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE schema_version >= (
+			SELECT MIN(idt.schema_version) FROM {METADATA_CATALOG}.ducklake_inlined_data_tables idt
+			WHERE idt.table_id = %d AND idt.schema_version > this.schema_version%s)%s) AS superseded_snapshot
+	FROM {METADATA_CATALOG}.ducklake_inlined_data_tables this
+	WHERE this.table_id = %d AND this.table_name = %s%s
+)
+SELECT first_snapshot, superseded_snapshot,
+	(SELECT COUNT(*) FROM {METADATA_CATALOG}.ducklake_snapshot
+	 WHERE snapshot_id + 1 >= first_snapshot AND snapshot_id <= superseded_snapshot%s)
+FROM bounds)",
+	                                       main_filter, table_id.index, main_filter, main_filter, table_id.index,
+	                                       SQLString::ToString(inlined_table_name.GetIdentifierName()), main_filter,
+	                                       main_filter));
+	if (bounds->HasError()) {
+		return false;
+	}
+	optional_idx first_snapshot;
+	optional_idx superseded_snapshot;
+	idx_t remaining_snapshots = 0;
+	for (auto &row : *bounds) {
+		first_snapshot = OptIdx(row, 0);
+		superseded_snapshot = OptIdx(row, 1);
+		remaining_snapshots = row.GetValue<idx_t>(2);
+	}
+	if (!first_snapshot.IsValid() || !superseded_snapshot.IsValid() ||
+	    superseded_snapshot.GetIndex() > snapshot.snapshot_id) {
+		// a table that is not superseded at the snapshot is not dropped by DuckLake
+		return false;
+	}
+	// with a snapshot of the range expired, the first snapshot of the version and its inserts are not known
+	auto oldest_required = first_snapshot.GetIndex() > 0 ? first_snapshot.GetIndex() - 1 : 0;
+	if (remaining_snapshots != superseded_snapshot.GetIndex() - oldest_required + 1) {
+		return false;
+	}
+	// only the lack of inlined inserts before the table was superseded proves it empty, a flush does not conflict
+	// with inserts committed after its snapshot
+	auto changes = Query(StringUtil::Format(R"(
+SELECT changes_made
+FROM {METADATA_CATALOG}.ducklake_snapshot_changes
+WHERE snapshot_id >= %d AND snapshot_id < %d AND changes_made LIKE '%%inlined_insert:%%'%s)",
+	                                        first_snapshot.GetIndex(), superseded_snapshot.GetIndex(), main_filter));
+	if (changes->HasError()) {
+		return false;
+	}
+	for (auto &row : *changes) {
+		auto change_info = SnapshotChangeInformation::ParseChangesMade(row.GetValue<string>(0));
+		if (change_info.tables_inserted_inlined.count(table_id) > 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+shared_ptr<DuckLakeInlinedData> DuckLakeMetadataManager::EmptyInlinedData(const vector<LogicalType> &types) {
+	auto inlined_data = make_shared_ptr<DuckLakeInlinedData>();
+	inlined_data->data = make_uniq<ColumnDataCollection>(*transaction.GetConnection().context, types);
+	return inlined_data;
 }
 
 static string GetProjection(const vector<string> &columns_to_read) {
@@ -12005,6 +12108,14 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 	// the tables that hold the rows of the attached branch, those of main and its own
 	auto inlined_tables = ReadInlinedTableRegistrations({branch_id});
 	auto col_names = InlinedColNames();
+	// the newest inlined table of main for each table, a flush of another connection can drop the older ones
+	map<idx_t, idx_t> newest_versions;
+	for (auto &entry : inlined_tables) {
+		if (row_visibility && entry.second.branch_id == 0) {
+			auto &newest_version = newest_versions[entry.first.index];
+			newest_version = MaxValue(newest_version, entry.second.schema_version);
+		}
+	}
 	// the payloads of a table, whose ends are swept over all of them
 	map<idx_t, vector<Identifier>> table_payloads;
 	for (auto &entry : inlined_tables) {
@@ -12013,6 +12124,11 @@ void DuckLakeMetadataManager::DeleteUnreachableInlinedRows() {
 			// a table of a branch carries the branch and the schema version of its registration in its name
 			VerifyInlinedTableName(inlined_table_name, entry.first, entry.second.branch_id,
 			                       entry.second.schema_version);
+			// a flush dropped this table, only the snapshot of this transaction still lists it
+			if (entry.second.branch_id == 0 && entry.second.schema_version < newest_versions[entry.first.index] &&
+			    InlinedTableMissing(inlined_table_name)) {
+				continue;
+			}
 			table_payloads[entry.first.index].push_back(inlined_table_name);
 		}
 		unique_ptr<QueryResult> result;

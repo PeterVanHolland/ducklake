@@ -31,6 +31,12 @@
       ]
     },
     {
+      "reason": "A flush keeps the inlined data tables an open transaction reads, branch_revert_concurrent_flush_postgres.test covers it",
+      "paths": [
+        "test/sql/branches/branch_revert_concurrent_flush.test"
+      ]
+    },
+    {
       "reason": "Puts a view with a DuckDB function in the place of a metadata table, which only a DuckDB catalog runs",
       "paths": [
         "test/sql/branches/branch_revert_failed_read.test",

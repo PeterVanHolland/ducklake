@@ -65,6 +65,8 @@ public:
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
 	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
+	bool DropDeferred(const string &error) const override;
+	bool InlinedTableMissing(const Identifier &inlined_table_name) override;
 
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached

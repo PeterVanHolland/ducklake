@@ -1666,7 +1666,7 @@ How a timestamp finds a snapshot.
 | Value | Description |
 |-------|-------------|
 | `upper` | The last snapshot before the timestamp. |
-| `lower` | The first snapshot after the timestamp. |
+| `lower` | The start of a change feed from the timestamp on. This can be the id of an expired snapshot, which comes with the schema version and the catalog of the first snapshot after the timestamp. |
 | `time_travel` | The last snapshot before the timestamp, for time travel: refuses timestamps before the newest snapshot that an expiry removed. |
 
 ### `SnapshotData`

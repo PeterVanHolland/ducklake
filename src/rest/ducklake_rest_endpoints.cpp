@@ -261,7 +261,24 @@ RESTSnapshotData DuckLakeRESTEndpoints::GetSnapshotAt(DuckLakeRESTRequest &reque
 		// time travel by timestamp refuses times before expired snapshots
 		metadata_manager.CheckSnapshotAfterExpiredGap(result.snapshot, value, newest_snapshot_id, set<idx_t>());
 	}
+	auto snapshot_id = result.snapshot.snapshot_id;
+	if (bound == SnapshotBound::LOWER_BOUND &&
+	    (parameters.include_catalog || parameters.cached_metadata_version.IsValid())) {
+		// a change feed can start at the id of an expired snapshot, its catalog is the one of its schema version
+		DuckLakeSnapshotFilter filter;
+		filter.chain_only = true;
+		for (auto &remaining : metadata_manager.GetAllSnapshots(filter)) {
+			if (remaining.schema_version != result.snapshot.schema_version) {
+				continue;
+			}
+			result.snapshot.snapshot_id = remaining.id;
+			if (remaining.id >= snapshot_id) {
+				break;
+			}
+		}
+	}
 	AddSnapshotData(request, parameters, result);
+	result.snapshot.snapshot_id = snapshot_id;
 	return result;
 }
 

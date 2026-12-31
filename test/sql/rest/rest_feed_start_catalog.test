@@ -1,0 +1,103 @@
+# name: test/sql/rest/rest_feed_start_catalog.test
+# description: the start of a change feed comes with the catalog of its schema version, also at an expired snapshot
+# group: [rest]
+
+require json
+
+require icu
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 0)
+
+# snapshots 3 and 5 add a column, 2, 4 and 6 insert
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (2, 2)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN k INTEGER
+
+statement ok
+INSERT INTO dl.t VALUES (3, 3, 3)
+
+statement ok
+CREATE TABLE feed_starts AS
+SELECT snapshot_id, '/v1/snapshots/at?unit=timestamp&bound=lower&include_catalog=true&value=' ||
+	replace(replace(snapshot_time::VARCHAR, ' ', 'T'), '+', '%2B') AS path
+FROM dl.snapshots()
+
+# without an expiry the answer is the one of the snapshot itself
+loop id 0 7
+
+statement ok
+SET VARIABLE path = (SELECT path FROM feed_starts WHERE snapshot_id = {id})
+
+query II
+SELECT count(*), count(DISTINCT response) FROM (
+	FROM ducklake_rest_request('{rest_server}', 'GET', getvariable('path'), '')
+	UNION ALL
+	FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=version&include_catalog=true&value={id}', ''))
+----
+2	1
+
+endloop
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake', versions => [2, 5])
+
+# an insert expired ahead of the new column of snapshot 3
+statement ok
+SET VARIABLE path = (SELECT path FROM feed_starts WHERE snapshot_id = 2)
+
+query III
+SELECT response->>'$.snapshot.snapshot_id', response->>'$.snapshot.schema_version', response->'$.catalog.tables[0].columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', getvariable('path'), '')
+----
+2	2	["i", "j"]
+
+query III
+SELECT response->>'$.snapshot.snapshot_id', response->>'$.snapshot.schema_version', response->'$.catalog.tables[0].columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', replace(getvariable('path'), 'include_catalog=true', 'cached_metadata_version=1'), '')
+----
+2	2	["i", "j"]
+
+# the snapshot that added a column expired
+statement ok
+SET VARIABLE path = (SELECT path FROM feed_starts WHERE snapshot_id = 5)
+
+query III
+SELECT response->>'$.snapshot.snapshot_id', response->>'$.snapshot.schema_version', response->'$.catalog.tables[0].columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', getvariable('path'), '')
+----
+5	3	["i", "j", "k"]
+
+# the newest snapshot that a request names limits the catalog too
+statement ok
+SET VARIABLE path = (SELECT path FROM feed_starts WHERE snapshot_id = 6)
+
+query III
+SELECT response->>'$.snapshot.snapshot_id', response->>'$.snapshot.schema_version', response->'$.catalog.tables[0].columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', getvariable('path') || '&newest_snapshot_id=4', '')
+----
+5	2	["i", "j"]
+
+# changes from a time behind the newest snapshot start behind it
+statement ok
+SET VARIABLE newest = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+query III
+SELECT (response->>'$.snapshot.snapshot_id')::BIGINT - getvariable('newest'), response->>'$.snapshot.schema_version', response->'$.catalog.tables[0].columns[*].column_name'
+FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=lower&include_catalog=true&newest_snapshot_id=' ||
+	getvariable('newest') || '&value=' || replace(replace(now()::VARCHAR, ' ', 'T'), '+', '%2B'), '')
+----
+1	3	["i", "j", "k"]

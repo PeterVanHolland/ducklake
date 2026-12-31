@@ -10209,14 +10209,14 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::FindSnapshot(const BoundAt
 	const string timestamp_condition = bound == SnapshotBound::LOWER_BOUND ? ">" : "<";
 	const string visible_condition = StringUtil::Format(" AND snapshot_id <= %llu", newest_snapshot_id);
 	auto lineage_condition = BranchLineageFilter(chain);
-	// the version column of the head query is not read here, the branch follows it
-	string snapshot_columns = "snapshot_id, schema_version, next_catalog_id, next_file_id";
+	// the columns behind the id, the version column of the head query is not read here, the branch follows it
+	string snapshot_columns = "schema_version, next_catalog_id, next_file_id";
 	if (transaction.GetCatalog().SupportsBranching()) {
 		snapshot_columns += ", NULL, branch_id";
 	}
 	if (unit == "version") {
 		result = Query(StringUtil::Format(R"(
-SELECT %s
+SELECT snapshot_id, %s
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE snapshot_id = %llu%s%s;)",
 		                                  snapshot_columns, ResolveSnapshotVersion(val, newest_snapshot_id),
@@ -10227,9 +10227,21 @@ WHERE snapshot_id = %llu%s%s;)",
 		if (!timestamp.IsNull() && timestamp.GetValue<timestamp_tz_t>() > current_time) {
 			throw InvalidInputException("Cannot time travel to a future timestamp: %s", val.ToString());
 		}
+		auto timestamp_literal = timestamp.DefaultCastAs(LogicalType::VARCHAR).ToSQLString();
+		string snapshot_id = "snapshot_id";
+		if (bound == SnapshotBound::LOWER_BOUND) {
+			// the times of expired snapshots are gone, so the changes start behind the last snapshot before the
+			// timestamp, unless the first one at or after it has that time itself
+			snapshot_id = StringUtil::Format(
+			    R"(CASE WHEN snapshot_time::TIMESTAMPTZ = %s THEN snapshot_id ELSE LEAST(snapshot_id, (
+	SELECT COALESCE(MAX(snapshot_id), -1) + 1
+	FROM {METADATA_CATALOG}.ducklake_snapshot
+	WHERE snapshot_time::TIMESTAMPTZ < %s%s%s)) END)",
+			    timestamp_literal, timestamp_literal, visible_condition, lineage_condition);
+		}
 		result = Query(StringUtil::Format(
 		    R"(
-SELECT %s
+SELECT %s, %s
 FROM {METADATA_CATALOG}.ducklake_snapshot
 WHERE snapshot_id = (
 	SELECT snapshot_id
@@ -10237,8 +10249,8 @@ WHERE snapshot_id = (
 	WHERE snapshot_time::TIMESTAMPTZ %s= %s%s%s
 	ORDER BY snapshot_time::TIMESTAMPTZ %s, snapshot_id %s
 	LIMIT 1)%s;)",
-		    snapshot_columns, timestamp_condition, timestamp.DefaultCastAs(LogicalType::VARCHAR).ToSQLString(),
-		    visible_condition, lineage_condition, timestamp_order, timestamp_order, lineage_condition));
+		    snapshot_id, snapshot_columns, timestamp_condition, timestamp_literal, visible_condition, lineage_condition,
+		    timestamp_order, timestamp_order, lineage_condition));
 	} else {
 		throw InvalidInputException("Unsupported AT clause unit - %s", unit);
 	}

@@ -1,0 +1,68 @@
+# name: test/sql/migration/v20_inlined_delete_user_tables.test
+# description: the migration to 2.0-dev1 leaves a table alone that only starts like an inlined deletion table
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+statement ok
+DELETE FROM dl.t WHERE i < 3
+
+# a copy of the deletion table, whose rows name a data file of the catalog
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_1_backup AS SELECT * FROM meta.ducklake_inlined_delete_1
+
+# rows that name no data file, and a table without a file column
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_archive AS
+SELECT 999::BIGINT AS file_id, range AS row_id, 1::BIGINT AS begin_snapshot FROM range(5)
+
+statement ok
+CREATE TABLE meta.ducklake_inlined_delete_log AS SELECT 3::BIGINT AS begin_snapshot, 'deleted by job 7' AS note
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    AUTOMATIC_MIGRATION TRUE, DATA_INLINING_ROW_LIMIT 10)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+query I
+SELECT COUNT(*) FROM dl.t
+----
+97
+
+query III
+SELECT (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1_backup),
+       (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_archive), (SELECT note FROM meta.ducklake_inlined_delete_log)
+----
+3	5	deleted by job 7
+
+# the step dropped the deletion table of t, an inlined deletion creates it in the shape of 2.0
+statement ok
+DELETE FROM dl.t WHERE i = 5
+
+query II
+SELECT (SELECT COUNT(*) FROM dl.t), (SELECT COUNT(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 0)
+----
+96	1

@@ -285,6 +285,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 	auto snapshot = transaction.GetSnapshot();
 
 	idx_t target_file_size = catalog.GetTargetFileSize(context, table);
+	// unsigned, the target can be above the largest signed size
+	auto size_diff = [&](idx_t file_size) {
+		return MaxValue(file_size, target_file_size) - MinValue(file_size, target_file_size);
+	};
 
 	DuckLakeFileSizeOptions filter_options(options, target_file_size);
 	// FIXME: pass in the sort_data so that list of files is approximately sorted in the same way
@@ -397,9 +401,9 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 					// estimate size of remaining rows
 					file_size *= (1 - candidate.delete_ratio);
 				}
-				const int64_t current_size_diff = NumericCast<int64_t>(current_file_size) - target_file_size;
-				const int64_t merged_size_diff = NumericCast<int64_t>(current_file_size + file_size) - target_file_size;
-				if (current_file_size > 0 && std::abs(merged_size_diff) >= std::abs(current_size_diff)) {
+				const idx_t current_size_diff = size_diff(current_file_size);
+				const idx_t merged_size_diff = size_diff(current_file_size + file_size);
+				if (current_file_size > 0 && merged_size_diff >= current_size_diff) {
 					// adding this file would move away from target_file_size - stop
 					break;
 				}

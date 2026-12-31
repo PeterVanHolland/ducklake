@@ -12,6 +12,7 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "storage/ducklake_log_type.hpp"
+#include "common/ducklake_util.hpp"
 #include "rest/ducklake_rest_server.hpp"
 
 namespace duckdb {
@@ -64,9 +65,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                  Value::UBIGINT(10));
 	config.AddExtensionOption("ducklake_default_version", "Default DuckLake version for new catalogs",
 	                          LogicalType::VARCHAR, Value(), nullptr, SetScope::GLOBAL);
-	auto set_target_file_size = [](ClientContext &, SetScope, Value &parameter) {
+	auto set_target_file_size = [](ClientContext &context, SetScope, Value &parameter) {
 		if (!parameter.IsNull() && !parameter.ToString().empty()) {
-			DBConfig::ParseMemoryLimit(parameter.ToString());
+			DuckLakeUtil::ParseConfigOptionValue(context, "target_file_size", parameter);
 		}
 	};
 	config.AddExtensionOption("ducklake_target_file_size", "Target file size for insertion and compaction",

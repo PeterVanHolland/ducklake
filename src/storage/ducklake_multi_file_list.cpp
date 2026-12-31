@@ -16,10 +16,12 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "storage/ducklake_table_entry.hpp"
@@ -468,6 +470,56 @@ idx_t DuckLakeMultiFileList::GetTotalFileCount() const {
 	return GetFiles().size();
 }
 
+//! Whether DuckDB rates the filter by the distinct values or the NULLs of its column
+static bool RatedByColumnStatistics(const Expression &expr, BaseStatistics &stats) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			if (RatedByColumnStatistics(*child, stats)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().Function().GetName() == "!~~") {
+		return !stats.CanHaveNull();
+	}
+	if (!BoundComparisonExpression::IsComparison(expr) || expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
+		return false;
+	}
+	auto distinct_count = stats.GetDistinctCount();
+	if (distinct_count == 0) {
+		auto value_range = RelationStatisticsHelper::NumericStatsDistinctCount(stats);
+		distinct_count = value_range.IsValid() ? value_range.GetIndex() : 0;
+	}
+	return distinct_count > 1;
+}
+
+idx_t DuckLakeMultiFileList::GetPrunedRecordCount(ClientContext &context, idx_t cardinality) const {
+	lock_guard<mutex> l(file_lock);
+	if (pruned_record_count.IsValid()) {
+		return pruned_record_count.GetIndex();
+	}
+	auto counted_filters = filter_info->Copy();
+	for (auto &entry : filter_info->column_filters) {
+		auto &filter = entry.second;
+		auto column = read_info.table.GetRootField(FieldIndex(filter.column_field_index));
+		auto stats = column ? read_info.table.GetStatistics(context, *column) : nullptr;
+		// DuckDB rates such a filter itself, the files it rules out would count twice
+		if (stats && cardinality > 1 && RatedByColumnStatistics(*filter.table_filter->expr, *stats)) {
+			counted_filters->column_filters.erase(entry.first);
+		}
+	}
+	optional_idx pruned;
+	if (!counted_filters->Empty()) {
+		auto &metadata_manager =
+		    DuckLakeTransaction::Get(context, read_info.table.ParentCatalog()).GetMetadataManager();
+		pruned = metadata_manager.GetPrunedRecordCount(read_info.table, read_info.snapshot, *counted_filters);
+	}
+	pruned_record_count = pruned.IsValid() ? pruned.GetIndex() : 0;
+	return pruned_record_count.GetIndex();
+}
+
 unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &context) const {
 	if (!read_info.CanUseGlobalStats()) {
 		auto stats = read_info.table.GetTableStats(context);
@@ -482,6 +534,9 @@ unique_ptr<NodeStatistics> DuckLakeMultiFileList::GetCardinality(ClientContext &
 		return nullptr;
 	}
 	idx_t cardinality = record_count.GetIndex();
+	if (filter_info && read_info.feeds_join && !IsTransactionLocal(read_info.table_id)) {
+		cardinality -= MinValue(cardinality, GetPrunedRecordCount(context, cardinality));
+	}
 	for (auto &file : transaction_local_files) {
 		cardinality += file.AddedRowCount();
 	}

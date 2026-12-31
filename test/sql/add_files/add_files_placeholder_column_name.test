@@ -1,0 +1,107 @@
+# name: test/sql/add_files/add_files_placeholder_column_name.test
+# description: A file column named like the placeholder of missing fields is not read for them
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_placeholder_column_name')
+
+# a root column that the file does not have
+statement ok
+CREATE TABLE ducklake.root_column(keep INTEGER, l INTEGER)
+
+statement ok
+COPY (SELECT 1 AS keep, 7 AS "__ducklake_unknown_identifier") TO '{DATA_PATH}/placeholder_root.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'root_column', '{DATA_PATH}/placeholder_root.parquet',
+	allow_missing => true, ignore_extra_columns => true)
+
+query II
+SELECT * FROM ducklake.root_column
+----
+1	NULL
+
+# a struct field that the file does not have
+statement ok
+CREATE TABLE ducklake.struct_field(s STRUCT(keep INTEGER, l INTEGER))
+
+statement ok
+COPY (SELECT {'keep': 1, '__ducklake_unknown_identifier': 7} AS s) TO '{DATA_PATH}/placeholder_struct.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'struct_field', '{DATA_PATH}/placeholder_struct.parquet',
+	allow_missing => true, ignore_extra_columns => true)
+
+query I
+SELECT s FROM ducklake.struct_field
+----
+{'keep': 1, 'l': NULL}
+
+# a column added after the file, with the name in another case
+statement ok
+CREATE TABLE ducklake.added_later(keep INTEGER)
+
+statement ok
+COPY (SELECT 1 AS keep, 7 AS "__DuckLake_Unknown_Identifier") TO '{DATA_PATH}/placeholder_added_later.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'added_later', '{DATA_PATH}/placeholder_added_later.parquet',
+	ignore_extra_columns => true)
+
+statement ok
+ALTER TABLE ducklake.added_later ADD COLUMN l INTEGER
+
+query II
+SELECT * FROM ducklake.added_later
+----
+1	NULL
+
+query I
+SELECT count(*) FROM ducklake.added_later WHERE l IS NULL
+----
+1
+
+# a hive partition column takes its value from the path
+statement ok
+CREATE TABLE ducklake.hive_column(keep INTEGER, part INTEGER)
+
+statement ok
+ALTER TABLE ducklake.hive_column SET PARTITIONED BY (part)
+
+statement ok
+COPY (SELECT 1 AS keep, 7 AS "__ducklake_unknown_identifier", 5 AS part)
+TO '{DATA_PATH}/placeholder_hive' (FORMAT parquet, PARTITION_BY (part))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'hive_column', '{DATA_PATH}/placeholder_hive/part=5/data_0.parquet',
+	ignore_extra_columns => true)
+
+query II
+SELECT * FROM ducklake.hive_column
+----
+1	5
+
+# the file also has the next candidate
+statement ok
+CREATE TABLE ducklake.both_names(keep INTEGER, l INTEGER)
+
+statement ok
+COPY (SELECT 1 AS keep, 7 AS "__ducklake_unknown_identifier", 8 AS "__ducklake_unknown_identifier_1")
+TO '{DATA_PATH}/placeholder_both.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'both_names', '{DATA_PATH}/placeholder_both.parquet',
+	allow_missing => true, ignore_extra_columns => true)
+
+query II
+SELECT * FROM ducklake.both_names
+----
+1	NULL

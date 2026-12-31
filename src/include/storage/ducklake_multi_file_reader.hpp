@@ -17,6 +17,8 @@ class DuckLakeMultiFileList;
 struct DuckLakeDeleteMap;
 class DuckLakeFieldData;
 struct DuckLakeInlinedTableInfo;
+struct ColumnFilterInfo;
+struct DuckLakeColumnStats;
 
 struct DuckLakeMultiFileReaderGlobalState : public MultiFileReaderGlobalState {
 	DuckLakeMultiFileReaderGlobalState(const MultiFileList &file_list_p, optional_idx deletion_scan_snapshot_col_p,
@@ -111,6 +113,8 @@ public:
 	//! The columns of a committed inlined table, throws if the table does not exist at its schema version
 	static vector<MultiFileColumnDefinition> GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 	                                                                const DuckLakeInlinedTableInfo &inlined_table);
+	static bool CanSkipFileByStatistics(const DuckLakeColumnStats &column_stats, const ColumnFilterInfo &column_filter,
+	                                    ClientContext &context);
 
 private:
 	shared_ptr<BaseFileReader> TryCreateInlinedDataReader(const OpenFileInfo &file);

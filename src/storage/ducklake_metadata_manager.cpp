@@ -7164,7 +7164,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	// a column created with an overridden type is cast back like on any other database
 	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, type);
 	bool type_overridden = GetMetadataProfile().column_type_overrides.count(storage_type.id());
-	if (!type_overridden && IsDuckDBMetadataType(metadata_type)) {
+	if (!type_overridden && storage_type == type && IsDuckDBMetadataType(metadata_type)) {
 		// older versions stored struct fields in the order of an ALTER, which a cast by field name restores
 		return DuckLakeTypes::IsNested(type) ? "CAST(" + column + " AS " + type.ToString() + ")" : column;
 	}
@@ -7176,6 +7176,12 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
 	if (storage_type != type) {
 		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
+		if (!type_overridden && !TypeIsNativelySupported(type) && IsDuckDBMetadataType(metadata_type)) {
+			// the profile creates another column type, a column of the type itself holds the values
+			auto type_name = type.ToString();
+			expression = StringUtil::Format("CASE WHEN typeof(%s) = %s THEN CAST(%s AS %s) ELSE %s END", column,
+			                                SQLString(type_name), column, type_name, expression);
+		}
 	}
 	return expression;
 }
@@ -7220,15 +7226,17 @@ string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) 
 
 string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
 	auto column_type = DuckLakeTypes::FromColumnInfo(col);
+	// the type of the values that are written: a VARIANT that is not natively supported is stored as its bytes, also
+	// inside a nested type
+	auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
 	if (!TypeIsNativelySupported(column_type)) {
 		// scalars including VARIANT get a backend type, nested types are stored as text
-		auto storage_type = DuckLakeUtil::GetInlinedStorageType(*this, column_type);
 		if (!storage_type.IsNested()) {
 			return GetColumnTypeInternal(storage_type);
 		}
 		return "VARCHAR";
 	}
-	return GetColumnTypeInternal(column_type);
+	return GetColumnTypeInternal(storage_type);
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableNameFor(idx_t table_id, idx_t schema_version, idx_t branch_id) {

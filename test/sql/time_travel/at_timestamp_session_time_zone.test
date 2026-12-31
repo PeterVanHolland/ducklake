@@ -1,0 +1,153 @@
+# name: test/sql/time_travel/at_timestamp_session_time_zone.test
+# description: AT (TIMESTAMP => ...) reads a timestamp in the session time zone also after it changed in a transaction
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+require icu
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/at_timestamp_session_time_zone')
+
+statement ok
+CREATE TABLE lake.t (id INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+BEGIN
+
+# the first query of the transaction creates the metadata connection with the UTC time zone
+query I
+SELECT count(*) FROM lake.t
+----
+1
+
+# east of UTC, the local time read as UTC would lie in the future
+statement ok
+SET TimeZone = 'Asia/Kolkata'
+
+query I
+SELECT id FROM lake.t AT (TIMESTAMP => strftime(now(), '%Y-%m-%d %H:%M:%S.%f'))
+----
+1
+
+# west of UTC, the local time read as UTC would lie before the first snapshot, a fixed offset avoids DST gaps
+statement ok
+SET TimeZone = 'Etc/GMT+8'
+
+query I
+SELECT id FROM lake.t AT (TIMESTAMP => strftime(now(), '%Y-%m-%d %H:%M:%S.%f'))
+----
+1
+
+# the same text names another instant in another time zone, so the cached snapshot does not apply
+statement ok
+SET VARIABLE local_now = strftime(now(), '%Y-%m-%d %H:%M:%S.%f')
+
+query I
+SELECT id FROM lake.t AT (TIMESTAMP => getvariable('local_now'))
+----
+1
+
+statement ok
+SET TimeZone = 'Asia/Kolkata'
+
+statement error
+SELECT id FROM lake.t AT (TIMESTAMP => getvariable('local_now'))
+----
+No snapshot found at timestamp
+
+statement ok
+ROLLBACK
+
+# a REST client attaches no metadata catalog, so the snapshot times cannot be set there
+statement ok
+SET VARIABLE direct_attach = [NOT starts_with('{DUCKLAKE_CONNECTION}', 'rest:')]
+
+foreach direct_attach <variable:direct_attach>
+
+onlyif direct_attach=true
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET snapshot_time = TIMESTAMPTZ '2020-01-01 12:00:00+00'
+
+onlyif direct_attach=true
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+onlyif direct_attach=true
+statement ok
+UPDATE __ducklake_metadata_lake.ducklake_snapshot SET snapshot_time = TIMESTAMPTZ '2020-01-01 18:00:00+00'
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot)
+
+onlyif direct_attach=true
+statement ok
+SET TimeZone = 'UTC'
+
+onlyif direct_attach=true
+statement ok
+BEGIN
+
+onlyif direct_attach=true
+query I
+SELECT count(*) FROM lake.t
+----
+2
+
+onlyif direct_attach=true
+statement ok
+SET TimeZone = 'America/Los_Angeles'
+
+# 13:00 in Los Angeles lies behind the second insert, read as UTC it lies before it
+onlyif direct_attach=true
+query I
+SELECT count(*) FROM lake.t AT (TIMESTAMP => TIMESTAMP '2020-01-01 13:00:00')
+----
+2
+
+onlyif direct_attach=true
+statement ok
+ROLLBACK
+
+onlyif direct_attach=true
+statement ok
+COPY (SELECT range AS x FROM range(10)) TO '{TEST_DIR}/{BASE_TEST_NAME}.parquet'
+
+onlyif direct_attach=true
+statement ok
+BEGIN
+
+# 05:00 in Los Angeles is the instant 13:00 UTC, which lies before the second insert
+onlyif direct_attach=true
+query I
+SELECT count(*) FROM lake.t AT (TIMESTAMP => TIMESTAMP '2020-01-01 05:00:00')
+----
+1
+
+# a filter query does not inherit the time zone, its AT clause reads in the one the transaction began with
+onlyif direct_attach=true
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/{BASE_TEST_NAME}.parquet',
+    'filter_query': 'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT
+    FROM lake.t AT (TIMESTAMP => TIMESTAMP ''2020-01-01 13:00:00'')'}])
+----
+2
+
+onlyif direct_attach=true
+statement ok
+ROLLBACK
+
+endloop
+
+statement ok
+RESET TimeZone

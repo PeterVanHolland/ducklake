@@ -33,6 +33,12 @@ INSERT INTO ducklake.t VALUES (2)
 ----
 The sort keys of table t use database
 
+# an update sorts the rows it writes like an insert
+statement error
+UPDATE ducklake.t SET id = 5
+----
+The sort keys of table t use database
+
 statement error
 CREATE TABLE ducklake.t2 SORTED BY (nextval('seq')) AS SELECT 1 AS id
 ----

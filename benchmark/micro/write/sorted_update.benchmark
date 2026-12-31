@@ -1,0 +1,25 @@
+# name: benchmark/micro/write/sorted_update.benchmark
+# description: UPDATE the sort key of 2M of the 5M rows of a SORTED BY table with 4MB target files, including the commit
+# group: [write]
+
+name Sorted Update
+group micro
+subgroup write
+
+require ducklake
+
+require parquet
+
+argument work sorted_update_work
+
+include benchmark/micro/fixtures/sorted.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+run
+UPDATE lake.probe SET k = (k * 7907) % 5000000 WHERE k % 5 < 2;
+
+result_query II
+SELECT count(*), sum(k) FROM lake.probe
+----
+5000000	12499998500000

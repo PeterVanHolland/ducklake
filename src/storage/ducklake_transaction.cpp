@@ -909,6 +909,21 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetQuerySchemaCacheEnt
 	return schema_pins->GetQueryEntry(GetActiveQuery(), schema_version);
 }
 
+void DuckLakeTransaction::PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	schema_pins->Pin(std::move(entry));
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeTransaction::KeepLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read,
+                                               unique_ptr<DuckLakeCatalogSet> catalog_set, idx_t catalog_version) {
+	return schema_pins->KeepLocal(schema_version, expirable_read, std::move(catalog_set), catalog_version);
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeTransaction::GetLocalSchemaCacheEntry(idx_t schema_version,
+                                                                                   bool expirable_read) {
+	return schema_pins->GetLocal(schema_version, expirable_read);
+}
+
 void DuckLakeTransaction::ClearSchemaCachePins() {
 	schema_pins->Clear();
 }
@@ -937,6 +952,7 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 			    "Cannot commit: %s ended with an error in this transaction, which was rolled back", function_name);
 		}
 	}
+	SetAppliesCommit();
 	if (connection) {
 		GetConnection();
 	}
@@ -1785,6 +1801,14 @@ void DuckLakeTransaction::SetFilesOwnedByClient() {
 
 bool DuckLakeTransaction::FilesOwnedByClient() const {
 	return state->files_owned_by_client;
+}
+
+void DuckLakeTransaction::SetAppliesCommit() {
+	applies_commit = true;
+}
+
+bool DuckLakeTransaction::AppliesCommit() const {
+	return applies_commit;
 }
 
 DuckLakeCommitOutcome DuckLakeTransaction::GetCommitOutcome() const {
@@ -3459,6 +3483,13 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpirableSnapshotsInternal(con
 			}
 		}
 	}
+	if (!GetMetadataManager().CommitsEachStatement()) {
+		// an expiry in the metadata transaction keeps the snapshot this transaction reads at
+		lock_guard<mutex> guard(snapshot_lock);
+		if (snapshot) {
+			protected_snapshots.insert(snapshot->snapshot_id);
+		}
+	}
 	auto lineage_filter = filter;
 	if (ducklake_catalog.SupportsBranching()) {
 		// an expiry removes snapshots of the attached branch alone, other branches number theirs alike
@@ -3572,8 +3603,14 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 	if (!expired.empty()) {
 		if (!metadata_manager.CommitsEachStatement()) {
 			// set first, a failure part way leaves some of the snapshots deleted
-			lock_guard<mutex> guard(maintenance_lock);
-			expired_in_metadata_transaction = true;
+			{
+				lock_guard<mutex> guard(maintenance_lock);
+				expired_in_metadata_transaction = true;
+			}
+			lock_guard<mutex> guard(snapshot_lock);
+			for (auto &snapshot : expired) {
+				expired_snapshot_ids.insert(snapshot.id);
+			}
 		}
 		// the commit deletes the inlined rows, after its snapshot or after it committed
 		metadata_manager.DeleteSnapshots(expired, !metadata_manager.CommitsEachStatement());
@@ -3604,10 +3641,6 @@ vector<DuckLakeSnapshotInfo> DuckLakeTransaction::ExpireSnapshotsNow(const DuckL
 		metadata_manager.ClearRewriteSnapshotsMemo();
 		// the transaction resolved versions it has expired since, and the gap changes what a timestamp reaches
 		lock_guard<mutex> guard(snapshot_lock);
-		if (!metadata_manager.CommitsEachStatement()) {
-			// a catalog that commits each statement deletes them when the transaction commits
-			expired_snapshot_ids.insert(expired_ids.begin(), expired_ids.end());
-		}
 		for (auto entry = snapshot_cache.begin(); entry != snapshot_cache.end();) {
 			auto &unit = StructType::GetChildName(entry->first.type(), 0);
 			if (expired_ids.find(entry->second.snapshot_id) != expired_ids.end() || unit == "timestamp") {
@@ -3648,6 +3681,18 @@ void DuckLakeTransaction::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 bool DuckLakeTransaction::ExpiredSnapshotsInMetadataTransaction() {
 	lock_guard<mutex> guard(maintenance_lock);
 	return expired_in_metadata_transaction;
+}
+
+bool DuckLakeTransaction::ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id) {
+	lock_guard<mutex> guard(snapshot_lock);
+	return expired_snapshot_ids.find(snapshot_id) != expired_snapshot_ids.end();
+}
+
+idx_t DuckLakeTransaction::ExpiredSnapshotCountInMetadataTransaction(idx_t first_snapshot, idx_t last_snapshot) {
+	D_ASSERT(first_snapshot <= last_snapshot);
+	lock_guard<mutex> guard(snapshot_lock);
+	return NumericCast<idx_t>(std::distance(expired_snapshot_ids.lower_bound(first_snapshot),
+	                                        expired_snapshot_ids.upper_bound(last_snapshot)));
 }
 
 bool DuckLakeTransaction::WroteMetadata() {

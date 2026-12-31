@@ -1,0 +1,68 @@
+# name: test/sql/quack/table_stats_expired_snapshot.test
+# description: The estimated size of a table on Quack fails after another client expired the snapshot of the read
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/table_stats_expired_snapshot', DATA_INLINING_ROW_LIMIT 0
+)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+INSERT INTO lake.keep VALUES (1)
+
+statement ok
+CREATE TABLE lake.est AS SELECT range AS id FROM range(40)
+
+# a second attach keeps its catalog when the first one drops the table and expires
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS reader
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM reader.keep
+----
+1
+
+statement ok
+DROP TABLE lake.est
+
+statement ok
+INSERT INTO lake.keep VALUES (2)
+
+statement ok
+SET VARIABLE old_snapshots = (
+	SELECT list(snapshot_id) FROM ducklake_snapshots('lake')
+	WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => getvariable('old_snapshots'))
+
+# the table is gone from the statistics that the catalog holds now
+statement error con1
+SELECT estimated_size FROM duckdb_tables() WHERE database_name = 'reader' AND table_name = 'est'
+----
+<REGEX>:.*Failed to get table record counts.*has been expired by another connection.*
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM reader.keep
+----
+2

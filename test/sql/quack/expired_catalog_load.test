@@ -1,0 +1,87 @@
+# name: test/sql/quack/expired_catalog_load.test
+# description: A Quack transaction whose catalog another connection expired gets an error, not a catalog without a table
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	DATA_PATH '{DATA_PATH}/expired_catalog_load', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE lake.dropped (i INTEGER)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+2
+
+statement ok con2
+SET VARIABLE old_snapshots = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok con2
+DROP TABLE lake.dropped
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => getvariable('old_snapshots'))
+
+statement error con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake'
+----
+1
+
+# a transaction that only writes commits when its snapshot is expired and its schema version stays
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT id FROM ducklake_current_snapshot('lake')
+
+statement ok con2
+SET VARIABLE writer_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok con2
+INSERT INTO lake.keep VALUES (1)
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [getvariable('writer_snapshot')])
+
+query I con2
+SELECT count(*) FROM ducklake_snapshots('lake') WHERE snapshot_id = getvariable('writer_snapshot')
+----
+0
+
+statement ok con1
+INSERT INTO lake.keep VALUES (2)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM lake.keep ORDER BY i
+----
+1
+2

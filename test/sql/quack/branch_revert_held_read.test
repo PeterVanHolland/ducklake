@@ -93,7 +93,7 @@ ORDER BY snapshot_id
 # what a request of the lake reads
 statement ok
 CREATE MACRO request_name(query) AS CASE
-    WHEN query LIKE '%BEGIN TRANSACTION;%COMMIT;%' THEN 'batch'
+    WHEN query LIKE '%BEGIN TRANSACTION;%COMMIT;%' AND NOT contains(query, 'ducklake_snapshot_check') THEN 'batch'
     WHEN query LIKE '%STRING_AGG(changes_made%' THEN 'conflict read'
     WHEN query LIKE '%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id) FROM %' THEN 'head of main'
     WHEN query LIKE '%SELECT c.changes_made, c.author, c.commit_message, c.commit_extra_info,%' THEN 'commit'
@@ -597,10 +597,10 @@ SELECT waited()
 ----
 columns 1
 
-# the read of the two snapshot rows of the commit of t3 waits, the row of the commit goes by hand
-set variable held ducklake_snapshot
+# the conflict read of the commit of the revert of t3 waits, the row of snapshot 18 goes by hand
+set variable held ducklake_table_stats
 
-set variable read 4
+set variable read 1
 
 include test/template/branch_revert_held_read_round.test_template
 
@@ -616,7 +616,7 @@ CALL ducklake_revert('lake', 18)
 ----
 main	t3	2	0	0
 
-# the read that waited returned both rows, the read of the commit misses one
+# the call had read the two rows, its commit reads them again and misses one
 onlyif threadid=0
 statement error
 COMMIT
@@ -629,7 +629,7 @@ statement ok
 
 onlyif threadid=1
 statement ok
-FROM on_server(free_reads('ducklake_snapshot'))
+FROM on_server(free_reads('ducklake_table_stats'))
 
 onlyif threadid=1
 statement ok
@@ -649,11 +649,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the row goes while its read waits
+# the row goes behind the last listing of the call
 query T
 SELECT waited()
 ----
-snapshot rows 1
+conflict read 1
 
 # snapshot 2 created t2, a call for it alone is refused by that change
 statement error
@@ -931,7 +931,7 @@ head of main 1
 # the conflict read of the commit of the revert of t13 waits, main deletes a row the commit inserted
 set variable held ducklake_snapshot
 
-set variable read 6
+set variable read 16
 
 include test/template/branch_revert_held_read_round.test_template
 

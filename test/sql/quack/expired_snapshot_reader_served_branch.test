@@ -1,0 +1,86 @@
+# name: test/sql/quack/expired_snapshot_reader_served_branch.test
+# description: A REST request that carries its snapshot looks at the served branch behind its last read on Quack
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require json
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+# dev continues from snapshot 2 of main and holds a file of its own
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t VALUES (2)
+
+statement ok
+SET VARIABLE uri = (SELECT listen_uri FROM ducklake_rest_serve('dev'))
+
+statement ok
+SET VARIABLE head = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request(getvariable('uri'), 'GET', '/v1/dev/snapshots/latest', ''))
+
+statement ok
+SET VARIABLE fork = (SELECT response->>'$.snapshot'
+    FROM ducklake_rest_request(getvariable('uri'), 'GET', '/v1/dev/snapshots/at?unit=version&value=2', ''))
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query I
+SELECT status FROM ducklake_rest_request(getvariable('uri'), 'POST', '/v1/dev/tables/1/scan',
+    '{"snapshot": ' || getvariable('head') || '}')
+----
+200
+
+query I
+SELECT arg_max(regexp_extract(query, '\.(ducklake_[a-z_]+)', 1), timestamp) FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+ducklake_branch
+
+# the snapshot of main is looked up without the head
+query I
+SELECT status FROM ducklake_rest_request(getvariable('uri'), 'POST', '/v1/dev/tables/1/scan',
+    '{"snapshot": ' || getvariable('fork') || '}')
+----
+200
+
+query II
+SELECT arg_max(regexp_extract(query, '\.(ducklake_[a-z_]+)', 1), timestamp),
+    count(*) FILTER (WHERE contains(query, 'WHERE snapshot_id IN (2)')) > 0
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+ducklake_branch	true
+
+statement ok
+CALL disable_logging()
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('uri'), '^(.*://[^/]+)', 1))
+
+statement ok
+DETACH dev
+
+statement ok
+DETACH lake

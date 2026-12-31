@@ -159,6 +159,13 @@ public:
 	//! Pins the entry and returns the entry that the query reads for the schema version, the first it pinned
 	shared_ptr<DuckLakeSchemaCacheEntry> Pin(transaction_t query, idx_t schema_version,
 	                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Pins an entry that is not the one a query reads for its schema version
+	void Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Keeps incomplete catalogs local to this transaction
+	shared_ptr<DuckLakeSchemaCacheEntry> KeepLocal(idx_t schema_version, bool expirable_read,
+	                                               unique_ptr<DuckLakeCatalogSet> catalog_set, idx_t catalog_version);
+	//! A catalog loaded for an older schema version cannot serve the read of a snapshot
+	shared_ptr<DuckLakeSchemaCacheEntry> GetLocal(idx_t schema_version, bool expirable_read);
 	//! Clear all pinned schema cache entries for this pin state.
 	void Clear();
 
@@ -174,6 +181,7 @@ private:
 	transaction_t entries_query = MAXIMUM_QUERY_ID;
 	//! One entry per schema version, so that the catalog entries and the catalog version of a query are of one set
 	unordered_map<idx_t, shared_ptr<DuckLakeSchemaCacheEntry>> query_entries;
+	map<pair<idx_t, bool>, shared_ptr<DuckLakeSchemaCacheEntry>> local_entries;
 };
 
 enum class InlinedDeletionCacheResult { EXISTS, DOES_NOT_EXIST, UNKNOWN };
@@ -526,7 +534,9 @@ public:
 	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
 	                                                   DuckLakeCatalogSet &schema);
 	//! Return the schema for the given snapshot - loading it if it is not yet loaded
-	DuckLakeCatalogSet &GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
+	//! expirable_read is false for the catalog of an older schema version, which outlives its snapshots
+	DuckLakeCatalogSet &GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                         bool expirable_read = true);
 	//! The catalog version of the set that GetSchemaForSnapshot returns
 	idx_t GetSchemaCatalogVersion(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 
@@ -585,7 +595,7 @@ private:
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
-	                                                         DuckLakeSnapshot snapshot);
+	                                                         DuckLakeSnapshot snapshot, bool expirable_read = true);
 	//! Loads the stats of the snapshot, or of the given tables, into the object cache and returns those of the table
 	shared_ptr<DuckLakeTableStatsCacheEntry> LoadTableStats(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
 	                                                        TableIndex table_id, DuckLakeCatalogSet &catalog_set,
@@ -598,7 +608,8 @@ private:
 	string StatsLoadKey(const DuckLakeSnapshot &snapshot) const;
 	string RecordCountCacheKey(idx_t snapshot_id) const;
 	string NetRowCountCacheKey(TableIndex table_id) const;
-	string SchemaCacheKey(idx_t schema_version) const;
+	//! whole is false for the catalog of an older schema version that lost rows with its snapshots
+	string SchemaCacheKey(idx_t schema_version, bool whole = true) const;
 	ObjectCache &GetObjectCacheInstance();
 	//! A load in progress, which the callers that miss what it loads wait for
 	struct SharedLoad {

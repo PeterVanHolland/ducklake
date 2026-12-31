@@ -56,6 +56,49 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 	return std::move(result);
 }
 
+unique_ptr<QueryResult> QuackMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+                                                                optional_idx start_snapshot) {
+	// the read and the lookup of its snapshots share one server transaction
+	auto snapshot_ids = GetExpirableSnapshots(snapshot, start_snapshot);
+	bool counted = ChangeFeedCanShrink(snapshot, start_snapshot);
+	if (snapshot_ids.empty() && !counted) {
+		return DuckLakeMetadataManager::Query(snapshot, query);
+	}
+	string expired_cases;
+	for (auto snapshot_id : snapshot_ids) {
+		expired_cases += StringUtil::Format(
+		    "\n\tWHEN count(*) FILTER (snapshot_id = %llu) = 0"
+		    "\n\t\tTHEN error('Snapshot %llu of the DuckLake catalog has been expired by another connection')",
+		    snapshot_id, snapshot_id);
+	}
+	if (counted) {
+		auto start_id = start_snapshot.GetIndex();
+		expired_cases += StringUtil::Format("\n\tWHEN (%s) < %llu\n\t\tTHEN error('%s')",
+		                                    ChangeFeedSnapshotCountQuery(start_id, snapshot.snapshot_id),
+		                                    GetFirstChangeFeedSnapshotCount(start_id, snapshot.snapshot_id),
+		                                    ExpiredChangeFeedSnapshotMessage(start_id, snapshot.snapshot_id));
+	}
+	SubstituteTransactionPlaceholders(snapshot, query);
+	if (snapshot_ids.empty()) {
+		// a range without an end to look up sends its count alone
+		query = StringUtil::Format("SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END);\n%s;", expired_cases,
+		                           query);
+		return ExecuteInTransaction(query);
+	}
+	query =
+	    StringUtil::Format(R"(SET VARIABLE ducklake_snapshot_check = (SELECT CASE%s END
+	FROM {METADATA_CATALOG}.ducklake_snapshot WHERE snapshot_id IN (%s)%s);
+%s;)",
+	                       expired_cases, StringUtil::Join(snapshot_ids, ", ", [](idx_t id) { return to_string(id); }),
+	                       BranchLineageFilter(), query);
+	return ExecuteInTransaction(query);
+}
+
+void QuackMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	// the server commits each statement on its own, so an expiry can remove a snapshot between two lookups
+	VerifySnapshotsRemain(snapshot, start_snapshot);
+}
+
 unique_ptr<QueryResult> QuackMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	// the server commits each statement on its own, so the statements run in a server transaction
 	SubstituteTransactionPlaceholders(snapshot, query);

@@ -51,6 +51,8 @@ CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%SELECT data.data_file_id, del.delete_file_id, data.record_count,%' THEN 'delete map'
     WHEN query LIKE '%SELECT data.data_file_id, data.path AS data_path, data.path_is_relative%' THEN 'table files'
     WHEN regexp_matches(query, 'ducklake.?_inlined.?_delete.?_') THEN 'inlined deletion tables'
+    WHEN query LIKE '%SELECT snapshot_id FROM %ducklake_snapshot WHERE snapshot_id IN (%' THEN 'snapshot lookup'
+    WHEN query LIKE '%SELECT count(*) FROM %ducklake_snapshot WHERE snapshot_id BETWEEN %' THEN 'snapshot count'
     ELSE query END
 
 # a call that passes, the transaction is rolled back
@@ -88,19 +90,23 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 # the reads of its delete and of its scans of the table end the seventeen reads of these kinds, none lists the branches
 query TII
 SELECT (list(call_read(query) ORDER BY timestamp))[-4:],
-    count(*) FILTER (WHERE call_read(query) NOT IN (query, 'inlined deletion tables')),
+    count(*) FILTER (WHERE call_read(query)
+        NOT IN (query, 'inlined deletion tables', 'snapshot lookup', 'snapshot count')),
     count(*) FILTER (WHERE call_read(query) = 'branch rows')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 [statistics, delete map, table files, table files]	17	0
 
 # no statement is of another kind, a Postgres or a Quack catalog lists its inlined deletion tables once beside them
-query II
+# a Quack catalog looks up the snapshot behind that listing and counts the snapshots of the feed once ahead of them
+query IIII
 SELECT count(*) FILTER (WHERE call_read(query) = query),
-    count(*) FILTER (WHERE call_read(query) = 'inlined deletion tables') <= 1
+    count(*) FILTER (WHERE call_read(query) = 'inlined deletion tables') <= 1,
+    count(*) FILTER (WHERE call_read(query) = 'snapshot lookup') <= 1,
+    count(*) FILTER (WHERE call_read(query) = 'snapshot count') <= 1
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-0	true
+0	true	true	true
 
 # the four lists of insertions are one statement, so are the three lists of deletions
 statement ok

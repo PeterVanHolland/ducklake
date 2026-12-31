@@ -305,6 +305,32 @@ void DuckLakeSchemaPinState::Clear() {
 	lock_guard<mutex> guard(lock);
 	pins.clear();
 	query_entries.clear();
+	local_entries.clear();
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::KeepLocal(idx_t schema_version, bool expirable_read,
+                                                                       unique_ptr<DuckLakeCatalogSet> catalog_set,
+                                                                       idx_t catalog_version) {
+	auto entry = make_shared_ptr<DuckLakeSchemaCacheEntry>(std::move(catalog_set), catalog_version);
+	lock_guard<mutex> guard(lock);
+	// the first catalog of a key stays, scans of the transaction hold its entries
+	return local_entries.emplace(make_pair(schema_version, expirable_read), std::move(entry)).first->second;
+}
+
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeSchemaPinState::GetLocal(idx_t schema_version, bool expirable_read) {
+	lock_guard<mutex> guard(lock);
+	auto entry = local_entries.find(make_pair(schema_version, true));
+	if (entry == local_entries.end() && !expirable_read) {
+		entry = local_entries.find(make_pair(schema_version, false));
+	}
+	return entry == local_entries.end() ? nullptr : entry->second;
+}
+
+void DuckLakeSchemaPinState::Pin(shared_ptr<DuckLakeSchemaCacheEntry> entry) {
+	D_ASSERT(entry);
+	lock_guard<mutex> guard(lock);
+	auto *raw = entry.get();
+	pins.emplace(raw, std::move(entry));
 }
 
 void DuckLakeSchemaPinState::SetQuery(transaction_t query) {
@@ -582,22 +608,37 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
-			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
+			// the lookup serves an older version: where an expiry can show, it takes the set that is left
+			bool expirable_read = !transaction.GetMetadataManager().ShowsConcurrentCommits();
+			auto &current_set = GetSchemaForSnapshot(transaction, transaction.GetSnapshot(), expirable_read);
+			auto current = current_set.GetEntryById(table_id);
 			if (current) {
 				return &current->Cast<DuckLakeTableEntry>();
 			}
 		}
 	}
 	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
-	auto entry = GetEntryById(transaction, snapshot, table_id);
+	auto entry = GetSchemaForSnapshot(transaction, snapshot, false).GetEntryById(table_id);
 	if (!entry) {
+		// a catalog that another transaction loaded can miss a table that this one still sees
+		auto local_entry = transaction.GetLocalSchemaCacheEntry(snapshot.schema_version, false);
+		if (!local_entry) {
+			local_entry = transaction.KeepLocalSchemaCacheEntry(snapshot.schema_version, false,
+			                                                    LoadSchemaForSnapshot(transaction, snapshot),
+			                                                    GetNewUncommittedCatalogVersion());
+		}
+		entry = local_entry->catalog_set.GetEntryById(table_id);
+	}
+	if (!entry) {
+		// an expiry removes a dropped table together with the snapshots that saw it
+		transaction.GetMetadataManager().VerifySnapshotData(transaction.GetSnapshot());
 		return nullptr;
 	}
 	return &entry->Cast<DuckLakeTableEntry>();
 }
 
-shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction,
-                                                                          DuckLakeSnapshot snapshot) {
+shared_ptr<DuckLakeSchemaCacheEntry>
+DuckLakeCatalog::GetSchemaCacheEntry(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, bool expirable_read) {
 	// a query keeps the set it read first, another connection can drop that set from the cache meanwhile
 	auto query_entry = transaction.GetQuerySchemaCacheEntry(snapshot.schema_version);
 	if (query_entry) {
@@ -605,28 +646,64 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	}
 	auto &cache = GetObjectCacheInstance();
 	auto key = SchemaCacheKey(snapshot.schema_version);
+	auto older_key = SchemaCacheKey(snapshot.schema_version, false);
+	// a client reads what an expiry left of its snapshot, also beside the whole set of an older transaction
+	bool client_read =
+	    expirable_read && !transaction.AppliesCommit() && transaction.GetMetadataManager().ReadsClientSnapshot();
+	expirable_read = expirable_read && !client_read;
+	// a set that is not whole is no entry of a query, it serves lookups of older versions or its own transaction
+	auto get_partial = [&]() {
+		auto partial = expirable_read ? nullptr : cache.Get<DuckLakeSchemaCacheEntry>(older_key);
+		if (partial) {
+			transaction.PinSchemaCacheEntry(partial);
+			return partial;
+		}
+		return transaction.GetLocalSchemaCacheEntry(snapshot.schema_version, expirable_read);
+	};
 	auto cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
-	if (!cached) {
+	if (!cached || (client_read && cache.Get<DuckLakeSchemaCacheEntry>(older_key))) {
+		auto partial = get_partial();
+		if (partial) {
+			return partial;
+		}
 		// a caller that misses the version while it loads waits for that load, then looks again before it loads
 		SharedLoadGuard shared_load(*this, key);
 		cached = cache.Get<DuckLakeSchemaCacheEntry>(key);
 		if (!cached) {
+			partial = get_partial();
+			if (partial) {
+				return partial;
+			}
 			auto catalog_set = LoadSchemaForSnapshot(transaction, snapshot);
+			bool whole = transaction.GetMetadataManager().VerifyCatalogData(snapshot, expirable_read);
+			if (!whole && (expirable_read || transaction.ExpiredSnapshotsInMetadataTransaction())) {
+				// a snapshot reads only a whole catalog and a rollback of the expiry brings rows back
+				return transaction.KeepLocalSchemaCacheEntry(snapshot.schema_version, expirable_read,
+				                                             std::move(catalog_set), GetNewUncommittedCatalogVersion());
+			}
+			auto &entry_key = whole ? key : older_key;
 			lock_guard<mutex> guard(cache_entries_lock);
-			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(key, std::move(catalog_set),
+			cached = cache.GetOrCreate<DuckLakeSchemaCacheEntry>(entry_key, std::move(catalog_set),
 			                                                     GetNewUncommittedCatalogVersion());
-			TrackCacheEntry(key, cached);
+			TrackCacheEntry(entry_key, cached);
+			if (!whole) {
+				transaction.PinSchemaCacheEntry(cached);
+				return cached;
+			}
 		}
 	}
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
-DuckLakeCatalogSet &DuckLakeCatalog::GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
-	return GetSchemaCacheEntry(transaction, snapshot)->catalog_set;
+DuckLakeCatalogSet &DuckLakeCatalog::GetSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+                                                          bool expirable_read) {
+	return GetSchemaCacheEntry(transaction, snapshot, expirable_read)->catalog_set;
 }
 
 idx_t DuckLakeCatalog::GetSchemaCatalogVersion(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot) {
-	return GetSchemaCacheEntry(transaction, snapshot)->catalog_version;
+	// the version names a set and reads none: where an expiry can show, it takes the set that is left
+	bool expirable_read = !transaction.GetMetadataManager().ShowsConcurrentCommits();
+	return GetSchemaCacheEntry(transaction, snapshot, expirable_read)->catalog_version;
 }
 
 //! `parent_path` is the quoted path of the enclosing column (e.g. "s"), empty for a top-level column
@@ -1289,7 +1366,10 @@ optional_idx DuckLakeCatalog::GetTableNetRowCount(DuckLakeTransaction &transacti
 	auto snapshot = transaction.GetSnapshot();
 	auto key = NetRowCountCacheKey(table.GetTableId());
 	auto cached = GetObjectCacheInstance().Get<DuckLakeTableNetRowCountCacheEntry>(key);
-	if (cached && cached->snapshot_id == snapshot.snapshot_id) {
+	// a catalog that commits each statement can lose the snapshot to another connection, so the count is read again
+	if (cached && cached->snapshot_id == snapshot.snapshot_id &&
+	    !transaction.GetMetadataManager().CommitsEachStatement()) {
+		transaction.GetMetadataManager().VerifySnapshotData(snapshot);
 		return cached->row_count;
 	}
 	auto row_count = transaction.GetMetadataManager().GetNetRowCount(table, snapshot);
@@ -1898,9 +1978,10 @@ string DuckLakeCatalog::NetRowCountCacheKey(TableIndex table_id) const {
 	return StringUtil::Format("ducklake:%s:net_row_count:table:%llu", instance_id, table_id.index);
 }
 
-string DuckLakeCatalog::SchemaCacheKey(idx_t schema_version) const {
+string DuckLakeCatalog::SchemaCacheKey(idx_t schema_version, bool whole) const {
 	// a loaded schema holds the name of the DuckLake, its macros for one, so a new name loads it again
-	return StringUtil::Format("ducklake:%s:%s:schema:%llu", instance_id, GetName(), schema_version);
+	return StringUtil::Format("ducklake:%s:%s:%s:%llu", instance_id, GetName(), whole ? "schema" : "older_schema",
+	                          schema_version);
 }
 
 void DuckLakeCatalog::InvalidateTableStatsCache(idx_t next_file_id, TableIndex table_id) {
@@ -1926,6 +2007,7 @@ void DuckLakeCatalog::InvalidateTableStatsCaches(const unordered_set<idx_t> &nex
 
 void DuckLakeCatalog::InvalidateSchemaCache(idx_t schema_version) {
 	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version));
+	GetObjectCacheInstance().Delete(SchemaCacheKey(schema_version, false));
 }
 
 void DuckLakeCatalog::InvalidateNameMapCache(MappingIndex mapping_id) {

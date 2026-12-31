@@ -495,8 +495,6 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 						}
 						bound_idx++;
 					});
-				} else {
-					geo_stats.SetUnknownExtent();
 				}
 				auto geo_types = stats_entry.GetChildValue<7>();
 				if (geo_types.IsValid()) {
@@ -508,6 +506,7 @@ void DuckLakeFileProcessor::AddFilesFromMetadata(const DataChunk &chunk, vector<
 				if (geo_stats.geo_types.empty()) {
 					geo_stats.SetUnknownTypes();
 				}
+				geo_stats.SetMissingExtentUnknown();
 			}
 
 			column.column_stats.push_back(std::move(stats));

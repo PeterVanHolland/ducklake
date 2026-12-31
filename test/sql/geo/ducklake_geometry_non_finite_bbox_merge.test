@@ -1,0 +1,54 @@
+# name: test/sql/geo/ducklake_geometry_non_finite_bbox_merge.test
+# description: A merged file with a NaN coordinate has an unknown bounding box
+# group: [geo]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/geometry_non_finite_bbox_merge')
+
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO ducklake.t
+SELECT range, ('POINT(' || range || ' 1)')::GEOMETRY FROM range(10) UNION ALL SELECT 99, 'POINT(nan 5)'::GEOMETRY
+
+statement ok
+INSERT INTO ducklake.t SELECT 100 + range, ('POINT(' || 100 + range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 't')
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1
+
+query II
+SELECT (SELECT list(id) FROM ducklake.t WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.t WHERE g && 'POINT(500 5)'::GEOMETRY)
+----
+[3]	[99]
+
+# statistics recomputed from the files take the merged file as unknown
+statement ok
+INSERT INTO ducklake.t SELECT 200 + range, ('POINT(' || 200 + range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+INSERT INTO ducklake.t SELECT 300 + range, ('POINT(' || 300 + range || ' 1)')::GEOMETRY FROM range(10)
+
+statement ok
+DELETE FROM ducklake.t WHERE id >= 300
+
+query II
+SELECT (SELECT list(id) FROM ducklake.t WHERE g && 'POINT(3 1)'::GEOMETRY),
+	(SELECT list(id) FROM ducklake.t WHERE g && 'POINT(203 1)'::GEOMETRY)
+----
+[3]	[203]

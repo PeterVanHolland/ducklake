@@ -1420,6 +1420,13 @@ void DuckLakeRESTCommit::RemapNameMap(DuckLakeDataFile &file) {
 	} else if (DuckLakeTransaction::IsTransactionLocal(file.mapping_id.index)) {
 		throw InvalidInputException("Name map %llu does not refer to a name map created in this transaction",
 		                            file.mapping_id.index);
+	} else if (!catalog.IsREST() && !catalog.TryGetMappingById(transaction, file.mapping_id)) {
+		// an older snapshot can leave a newer name map unloaded, a REST catalog leaves the lookup to its server
+		auto mappings = transaction.GetMetadataManager().GetColumnMappings(set<idx_t> {file.mapping_id.index});
+		if (mappings.empty()) {
+			throw InvalidInputException("Name map %llu does not exist", file.mapping_id.index);
+		}
+		catalog.AddNameMaps(std::move(mappings));
 	}
 }
 
@@ -1444,6 +1451,10 @@ void DuckLakeRESTCommit::InsertFiles(RESTInsertFilesRequest &parameters) {
 	auto &table = GetTable(GetTableId(parameters.table_id));
 	for (auto &mapping : parameters.name_maps) {
 		auto client_id = mapping.mapping_id.index;
+		if (mapping.map_columns.empty()) {
+			// readers load a name map through a join with its columns
+			throw InvalidInputException("Name map %llu has no columns", client_id);
+		}
 		mapping.table_id = table.GetTableId();
 		name_map_ids[client_id] = transaction.AddNameMap(DuckLakeNameMap::FromColumnMapping(std::move(mapping)));
 	}

@@ -791,7 +791,7 @@ structure DataFile {
     encryption_key: Base64Binary = ""
 
     /// The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their
-    /// request.
+    /// request, any other id has to be a name map of the catalog.
     mapping_id: UInt64
 
     /// The statistics of the columns of the file.

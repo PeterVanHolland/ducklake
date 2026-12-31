@@ -779,7 +779,7 @@ Request:
 |-------|------|-------------|
 | `table_id` | `int64` | The table. |
 | `files` | list of [`DataFile`](#datafile) | The files. |
-| `name_maps` | list of [`NameMap`](#namemap) (default `[]`) | The name maps of the files, which map the columns of the files by name. A file refers to its name map with its `mapping_id`, an id of the client. |
+| `name_maps` | list of [`NameMap`](#namemap) (default `[]`) | The name maps of the files, which map the columns of the files by name. A file refers to its name map with its `mapping_id`, an id of the client. A name map needs at least one column. |
 
 Response: as for [`commit_transaction`](#commit_transaction).
 
@@ -1114,7 +1114,7 @@ read it.
 | `row_group_count` | `uint64` (optional) | The number of row groups. |
 | `partition_id` | `uint64` (optional) | The partitioning the file was written for. Partitionings set in the transaction are referred to by the `partition_id` of their request. |
 | `encryption_key` | `base64` (default `""`) | The key the file is encrypted with, if any. |
-| `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request. |
+| `mapping_id` | `uint64` (optional) | The name map of the file. Name maps created in the transaction are referred to by the `mapping_id` of their request, any other id has to be a name map of the catalog. |
 | `column_stats` | list of [`ColumnStats`](#columnstats) (default `[]`) | Each entry has an additional field `column_id`. The statistics of the columns of the file. |
 | `partition_values` | list of [`FilePartitionValue`](#filepartitionvalue) (default `[]`) | The values of the partition keys. |
 | `delete_files` | list of [`DeleteFile`](#deletefile) (default `[]`) | Delete files for the rows of the file. |

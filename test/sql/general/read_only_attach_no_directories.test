@@ -1,0 +1,59 @@
+# name: test/sql/general/read_only_attach_no_directories.test
+# description: A statement that a read-only attach refuses creates no directory in the data path
+# group: [general]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/read_only_attach_no_directories.db
+
+# the directories are looked for in a local data path
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/read_only_attach_no_directories', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CREATE SCHEMA lake.s
+
+statement ok
+CREATE TABLE lake.s.w (i INTEGER)
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (READ_ONLY, DATA_PATH '{TEST_DIR}/read_only_attach_no_directories')
+
+statement error
+INSERT INTO lake.t VALUES (1)
+----
+read-only
+
+statement error
+INSERT INTO lake.s.w VALUES (1)
+----
+read-only
+
+statement error
+CREATE TABLE lake.n AS SELECT 1 AS i
+----
+read-only
+
+statement error
+EXPLAIN CREATE TABLE lake.e AS SELECT 1 AS i
+----
+read-only
+
+# a file cannot be written into a directory that does not exist
+foreach directory main/t s/w main/n main/e
+
+statement error
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/read_only_attach_no_directories/{directory}/probe.csv'
+----
+Cannot open file
+
+endloop

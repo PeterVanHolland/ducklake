@@ -289,7 +289,7 @@ ROLLBACK
 statement ok
 DETACH inlining
 
-# a data file keeps the instant alone, there the time is the value the commit found and the pick lands over it
+# a data file keeps the offset too, so the time is distinct there as well and the pick is refused
 statement ok
 BEGIN
 
@@ -299,12 +299,12 @@ UPDATE lake.u SET tz = '13:00:00+01' WHERE id = 1
 query T
 SELECT tz FROM lake.u WHERE id = 1
 ----
-12:00:00+00
+13:00:00+01
 
-query TTIII
+statement error
 CALL ducklake_cherry_pick('lake', 'dev', 3)
 ----
-main	u	0	5	0
+snapshot 3 of branch "dev": it updates row 0 of table "u", which the attached branch holds with other values
 
 statement ok
 ROLLBACK
@@ -334,10 +334,10 @@ SELECT rowid, id, f, st, l, m, v::VARCHAR, d, tz, s FROM lake.u ORDER BY rowid
 ----
 0	11	nan	{'x': 1, 'y': NULL}	[1, NULL]	{k=1}	42	1 month	12:00:00+00	a
 1	12	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
-2	13	1.5	{'x': 3, 'y': c}	[]	{}	txt	1 day	12:00:00+00	c
-3	14	inf	{'x': NULL, 'y': d}	[4, 4]	{a=1, b=NULL}	{'k': [1, 2]}	2 days	08:00:00+00	d
-4	15	0.0	{'x': 5, 'y': e}	[5]	{e=5}	5	5 days	00:00:00+00	e
-5	6	6.5	{'x': 6, 'y': f}	[6]	{f=6}	6	6 days	00:00:00+00	f
+2	13	1.5	{'x': 3, 'y': c}	[]	{}	txt	1 day	13:00:00+01	c
+3	14	inf	{'x': NULL, 'y': d}	[4, 4]	{a=1, b=NULL}	{'k': [1, 2]}	2 days	00:00:00-08	d
+4	15	0.0	{'x': 5, 'y': e}	[5]	{e=5}	5	5 days	05:00:00+05	e
+5	6	6.5	{'x': 6, 'y': f}	[6]	{f=6}	6	6 days	06:00:00+06	f
 
 statement ok
 CREATE TABLE dev_rows AS SELECT rowid AS row_id, id, f::VARCHAR AS f, st, l, m, v::VARCHAR AS v, d, tz, s FROM dev_at.u

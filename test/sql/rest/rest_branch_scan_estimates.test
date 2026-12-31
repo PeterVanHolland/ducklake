@@ -1,0 +1,44 @@
+# name: test/sql/rest/rest_branch_scan_estimates.test
+# description: A REST client at a branch estimates a scan with the rows of the files it lists, without an extra request
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT range AS i FROM range(1000)
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+query I
+SELECT count(*) FROM dev.t
+----
+1000
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+EXPLAIN SELECT * FROM dev.t
+----
+physical_plan	<REGEX>:.*~1,000 rows.*
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+# the server checks the branch once per request, the plan sent the read of the head and one scan
+query I rest_db:rest_server_con
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE regexp_extract(query, '\.(ducklake_[a-z_]+)', 1) = 'ducklake_branch'
+----
+2
+
+statement ok
+DETACH dev
+
+include test/template/rest_teardown.test_template

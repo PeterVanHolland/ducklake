@@ -1,0 +1,134 @@
+# name: test/sql/compaction/compaction_widened_float_bounds.test
+# description: a file that a compaction writes for a FLOAT column that was widened to DOUBLE gets the bounds of the DOUBLE
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/compaction_widened_float_bounds', DATA_INLINING_ROW_LIMIT 0)
+
+# a rewrite writes the file with the FLOAT column of its schema version
+statement ok
+CREATE TABLE ducklake.c (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.c VALUES (1, 0.1), (2, 0.1)
+
+statement ok
+ALTER TABLE ducklake.c ALTER COLUMN b TYPE DOUBLE
+
+statement ok
+DELETE FROM ducklake.c WHERE id = 2
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 'c', delete_threshold => 0)
+----
+main	c	1	1
+
+query I
+SELECT id FROM ducklake.c WHERE b > 0.1
+----
+1
+
+query I
+SELECT count(*) FROM ducklake.c WHERE b <= 0.1
+----
+0
+
+query I
+SELECT max(b)::VARCHAR FROM ducklake.c
+----
+0.10000000149011612
+
+# so does a merge
+statement ok
+CREATE TABLE ducklake.m (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.m VALUES (1, 0.1)
+
+statement ok
+INSERT INTO ducklake.m VALUES (2, 0.1)
+
+statement ok
+ALTER TABLE ducklake.m ALTER COLUMN b TYPE DOUBLE
+
+query IIII
+SELECT * FROM ducklake_merge_adjacent_files('ducklake', 'm')
+----
+main	m	2	1
+
+query I
+SELECT id FROM ducklake.m WHERE b > 0.1 ORDER BY id
+----
+1
+2
+
+query I
+SELECT count(*) FROM ducklake.m WHERE b <= 0.1
+----
+0
+
+# so does a flush of rows that were inlined before the type change
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.f (id INTEGER, b FLOAT)
+
+statement ok
+INSERT INTO ducklake.f VALUES (1, 0.1), (2, 3.14)
+
+statement ok
+ALTER TABLE ducklake.f ALTER COLUMN b TYPE DOUBLE
+
+query III
+SELECT * FROM ducklake_flush_inlined_data('ducklake', table_name => 'f')
+----
+main	f	2
+
+query I
+SELECT id FROM ducklake.f WHERE b > 3.14
+----
+2
+
+query I
+SELECT count(*) FROM ducklake.f WHERE b <= 0.1
+----
+0
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 0)
+
+# the bounds of a struct field are widened as well
+statement ok
+CREATE TABLE ducklake.s (id INTEGER, s STRUCT(x FLOAT, y INTEGER))
+
+statement ok
+INSERT INTO ducklake.s VALUES (1, {'x': 0.1, 'y': 1}), (2, {'x': 3.14, 'y': 2}), (3, {'x': 0.1, 'y': 3})
+
+statement ok
+ALTER TABLE ducklake.s ALTER COLUMN s TYPE STRUCT(x DOUBLE, y INTEGER)
+
+statement ok
+DELETE FROM ducklake.s WHERE id = 3
+
+query IIII
+SELECT * FROM ducklake_rewrite_data_files('ducklake', 's', delete_threshold => 0)
+----
+main	s	1	1
+
+query II
+SELECT DISTINCT min_value, max_value
+FROM __ducklake_metadata_ducklake.ducklake_file_column_stats
+WHERE column_id = 3 AND table_id = (
+	SELECT DISTINCT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 's'
+)
+----
+0.10000000149011612	3.140000104904175

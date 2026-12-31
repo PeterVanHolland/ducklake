@@ -261,3 +261,193 @@ query II
 EXPLAIN ANALYZE SELECT k FROM p WHERE k = 5
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# the files written after the type change are pruned by their bucket, a HUGEINT has no bounds
+statement ok
+CREATE TABLE g (c INTEGER, k INTEGER)
+
+statement ok
+ALTER TABLE g SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO g VALUES (5, 1)
+
+statement ok
+ALTER TABLE g ALTER c TYPE HUGEINT
+
+statement ok
+INSERT INTO g SELECT i, i FROM range(100, 116) t(i)
+
+query II
+SELECT (SELECT k FROM g WHERE c = 110), (SELECT k FROM g WHERE c = 5)
+----
+110	1
+
+query II
+EXPLAIN ANALYZE SELECT k FROM g WHERE c = 110
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# and so are the files that a rewrite writes without a row id start
+statement ok
+DELETE FROM g WHERE k % 2 = 1
+
+statement ok
+CALL ducklake_rewrite_data_files('ducklake', 'g', delete_threshold => 0)
+
+query I
+SELECT count(*) FROM __ducklake_metadata_ducklake.ducklake_data_file
+WHERE table_id = (SELECT table_id FROM __ducklake_metadata_ducklake.ducklake_table WHERE table_name = 'g')
+	AND row_id_start IS NULL
+----
+4
+
+query I
+SELECT k FROM g WHERE c = 110
+----
+110
+
+query II
+EXPLAIN ANALYZE SELECT k FROM g WHERE c = 110
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# another column added to the table of a STRUCT bucket column keeps the spec and the pruning
+statement ok
+CREATE TABLE ns (c STRUCT(x INTEGER), k INTEGER)
+
+statement ok
+ALTER TABLE ns SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO ns SELECT {'x': i}, i FROM range(16) t(i)
+
+statement ok
+ALTER TABLE ns ADD COLUMN j INTEGER
+
+query I
+SELECT k FROM ns WHERE c = {'x': 5}
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT k FROM ns WHERE c = {'x': 5}
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# a table created, partitioned and written in one transaction keeps the pruning of its files
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lt (c STRUCT(x INTEGER, y INTEGER), k INTEGER)
+
+statement ok
+ALTER TABLE lt SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO lt SELECT {'x': i, 'y': i}, i FROM range(16) t(i)
+
+statement ok
+COMMIT
+
+query II
+EXPLAIN ANALYZE SELECT k FROM lt WHERE c = {'x': 5, 'y': 5}
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# a field added and dropped again in one transaction leaves the spec and the pruning of its files
+statement ok
+CREATE TABLE tf (c STRUCT(x INTEGER), k INTEGER)
+
+statement ok
+ALTER TABLE tf SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO tf SELECT {'x': i}, i FROM range(16) t(i)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE tf RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE tf ADD COLUMN c.y INTEGER
+
+statement ok
+ALTER TABLE tf DROP COLUMN c.y
+
+statement ok
+ALTER TABLE tf SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+COMMIT
+
+query I
+SELECT k FROM tf WHERE c = {'x': 5}
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT k FROM tf WHERE c = {'x': 5}
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# and so does a field renamed and renamed back
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE tf RESET PARTITIONED BY
+
+statement ok
+ALTER TABLE tf RENAME c.x TO y
+
+statement ok
+ALTER TABLE tf RENAME c.y TO x
+
+statement ok
+ALTER TABLE tf SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+COMMIT
+
+query I
+SELECT k FROM tf WHERE c = {'x': 5}
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT k FROM tf WHERE c = {'x': 5}
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# a read at a snapshot before the fields of a STRUCT changed prunes by the buckets of that snapshot
+statement ok
+CREATE TABLE tt (c STRUCT(x INTEGER, y INTEGER), k INTEGER)
+
+statement ok
+ALTER TABLE tt SET PARTITIONED BY (bucket(4, c))
+
+statement ok
+INSERT INTO tt SELECT {'x': i, 'y': i}, i FROM range(16) t(i)
+
+statement ok
+SET VARIABLE tt_snapshot = (SELECT max(snapshot_id) FROM __ducklake_metadata_ducklake.ducklake_snapshot)
+
+statement ok
+ALTER TABLE tt DROP COLUMN c.y
+
+statement ok
+ALTER TABLE tt ADD COLUMN c.z INTEGER
+
+query I
+SELECT k FROM tt AT (VERSION => getvariable('tt_snapshot')) WHERE c = {'x': 5, 'y': 5}
+----
+5
+
+query II
+EXPLAIN ANALYZE SELECT k FROM tt AT (VERSION => getvariable('tt_snapshot')) WHERE c = {'x': 5, 'y': 5}
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*

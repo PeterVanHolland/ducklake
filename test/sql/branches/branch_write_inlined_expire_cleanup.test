@@ -333,11 +333,11 @@ endloop
 statement ok
 CALL disable_logging()
 
-# the cleanup stopped behind its delete in the table of main and sent none for the table of dev or for the ends
+# the cleanup verifies the names of all tables before its first delete, so it sent none
 query T
 SELECT * FROM cleanup_log('dev', 1, 'ducklake_inlined_data_1_2_1')
 ----
-[tables of both, versions in the table of main]
+[tables of both]
 
 foreach catalog <variable:catalog_type>
 

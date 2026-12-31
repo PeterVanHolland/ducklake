@@ -1,7 +1,7 @@
 #include "duckdb/common/error_data.hpp"
-#include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
 #include "duckdb/common/types/variant/variant_binary_decoder.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
@@ -64,7 +64,7 @@ static idx_t EncodedPrimitiveSize(const string_t &bytes, idx_t offset, VariantPr
 }
 
 //! Finds the end of the value at the offset, without a gap between the values of an object or array
-static idx_t EncodedValueEnd(const string_t &bytes, idx_t offset) {
+static idx_t EncodedValueEnd(const string_t &bytes, idx_t offset, idx_t &decimals) {
 	// a stack leaves the nesting depth unbounded
 	vector<EncodedNestedValue> parents;
 	do {
@@ -73,6 +73,9 @@ static idx_t EncodedValueEnd(const string_t &bytes, idx_t offset) {
 		offset++;
 		if (header.basic_type == VariantBasicType::PRIMITIVE) {
 			offset += EncodedPrimitiveSize(bytes, offset, header.primitive_type);
+			decimals += header.primitive_type == VariantPrimitiveType::DECIMAL4 ||
+			            header.primitive_type == VariantPrimitiveType::DECIMAL8 ||
+			            header.primitive_type == VariantPrimitiveType::DECIMAL16;
 		} else if (header.basic_type == VariantBasicType::SHORT_STRING) {
 			offset += header.string_size;
 		} else {
@@ -102,8 +105,13 @@ static bool IsEncodedVariant(const string_t &bytes) {
 	VariantMetadata metadata(bytes);
 	auto offset_size = metadata.header.offset_size;
 	// the first key follows the offsets of the keys
-	return ReadLittleEndian(bytes, 1 + offset_size, offset_size) == 0 &&
-	       EncodedValueEnd(bytes, metadata.total_size) == bytes.GetSize();
+	if (ReadLittleEndian(bytes, 1 + offset_size, offset_size) != 0) {
+		return false;
+	}
+	idx_t decimals = 0;
+	const auto end = EncodedValueEnd(bytes, metadata.total_size, decimals);
+	// older versions store no widths behind the value
+	return end == bytes.GetSize() || end + decimals == bytes.GetSize();
 }
 
 static void VariantFromBytesFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -114,7 +122,7 @@ static void VariantFromBytesFunction(DataChunk &args, ExpressionState &state, Ve
 				throw InvalidInputException("The bytes are not one encoded VARIANT");
 			}
 		}
-		ParquetVariantConversion::ConvertBinary(input, result, args.size());
+		DuckLakeUtil::DecodeInlinedVariants(input, args.size(), result);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		// TRY only catches errors of the input

@@ -140,8 +140,10 @@ public:
 	//! The value of an option of an ATTACH, found by its name in any case
 	static optional_ptr<const Value> FindAttachOption(const unordered_map<string, Value> &options, const string &name);
 
-	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
+	//! Storage type of an inlined column, VARIANT becomes a BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
+	//! Decodes the bytes that an inlined column stores for VARIANT values
+	static void DecodeInlinedVariants(Vector &input, idx_t count, Vector &result);
 	//! SQL expression decoding VARIANT leaves in an inlined column with a function, or encoding them without one
 	static string InlinedVariantExpression(const string &expression, const LogicalType &type, const string &decoder,
 	                                       idx_t depth = 0);

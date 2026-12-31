@@ -298,6 +298,38 @@ DuckLakeRESTServer::~DuckLakeRESTServer() {
 	Stop();
 }
 
+bool DuckLakeRESTServer::StartProviderMessage() {
+	lock_guard<mutex> guard(provider_lock);
+	if (stopping) {
+		return false;
+	}
+	provider_messages++;
+	return true;
+}
+
+void DuckLakeRESTServer::EndProviderMessage() {
+	lock_guard<mutex> guard(provider_lock);
+	provider_messages--;
+	provider_messages_written.notify_all();
+}
+
+//! A multipart message that httplib writes from its bytes
+struct RESTProviderMessage {
+	explicit RESTProviderMessage(DuckLakeRESTServer &server_p)
+	    : server(server_p), counted(server.StartProviderMessage()) {
+	}
+	~RESTProviderMessage() {
+		if (counted) {
+			server.EndProviderMessage();
+		}
+	}
+
+	DuckLakeRESTServer &server;
+	//! False if the server stops, the message then goes as a string
+	bool counted;
+	RESTBytes bytes;
+};
+
 static int32_t StatusCodeForError(ExceptionType type) {
 	switch (type) {
 	case ExceptionType::TRANSACTION:
@@ -336,7 +368,7 @@ static idx_t CommitHold(DatabaseInstance &db) {
 int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<const string> prefix,
                                           const vector<string> &path_values, const vector<pair<string, string>> &query,
                                           const string &body, const string &request_content_type, const string &accept,
-                                          string &response, string &content_type) {
+                                          string &response, RESTBytes &response_bytes, string &content_type) {
 	content_type = "application/json";
 	try {
 		// the catalog of a request that finds the prefix is the one that it asks for, if it asks for one
@@ -398,13 +430,19 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		}
 		auto outcome = DuckLakeCommitOutcome::NOT_PUBLISHED;
 		RunRequest(
-		    served, context, [&](DuckLakeRESTRequest &request) { return entry->second(request, request_json); },
+		    served, context,
+		    [&](DuckLakeRESTRequest &request) {
+			    auto result = entry->second(request, request_json);
+			    response_bytes = std::move(request.response_bytes);
+			    return result;
+		    },
 		    response, content_type, outcome);
 		return 200;
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		auto status = StatusCodeForError(error.Type());
 		response = ErrorBody(error.Type(), error.RawMessage(), status);
+		response_bytes = RESTBytes();
 		return status;
 	}
 }
@@ -526,6 +564,10 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 #else
 	// an idle connection does not hold a thread, so clients can keep more connections than the server has threads
 	server->set_keep_alive_parking(true);
+	// one worker stays, more start with the requests and end when idle, as each worker keeps freed memory
+	server->new_task_queue = []() {
+		return make_uniq<duckdb_httplib::ThreadPool>(1, CPPHTTPLIB_THREAD_POOL_MAX_COUNT).release();
+	};
 #endif
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		for (bool with_prefix : {false, true}) {
@@ -557,10 +599,27 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 					query.emplace_back(param.first, param.second);
 				}
 				string content_type;
+				RESTBytes response_bytes;
 				res.status = HandleRequest(route, with_prefix ? optional_ptr<const string>(&prefix) : nullptr,
 				                           path_values, query, req.body, req.get_header_value("Content-Type"),
-				                           req.get_header_value("Accept"), response, content_type);
-				res.set_content(response, content_type);
+				                           req.get_header_value("Accept"), response, response_bytes, content_type);
+				if (response_bytes.size() >= CPPHTTPLIB_SEND_BUFSIZ) {
+					// a large message is sent from its bytes, a string would bring it into the heap of this thread
+					auto message = make_shared_ptr<RESTProviderMessage>(*this);
+					if (message->counted) {
+						message->bytes = std::move(response_bytes);
+						res.set_content_provider(message->bytes.size(), content_type,
+						                         [message](idx_t offset, idx_t length, duckdb_httplib::DataSink &sink) {
+							                         return sink.write(message->bytes.data() + offset, length);
+						                         });
+						return;
+					}
+				}
+				if (!response_bytes.empty()) {
+					// httplib sends a small string with the headers in one write
+					response.assign(response_bytes.data(), response_bytes.size());
+				}
+				res.set_content(std::move(response), content_type);
 			};
 			auto pattern = route.PathPattern(with_prefix);
 			if (route.method == "GET") {
@@ -595,6 +654,11 @@ idx_t DuckLakeRESTServer::Start(const string &host, idx_t port) {
 }
 
 void DuckLakeRESTServer::Stop() {
+	{
+		unique_lock<mutex> guard(provider_lock);
+		stopping = true;
+		provider_messages_written.wait(guard, [&] { return provider_messages == 0; });
+	}
 	if (server) {
 		server->stop();
 	}

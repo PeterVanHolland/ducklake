@@ -96,7 +96,8 @@ ArrowColumn<ENTRY> Column(const char *name, LogicalType type, WRITE write, READ 
 }
 
 template <class ENTRY>
-string WriteEntries(ClientContext &context, const vector<ArrowColumn<ENTRY>> &columns, const vector<ENTRY> &entries) {
+RESTBytes WriteEntries(ClientContext &context, const vector<ArrowColumn<ENTRY>> &columns,
+                       const vector<ENTRY> &entries) {
 	vector<string> names;
 	vector<LogicalType> types;
 	for (auto &column : columns) {
@@ -115,7 +116,9 @@ string WriteEntries(ClientContext &context, const vector<ArrowColumn<ENTRY>> &co
 		chunk.CheckCardinality(count);
 		rows.Append(chunk);
 	}
-	return RESTArrow::Write(context, names, rows);
+	RESTBytes stream;
+	RESTArrow::Write(context, names, rows, stream);
+	return stream;
 }
 
 template <class ENTRY>
@@ -508,7 +511,8 @@ vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns(bool branch_colum
 
 } // namespace
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns) {
+RESTBytes RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files,
+                                bool branch_columns) {
 	return WriteEntries(context, FileListColumns(branch_columns), files);
 }
 
@@ -517,7 +521,7 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 	ReadEntries(context, std::move(data), offset, size, FileListColumns(branch_columns), result);
 }
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files) {
+RESTBytes RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files) {
 	return WriteEntries(context, ExtendedColumns(), files);
 }
 
@@ -526,8 +530,8 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 	ReadEntries(context, std::move(data), offset, size, ExtendedColumns(), result);
 }
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files,
-                             bool branch_columns) {
+RESTBytes RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files,
+                                bool branch_columns) {
 	return WriteEntries(context, DeleteScanColumns(branch_columns), files);
 }
 

@@ -1,6 +1,7 @@
 #include "rest/ducklake_rest_arrow.hpp"
 
 #include "rest/ducklake_rest_arrow_ipc.hpp"
+#include "rest/ducklake_rest_bytes.hpp"
 
 #include "duckdb/common/arrow/arrow_converter.hpp"
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
@@ -10,7 +11,8 @@
 
 namespace duckdb {
 
-string RESTArrow::Write(ClientContext &context, const vector<string> &names, const ColumnDataCollection &rows) {
+template <class OUT>
+void RESTArrow::Write(ClientContext &context, const vector<string> &names, const ColumnDataCollection &rows, OUT &out) {
 	auto &arrow_types = rows.Types();
 	// types that Arrow does not have are sent as extension types
 	ClientProperties options("UTC", ArrowOffsetSize::REGULAR, false, false, true, ArrowFormatVersion::V1_0, &context);
@@ -24,7 +26,7 @@ string RESTArrow::Write(ClientContext &context, const vector<string> &names, con
 		ArrowConverter::ToArrowArray(chunk, &wrappers.back().arrow_array, options, extensions);
 		batches.push_back(wrappers.back().arrow_array);
 	}
-	return RESTArrowIPC::Write(schema.arrow_schema, batches);
+	RESTArrowIPC::Write(schema.arrow_schema, batches, out);
 }
 
 unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset,
@@ -83,5 +85,9 @@ unique_ptr<ColumnDataCollection> RESTArrow::Read(ClientContext &context, shared_
 	}
 	return result;
 }
+
+template void RESTArrow::Write<string>(ClientContext &, const vector<string> &, const ColumnDataCollection &, string &);
+template void RESTArrow::Write<RESTBytes>(ClientContext &, const vector<string> &, const ColumnDataCollection &,
+                                          RESTBytes &);
 
 } // namespace duckdb

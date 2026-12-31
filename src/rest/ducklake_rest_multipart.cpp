@@ -10,29 +10,10 @@ namespace duckdb {
 
 const char *const REST_ARROW_STREAM = "application/vnd.apache.arrow.stream";
 
-RESTMultipartWriter::RESTMultipartWriter() {
+string RESTMultipart::CreateBoundary() {
 	static atomic<idx_t> counter {0};
 	RandomEngine random(counter++ ^ NumericCast<idx_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
-	boundary = StringUtil::Format("ducklake-%llx-%llx", random.NextRandomInteger(), random.NextRandomInteger());
-}
-
-void RESTMultipartWriter::AddPart(const string &name, const string &content_type, const string &content) {
-	body += "--" + boundary + "\r\n";
-	string headers = "Content-Type: " + content_type + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n";
-	auto data_offset = body.size() + headers.size() + 2;
-	auto padding = (8 - data_offset % 8) % 8;
-	if (padding > 0) {
-		// a header of at least 6 bytes: "X:" and the line break
-		padding += padding < 5 ? 8 : 0;
-		headers += "X:" + string(padding - 4, ' ') + "\r\n";
-	}
-	body += headers + "\r\n" + content + "\r\n";
-}
-
-string RESTMultipartWriter::Finish(string &content_type) {
-	body += "--" + boundary + "--\r\n";
-	content_type = "multipart/mixed; boundary=" + boundary;
-	return std::move(body);
+	return StringUtil::Format("ducklake-%llx-%llx", random.NextRandomInteger(), random.NextRandomInteger());
 }
 
 bool RESTMultipart::IsMultipart(const string &content_type) {

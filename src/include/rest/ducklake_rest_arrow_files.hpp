@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "rest/ducklake_rest_bytes.hpp"
 #include "storage/ducklake_metadata_info.hpp"
 
 namespace duckdb {
@@ -17,9 +18,9 @@ class ClientContext;
 //! default are NULL
 struct RESTArrowFiles {
 	//! The tables files, insertions and deletions of a catalog at a branch end with the columns that only a branch has
-	static string Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns);
-	static string Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files);
-	static string Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files, bool branch_columns);
+	static RESTBytes Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns);
+	static RESTBytes Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files);
+	static RESTBytes Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files, bool branch_columns);
 
 	//! Reads the files of an Arrow IPC stream from a region of the data, the paths are mapped to the paths of the
 	//! client

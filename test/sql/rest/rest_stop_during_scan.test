@@ -1,0 +1,73 @@
+# name: test/sql/rest/rest_stop_during_scan.test
+# description: A REST server that is stopped while clients read large scan responses answers or fails each request
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER, p INTEGER)
+
+statement ok rest_db:rest_server_con
+ALTER TABLE rest_lake.t SET PARTITIONED BY (p)
+
+# a file per row, the list of the files is a response of more than 16 KiB
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range, range FROM range(300)
+
+statement ok rest_db:rest_server_con
+SET VARIABLE scan_path = (
+    SELECT '/v1/tables/' || table_id || '/scan' FROM ducklake_table_info('rest_lake') WHERE table_name = 't')
+
+set variable scan_path <variable:rest_server_con:scan_path>
+
+# a second server, which the clients stop
+statement ok rest_db:rest_server_con
+SET VARIABLE second_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('rest_lake'))
+
+set variable second_server <variable:rest_server_con:second_listen_uri>
+
+query II
+SELECT status, octet_length(response) > 16384
+FROM ducklake_rest_request('{second_server}', 'POST', '{scan_path}', '{}', accept := 'multipart/mixed')
+----
+200	true
+
+# each client reads the list 20 times and stops the server. The clients start one after the other, so the first stop
+# meets the requests of the clients that started later
+concurrentloop i 0 8
+
+statement ok
+SELECT sleep_ms({i} * 5)
+
+loop j 0 20
+
+statement maybe
+SELECT status FROM ducklake_rest_request('{second_server}', 'POST', '{scan_path}', '{}', accept := 'multipart/mixed')
+----
+
+endloop
+
+statement maybe
+SELECT * FROM ducklake_rest_stop(regexp_extract('{second_server}', '^(.*://[^/]+)', 1))
+----
+
+endloop
+
+statement error
+SELECT status FROM ducklake_rest_request('{second_server}', 'POST', '{scan_path}', '{}', accept := 'multipart/mixed')
+----
+Failed to send DuckLake REST request
+
+# the server of the setup sends the whole list to a client
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+query II
+SELECT count(*), sum(i) FROM dl.t
+----
+300	44850
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

@@ -189,7 +189,7 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 	string request_content_type = "application/json";
 	if (!parts.empty()) {
 		// the tables of the request are parts besides its JSON document
-		RESTMultipartWriter multipart;
+		RESTMultipartWriter<string> multipart;
 		multipart.AddPart("request", "application/json", body);
 		for (auto &part : parts) {
 			multipart.AddPart(part.name, REST_ARROW_STREAM, part.content);

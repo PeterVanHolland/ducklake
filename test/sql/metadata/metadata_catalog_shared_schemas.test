@@ -1,0 +1,82 @@
+# name: test/sql/metadata/metadata_catalog_shared_schemas.test
+# description: DuckLakes in different schemas of one DuckDB file share a metadata catalog
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_schemas.db' AS a (DATA_PATH '{DATA_PATH}/shared_schemas_a',
+    METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'lake_a')
+
+statement ok
+CREATE TABLE a.t AS SELECT 1 AS i
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_schemas.db' AS b (DATA_PATH '{DATA_PATH}/shared_schemas_b',
+    METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'lake_b')
+
+statement ok
+CREATE TABLE b.t AS SELECT 7 AS i
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_schemas.db' AS a2 (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'lake_a')
+
+statement ok
+INSERT INTO a2.t VALUES (2)
+
+query II
+SELECT (SELECT list(i ORDER BY i) FROM a.t), (SELECT list(i ORDER BY i) FROM b.t)
+----
+[1, 2]	[7]
+
+# a SCHEMA option is one of the Postgres scanner, the attached catalog has none
+statement error
+ATTACH 'ducklake:{TEST_DIR}/shared_schemas.db' AS c (METADATA_CATALOG 'shared_meta', META_SCHEMA 'public')
+----
+and attached with no SCHEMA option - an attach without METADATA_SCHEMA needs the same default schema
+
+statement ok
+DETACH a
+
+statement ok
+DETACH a2
+
+statement ok
+DETACH b
+
+# META_SCHEMA is refused where the metadata catalog is attached without it
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/shared_schemas.db' AS a (METADATA_SCHEMA 'lake_a')
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/shared_schemas.db' AS b (METADATA_SCHEMA 'lake_b', META_SCHEMA 'lake_b')
+----
+is attached without this META_SCHEMA - leave the option out
+
+# the META_SCHEMA of a failed ATTACH does not limit the metadata catalog that stays
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/./shared_schemas.db' AS a (METADATA_SCHEMA 'lake_a', META_READ_ONLY true,
+    META_SCHEMA 'lake_a')
+----
+already attached in READ_WRITE mode
+
+statement ok
+DETACH a
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/./shared_schemas.db' AS b (METADATA_SCHEMA 'lake_b')
+
+query I
+FROM b.t
+----
+7
+
+statement ok con2
+ROLLBACK

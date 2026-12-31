@@ -38,7 +38,10 @@ string DuckLakeInitializer::GetAttachOptions() {
 		attach_options.push_back(EnumUtil::ToString(options.access_mode));
 	}
 	for (auto &option : options.metadata_parameters) {
-		attach_options.push_back(option.first + " " + option.second.ToSQLString());
+		// the shared SCHEMA option is added below
+		if (!StringUtil::CIEquals(option.first, "schema")) {
+			attach_options.push_back(option.first + " " + option.second.ToSQLString());
+		}
 	}
 	bool user_set_type = options.metadata_parameters.find("type") != options.metadata_parameters.end();
 	if (metadata_type.empty() && !user_set_type && !options.hide_metadata_catalog) {
@@ -49,14 +52,9 @@ string DuckLakeInitializer::GetAttachOptions() {
 		// this is duckdb, we always do latest storage
 		attach_options.push_back(StringUtil::Format("STORAGE_VERSION '%s'", "latest"));
 	}
-	// scope the underlying Postgres attach to the metadata schema - otherwise the postgres extension reflects
-	// every schema in the database on attach, which is very slow on large or multi-tenant catalogs.
-	// only done when the user explicitly set METADATA_SCHEMA - the default schema is not known until after attach.
-	// an explicit META_SCHEMA (or metadata_parameters 'schema') takes precedence over this.
-	bool is_postgres = metadata_type == "postgres" || metadata_type == "postgres_scanner";
-	bool user_set_schema = options.metadata_parameters.find("schema") != options.metadata_parameters.end();
-	if (is_postgres && !user_set_schema && !options.metadata_schema.empty()) {
-		attach_options.push_back("SCHEMA " + SQLString::ToString(options.metadata_schema.GetIdentifierName()));
+	auto schema_scope = catalog.MetadataSchemaScope();
+	if (schema_scope) {
+		attach_options.push_back("SCHEMA " + schema_scope->ToSQLString());
 	}
 	if (options.hide_metadata_catalog) {
 		attach_options.push_back("HIDDEN true");
@@ -293,6 +291,7 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	catalog.SetMetadataDatabase(transaction, opened);
 	// the extension of the metadata database registers its profile when the ATTACH loads it
 	auto catalog_type = transaction.GetMetadataCatalog().GetCatalogType();
+	catalog.SetAttachedMetadataSchemaScope(transaction.GetMetadataCatalog().GetAttached());
 	catalog.SetMetadataCatalogType(catalog_type);
 	catalog.SetMetadataTarget(transaction);
 	catalog.SetMetadataProfile(DuckLakeMetadataProfiles::Get(*context.db).Find(catalog_type));

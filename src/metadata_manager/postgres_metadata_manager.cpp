@@ -228,6 +228,29 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 	return string();
 }
 
+string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+                                                    const string &stats_alias) {
+	auto &type = lookups.type;
+	vector<string> constants;
+	for (auto &value : values) {
+		constants.push_back(CastValueToTarget(value, type));
+		if (constants.back().empty()) {
+			return string();
+		}
+	}
+	auto min_value = CastStatsToTarget(stats_alias + ".min_value", type, StatsCastType::MIN);
+	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
+	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
+	// a subquery without references to the file is evaluated once
+	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
+	                                      StringUtil::Join(constants, ", "), list_type);
+	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
+	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
+	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
+	                          position, min_value);
+}
+
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
     : DuckLakeMetadataManager(transaction) {
 }
@@ -373,7 +396,21 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 			return true;
 		}
 	}
-	return false;
+	// another commit created the inlined deletion table of the batch first, the commit sent again finds it
+	if (executed_error.empty() || message != executed_error) {
+		return false;
+	}
+	auto deletion_table = message.find(INLINED_DELETION_TABLE_PREFIX);
+	return deletion_table != string::npos && message.find("already exists", deletion_table) != string::npos;
+}
+
+string PostgresMetadataManager::CommitErrorHint(const string &message) const {
+	if (StringUtil::Contains(message, "canceling statement due to lock timeout")) {
+		return "Another transaction holds a lock that this commit needs, such as the lock of a reader on an inlined "
+		       "data table that the commit drops or renames (see pg_stat_activity). End that transaction or run the "
+		       "statement again later.\n";
+	}
+	return DuckLakeMetadataManager::CommitErrorHint(message);
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) {
@@ -395,12 +432,13 @@ bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 
-unordered_set<string> PostgresMetadataManager::ListInlinedDeletionTables() {
+unordered_set<string> PostgresMetadataManager::ListMetadataTables(const string &prefix) {
 	// the server lists the tables, so a table another connection committed is seen without a catalog refresh
 	auto &catalog = transaction.GetCatalog();
 	auto remote_query = StringUtil::Format("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = %s "
-	                                       "AND tablename LIKE 'ducklake\\_inlined\\_delete\\_%%'",
-	                                       SQLString::ToString(catalog.MetadataSchemaName().GetIdentifierName()));
+	                                       "AND tablename LIKE '%s%%'",
+	                                       SQLString::ToString(catalog.MetadataSchemaName().GetIdentifierName()),
+	                                       StringUtil::Replace(prefix, "_", "\\_"));
 	auto query = StringUtil::Format(
 	    "SELECT tablename FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s, use_transaction = true)",
 	    SQLString::ToString(remote_query));
@@ -411,7 +449,7 @@ void PostgresMetadataManager::MigrateInlinedDataTypes() {
 	// a 2.0 catalog whose version string was rewound reaches this step with the column rows already converted
 	auto columns = DuckLakeMetadataManager::Query(GetInlinedTableColumnsSql(
 	    optional_idx(), HasMetadataColumn("ducklake_column", "branch_id"), DuckLakeBranchChain::Main(),
-	    HasMetadataColumn("ducklake_schema_versions", "branch_id")));
+	    HasMetadataColumn("ducklake_inlined_data_tables", "branch_id")));
 	columns->ThrowIfError("Failed to read the columns of inlined-data tables while migrating: ");
 	map<Identifier, identifier_map_t<string>> inlined_tables;
 	for (auto &row : *columns) {
@@ -494,6 +532,11 @@ string PostgresMetadataManager::ConfigOptionLockSql() const {
 	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
 }
 
+string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
+	// a drop or a rename behind an open reader of the table gives up, the wait outlasts a vacuum of the system tables
+	return "SET LOCAL lock_timeout = 100;\n" + statements + "SET LOCAL lock_timeout TO DEFAULT;\n";
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	if (StringUtil::Contains(query, "{METADATA_CATALOG}")) {
 		// DuckDB repeats a failed lookup and reports the aborted transaction, listing the tables first keeps the cause
@@ -524,6 +567,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	query = "SET LOCAL extra_float_digits = 3;" + query;
 	auto result = transaction.ExecuteRaw(
 	    StringUtil::Format("CALL postgres_execute(%s, %s, prepare=FALSE)", catalog_literal, SQLString(query)));
+	executed_error = result->HasError() ? result->GetErrorObject().RawMessage() : string();
 	if (!result->HasError()) {
 		// DuckDB does not know that the batch writes, and large tables are read over other connections until it does
 		auto &context = *transaction.GetConnection().context;
@@ -536,11 +580,27 @@ unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapsh
 	return result;
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) {
+	query = "SET LOCAL lock_timeout = 1;" + query;
+	return Execute(snapshot, query);
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::ExecuteDropInTransaction(string &query) {
 	// DROP TABLE waits for every open transaction that read the table and the readers queued behind it fail, so it
 	// gives up instead and leaves the table to a later cleanup
 	auto batch = "CALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, 'SET LOCAL lock_timeout = 1');\n" + query;
 	return ExecuteInTransaction(batch);
+}
+
+unique_ptr<QueryResult> PostgresMetadataManager::TryQueryAtHead(string query) {
+	// the transaction that asks can hold up the lock request this read would wait behind
+	auto result = QueryAtHead("BEGIN TRANSACTION;\nCALL postgres_execute({METADATA_CATALOG_NAME_LITERAL}, "
+	                          "'SET LOCAL lock_timeout = 1');");
+	if (!result->HasError()) {
+		result = QueryAtHead(std::move(query));
+	}
+	QueryAtHead("ROLLBACK;");
+	return result;
 }
 
 unique_ptr<QueryResult> PostgresMetadataManager::AttachMetadata(const string &attach_query) {

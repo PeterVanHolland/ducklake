@@ -1,0 +1,136 @@
+# name: test/sql/catalog/postgres_branch_catalog_load_read_committed.test
+# description: A catalog load at READ COMMITTED on Postgres looks up the snapshots of main alone, none at a snapshot a branch keeps
+# group: [catalog]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# without inlined rows a read loads no catalog but the one of its snapshot
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+ALTER TABLE dl.t ADD COLUMN j INTEGER
+
+# dev forks main at 3, whose schema version is 2
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 3)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+# the head of dev is the snapshot it continues from
+query II
+SELECT i, j FROM dev.t
+----
+1	NULL
+
+# a snapshot of main below it has schema version 1
+query I
+SELECT i FROM dev.t AT (VERSION => 2)
+----
+1
+
+statement ok
+CALL disable_logging()
+
+# the catalog of the snapshot below is looked up, the catalog of the head is not
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 1%'),
+       count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 2%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+1	0
+
+statement ok
+DETACH dev
+
+# dev commits a snapshot 4 of its own
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 4, NOW(), schema_version, next_catalog_id, next_file_id, 1
+FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 3
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (4, NULL, NULL, NULL, NULL, 1)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    META_ISOLATION_LEVEL 'READ COMMITTED', BRANCH 'dev')
+
+query II
+SELECT i, j FROM dev.t
+----
+1	NULL
+
+statement ok
+CALL disable_logging()
+
+# the catalog of a snapshot of the branch is not looked up either
+query II
+SELECT count(*) > 0, count(*) FILTER (WHERE query LIKE '%ducklake_snapshot WHERE schema_version = 2%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'
+----
+true	0
+
+statement ok
+DETACH dev
+
+# main creates a table at 4, its schema version 3, and dev holds a snapshot 5 with that version number
+statement ok
+CREATE TABLE dl.dropped (i INTEGER)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot SELECT 5, NOW(), schema_version, next_catalog_id, next_file_id, 1
+FROM meta.ducklake_snapshot WHERE branch_id = 0 AND snapshot_id = 4
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (5, NULL, NULL, NULL, NULL, 1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+2
+
+statement ok con2
+DROP TABLE dl.dropped
+
+statement ok con2
+CALL ducklake_expire_snapshots('dl', versions => [4])
+
+# the snapshot of dev does not stand in for the expired snapshot of main
+statement error con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'dl'
+----
+Snapshot 4 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK

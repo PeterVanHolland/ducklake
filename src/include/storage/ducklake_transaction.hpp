@@ -282,8 +282,14 @@ public:
 	//! Pins the entry until the transaction ends and returns the entry the running query reads for the schema version
 	shared_ptr<DuckLakeSchemaCacheEntry> PinSchemaCacheEntry(idx_t schema_version,
 	                                                         shared_ptr<DuckLakeSchemaCacheEntry> entry);
+	//! Pins an entry that is not the one a query reads for its schema version until the transaction ends
+	void PinSchemaCacheEntry(shared_ptr<DuckLakeSchemaCacheEntry> entry);
 	//! The entry that the running query reads for the schema version, if it has pinned one
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
+	shared_ptr<DuckLakeSchemaCacheEntry> KeepLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read,
+	                                                               unique_ptr<DuckLakeCatalogSet> catalog_set,
+	                                                               idx_t catalog_version);
+	shared_ptr<DuckLakeSchemaCacheEntry> GetLocalSchemaCacheEntry(idx_t schema_version, bool expirable_read);
 
 	DuckLakeSnapshot GetSnapshot();
 	//! Pins the snapshot that the transaction operates on
@@ -379,6 +385,8 @@ public:
 	void RemoveFilesScheduledForCleanup(const vector<DuckLakeFileForCleanup> &files);
 	//! Whether the metadata transaction expired snapshots, which a rollback restores
 	bool ExpiredSnapshotsInMetadataTransaction();
+	//! Whether the metadata transaction expired this snapshot
+	bool ExpiredSnapshotInMetadataTransaction(idx_t snapshot_id);
 	//! Whether statements of this transaction wrote to its metadata transaction
 	bool WroteMetadata();
 	void MarkMetadataWritten();
@@ -422,6 +430,9 @@ public:
 	//! The files of the transaction were written by a client of a REST server, which cleans them up itself
 	void SetFilesOwnedByClient();
 	bool FilesOwnedByClient() const;
+	//! The reads of a commit use the snapshot the transaction started from, which another connection can expire
+	void SetAppliesCommit();
+	bool AppliesCommit() const;
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome GetCommitOutcome() const;
 	//! Whether the commit wrote its changes to the metadata, also if it failed after that
@@ -746,6 +757,7 @@ private:
 	idx_t local_catalog_id;
 	//! Set when this transaction inlines into a table that does not yet have an inlined-data table
 	atomic<bool> requires_new_inlined_table {false};
+	atomic<bool> applies_commit {false};
 	//! Schema cache entries referenced by this transaction's catalog entries. These pins keep transaction-local
 	//! parent references valid even if another transaction invalidates the global object-cache entry.
 	unique_ptr<DuckLakeSchemaPinState> schema_pins;

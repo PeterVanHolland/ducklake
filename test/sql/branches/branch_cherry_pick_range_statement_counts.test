@@ -225,9 +225,10 @@ statement ok
 ROLLBACK
 
 # on a branch attach Postgres and Quack ask twice more, the branch rows come twice, on Quack behind sixteen listings too
+# on Quack tgt also looks its snapshot up, behind three listings of inlined data tables and two of deletion tables
 query IIIIITT
-SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+SELECT statements - server_tables - branch_rows - 5 * rechecks_branch(), deletion_listings, earlier_delete_files,
+    insertion_listings, name_maps, server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
 48	6	0	7	13	true	true
@@ -257,8 +258,8 @@ statement ok
 ROLLBACK
 
 query IIIIITT
-SELECT statements - server_tables - branch_rows, deletion_listings, earlier_delete_files, insertion_listings, name_maps,
-    server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
+SELECT statements - server_tables - branch_rows - 5 * rechecks_branch(), deletion_listings, earlier_delete_files,
+    insertion_listings, name_maps, server_tables = 8 * asks_server(), branch_rows = 2 + 16 * rechecks_branch()
 FROM logged_kinds()
 ----
 35	6	0	7	0	true	true

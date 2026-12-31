@@ -1,0 +1,65 @@
+# name: test/sql/quack/expired_snapshot_reader_branch_key.test
+# description: A Quack reader gets the expiry error although a branch holds a snapshot with the expired id
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 42 AS i
+
+# dev forks from main at 0 and holds a snapshot 1 of its own
+statement ok
+INSERT INTO meta.ducklake_branch VALUES (1, 'dev', 0, 0)
+
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id) SELECT 1, NOW(), schema_version, next_catalog_id, next_file_id, 1 FROM meta.ducklake_snapshot
+    WHERE snapshot_id = 0 AND branch_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes VALUES (1, NULL, NULL, NULL, NULL, 1)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.t AT (VERSION => 1)
+----
+1
+
+statement ok con2
+DELETE FROM lake.t
+
+statement ok con2
+CALL ducklake_expire_snapshots('lake', versions => [1])
+
+query II
+SELECT snapshot_id, branch_id FROM meta.ducklake_snapshot WHERE snapshot_id = 1
+----
+1	1
+
+# the snapshot 1 of dev is not the snapshot the transaction read
+statement error con1
+SELECT count(*) FROM lake.t AT (VERSION => 1)
+----
+Snapshot 1 of the DuckLake catalog has been expired by another connection
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM lake.t
+----
+0

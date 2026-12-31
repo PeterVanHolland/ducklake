@@ -554,6 +554,21 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	return DuckLakeMetadataManager::Query(query);
 }
 
+unique_ptr<QueryResult> PostgresMetadataManager::QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+                                                                   optional_idx start_snapshot) {
+	auto result = DuckLakeMetadataManager::QuerySnapshotData(snapshot, query, start_snapshot);
+	if (!result->HasError()) {
+		VerifySnapshotData(snapshot, start_snapshot);
+	}
+	return result;
+}
+
+void PostgresMetadataManager::VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot) {
+	if (ShowsConcurrentCommits()) {
+		VerifySnapshotsRemain(snapshot, start_snapshot);
+	}
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();

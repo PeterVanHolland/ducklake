@@ -287,6 +287,13 @@ public:
 	void SetReadFileCounts(bool read_file_counts_p) {
 		read_file_counts = read_file_counts_p;
 	}
+	//! Whether the transaction reads at the snapshot of a REST client, which an expiry can have taken before it began
+	void SetReadsClientSnapshot(bool reads_client_snapshot_p) {
+		reads_client_snapshot = reads_client_snapshot_p;
+	}
+	bool ReadsClientSnapshot() const {
+		return reads_client_snapshot && !ShowsConcurrentCommits();
+	}
 	//! Whether the backend has changes of the transaction that are only written when the transaction commits
 	virtual bool HasPendingChanges() const {
 		return false;
@@ -542,6 +549,15 @@ public:
 
 	virtual unique_ptr<QueryResult> Query(DuckLakeSnapshot snapshot, string &query);
 	virtual unique_ptr<QueryResult> Query(string &query);
+	//! Reads the files or rows a snapshot sees, which an expired snapshot cannot supply (a change feed has two)
+	virtual unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &query,
+	                                                  optional_idx start_snapshot = optional_idx());
+	unique_ptr<QueryResult> QuerySnapshotData(DuckLakeSnapshot snapshot, string &&query,
+	                                          optional_idx start_snapshot = optional_idx());
+	//! Fails if a catalog whose reads show concurrent commits no longer has the snapshots of a data read
+	virtual void VerifySnapshotData(DuckLakeSnapshot snapshot, optional_idx start_snapshot = optional_idx());
+	//! Whether the catalog loaded for the snapshot is whole. Fails if another connection expired an expirable read
+	bool VerifyCatalogData(DuckLakeSnapshot snapshot, bool expirable_read);
 
 	//! Rvalue sugar so call sites can pass `R"(...)"` and `StringUtil::Format(...)` directly.
 	//! Named-rvalue decays to an lvalue inside, so the virtual dispatch still picks up the
@@ -1503,6 +1519,14 @@ protected:
 
 	//! The query for the newest snapshot a chain reads
 	virtual string GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const;
+	//! Whether the attached branch keeps the snapshot from an expiry while its row stands
+	bool BranchKeepsSnapshot(idx_t snapshot_id);
+	//! Whether another connection can expire the snapshot of a read
+	bool SnapshotCanExpire(idx_t snapshot_id);
+	//! The snapshots of a data read that another connection can expire
+	vector<idx_t> GetExpirableSnapshots(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
+	//! Throws if another connection has expired one of those snapshots
+	void VerifySnapshotsRemain(DuckLakeSnapshot snapshot, optional_idx start_snapshot);
 	//! The branch conjunct of a lookup on the snapshots of main, preceded by AND, empty before 2.0
 	string MainSnapshotFilter() const;
 	//! The same for the snapshots of the attached branch
@@ -1715,6 +1739,7 @@ protected:
 	//! Whether the migration rebuilds the snapshot table, so no other transaction commits beside it
 	bool rebuilds_snapshots = false;
 	bool read_file_counts = false;
+	bool reads_client_snapshot = false;
 	//! The rewrite snapshots of a (table, snapshot range), valid for the transaction as they are committed
 	map<pair<idx_t, pair<idx_t, idx_t>>, set<idx_t>> rewrite_snapshots_memo;
 	//! Guards the memo, held across a lookup

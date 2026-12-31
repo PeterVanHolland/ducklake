@@ -1,0 +1,93 @@
+# name: test/sql/quack/expired_older_schema_version_flush.test
+# description: A flush at an older schema version gets the expiry error after another client dropped and expired its table
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_older_schema_version_flush')
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.keep (i INTEGER)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 0), (2, 0)
+
+# an ALTER without inlining registers no inlined table, the rows stay inlined at the older schema version
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN w INTEGER
+
+# the read looks the table up at the older schema version
+query III
+SELECT id, v, w FROM lake.t ORDER BY id
+----
+1	0	NULL
+2	0	NULL
+
+# an expiry of this client drops the catalog of the older schema version from its cache
+statement ok
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+# the other client is a database of its own, so that it does not share the catalog cache of this client
+statement ok other:con2
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_older_schema_version_flush')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+0
+
+statement ok other:con2
+DROP TABLE lake.t
+
+statement ok other:con2
+INSERT INTO lake.keep VALUES (1)
+
+statement ok other:con2
+SET VARIABLE older = (SELECT list(snapshot_id) FROM ducklake_snapshots('lake') WHERE snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('lake')))
+
+statement ok other:con2
+CALL ducklake_expire_snapshots('lake', versions => getvariable('older'))
+
+# the catalog of the older schema version is loaded again and no longer holds the table
+statement error con1
+CALL ducklake_flush_inlined_data('lake')
+----
+has been expired by another connection
+
+# the error ends the transaction like any other error, the database stays usable
+statement error con1
+SELECT 1
+----
+Current transaction is aborted
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM lake.keep
+----
+1

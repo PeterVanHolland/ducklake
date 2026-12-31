@@ -266,3 +266,42 @@ query II
 SELECT a, b FROM own_begins.t AT (VERSION => 3)
 ----
 7	70
+
+# a schema version that begins before the column b of its table, in a catalog opened at its newest snapshot
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_newest.db' AS newest
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_newest', METADATA_CATALOG 'newest_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE newest.t (a INTEGER)
+
+statement ok
+ALTER TABLE newest.t ADD COLUMN b INTEGER
+
+statement ok
+DELETE FROM newest_meta.ducklake_schema_versions WHERE schema_version = 1
+
+statement ok
+UPDATE newest_meta.ducklake_schema_versions SET begin_snapshot = 1
+
+statement ok
+DETACH newest
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_newest.db' AS newest
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_newest', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO newest.t VALUES (1, 10)
+
+statement ok
+DETACH newest
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/migrated_schema_versions_newest.db' AS newest
+	(DATA_PATH '{TEST_DIR}/migrated_schema_versions_newest', SNAPSHOT_VERSION 3)
+
+query II
+SELECT a, b FROM newest.t
+----
+1	10

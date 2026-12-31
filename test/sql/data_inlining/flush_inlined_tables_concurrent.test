@@ -76,11 +76,12 @@ endloop
 
 # each flush loads the current version whole and the tables of each of the four old versions at most once
 query II
-SELECT count(*), max(loads) <= 2 FROM (
-	SELECT count(*) AS loads FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
-	GROUP BY regexp_extract(query, 'tbl\.table_id IN \(([^)]*)\)', 1))
+SELECT count(DISTINCT tables), max(loads) FROM (
+	SELECT regexp_extract(query, 'tbl\.table_id IN \(([^)]*)\)', 1) AS tables, count(*) AS loads
+	FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
+	GROUP BY tables, connection_id)
 ----
-5	true
+5	1
 
 statement ok
 CALL disable_logging()

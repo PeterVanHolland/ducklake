@@ -142,6 +142,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	DuckLakeMergeBranchFunction merge_branch;
 	loader.RegisterFunction(merge_branch);
 
+	DuckLakeMergeConflictsFunction merge_conflicts;
+	loader.RegisterFunction(merge_conflicts);
 	DuckLakeRebaseBranchFunction rebase_branch;
 	loader.RegisterFunction(rebase_branch);
 
@@ -153,6 +155,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	DuckLakeCherryPickFunction cherry_pick;
 	loader.RegisterFunction(cherry_pick);
+
+	DuckLakeRevertFunction revert;
+	loader.RegisterFunction(revert);
 
 	DuckLakeSharedSnapshotFunction shared_snapshot;
 	loader.RegisterFunction(shared_snapshot);

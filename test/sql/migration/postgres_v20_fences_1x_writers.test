@@ -1,0 +1,112 @@
+# name: test/sql/migration/postgres_v20_fences_1x_writers.test
+# description: on Postgres a writer of the 1.x columns cannot commit a snapshot into a 2.0 catalog
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS v20_fences_1x_writers CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS v20_fences_1x_writers_new CASCADE')
+
+# a catalog that is migrated from 1.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/v20_fences_1x_writers', METADATA_SCHEMA 'v20_fences_1x_writers', DUCKLAKE_VERSION '1.0',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT 1 AS id
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/v20_fences_1x_writers', METADATA_SCHEMA 'v20_fences_1x_writers', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+2.0-dev1
+
+# a 1.x writer inserts the five columns it knows by position, which leaves the branch of the key NULL
+statement error
+CALL postgres_execute('pg', 'INSERT INTO v20_fences_1x_writers.ducklake_snapshot VALUES (2, now(), 1, 2, 1)')
+----
+null value in column "branch_id"
+
+statement error
+CALL postgres_execute('pg', 'INSERT INTO v20_fences_1x_writers.ducklake_snapshot_changes
+VALUES (2, ''inserted_into_table:1'', NULL, NULL, NULL)')
+----
+null value in column "branch_id"
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT max(snapshot_id) FROM dl.snapshots()
+----
+2
+
+query I
+SELECT id FROM dl.t ORDER BY id
+----
+1
+2
+
+# a catalog that is created at 2.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl_new
+(DATA_PATH '{DATA_PATH}/v20_fences_1x_writers_new', METADATA_SCHEMA 'v20_fences_1x_writers_new',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl_new.t AS SELECT 1 AS id
+
+statement error
+CALL postgres_execute('pg', 'INSERT INTO v20_fences_1x_writers_new.ducklake_snapshot VALUES (2, now(), 1, 2, 1)')
+----
+null value in column "branch_id"
+
+statement error
+CALL postgres_execute('pg', 'INSERT INTO v20_fences_1x_writers_new.ducklake_snapshot_changes
+VALUES (2, ''inserted_into_table:1'', NULL, NULL, NULL)')
+----
+null value in column "branch_id"
+
+statement ok
+INSERT INTO dl_new.t VALUES (2)
+
+query I
+SELECT id FROM dl_new.t ORDER BY id
+----
+1
+2
+
+statement ok
+DETACH dl
+
+statement ok
+DETACH dl_new
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA v20_fences_1x_writers CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA v20_fences_1x_writers_new CASCADE')

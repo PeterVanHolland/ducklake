@@ -1,0 +1,78 @@
+# name: test/sql/rest/rest_flush_partition_lookup.test
+# description: A REST transaction reads the rows it flushed once when a filter looks files up by partition values
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+# one file for each of the 4 stages of 10 shots
+statement ok
+CREATE TABLE dl.t (shot BIGINT, stage VARCHAR, x INTEGER)
+
+statement ok
+ALTER TABLE dl.t SET PARTITIONED BY (shot, stage)
+
+statement ok
+INSERT INTO dl.t SELECT shot, 's' || stage, shot * 100 + stage * 10 + i
+FROM range(10) a(shot), range(4) b(stage), range(3) c(i)
+
+# inlined rows of two partitions
+statement ok
+INSERT INTO dl.t VALUES (7, 's1', 1), (7, 's1', 2), (3, 's2', 3)
+
+# the statistics of the partition columns are gone, so only the partition values can prune
+statement ok rest_db:rest_server_con
+DELETE FROM __ducklake_metadata_rest_lake.ducklake_file_column_stats WHERE column_id <= 2
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_snapshot SET next_file_id = next_file_id + 1000000
+
+# DuckLake 1.0 keeps the next ids in the snapshot alone
+statement maybe rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_id_counter SET next_file_id = next_file_id + 1000000
+----
+does not exist
+
+statement ok
+BEGIN TRANSACTION
+
+query II
+SELECT count(*), sum(x) FROM dl.t WHERE shot = 7 AND stage = 's1'
+----
+5	2136
+
+query III
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+----
+main	t	3
+
+# the file of the partition and one of the two files the flush wrote
+query II
+EXPLAIN ANALYZE SELECT * FROM dl.t WHERE shot = 7 AND stage = 's1'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+query II
+SELECT count(*), sum(x) FROM dl.t WHERE shot = 7 AND stage = 's1'
+----
+5	2136
+
+query II
+SELECT count(*), sum(x) FROM dl.t WHERE shot IN (3, 7) AND stage IN ('s1', 's2')
+----
+15	6198
+
+query II
+SELECT count(*), sum(x) FROM dl.t
+----
+123	55926
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

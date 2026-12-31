@@ -1,0 +1,166 @@
+# name: test/sql/rest/rest_branch_change_feed_after_flush.test
+# description: A REST transaction at a branch reads the changes of inlined rows once after main or the branch flushes
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t(i INTEGER)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1), (2), (3)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake.t WHERE i = 2
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server_dev}' AS dev (BRANCH 'dev')
+
+# the transaction loads its snapshot when it begins
+statement ok
+SET immediate_transaction_mode = true
+
+statement ok con1
+BEGIN TRANSACTION
+
+query II con1
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 1, 2)
+----
+3	6
+
+query II con1
+SELECT count(*), sum(i) FROM ducklake_table_deletions('dev', 'main', 't', 1, 3)
+----
+1	2
+
+query II con1
+SELECT count(*), count(DISTINCT rowid) FROM ducklake_table_changes('dev', 'main', 't', 1, 3)
+----
+4	3
+
+# the flush moves the rows into a data file and the deletion into a delete file
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake')
+
+query II con1
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 1, 2)
+----
+3	6
+
+query II con1
+SELECT count(*), sum(i) FROM ducklake_table_deletions('dev', 'main', 't', 1, 3)
+----
+1	2
+
+query IIII con1
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dev', 'main', 't', 1, 3) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+2	2	insert	3
+3	1	delete	2
+
+query II con1
+SELECT count(*), sum(i) FROM dev.t
+----
+2	4
+
+statement ok con1
+COMMIT
+
+# the same for rows that the branch inlines and flushes itself
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (4), (5)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 4
+
+statement ok con1
+BEGIN TRANSACTION
+
+query II con1
+SELECT count(*), sum(i) FROM dev.t
+----
+3	9
+
+query II con1
+SELECT count(*), count(DISTINCT rowid) FROM ducklake_table_changes('dev', 'main', 't', 1, 5)
+----
+7	5
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake_dev')
+
+query II con1
+SELECT count(*), sum(i) FROM dev.t
+----
+3	9
+
+query IIII con1
+SELECT snapshot_id, rowid, change_type, i FROM ducklake_table_changes('dev', 'main', 't', 1, 5) ORDER BY ALL
+----
+2	0	insert	1
+2	1	insert	2
+2	2	insert	3
+3	1	delete	2
+4	3	insert	4
+4	4	insert	5
+5	3	delete	4
+
+statement ok con1
+COMMIT
+
+# an expiry removes a row ahead of the flush, so the feeds that end or start at the expired snapshot are refused
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake_dev.t VALUES (6), (7)
+
+statement ok rest_db:rest_server_con
+DELETE FROM rest_lake_dev.t WHERE i = 6
+
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con2
+BEGIN TRANSACTION
+
+query II con1
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 1, 7)
+----
+7	28
+
+query II con2
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 7, 8)
+----
+2	13
+
+statement ok rest_db:rest_server_con
+CALL ducklake_expire_snapshots('rest_lake_dev', versions => [7])
+
+statement ok rest_db:rest_server_con
+CALL ducklake_flush_inlined_data('rest_lake_dev')
+
+statement error con1
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 1, 7)
+----
+No snapshot found at version 7
+
+statement error con2
+SELECT count(*), sum(i) FROM ducklake_table_insertions('dev', 'main', 't', 7, 8)
+----
+No snapshot found at version 7
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+ROLLBACK
+
+include test/template/rest_teardown.test_template

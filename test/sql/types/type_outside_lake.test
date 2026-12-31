@@ -1,0 +1,261 @@
+# name: test/sql/types/type_outside_lake.test
+# description: A default or a sort key that casts to a type of another database is refused
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/type_outside_lake')
+
+statement ok
+ATTACH ':memory:' AS other
+
+# a type of the database of the session, of another attached database and of the temporary database
+statement ok
+CREATE TYPE session_int AS INTEGER
+
+statement ok
+CREATE TYPE session_mood AS ENUM ('sad', 'ok')
+
+statement ok
+CREATE TYPE other.other_int AS INTEGER
+
+statement ok
+CREATE TEMP TYPE temp_int AS INTEGER
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, s VARCHAR)
+
+foreach cast 5::session_int 5::memory.session_int 5::other.other_int 5::temp_int ([5]::session_int[])[1]
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT {cast}
+----
+which only a session with that database can resolve
+
+endloop
+
+foreach cast i::session_int i::other.other_int i::temp_int s::session_mood
+
+statement error
+ALTER TABLE lake.t SET SORTED BY ({cast})
+----
+which only a session with that database can resolve
+
+endloop
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN s SET DEFAULT 'ok'::session_mood
+----
+The default of column s of table t uses type session_mood of database memory
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT TRY_CAST(5 AS temp_int)
+----
+The default of column i of table t uses type temp_int of database "temp"
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (i, i::other.other_int DESC)
+----
+The sort key of table t uses type other_int of database other
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (({'a': i}::STRUCT(a session_int)).a)
+----
+The sort key of table t uses type session_int of database memory
+
+# a type of the system that is named through another database
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT (1 + 1)::other.main.INTEGER
+----
+of database other, which only a session with that database can resolve
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (i::memory.BIGINT)
+----
+of database memory, which only a session with that database can resolve
+
+# a macro of the lake that casts to a type of the session
+statement ok
+CREATE MACRO lake.typed(x) AS x::session_int
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT typed(5)
+----
+The default of column i of table t uses type session_int of database memory
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (typed(i))
+----
+The sort key of table t uses type session_int of database memory
+
+# a cast to a type of the session next to a call that does not bind
+statement error
+ALTER TABLE lake.t SET SORTED BY (no_function(i), i::session_int)
+----
+The sort key of table t uses type session_int of database memory
+
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT no_function(5::session_int)
+----
+The default of column i of table t uses type session_int of database memory
+
+# a cast of a call that does not bind
+statement error
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT no_function(5)::session_int
+----
+The default of column i of table t uses type session_int of database memory
+
+statement error
+ALTER TABLE lake.t SET SORTED BY (no_function(i)::session_int[])
+----
+The sort key of table t uses type session_int of database memory
+
+# a new table
+statement error
+CREATE TABLE lake.created (i INTEGER DEFAULT 5::session_int)
+----
+The default of column i of table created uses type session_int of database memory
+
+statement error
+CREATE TABLE lake.created (i INTEGER) SORTED BY (i::session_int)
+----
+The sort key of table created uses type session_int of database memory
+
+statement error
+CREATE TABLE lake.created SORTED BY (i::session_int) AS SELECT 1 AS i
+----
+The sort key of table created uses type session_int of database memory
+
+statement error
+CREATE OR REPLACE TABLE lake.t (i INTEGER, s VARCHAR DEFAULT 'ok'::session_mood::VARCHAR)
+----
+The default of column s of table t uses type session_mood of database memory
+
+statement error
+CREATE TABLE lake.created (i INTEGER DEFAULT typed(5))
+----
+The default of column i of table created uses type session_int of database memory
+
+statement error
+CREATE TABLE lake.created (i INTEGER) SORTED BY (typed(i))
+----
+The sort key of table created uses type session_int of database memory
+
+statement error
+CREATE TABLE lake.created (i INTEGER) SORTED BY (i::other.BIGINT)
+----
+of database other, which only a session with that database can resolve
+
+# the copy of a table of another database whose default casts to a type of the session
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+CREATE TABLE src.copied (i INTEGER DEFAULT 5::session_int, j INTEGER)
+
+statement error
+COPY FROM DATABASE src TO lake
+----
+The default of column i of table copied uses type session_int of database memory
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' ORDER BY table_name
+----
+t
+
+# a table that exists is not created again
+statement ok
+CREATE TABLE IF NOT EXISTS lake.t (i INTEGER DEFAULT 5::session_int, s VARCHAR) SORTED BY (i::session_int)
+
+# a refused replacement keeps the table in a transaction that the error does not end
+statement ok
+SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'
+
+statement ok
+BEGIN
+
+statement error
+CREATE OR REPLACE TABLE lake.t (i INTEGER DEFAULT 5::session_int, s VARCHAR)
+----
+The default of column i of table t uses type session_int of database memory
+
+statement error
+CREATE OR REPLACE TABLE lake.t SORTED BY (i::session_int) AS SELECT 2 AS i
+----
+The sort key of table t uses type session_int of database memory
+
+statement ok
+COMMIT
+
+statement ok
+RESET default_transaction_invalidation_policy
+
+# the refused statements stored nothing
+statement ok
+INSERT INTO lake.t VALUES (1, 'a')
+
+query II
+SELECT column_name, column_default FROM duckdb_columns() WHERE database_name = 'lake' ORDER BY column_index
+----
+i	NULL
+s	NULL
+
+# casts to the types of the system are stored
+statement ok
+ALTER TABLE lake.t ALTER COLUMN i SET DEFAULT ([5]::BIGINT[])[1]::INTEGER
+
+statement ok
+ALTER TABLE lake.t ALTER COLUMN s SET DEFAULT 1.5::DECIMAL(10, 2)::VARCHAR
+
+statement ok
+ALTER TABLE lake.t SET SORTED BY (i::BIGINT, TRY_CAST(s AS DOUBLE))
+
+statement ok
+CREATE MACRO lake.system_typed(x) AS x::BIGINT
+
+statement ok
+CREATE TABLE lake.created (i INTEGER DEFAULT system_typed(5), s VARCHAR) SORTED BY (i::BIGINT, system_typed(i))
+
+statement ok
+CREATE TABLE lake.created_as SORTED BY (i::BIGINT) AS SELECT 1 AS i
+
+# a plain name finds the type of the system whatever the database of the session is
+foreach database other lake
+
+statement ok
+USE {database}
+
+statement ok
+ALTER TABLE lake.created ALTER COLUMN s SET DEFAULT 1.5::DECIMAL(10, 2)::VARCHAR
+
+statement ok
+ALTER TABLE lake.created SET SORTED BY (i::BIGINT)
+
+endloop
+
+statement ok
+USE memory
+
+statement ok
+INSERT INTO lake.t (i) VALUES (DEFAULT)
+
+statement ok
+INSERT INTO lake.created (s) VALUES ('a')
+
+query II
+SELECT i, s FROM lake.t ORDER BY ALL
+----
+1	a
+5	1.50
+
+query II
+SELECT i, s FROM lake.created
+----
+5	a

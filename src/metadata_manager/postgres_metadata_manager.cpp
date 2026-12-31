@@ -699,7 +699,9 @@ string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain
 
 string PostgresMetadataManager::MetadataHashQuery() const {
 	// control characters keep the fields and the rows apart, concat skips the scope that a global option lacks
-	string rows = "string_agg(concat(key, chr(31), value, chr(31), scope, chr(31), scope_id), chr(30))";
+	// an update moves its row in the table, the order gives the same rows the same hash
+	string rows = "string_agg(concat(key, chr(31), value, chr(31), scope, chr(31), scope_id), chr(30) "
+	              "ORDER BY key, scope, scope_id, value)";
 	return "(SELECT encode(sha256(convert_to(" + rows + ", 'UTF8')), 'hex') FROM {METADATA_CATALOG}.ducklake_metadata)";
 }
 

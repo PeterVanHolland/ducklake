@@ -90,7 +90,13 @@ static unique_ptr<FunctionData> DuckLakeListFilesBind(ClientContext &context, Ta
 	// fetch the file list
 	auto &metadata_manager = transaction.GetMetadataManager();
 	// FIXME: support predicate pushdown
-	auto files = metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr);
+	// only the files are listed, not the columns of the inlined rows
+	vector<DuckLakeProjectedColumn> no_columns;
+	// on a branch a listing at a version reads the committed state alone, as a scan at a version does
+	bool include_local_changes = !at_clause || !catalog.OnBranch();
+	auto files =
+	    metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, include_local_changes, no_columns);
+	transaction.VerifyAttachedBranchRow();
 	// generate the result
 	auto result = make_uniq<MetadataBindData>();
 	for (auto &file : files) {

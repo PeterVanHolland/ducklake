@@ -72,4 +72,8 @@ struct DuckLakeMurmur3 {
 	}
 };
 
+class ScalarFunction;
+//! murmur3_32 with the current or the legacy bucket hash
+ScalarFunction DuckLakeMurmur3Function(bool legacy);
+
 } // namespace duckdb

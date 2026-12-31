@@ -237,11 +237,14 @@ unique_ptr<Expression> DuckLakePartitionUtils::ApplyScalarFunction(ClientContext
 
 unique_ptr<Expression> DuckLakePartitionUtils::ApplyBucketTransform(ClientContext &context,
                                                                     unique_ptr<Expression> column_expr,
-                                                                    idx_t bucket_count) {
+                                                                    idx_t bucket_count, bool legacy_hash) {
 	D_ASSERT(bucket_count > 0);
 
 	// Iceberg-compatible: murmur3_x86_32 with seed 0
-	auto hash_expr = ApplyScalarFunction(context, "murmur3_32", std::move(column_expr));
+	vector<unique_ptr<Expression>> children;
+	children.push_back(std::move(column_expr));
+	FunctionBinder binder(context);
+	auto hash_expr = binder.BindScalarFunction(DuckLakeMurmur3Function(legacy_hash), std::move(children));
 
 	// Iceberg bucket: (hash & Integer.MAX_VALUE) % N
 	// Mask off sign bit to ensure non-negative result
@@ -251,7 +254,7 @@ unique_ptr<Expression> DuckLakePartitionUtils::ApplyBucketTransform(ClientContex
 	                    make_uniq<BoundConstantExpression>(Value::INTEGER(NumericCast<int32_t>(bucket_count))));
 }
 
-//! Types with the same bucket hash type give every value the same murmur3_32 hash
+//! Types with the same bucket hash type give every value the same legacy murmur3_32 hash
 static LogicalType GetBucketHashType(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::TINYINT:
@@ -356,7 +359,8 @@ void DuckLakePartitionUtils::VerifyTransformSupportsType(ClientContext &context,
 
 unique_ptr<Expression> DuckLakePartitionUtils::ApplyPartitionTransform(ClientContext &context,
                                                                        unique_ptr<Expression> column_expr,
-                                                                       const DuckLakePartitionField &field) {
+                                                                       const DuckLakePartitionField &field,
+                                                                       bool legacy_bucket_hash) {
 	switch (field.transform.type) {
 	case DuckLakeTransformType::IDENTITY:
 		return column_expr;
@@ -372,7 +376,7 @@ unique_ptr<Expression> DuckLakePartitionUtils::ApplyPartitionTransform(ClientCon
 	case DuckLakeTransformType::EPOCH_HOUR:
 		return ApplyEpochTransform(context, std::move(column_expr), field.transform.type);
 	case DuckLakeTransformType::BUCKET:
-		return ApplyBucketTransform(context, std::move(column_expr), field.transform.bucket_count);
+		return ApplyBucketTransform(context, std::move(column_expr), field.transform.bucket_count, legacy_bucket_hash);
 	default:
 		throw NotImplementedException("Unsupported partition transform type");
 	}

@@ -1,0 +1,189 @@
+# name: test/sql/partitioning/bucket_iceberg_hash_types.test
+# description: bucket hashes DECIMAL, UUID and nanosecond timestamp keys like Iceberg
+# group: [partitioning]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+# the test values of the Iceberg specification
+query IIII
+SELECT murmur3_32(14.20::DECIMAL(9,2)), murmur3_32(14.2000::DECIMAL(18,4)), murmur3_32(14.2::DECIMAL(38,10)),
+       murmur3_32(UUID 'f79c3e09-677c-4bbd-a479-3f349cb785e7')
+----
+-500754589	-1540760257	-1679516046	1488055340
+
+# a nanosecond timestamp hashes its microseconds, rounded down
+query IIII
+SELECT murmur3_32(TIMESTAMP_NS '2017-11-16 22:31:08'), murmur3_32(TIMESTAMP_NS '2017-11-16 22:31:08.000001001'),
+       murmur3_32(TIMESTAMP_NS '1969-12-31 23:59:59.999999999'), murmur3_32(TIMESTAMP '2017-11-16 22:31:08')
+----
+-2047944441	-1207196810	1651860712	-2047944441
+
+query II
+SELECT murmur3_32(TIMESTAMPTZ_NS '2017-11-16 22:31:08.000001001+00'),
+       murmur3_32(TIMESTAMPTZ '2017-11-16 22:31:08.000001+00')
+----
+-1207196810	-1207196810
+
+# the fewest bytes that hold the unscaled value and its sign
+query IIIIIII
+SELECT murmur3_32(5::DECIMAL(4,0)), murmur3_32(-14.20::DECIMAL(9,2)), murmur3_32(0.00::DECIMAL(9,2)),
+       murmur3_32(1.27::DECIMAL(4,2)), murmur3_32(1.28::DECIMAL(4,2)), murmur3_32(-1.28::DECIMAL(4,2)),
+       murmur3_32(-1.29::DECIMAL(4,2))
+----
+1405797717	667775751	1364076727	1435096473	1544076949	267099677	-435537839
+
+query II
+SELECT murmur3_32(9999999999999999999999999999.9999999999::DECIMAL(38,10)),
+       murmur3_32(-9999999999999999999999999999.9999999999::DECIMAL(38,10))
+----
+-1079967834	-1954217638
+
+query II
+SELECT murmur3_32(UUID '00000000-0000-0000-0000-000000000000'), murmur3_32(UUID 'ffffffff-ffff-ffff-ffff-ffffffffffff')
+----
+-2127245832	-451333010
+
+query I
+SELECT list(murmur3_32(d) ORDER BY i) FROM (VALUES (1, 14.20::DECIMAL(9,2)), (2, NULL), (3, -14.20)) t(i, d)
+----
+[-500754589, NULL, 667775751]
+
+# Iceberg has no DECIMAL of more than 38 digits, such a value keeps its earlier hash
+query I
+SELECT murmur3_32(1::DECIMAL(39,0))
+----
+1179875126
+
+query III
+SELECT murmur3_32(NULL::DECIMAL(38,10)), murmur3_32(NULL::UUID), murmur3_32(NULL::TIMESTAMP_NS)
+----
+NULL	NULL	NULL
+
+# a catalog of the current format writes the bucket of the Iceberg hash, (-500754589 & 2147483647) % 16
+statement ok
+SET ducklake_default_version = NULL
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/bucket_iceberg_hash_types',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (k DECIMAL(9,2), v VARCHAR)
+
+statement ok
+ALTER TABLE lake.t SET PARTITIONED BY (bucket(16, k))
+
+statement ok
+INSERT INTO lake.t VALUES (14.20, 'written by DuckLake')
+
+query I
+SELECT regexp_extract(data_file, 'bucket=(\d+)', 1) FROM ducklake_list_files('lake', 't')
+----
+3
+
+# the file of another writer for the same key lies in the same bucket
+statement ok
+COPY (SELECT 14.20::DECIMAL(9,2) AS k, 'written by another writer' AS v, 3 AS bucket)
+TO '{DATA_PATH}/bucket_iceberg_hash_types_staged' (FORMAT parquet, PARTITION_BY (bucket))
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{DATA_PATH}/bucket_iceberg_hash_types_staged/bucket=3/*.parquet')
+
+query II
+SELECT k, v FROM lake.t WHERE k = 14.20 ORDER BY v
+----
+14.20	written by DuckLake
+14.20	written by another writer
+
+query I
+SELECT count(*) FROM lake.t WHERE k IN (14.20, 1.00)
+----
+2
+
+statement ok
+DELETE FROM lake.t WHERE k = 14.20
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+# the buckets of a UUID, a nanosecond timestamp and a wide DECIMAL
+statement ok
+CREATE TABLE lake.u (k UUID, n TIMESTAMP_NS, d DECIMAL(38,10), v INTEGER)
+
+statement ok
+ALTER TABLE lake.u SET PARTITIONED BY (bucket(16, k), bucket(16, n), bucket(7, d))
+
+statement ok
+INSERT INTO lake.u VALUES ('f79c3e09-677c-4bbd-a479-3f349cb785e7', '2017-11-16 22:31:08.000001001', 14.2, 1)
+
+query III
+SELECT (1488055340 & 2147483647) % 16, (-1207196810 & 2147483647) % 16, (-1679516046 & 2147483647) % 7
+----
+12	6	4
+
+query I
+SELECT regexp_extract_all(data_file, 'bucket\w*=(\d+)', 1) FROM ducklake_list_files('lake', 'u')
+----
+[12, 6, 4]
+
+query III
+SELECT (SELECT v FROM lake.u WHERE k = 'f79c3e09-677c-4bbd-a479-3f349cb785e7'),
+       (SELECT v FROM lake.u WHERE n = TIMESTAMP_NS '2017-11-16 22:31:08.000001001'),
+       (SELECT v FROM lake.u WHERE d = 14.2)
+----
+1	1	1
+
+# a filter reads the bucket of each hash, an integer key has one bucket
+statement ok
+CREATE TABLE lake.p (k DECIMAL(9,0), i INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (bucket(4, k))
+
+statement ok
+INSERT INTO lake.p SELECT r, r, r FROM range(64) t(r)
+
+query II
+EXPLAIN ANALYZE SELECT v FROM lake.p WHERE k = 5
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2\s.*
+
+statement ok
+ALTER TABLE lake.p SET PARTITIONED BY (bucket(4, i))
+
+statement ok
+INSERT INTO lake.p SELECT r, r, r + 100 FROM range(64) t(r)
+
+query II
+EXPLAIN ANALYZE SELECT v FROM lake.p WHERE i = 5 AND v >= 100
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s.*
+
+# an INTEGER that becomes a DECIMAL has its files in the bucket of the earlier DECIMAL hash
+statement ok
+CREATE TABLE lake.w (c INTEGER, v INTEGER)
+
+statement ok
+ALTER TABLE lake.w SET PARTITIONED BY (bucket(16, c))
+
+statement ok
+INSERT INTO lake.w SELECT r, r FROM range(64) t(r)
+
+statement ok
+ALTER TABLE lake.w ALTER c TYPE DECIMAL(18)
+
+statement ok
+INSERT INTO lake.w SELECT r, r + 100 FROM range(64) t(r)
+
+query I
+SELECT list(v ORDER BY v) FROM lake.w WHERE c = 5
+----
+[5, 105]

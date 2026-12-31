@@ -5285,7 +5285,7 @@ static bool EqualsValuesInOtherBuckets(const Value &value, bool nested) {
 //! string ("6", "3", ...) that matches what the writer stores. Returns empty optional on any failure
 //! (cast error, evaluation error, NULL) so the caller can skip this filter and fall back to zone maps.
 static optional_idx FoldBucketValue(ClientContext &context, const Value &constant, const LogicalType &col_type,
-                                    idx_t bucket_count, string &out_partition_value) {
+                                    idx_t bucket_count, bool legacy_hash, string &out_partition_value) {
 	if (constant.IsNull()) {
 		return optional_idx();
 	}
@@ -5294,7 +5294,8 @@ static optional_idx FoldBucketValue(ClientContext &context, const Value &constan
 		return optional_idx();
 	}
 	auto const_expr = make_uniq<BoundConstantExpression>(std::move(*cast));
-	auto bucket_expr = DuckLakePartitionUtils::ApplyBucketTransform(context, std::move(const_expr), bucket_count);
+	auto bucket_expr =
+	    DuckLakePartitionUtils::ApplyBucketTransform(context, std::move(const_expr), bucket_count, legacy_hash);
 	Value result;
 	if (!ExpressionExecutor::TryEvaluateScalar(context, *bucket_expr, result)) {
 		// LCOV_EXCL_START
@@ -5410,14 +5411,26 @@ string DuckLakeMetadataManager::BuildBucketPartitionPruningClause(DuckLakeTableE
 			// LCOV_EXCL_STOP
 		}
 
+		// a catalog that writes the Iceberg hash still holds the files of the legacy hash it had before
+		bool has_iceberg_buckets = transaction.GetCatalog().WritesIcebergBucketHash();
 		auto fold_bucket = [&](const Value &constant, vector<string> &partition_values) {
-			string partition_value;
-			if (!FoldBucketValue(context, constant, col_filter.column_type, field.transform.bucket_count,
-			                     partition_value)
+			auto bucket_count = field.transform.bucket_count;
+			string legacy_bucket;
+			if (!FoldBucketValue(context, constant, col_filter.column_type, bucket_count, true, legacy_bucket)
 			         .IsValid()) {
 				return false;
 			}
-			partition_values.push_back(std::move(partition_value));
+			if (has_iceberg_buckets) {
+				string iceberg_bucket;
+				if (!FoldBucketValue(context, constant, col_filter.column_type, bucket_count, false, iceberg_bucket)
+				         .IsValid()) {
+					return false;
+				}
+				if (iceberg_bucket != legacy_bucket) {
+					partition_values.push_back(std::move(iceberg_bucket));
+				}
+			}
+			partition_values.push_back(std::move(legacy_bucket));
 			return true;
 		};
 		vector<string> bucket_values;

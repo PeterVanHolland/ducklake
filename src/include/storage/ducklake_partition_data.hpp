@@ -91,13 +91,14 @@ struct DuckLakePartitionUtils {
 	static unique_ptr<Expression> ApplyScalarFunction(ClientContext &context, const string &function_name,
 	                                                  unique_ptr<Expression> column_expr);
 
-	//! Compute murmur3_32(column_expr) % bucket_count (Iceberg-compatible bucket transform)
+	//! Apply the bucket transform with the current hash or the legacy one
 	static unique_ptr<Expression> ApplyBucketTransform(ClientContext &context, unique_ptr<Expression> column_expr,
-	                                                   idx_t bucket_count);
+	                                                   idx_t bucket_count, bool legacy_hash = false);
 
 	//! Apply the appropriate partition transform to a column expression based on the field's transform type
 	static unique_ptr<Expression> ApplyPartitionTransform(ClientContext &context, unique_ptr<Expression> column_expr,
-	                                                      const DuckLakePartitionField &field);
+	                                                      const DuckLakePartitionField &field,
+	                                                      bool legacy_bucket_hash = false);
 
 	//! Whether changing the type of a value can change its bucket
 	static bool BucketChangesWithType(const LogicalType &source_type, const LogicalType &target_type);

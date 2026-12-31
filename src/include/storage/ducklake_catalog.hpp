@@ -418,6 +418,10 @@ public:
 	bool SupportsRowVisibility() const {
 		return duckdb::SupportsRowVisibility(ducklake_version);
 	}
+	//! Whether buckets of DECIMAL, UUID and nanosecond timestamp keys are written with the hash of Iceberg
+	bool WritesIcebergBucketHash() const {
+		return duckdb::WritesIcebergBucketHash(ducklake_version);
+	}
 	//! Whether the files scheduled for deletion record their size
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 
 #include "common/index.hpp"
@@ -43,6 +44,10 @@ public:
 	//! File systems allow at most 255 bytes in a file name
 	static constexpr idx_t MAX_FILE_NAME_LENGTH = 255;
 
+	//! The microseconds of a nanosecond timestamp, rounded down
+	static int64_t FloorNanosToMicros(int64_t nanos) {
+		return nanos / Interval::NANOS_PER_MICRO - (nanos % Interval::NANOS_PER_MICRO < 0 ? 1 : 0);
+	}
 	//! Whether a cast to or from the type reads an instant in the time zone of the session, also in a nested type
 	static bool DependsOnTimeZone(const LogicalType &type);
 	//! The value of a literal or of a cast over one, a cast of a time zone type needs the context

@@ -138,7 +138,7 @@ string PostgresMetadataManager::CastValueToTarget(const Value &value, const Logi
 		// postgres keeps microseconds, so floor the constant and widen the stats bounds to match
 		auto nanos = value.GetValueUnsafe<int64_t>();
 		if (timestamp_t(nanos).IsFinite()) {
-			auto micros = nanos / Interval::NANOS_PER_MICRO - (nanos % Interval::NANOS_PER_MICRO < 0 ? 1 : 0);
+			auto micros = DuckLakeUtil::FloorNanosToMicros(nanos);
 			auto floored = type.id() == LogicalTypeId::TIMESTAMP_NS ? Value::TIMESTAMP(timestamp_t(micros))
 			                                                        : Value::TIMESTAMPTZ(timestamp_tz_t(micros));
 			return CastValueToTarget(floored, floored.type());

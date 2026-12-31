@@ -195,7 +195,11 @@ SELECT count(*), count(*) FILTER (tablename = getvariable('held_table')) FROM po
 ----
 2	1
 
-# the next expiry that removes a table drops it
+# an inlined data table of a branch that an earlier expiry left behind
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE expire_failed_drop.ducklake_inlined_data_3_3_7 (i INTEGER)')
+
+# the next expiry that removes a table drops both
 statement ok
 CREATE TABLE dl.last (i INTEGER)
 

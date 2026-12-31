@@ -27,7 +27,7 @@ CALL ducklake_flush_inlined_data('dl')
 statement ok
 CREATE TABLE meta.ducklake_inlined_data_visibility (i INTEGER)
 
-# the first batch of a migration, as an attach leaves it that stops behind it
+# the first batch of a migration, as an attach of an older build leaves it that stops behind it
 statement ok
 ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
 

@@ -4,6 +4,7 @@
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "common/ducklake_util.hpp"
 
 namespace duckdb {
 
@@ -241,9 +242,13 @@ struct InlinedVariantSource {
 
 } // namespace
 
+void DuckLakeUtil::DecodeInlinedVariants(Vector &input, idx_t count, Vector &result) {
+	InlinedVariantSource source(input);
+	BuildVariant(source, count, result);
+}
+
 static void DecodeInlinedVariantFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	InlinedVariantSource source(args.data[0]);
-	BuildVariant(source, args.size(), result);
+	DuckLakeUtil::DecodeInlinedVariants(args.data[0], args.size(), result);
 }
 
 ScalarFunction DuckLakeEncodeInlinedVariantFunction() {

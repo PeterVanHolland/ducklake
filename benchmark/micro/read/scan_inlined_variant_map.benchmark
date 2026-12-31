@@ -1,0 +1,21 @@
+# name: benchmark/micro/read/scan_inlined_variant_map.benchmark
+# description: Scan 20000 inlined rows that hold a map of VARIANT values and read two values of every map
+# group: [read]
+
+name Scan Inlined Variant Map
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+include benchmark/micro/fixtures/inlined_variant_map.benchmark.in
+
+run
+SELECT count(*) AS n, sum(v['a']::BIGINT) AS total, sum(length(v['b']::VARCHAR)) AS characters FROM lake.m;
+
+result_query III
+SELECT * FROM __answer
+----
+20000	199990000	208890

@@ -1,0 +1,67 @@
+# name: test/sql/time_travel/snapshot_times_out_of_order_transaction.test
+# description: A transaction resolves a time among the snapshots it sees when a commit behind it has an earlier time
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t (k INTEGER)
+
+loop i 1 5
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# snapshots 0 to 3 from 01:00:00 on, one second apart, then the clock was set back: 4 at 00:00:00, 5 at 00:00:01
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = to_timestamp(1577840400 + snapshot_id) WHERE snapshot_id <= 3
+
+statement ok
+UPDATE meta.ducklake_snapshot SET snapshot_time = to_timestamp(1577836800 + snapshot_id - 4) WHERE snapshot_id >= 4
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(k ORDER BY k) FROM dl.t
+----
+[1, 2, 3, 4]
+
+# snapshot 6 is committed behind the transaction, with a time between those of the snapshots 4 and 5
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+statement ok con2
+UPDATE meta.ducklake_snapshot SET snapshot_time = to_timestamp(1577836800.25) WHERE snapshot_id = 6
+
+# the transaction reads its newest snapshot, its changes behind the time of snapshot 4 start at snapshot 5
+query II con1
+SELECT (SELECT list(k ORDER BY k) FROM dl.t AT (TIMESTAMP => to_timestamp(1577847600))),
+    (SELECT list(k ORDER BY k) FROM ducklake_table_insertions('dl', 'main', 't', to_timestamp(1577836800.5),
+        to_timestamp(1577847600)))
+----
+[1, 2, 3, 4]	[4]
+
+statement ok con1
+COMMIT
+
+# a new transaction reads snapshot 6 from its time on, no change is behind it
+query III
+SELECT (SELECT list(k ORDER BY k) FROM dl.t AT (TIMESTAMP => to_timestamp(1577836800))),
+    (SELECT list(k ORDER BY k) FROM dl.t AT (TIMESTAMP => to_timestamp(1577836800.25))),
+    (SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', to_timestamp(1577836800.5),
+        to_timestamp(1577847600)))
+----
+[1, 2, 3]	[1, 2, 3, 4, 5]	0

@@ -327,8 +327,8 @@ statement ok
 CALL disable_logging()
 
 query II
-SELECT count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ DESC, snapshot_id DESC%') > 0,
-    count(*) FILTER (WHERE query LIKE '%ORDER BY snapshot_time::TIMESTAMPTZ ASC, snapshot_id ASC%') > 0
+SELECT count(*) FILTER (WHERE query LIKE '%snapshot_time::TIMESTAMPTZ <= %ORDER BY snapshot_id DESC%') > 0,
+    count(*) FILTER (WHERE query LIKE '%snapshot_time::TIMESTAMPTZ < %ORDER BY snapshot_id ASC%') > 0
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 true	true

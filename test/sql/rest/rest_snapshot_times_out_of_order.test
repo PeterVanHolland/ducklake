@@ -1,0 +1,89 @@
+# name: test/sql/rest/rest_snapshot_times_out_of_order.test
+# description: The REST server resolves a time in the order of the commits when the stored snapshot times are not
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (k INTEGER)
+
+loop i 1 5
+
+statement ok
+INSERT INTO dl.t VALUES ({i})
+
+endloop
+
+# snapshots 0 to 3 from 01:00:00 on, one second apart, then the clock was set back: 4 at 00:00:00, 5 at 00:00:01
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_snapshot SET snapshot_time = to_timestamp(1577840400 + snapshot_id)
+    WHERE snapshot_id <= 3
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_snapshot SET snapshot_time = to_timestamp(1577836800 + snapshot_id - 4)
+    WHERE snapshot_id >= 4
+
+query I
+SELECT list(k ORDER BY k) FROM dl.t AT (TIMESTAMP => to_timestamp(1577847600))
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(k ORDER BY k) FROM dl.t AT (TIMESTAMP => to_timestamp(1577836800))
+----
+[1, 2, 3]
+
+statement error
+SELECT * FROM dl.t AT (TIMESTAMP => to_timestamp(1577836799))
+----
+No snapshot found at timestamp
+
+query I
+SELECT list(k ORDER BY k) FROM ducklake_table_insertions('dl', 'main', 't', to_timestamp(1577836800),
+    to_timestamp(1577847600))
+----
+[1, 2, 3, 4]
+
+query I
+SELECT list(k ORDER BY k) FROM ducklake_table_insertions('dl', 'main', 't', to_timestamp(1577836801),
+    to_timestamp(1577847600))
+----
+[4]
+
+query I
+SELECT count(*) FROM ducklake_table_insertions('dl', 'main', 't', to_timestamp(1577836802),
+    to_timestamp(1577847600))
+----
+0
+
+# the snapshot of a bound, as the server answers a client whose newest snapshot is the given one
+statement ok
+CREATE MACRO snapshot_at(bound, newest, time) AS (
+    SELECT response->>'$.snapshot.snapshot_id'
+    FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/snapshots/at?unit=timestamp&bound=' || bound ||
+        '&newest_snapshot_id=' || newest || '&value=' || replace(replace(time, ' ', '%20'), '+', '%2B'), ''))
+
+# a start before every time and at the earliest time: the first snapshot, behind the time of snapshot 4: snapshot 5,
+# behind every time: the id behind the newest snapshot
+query IIII
+SELECT snapshot_at('lower', 5, '2019-12-31 23:59:59+00'), snapshot_at('lower', 5, '2020-01-01 00:00:00+00'),
+    snapshot_at('lower', 5, '2020-01-01 00:00:00.5+00'), snapshot_at('lower', 5, '2020-01-01 00:00:02+00')
+----
+0	0	5	6
+
+query III
+SELECT snapshot_at('upper', 5, '2020-01-01 00:00:00+00'), snapshot_at('upper', 5, '2020-01-01 00:00:00.5+00'),
+    snapshot_at('upper', 5, '2020-01-01 01:00:01+00')
+----
+4	4	5
+
+# a client at snapshot 3 does not see the snapshots 4 and 5, whose times are before those of the snapshots it sees
+query II
+SELECT snapshot_at('lower', 3, '2020-01-01 01:00:02.5+00'), snapshot_at('upper', 3, '2020-01-01 01:00:02.5+00')
+----
+3	2

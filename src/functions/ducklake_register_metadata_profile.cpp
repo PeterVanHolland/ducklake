@@ -1,6 +1,9 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
+#include "duckdb/storage/storage_extension.hpp"
 #include "storage/ducklake_metadata_profile.hpp"
 
 namespace duckdb {
@@ -33,7 +36,12 @@ static unique_ptr<FunctionData> DuckLakeRegisterMetadataProfileBind(ClientContex
 static void DuckLakeRegisterMetadataProfileExecute(ClientContext &context, TableFunctionInput &data_p,
                                                    DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<DuckLakeRegisterMetadataProfileData>();
-	DuckLakeMetadataProfiles::Get(*context.db).Register(bind_data.name, bind_data.profile, bind_data.replace);
+	// the extension of a catalog type registers its profile without replace, behind its storage extension
+	auto storage_extension =
+	    StorageExtension::Find(DBConfig::GetConfig(*context.db), ExtensionHelper::ApplyExtensionAlias(bind_data.name));
+	bool is_extension_profile = !bind_data.replace && storage_extension;
+	DuckLakeMetadataProfiles::Get(*context.db)
+	    .Register(bind_data.name, bind_data.profile, bind_data.replace, is_extension_profile);
 }
 
 DuckLakeRegisterMetadataProfileFunction::DuckLakeRegisterMetadataProfileFunction()

@@ -1198,6 +1198,8 @@ struct RESTSelectRequest : public RESTSnapshotReference {
 	set<idx_t> known_column_mappings;
 	//! The columns that the client reads. The inlined rows only have these columns, besides the row id and the
 	RESTOptional<vector<RESTColumnIdentifier>> columns;
+	//! The time zone of the session of the client, UTC if absent.
+	string time_zone;
 };
 
 struct RESTSelectResponse {
@@ -1232,6 +1234,8 @@ struct RESTTableChangesRequest : public RESTSnapshotReference {
 	set<idx_t> known_column_mappings;
 	//! The columns that the client reads. The inlined rows only have these columns, besides the row id and the
 	RESTOptional<vector<RESTColumnIdentifier>> columns;
+	//! The time zone of the session of the client, UTC if absent.
+	string time_zone;
 };
 
 struct RESTTableChangesResponse {

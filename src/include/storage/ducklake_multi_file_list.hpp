@@ -41,8 +41,11 @@ public:
 	unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override;
 	DuckLakeTableEntry &GetTable();
 	unique_ptr<MultiFileList> Copy() const override;
-	vector<DuckLakeFileListExtendedEntry> GetFilesExtended() const;
-	const vector<DuckLakeFileListEntry> &GetFiles() const;
+	vector<DuckLakeFileListExtendedEntry> GetFilesExtended(optional_ptr<ClientContext> context = nullptr) const;
+	//! The context of the statement that scans names the time zone of a REST request, callers without one pass none
+	const vector<DuckLakeFileListEntry> &GetFiles(optional_ptr<ClientContext> context = nullptr) const;
+	//! Reads the files of a remote catalog with the context before DuckDB counts or copies them, false if that failed
+	bool ReadFilesAhead(ClientContext &context) const;
 	//! Sets the columns that the scan reads (field ids of top-level columns), before the file list is read: metadata
 	//! managers that return the inlined rows with the file list only have to return these columns
 	void SetProjection(vector<DuckLakeProjectedColumn> columns) const;
@@ -72,13 +75,14 @@ protected:
 
 private:
 	void ApplyLocalChanges(DuckLakeTransaction &transaction) const;
-	void GetFilesForTable() const;
+	void GetFilesForTable(optional_ptr<ClientContext> context) const;
 	//! Read the committed files, and the committed inlined rows before them when each metadata query commits
 	vector<DuckLakeFileListEntry>
 	ReadCommittedFiles(DuckLakeTransaction &transaction,
-	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const;
+	                   identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows,
+	                   optional_ptr<ClientContext> context) const;
 	//! Read the files of the insertions or deletions between the snapshots of the scan
-	void GetTableChanges() const;
+	void GetTableChanges(optional_ptr<ClientContext> context) const;
 	//! The columns that the scan reads, null if they are not known
 	optional_ptr<const vector<DuckLakeProjectedColumn>> GetProjection() const {
 		return has_projection ? &projection : nullptr;
@@ -130,6 +134,7 @@ private:
 	//! The set of files to read
 	mutable vector<DuckLakeFileListEntry> files;
 	mutable bool read_file_list;
+	mutable bool read_ahead_failed = false;
 	//! The set of transaction-local files
 	vector<DuckLakeDataFile> transaction_local_files;
 	//! Inlined transaction-local data

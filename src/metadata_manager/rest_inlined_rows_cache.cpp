@@ -35,8 +35,8 @@ bool RESTInlinedField::Covers(const RESTInlinedField &other) const {
 }
 
 bool RESTInlinedRowsKey::operator<(const RESTInlinedRowsKey &other) const {
-	return std::tie(kind, start_snapshot_id, snapshot_id, table_id) <
-	       std::tie(other.kind, other.start_snapshot_id, other.snapshot_id, other.table_id);
+	return std::tie(kind, start_snapshot_id, snapshot_id, table_id, time_zone) <
+	       std::tie(other.kind, other.start_snapshot_id, other.snapshot_id, other.table_id, other.time_zone);
 }
 
 //! Whether the rows have the column to read, which is a column name that is optionally cast

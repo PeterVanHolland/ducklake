@@ -607,17 +607,18 @@ public:
 	virtual vector<DuckLakeFileListEntry>
 	GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                 const FilterPushdownInfo *filter_info = nullptr, bool include_local_changes = true,
-	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	                 optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                 optional_ptr<ClientContext> context = nullptr);
 	//! The change readers read the chain they are given, the attached chain when they are given none
 	virtual vector<DuckLakeFileListEntry>
 	GetTableInsertions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
 	                   optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
-	virtual vector<DuckLakeDeleteScanEntry>
-	GetTableDeletions(DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
-	                  bool include_local_changes = true,
-	                  optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
-	                  optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
+	                   optional_ptr<const DuckLakeBranchChain> read_chain = nullptr,
+	                   optional_ptr<ClientContext> context = nullptr);
+	virtual vector<DuckLakeDeleteScanEntry> GetTableDeletions(
+	    DuckLakeTableEntry &table, DuckLakeSnapshot start_snapshot, DuckLakeSnapshot snapshot,
+	    bool include_local_changes = true, optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr, optional_ptr<ClientContext> context = nullptr);
 	//! A delete file of main that begins in the range follows the one before it, which lists the rows both hold
 	static void SetPreviousDeleteFiles(vector<DuckLakeDeleteScanEntry> &files);
 	//! The earlier delete files of the view dating the rows the chosen files of the entries copied
@@ -632,7 +633,8 @@ public:
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
-	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr);
+	                         optional_ptr<const vector<DuckLakeProjectedColumn>> projection = nullptr,
+	                         optional_ptr<ClientContext> context = nullptr);
 	//! Sets the schema version of the partition spec of the files written with an older spec
 	void SetPartitionSchemaVersions(DuckLakeTableEntry &table, vector<DuckLakeCompactionFileEntry> &files);
 	virtual vector<DuckLakeCompactionFileEntry> GetFilesForCompaction(DuckLakeTableEntry &table, CompactionType type,
@@ -977,15 +979,18 @@ public:
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
-	                                                const vector<string> &columns_to_read);
+	                                                const vector<string> &columns_to_read,
+	                                                optional_ptr<ClientContext> context = nullptr);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
 	                                                          DuckLakeSnapshot end_snapshot,
 	                                                          const Identifier &inlined_table_name,
-	                                                          const vector<string> &columns_to_read);
+	                                                          const vector<string> &columns_to_read,
+	                                                          optional_ptr<ClientContext> context = nullptr);
 	virtual unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
 	                                                         DuckLakeSnapshot end_snapshot,
 	                                                         const Identifier &inlined_table_name,
-	                                                         const vector<string> &columns_to_read);
+	                                                         const vector<string> &columns_to_read,
+	                                                         optional_ptr<ClientContext> context = nullptr);
 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
 	                                                           const Identifier &inlined_table_name,
 	                                                           const DuckLakeTableEntry &table,

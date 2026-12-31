@@ -1,0 +1,89 @@
+# name: test/sql/table_changes/deletions_feed_copied_scan.test
+# description: A deletions scan that DuckDB copies with its plan takes no filters, like the scan it is a copy of
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/deletions_feed_copied_scan',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t(i BIGINT, v BIGINT)
+
+statement ok
+INSERT INTO lake.t SELECT i, i * 10 FROM range(5000) t(i)
+
+# snapshots 3 and 4 update five rows each
+statement ok
+UPDATE lake.t SET v = v + 1 WHERE i % 1000 = 2
+
+statement ok
+UPDATE lake.t SET v = v + 1 WHERE i % 1000 = 5
+
+# a CTE that is not materialized is copied once per reference
+query II
+WITH d AS NOT MATERIALIZED (SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('lake', 'main', 't', 3, 4))
+SELECT (SELECT count(*) FROM d WHERE snapshot_id = 3), (SELECT count(*) FROM d WHERE snapshot_id = 4)
+----
+5	5
+
+query II
+WITH c AS NOT MATERIALIZED (SELECT * FROM lake.table_changes('t', 3, 4))
+SELECT (SELECT count(*) FROM c WHERE snapshot_id = 3), (SELECT count(*) FROM c WHERE snapshot_id = 4)
+----
+10	10
+
+# so is a plain CTE below a LIMIT
+query II
+WITH d AS (SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('lake', 'main', 't', 3, 4))
+SELECT a.snapshot_id, a.i FROM d a WHERE a.snapshot_id = 4 AND a.i IN (SELECT i FROM d WHERE snapshot_id = 4)
+ORDER BY a.i LIMIT 20
+----
+4	5
+4	1005
+4	2005
+4	3005
+4	4005
+
+query IIII
+WITH c AS (SELECT * FROM lake.table_changes('t', 3, 4))
+SELECT a.snapshot_id, a.change_type, a.i, a.v FROM c a
+WHERE a.snapshot_id = 4 AND a.i < 2000 AND a.rowid IN (SELECT rowid FROM c WHERE change_type = 'update_preimage')
+ORDER BY ALL LIMIT 20
+----
+4	update_postimage	5	51
+4	update_postimage	1005	10051
+4	update_preimage	5	50
+4	update_preimage	1005	10050
+
+# the copy of a table scan keeps the filter of its reference, the copy of a deletions scan gets none
+query II
+EXPLAIN WITH s AS NOT MATERIALIZED (SELECT * FROM lake.t)
+SELECT (SELECT count(*) FROM s WHERE i = 3), (SELECT count(*) FROM s WHERE i = 4)
+----
+physical_plan	<REGEX>:.*Filters: i = 3.*Filters: i = 4.*
+
+query II
+EXPLAIN WITH d AS NOT MATERIALIZED (
+    SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('lake', 'main', 't', 3, 4))
+SELECT (SELECT count(*) FROM d WHERE snapshot_id = 3), (SELECT count(*) FROM d WHERE snapshot_id = 4)
+----
+physical_plan	<!REGEX>:.*Filters: snapshot_id.*
+
+statement ok
+UPDATE lake.t SET v = v + 1 WHERE i % 1000 = 7
+
+# the copy of a deletions scan takes no runtime filter of a join
+query II
+WITH d AS NOT MATERIALIZED (SELECT snapshot_id, rowid, * FROM ducklake_table_deletions('lake', 'main', 't', 3, 5))
+SELECT (SELECT count(*) FROM d JOIN (VALUES (4, 5), (4, 1005), (5, 7)) v(snapshot_id, rowid)
+        USING (snapshot_id, rowid)), (SELECT count(*) FROM d WHERE i < 3000)
+----
+3	9

@@ -25,13 +25,16 @@ statement ok
 CREATE TABLE meta.ducklake_snapshot_changes_rebuild AS FROM meta.ducklake_snapshot_changes
 
 statement ok
+CREATE TABLE meta.ducklake_column_mapping_rebuild AS SELECT 7 AS mapping_id, 1 AS table_id, 'mine' AS type
+
+statement ok
 DETACH dl
 
 statement error
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 ----
-names that the migration to 2.0 uses: ducklake_snapshot_rebuild, ducklake_snapshot_changes_rebuild. Rename or drop
+names that the migration to 2.0 uses: ducklake_snapshot_rebuild, ducklake_snapshot_changes_rebuild, ducklake_column_mapping_rebuild. Rename or drop
 
 # the lake still attaches at its version
 statement ok
@@ -54,6 +57,9 @@ DROP TABLE meta.ducklake_snapshot_rebuild
 
 statement ok
 DROP TABLE meta.ducklake_snapshot_changes_rebuild
+
+statement ok
+DROP TABLE meta.ducklake_column_mapping_rebuild
 
 statement ok
 CREATE TABLE meta.ducklake_snapshot_rebuild AS SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e, 7 AS branch_id
@@ -134,6 +140,10 @@ CREATE TABLE meta.ducklake_snapshot_rebuild AS FROM meta.ducklake_snapshot
 statement ok
 CREATE TABLE meta.ducklake_snapshot_changes_old AS SELECT 7 AS snapshot_id, 'mine' AS payload
 
+# a 2.0-dev1 catalog rebuilds no column mapping, a table under its old name stays
+statement ok
+CREATE TABLE meta.ducklake_column_mapping_old AS SELECT 7 AS mapping_id, 1 AS table_id, 'mine' AS type
+
 statement ok
 DROP TABLE meta.ducklake_snapshot_remap
 
@@ -162,11 +172,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
     AUTOMATIC_MIGRATION TRUE)
 
-query II
+query III
 SELECT (SELECT count(*) > 0 FROM meta.ducklake_snapshot_backup),
-    (SELECT payload FROM meta.ducklake_snapshot_changes_mine)
+    (SELECT payload FROM meta.ducklake_snapshot_changes_mine), (SELECT type FROM meta.ducklake_column_mapping_old)
 ----
-true	mine
+true	mine	mine
 
 query I
 SELECT i FROM dl.t

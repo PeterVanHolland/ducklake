@@ -3486,6 +3486,8 @@ string DuckLakeTransactionState::MergedStatsSql(const DuckLakeBranchMerge &merge
 		// stats are updated where the table holds column stats rows or main holds rows of it, and written new else
 		bool updates_stats = current_stats && !current_stats->column_stats.empty();
 		if (!updates_stats) {
+			// stats without columns can be those of a table that could not be loaded, its error ends the merge
+			context.get_table_column_schema(table_id);
 			updates_stats = inlined_table_ids.find(table_id) != inlined_table_ids.end();
 			auto live_files =
 			    context.conflict_query_executor(DuckLakeMetadataManager::LiveDataFileCountQuery(table_id));

@@ -9731,6 +9731,35 @@ ORDER BY mapping_id ASC, parent_column ASC NULLS FIRST
 	return column_maps;
 }
 
+LogicalType DuckLakeColumnTypes::GetType(idx_t column_id, optional_idx snapshot_id,
+                                         const LogicalType &present_type) const {
+	auto column = types.find(column_id);
+	if (column == types.end() || !snapshot_id.IsValid()) {
+		return present_type;
+	}
+	auto type = column->second.upper_bound(snapshot_id.GetIndex());
+	return type == column->second.begin() ? present_type : DuckLakeTypes::FromString(std::prev(type)->second);
+}
+
+DuckLakeColumnTypes DuckLakeMetadataManager::GetColumnTypes(TableIndex table_id, DuckLakeSnapshot snapshot,
+                                                            const DuckLakeBranchChain &chain) {
+	// an older catalog keeps a type that a column only had inside of a transaction
+	auto row_filter = transaction.GetCatalog().SupportsRowVisibility()
+	                      ? BirthChainFilter(true, chain, "")
+	                      : " AND (end_snapshot IS NULL OR begin_snapshot < end_snapshot)";
+	auto result = Query(snapshot, StringUtil::Format(R"(
+SELECT column_id, begin_snapshot, column_type
+FROM {METADATA_CATALOG}.ducklake_column
+WHERE table_id = %d AND parent_column IS NULL AND begin_snapshot <= {SNAPSHOT_ID}%s)",
+	                                                 table_id.index, row_filter));
+	result->ThrowIfError("Failed to read the types of the columns of a table from DuckLake: ");
+	DuckLakeColumnTypes column_types;
+	for (auto &row : *result) {
+		column_types.types[row.GetValue<idx_t>(0)][row.GetValue<idx_t>(1)] = row.GetValue<string>(2);
+	}
+	return column_types;
+}
+
 string DuckLakeMetadataManager::WriteNewColumnMappings(const vector<DuckLakeColumnMappingInfo> &new_column_mappings) {
 	vector<string> column_mapping_values;
 	vector<string> name_map_values;

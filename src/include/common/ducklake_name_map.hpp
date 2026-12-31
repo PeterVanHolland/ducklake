@@ -13,6 +13,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -49,6 +50,8 @@ struct DuckLakeNameMap {
 	static unique_ptr<DuckLakeNameMap> FromColumnMapping(DuckLakeColumnMappingInfo column_mapping);
 	//! Pre-order, so parents precede children
 	vector<DuckLakeNameMapColumnInfo> FlattenColumns() const;
+	//! Adds the columns that are read from the directories of a file
+	void AddHiveColumns(set<idx_t> &column_ids) const;
 };
 
 struct NameMapHashFunction {

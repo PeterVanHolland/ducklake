@@ -1,0 +1,245 @@
+# name: test/sql/add_files/add_files_hive_type_change.test
+# description: the value of a hive directory keeps the type that its column had when the file was added
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_files_hive_type_change', DATA_INLINING_ROW_LIMIT 0)
+
+foreach id 2 3 4 5
+
+statement ok
+COPY (SELECT {id} AS id, '0.1' AS f) TO '{DATA_PATH}/hive_type_change_f{id}' (FORMAT parquet, PARTITION_BY (f))
+
+endloop
+
+# a directory reads like the FLOAT of a data file
+statement ok
+CREATE TABLE ducklake.f (id INTEGER, f FLOAT)
+
+statement ok
+INSERT INTO ducklake.f VALUES (1, 0.1)
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'f', '{DATA_PATH}/hive_type_change_f2/*/*.parquet', hive_partitioning => true)
+
+statement ok
+SET VARIABLE float_version = (SELECT max(snapshot_id) FROM ducklake.snapshots())
+
+# an open transaction reads the committed file with the type it was added with, its own file with the new type
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.f ALTER f SET DATA TYPE DOUBLE
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'f', '{DATA_PATH}/hive_type_change_f3/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, f = 0.1::FLOAT::DOUBLE FROM ducklake.f ORDER BY id
+----
+1	true
+2	true
+3	false
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'f', '{DATA_PATH}/hive_type_change_f4/*/*.parquet', hive_partitioning => true)
+
+query II
+SELECT id, f::VARCHAR FROM ducklake.f ORDER BY id
+----
+1	0.10000000149011612
+2	0.10000000149011612
+3	0.1
+4	0.1
+
+query I
+SELECT id FROM ducklake.f WHERE f = 0.1::FLOAT ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM ducklake.f WHERE f = 0.1 ORDER BY id
+----
+3
+4
+
+query II
+SELECT id, f::VARCHAR FROM ducklake.f AT (VERSION => getvariable('float_version')) ORDER BY id
+----
+1	0.1
+2	0.1
+
+query II
+SELECT id, f::VARCHAR FROM ducklake_table_insertions('ducklake', 'main', 'f', 0, getvariable('float_version') + 2) ORDER BY id
+----
+1	0.10000000149011612
+2	0.10000000149011612
+3	0.1
+4	0.1
+
+# the types of the file and of the table differ for every column
+statement ok
+CREATE TABLE ducklake.t (id INTEGER, b BOOLEAN, x INTEGER, y TINYINT, d DATE, n INTEGER)
+
+statement ok
+COPY (SELECT 1 AS id, 'true' AS b, '0x10' AS x, '1000e-3' AS y, '2024-01-01 ' AS d, NULL AS n)
+TO '{DATA_PATH}/hive_type_change_t' (FORMAT parquet, PARTITION_BY (b, x, y, d, n))
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 't', '{DATA_PATH}/hive_type_change_t/**/*.parquet', hive_partitioning => true)
+
+foreach column,type b,INTEGER x,DECIMAL y,BIGINT d,TIMESTAMP n,BIGINT
+
+statement ok
+ALTER TABLE ducklake.t ALTER {column} SET DATA TYPE {type}
+
+endloop
+
+query IIIIII
+SELECT id, b, x, y, d, n FROM ducklake.t
+----
+1	1	16.000	1	2024-01-01 00:00:00	NULL
+
+query I
+SELECT count(*) FROM ducklake.t WHERE x = 16 AND y = 1 AND d = TIMESTAMP '2024-01-01' AND n IS NULL
+----
+1
+
+# the catalog keeps one type per commit, so a value that changes with the type needs a commit in between
+statement ok
+CREATE TABLE ducklake.one (id INTEGER, f FLOAT)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'one', '{DATA_PATH}/hive_type_change_f5/*/*.parquet', hive_partitioning => true)
+
+statement error
+ALTER TABLE ducklake.one ALTER f SET DATA TYPE DOUBLE
+----
+<REGEX>:.*Catalog Error.*Cannot change type of column "f" from FLOAT to DOUBLE - the value "0.1" in the path of file .* would change with it, commit the added file first.*
+
+statement ok
+ROLLBACK
+
+# a FLOAT can become a DOUBLE later, so it has to keep every digit
+statement ok
+CREATE TABLE ducklake.d (id INTEGER, d DECIMAL(4,1))
+
+foreach value 7 0.1
+
+statement ok
+COPY (SELECT 1 AS id, '{value}' AS d) TO '{DATA_PATH}/hive_type_change_d{value}' (FORMAT parquet, PARTITION_BY (d))
+
+endloop
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'd', '{DATA_PATH}/hive_type_change_d7/*/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE ducklake.d ALTER d SET DATA TYPE FLOAT
+
+query II
+SELECT id, d FROM ducklake.d
+----
+1	7.0
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+foreach value 7 0.1
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'd', '{DATA_PATH}/hive_type_change_d{value}/*/*.parquet', hive_partitioning => true)
+
+endloop
+
+statement error
+ALTER TABLE ducklake.d ALTER d SET DATA TYPE FLOAT
+----
+the value "0.1" in the path of file
+
+statement ok
+ROLLBACK
+
+# without hive partitioning the value comes from the file
+statement ok
+COPY (SELECT 1 AS id, 0.1::FLOAT AS f) TO '{DATA_PATH}/hive_type_change_stored'
+(FORMAT parquet, PARTITION_BY (f), WRITE_PARTITION_COLUMNS true)
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'one', '{DATA_PATH}/hive_type_change_stored/*/*.parquet', hive_partitioning => false)
+
+statement ok
+ALTER TABLE ducklake.one ALTER f SET DATA TYPE DOUBLE
+
+statement ok
+COMMIT
+
+query II
+SELECT id, f::VARCHAR FROM ducklake.one
+----
+1	0.10000000149011612
+
+# written files and the other columns of a path do not matter, a value that the new type cannot read does
+statement ok
+CREATE TABLE ducklake.two (id INTEGER, b BOOLEAN, d DATE, j VARCHAR)
+
+statement ok
+COPY (SELECT 1 AS id, 'true' AS b, '2024-01-01' AS d, 'a' AS j)
+TO '{DATA_PATH}/hive_type_change_two' (FORMAT parquet, PARTITION_BY (b, d, j))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO ducklake.two VALUES (2, false, '2024-01-02', '1')
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'two', '{DATA_PATH}/hive_type_change_two/**/*.parquet', hive_partitioning => true)
+
+statement ok
+ALTER TABLE ducklake.two ALTER d SET DATA TYPE TIMESTAMP
+
+# a text in a path is never checked
+statement ok
+ALTER TABLE ducklake.two ALTER j SET DATA TYPE JSON
+
+query III
+SELECT id, b, d FROM ducklake.two ORDER BY id
+----
+1	true	2024-01-01 00:00:00
+2	false	2024-01-02 00:00:00
+
+statement error
+ALTER TABLE ducklake.two ALTER b SET DATA TYPE INTEGER
+----
+<REGEX>:.*Catalog Error.*the value "true" in the path of file .* would change with it.*
+
+statement ok
+ROLLBACK

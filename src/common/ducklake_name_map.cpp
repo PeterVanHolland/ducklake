@@ -160,4 +160,13 @@ vector<DuckLakeNameMapColumnInfo> DuckLakeNameMap::FlattenColumns() const {
 	return result;
 }
 
+void DuckLakeNameMap::AddHiveColumns(set<idx_t> &column_ids) const {
+	// only top-level columns are read from directories
+	for (auto &column : column_maps) {
+		if (column->hive_partition) {
+			column_ids.insert(column->target_field_id.index);
+		}
+	}
+}
+
 } // namespace duckdb

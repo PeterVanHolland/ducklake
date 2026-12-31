@@ -147,6 +147,35 @@ static vector<DuckLakeColumnMappingInfo> GetColumnMappings(DuckLakeRESTRequest &
 	return request.GetMetadataManager().GetColumnMappings(mapping_ids);
 }
 
+//! The types of the columns that the files of two lists have in their paths
+template <class FIRST, class SECOND>
+static vector<RESTColumnTypeChange> GetColumnTypes(DuckLakeRESTRequest &request, TableIndex table_id,
+                                                   const DuckLakeSnapshot &snapshot, const vector<FIRST> &first,
+                                                   const vector<SECOND> &second) {
+	set<idx_t> mapping_ids;
+	AddMappingIds(first, mapping_ids);
+	AddMappingIds(second, mapping_ids);
+	vector<RESTColumnTypeChange> result;
+	auto hive_columns = request.transaction->GetHiveColumns(mapping_ids);
+	if (hive_columns.empty()) {
+		return result;
+	}
+	auto column_types = request.catalog->GetColumnTypes(*request.transaction, table_id, snapshot);
+	for (auto column_id : hive_columns) {
+		for (auto &type : column_types.types[column_id]) {
+			if (type.first > snapshot.snapshot_id) {
+				break;
+			}
+			RESTColumnTypeChange change;
+			change.column_id = column_id;
+			change.begin_snapshot = type.first;
+			change.type = type.second;
+			result.push_back(std::move(change));
+		}
+	}
+	return result;
+}
+
 //===--------------------------------------------------------------------===//
 // Read Endpoints
 //===--------------------------------------------------------------------===//
@@ -656,6 +685,7 @@ RESTSelectResponse DuckLakeRESTEndpoints::Select(DuckLakeRESTRequest &request, c
 		result.files = metadata_manager.GetFilesForTable(table, snapshot, filters.get());
 		metadata_manager.ReadFilePartitions(table.GetTableId(), snapshot, result.files);
 	}
+	result.column_types = GetColumnTypes(request, table.GetTableId(), snapshot, result.files, result.extended_files);
 	SplitIntoPages(request, table.GetTableId(), result.files, &DuckLakeRESTPlan::files,
 	               parameters.known_column_mappings, result.page_tokens);
 	SplitIntoPages(request, table.GetTableId(), result.extended_files, &DuckLakeRESTPlan::extended_files,
@@ -729,13 +759,14 @@ RESTTableChangesResponse DuckLakeRESTEndpoints::TableChanges(DuckLakeRESTRequest
 	bool deletions = parameters.changes == "deletions";
 	if (deletions) {
 		result.deletions = metadata_manager.GetTableDeletions(table, start_snapshot, snapshot);
-		SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
-		               parameters.known_column_mappings, result.page_tokens);
 	} else {
 		result.insertions = metadata_manager.GetTableInsertions(table, start_snapshot, snapshot);
-		SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
-		               parameters.known_column_mappings, result.page_tokens);
 	}
+	result.column_types = GetColumnTypes(request, table.GetTableId(), snapshot, result.insertions, result.deletions);
+	SplitIntoPages(request, table.GetTableId(), result.deletions, &DuckLakeRESTPlan::deletions,
+	               parameters.known_column_mappings, result.page_tokens);
+	SplitIntoPages(request, table.GetTableId(), result.insertions, &DuckLakeRESTPlan::insertions,
+	               parameters.known_column_mappings, result.page_tokens);
 	result.column_mappings =
 	    GetColumnMappings(request, result.insertions, result.deletions, parameters.known_column_mappings);
 	// the insertions of a branch are read without their end

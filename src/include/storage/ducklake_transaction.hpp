@@ -343,6 +343,8 @@ public:
 
 	MappingIndex AddNameMap(unique_ptr<DuckLakeNameMap> name_map);
 	shared_ptr<const DuckLakeNameMap> GetMappingById(MappingIndex mapping_id);
+	//! Loads name maps and returns the columns that they read from the directories of a file
+	set<idx_t> GetHiveColumns(const set<idx_t> &mapping_ids);
 	//! Queue a name map cache invalidation that should only be applied after this transaction commits.
 	void DeferNameMapCacheInvalidation(MappingIndex mapping_id);
 

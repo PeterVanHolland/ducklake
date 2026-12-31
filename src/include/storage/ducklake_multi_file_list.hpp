@@ -62,7 +62,9 @@ public:
 	//! Whether filters can prune files by their stats
 	bool SupportsFilterPushdown() const;
 	bool IsDeleteScan() const;
-	const DuckLakeDeleteScanEntry &GetDeleteScanEntry(idx_t file_idx);
+	const DuckLakeDeleteScanEntry &GetDeleteScanEntry(idx_t file_idx) const;
+	//! The snapshot that added a data file, unset for a file of the transaction
+	optional_idx GetAddSnapshot(idx_t file_idx) const;
 	static DuckLakeFileData GetDeleteData(const DuckLakeDataFile &file);
 	static DuckLakeFileData GetDeleteData(const DuckLakeDeleteFile &delete_file);
 

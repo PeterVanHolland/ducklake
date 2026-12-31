@@ -880,6 +880,9 @@ public:
 	virtual vector<DuckLakeColumnMappingInfo> GetColumnMappings(optional_idx start_from);
 	//! The column mappings with the ids
 	vector<DuckLakeColumnMappingInfo> GetColumnMappings(const set<idx_t> &mapping_ids);
+	//! The types that the top-level columns of a table had up to the snapshot, in the view of the chain
+	DuckLakeColumnTypes GetColumnTypes(TableIndex table_id, DuckLakeSnapshot snapshot,
+	                                   const DuckLakeBranchChain &chain);
 	static string WriteNewColumnMappings(const vector<DuckLakeColumnMappingInfo> &new_column_mappings);
 	//! Caller supplies one resolved path per compaction, in the same order.
 	static string WriteMergeAdjacent(const vector<DuckLakeCompactedFileInfo> &compactions,

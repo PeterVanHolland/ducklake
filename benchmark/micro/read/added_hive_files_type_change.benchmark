@@ -1,0 +1,39 @@
+# name: benchmark/micro/read/added_hive_files_type_change.benchmark
+# description: Read 1000 added files that have a column with a later type in their paths
+# group: [read]
+
+name Added Hive Files Type Change
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+cache_file added_hive_files_ready.marker
+
+load
+COPY (SELECT i AS id, i // 10 AS p FROM range(10000) t(i))
+TO '${BENCHMARK_DIR}/added_hive_files_source'
+(FORMAT PARQUET, PARTITION_BY (p), OVERWRITE);
+@create added_hive_files
+@attach added_hive_files AS lake (DATA_PATH '${BENCHMARK_DIR}/added_hive_files_data')
+CREATE TABLE lake.t (id BIGINT, p INTEGER);
+CALL ducklake_add_data_files('lake', 't', '${BENCHMARK_DIR}/added_hive_files_source/**/*.parquet',
+hive_partitioning => true);
+ALTER TABLE lake.t ALTER p TYPE BIGINT;
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 't')) <> 1000
+THEN error('t must consist of 1000 added files') END;
+DETACH lake;
+@seal added_hive_files
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/added_hive_files_ready.marker' (FORMAT CSV);
+@attach added_hive_files AS lake (READ_ONLY)
+
+reload
+@attach added_hive_files AS lake (READ_ONLY)
+
+run
+SELECT sum(id), sum(p) FROM lake.t
+
+result II
+49995000	4995000

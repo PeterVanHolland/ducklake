@@ -1,0 +1,14 @@
+# Macros that build the requests of a commit and send them to a REST server
+
+statement ok
+CREATE MACRO insert_files(files, table_id := 1) AS json_object('insert_files', json_object('table_id', table_id,
+    'files', files))
+
+statement ok
+CREATE MACRO alter_column(alteration, column_name, entry_id := 1) AS json_object('alter', json_object('entry_id',
+    entry_id, 'alter', json_object(alteration, json_object('column_path', [column_name]))))
+
+statement ok
+CREATE MACRO commit(server, requests) AS (
+    SELECT concat_ws(' ', status, response->'error'->>'type', response->'error'->>'message')
+    FROM ducklake_rest_request(server, 'POST', '/v1/transactions/commit', json_object('requests', requests)::VARCHAR))

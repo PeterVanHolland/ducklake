@@ -1,0 +1,95 @@
+# name: test/sql/migration/v11_stored_arrow_chains.test
+# description: The arrow chains of views, macros, a sort key and a default that DuckDB 2.0.0 stored are read as chains
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+# written by DuckDB 2.0.0, which printed j -> 'a' ->> 'b' as j -> ('a' ->> 'b')
+unzip data/old_ducklake/stored_arrow_chains.db.gz {TEST_DIR}/v11_stored_arrow_chains.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v11_stored_arrow_chains.db' AS lake (DATA_PATH '{TEST_DIR}/v11_stored_arrow_chains_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT sql FROM meta.ducklake_view WHERE view_name = 'v_key'
+----
+SELECT k, (j -> ('a' ->> 'b')) AS x FROM o
+
+statement ok
+INSERT INTO lake.o VALUES
+	(1, '{"a": {"b": "x1"}, "2024": {"total": 10}, "arr": [{"n": "p"}]}', '{"key": "a"}'),
+	(2, '{"a": {"b": "x2"}, "2024": {"total": 20}, "arr": [{"n": "q"}]}', '{"key": "a"}')
+
+query ITTT
+SELECT k, x, (SELECT x FROM lake.v_json_key WHERE k = v.k), (SELECT x FROM lake.v_index WHERE k = v.k)
+FROM lake.v_key v ORDER BY k
+----
+1	x1	10	p
+2	x2	20	q
+
+query ITT
+SELECT k, lake.total2024(j), (SELECT x FROM lake.keys() WHERE k = o.k) FROM lake.o o ORDER BY k
+----
+1	10	x1
+2	20	x2
+
+# a JSON object and a column stay the operands of the ->>
+query TT
+SELECT (SELECT x FROM lake.v_object WHERE k = 1), (SELECT x FROM lake.v_column WHERE k = 1)
+----
+{"b":"x1"}	{"b":"x1"}
+
+statement ok
+DELETE FROM lake.o WHERE lake.total2024(j) IS NULL
+
+query I
+SELECT count(*) FROM lake.o
+----
+2
+
+# the sort key, also in a compaction
+statement ok
+INSERT INTO lake.s VALUES (1, '{"a": {"b": "z"}}'), (2, '{"a": {"b": "y"}}')
+
+statement ok
+INSERT INTO lake.s VALUES (3, '{"a": {"b": "x"}}')
+
+statement ok
+CALL ducklake_merge_adjacent_files('lake', 's')
+
+query I
+SELECT k FROM lake.s
+----
+3
+2
+1
+
+statement ok
+INSERT INTO lake.d (k) VALUES (1)
+
+query IT
+SELECT k, x FROM lake.d
+----
+1	dflt
+
+statement ok
+DETACH lake
+
+# the migration leaves the text as it is
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v11_stored_arrow_chains.db' AS lake (DATA_PATH '{TEST_DIR}/v11_stored_arrow_chains_files', OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE)
+
+query ITT
+SELECT k, x, lake.total2024((SELECT j FROM lake.o WHERE k = v.k)) FROM lake.v_key v ORDER BY k
+----
+1	x1	10
+2	x2	20
+
+query I
+SELECT sql FROM meta.ducklake_view WHERE view_name = 'v_key'
+----
+SELECT k, (j -> ('a' ->> 'b')) AS x FROM o

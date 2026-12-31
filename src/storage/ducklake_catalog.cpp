@@ -577,21 +577,56 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 	return entry->Cast<DuckLakeTableEntry>().DataPath();
 }
 
-optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version,
-                                                                          idx_t registrar) {
+DuckLakeSnapshot DuckLakeCatalog::GetTableVersionSnapshot(DuckLakeTransaction &transaction, TableIndex table_id,
+                                                          idx_t schema_version, idx_t registrar) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
 		if (last_change.IsValid() && last_change.GetIndex() <= schema_version) {
-			auto current = GetEntryById(transaction, transaction.GetSnapshot(), table_id);
-			if (current) {
-				return &current->Cast<DuckLakeTableEntry>();
+			auto snapshot = transaction.GetSnapshot();
+			if (GetEntryById(transaction, snapshot, table_id)) {
+				return snapshot;
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
-	auto entry = GetTableCacheEntry(transaction, snapshot, table_id)->catalog_set.GetEntryById(table_id);
+	return transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
+}
+
+optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          idx_t registrar) {
+	auto snapshot = GetTableVersionSnapshot(transaction, table_id, schema_version, registrar);
+	return GetTableAtSnapshot(transaction, snapshot, table_id);
+}
+
+vector<optional_ptr<DuckLakeTableEntry>>
+DuckLakeCatalog::GetTablesAtSchemaVersions(DuckLakeTransaction &transaction,
+                                           const vector<pair<TableIndex, DuckLakeInlinedTableInfo>> &inlined_tables) {
+	vector<DuckLakeSnapshot> snapshots;
+	// on a branch each table loads alone
+	map<pair<idx_t, idx_t>, set<TableIndex>> snapshot_tables;
+	for (auto &table : inlined_tables) {
+		auto &inlined_table = table.second;
+		auto snapshot =
+		    GetTableVersionSnapshot(transaction, table.first, inlined_table.schema_version, inlined_table.branch_id);
+		if (!OnBranch()) {
+			snapshot_tables[make_pair(snapshot.snapshot_id, snapshot.schema_version)].insert(table.first);
+		}
+		snapshots.push_back(snapshot);
+	}
+	vector<optional_ptr<DuckLakeTableEntry>> result;
+	for (idx_t i = 0; i < inlined_tables.size(); i++) {
+		auto &snapshot = snapshots[i];
+		auto &load_tables = snapshot_tables[make_pair(snapshot.snapshot_id, snapshot.schema_version)];
+		result.push_back(GetTableAtSnapshot(transaction, snapshot, inlined_tables[i].first, load_tables));
+	}
+	return result;
+}
+
+optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSnapshot(DuckLakeTransaction &transaction,
+                                                                     DuckLakeSnapshot snapshot, TableIndex table_id,
+                                                                     const set<TableIndex> &load_tables) {
+	auto entry = GetTableCacheEntry(transaction, snapshot, table_id, load_tables)->catalog_set.GetEntryById(table_id);
 	if (!entry) {
 		return nullptr;
 	}
@@ -623,11 +658,12 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetSchemaCacheEntry(DuckLa
 	return transaction.PinSchemaCacheEntry(snapshot.schema_version, std::move(cached));
 }
 
-//! The tables of a schema version that are loaded alone, the next table loads the whole version
+//! The loads of a schema version that are limited to the asked tables, the next one loads the whole version
 static constexpr idx_t MAX_TABLE_LOADS = 3;
 
-shared_ptr<DuckLakeSchemaCacheEntry>
-DuckLakeCatalog::GetTableCacheEntry(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot, TableIndex table_id) {
+shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLakeTransaction &transaction,
+                                                                         DuckLakeSnapshot snapshot, TableIndex table_id,
+                                                                         const set<TableIndex> &load_tables) {
 	auto schema_version = snapshot.schema_version;
 	auto cached = FindTableCacheEntry(transaction, schema_version, table_id);
 	if (cached) {
@@ -651,7 +687,9 @@ DuckLakeCatalog::GetTableCacheEntry(DuckLakeTransaction &transaction, DuckLakeSn
 	if (load_version) {
 		return GetSchemaCacheEntry(transaction, snapshot);
 	}
-	auto catalog = transaction.GetMetadataManager().GetTablesForSnapshot(snapshot, {table_id});
+	auto tables = load_tables;
+	tables.insert(table_id);
+	auto catalog = transaction.GetMetadataManager().GetTablesForSnapshot(snapshot, tables);
 	cached = make_shared_ptr<DuckLakeSchemaCacheEntry>(BuildCatalogSet(transaction, std::move(catalog)),
 	                                                   GetNewUncommittedCatalogVersion());
 	{
@@ -662,6 +700,9 @@ DuckLakeCatalog::GetTableCacheEntry(DuckLakeTransaction &transaction, DuckLakeSn
 			TrackCacheEntry(key, cached);
 			GetObjectCacheInstance().Put(std::move(key), cached);
 		}
+	}
+	for (auto &table : tables) {
+		transaction.PinSchemaCacheEntry(schema_version, cached, table);
 	}
 	return transaction.PinSchemaCacheEntry(schema_version, std::move(cached), table_id);
 }
@@ -680,9 +721,19 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::FindTableCacheEntry(DuckLa
 	if (entry) {
 		return transaction.PinSchemaCacheEntry(schema_version, std::move(entry));
 	}
-	entry = cache.Get<DuckLakeSchemaCacheEntry>(TableCacheKey(schema_version, table_id));
-	if (entry) {
-		return transaction.PinSchemaCacheEntry(schema_version, std::move(entry), table_id);
+	set<TableIndex> loads;
+	{
+		lock_guard<mutex> guard(cache_entries_lock);
+		auto version_loads = table_loads.find(schema_version);
+		if (version_loads != table_loads.end()) {
+			loads = version_loads->second;
+		}
+	}
+	for (auto &loaded_table : loads) {
+		entry = cache.Get<DuckLakeSchemaCacheEntry>(TableCacheKey(schema_version, loaded_table));
+		if (entry && (loaded_table == table_id || entry->catalog_set.GetEntryById(table_id))) {
+			return transaction.PinSchemaCacheEntry(schema_version, std::move(entry), table_id);
+		}
 	}
 	return nullptr;
 }

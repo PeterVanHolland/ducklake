@@ -522,6 +522,10 @@ public:
 	//! The table at a schema version, the registrar is the branch whose inlined data table binds there, 0 for main
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
 	                                                         idx_t schema_version, idx_t registrar = 0);
+	//! The table of each inlined data table at its schema version, off a branch one load serves those of a version
+	vector<optional_ptr<DuckLakeTableEntry>>
+	GetTablesAtSchemaVersions(DuckLakeTransaction &transaction,
+	                          const vector<pair<TableIndex, DuckLakeInlinedTableInfo>> &inlined_tables);
 
 	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
 	                                                   DuckLakeCatalogSet &schema);
@@ -587,9 +591,15 @@ private:
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
 	                                                         DuckLakeSnapshot snapshot);
+	//! The snapshot at which a table is read for a schema version
+	DuckLakeSnapshot GetTableVersionSnapshot(DuckLakeTransaction &transaction, TableIndex table_id,
+	                                         idx_t schema_version, idx_t registrar);
+	//! The table at a given snapshot, a load of it takes the tables of `load_tables` along
+	optional_ptr<DuckLakeTableEntry> GetTableAtSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
+	                                                    TableIndex table_id, const set<TableIndex> &load_tables = {});
 	//! Look up (or load) an entry with the table at a given snapshot, the other tables can be missing in it
 	shared_ptr<DuckLakeSchemaCacheEntry> GetTableCacheEntry(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot,
-	                                                        TableIndex table_id);
+	                                                        TableIndex table_id, const set<TableIndex> &load_tables);
 	//! The entry that answers for the table at a schema version without a load, nullptr if there is none
 	shared_ptr<DuckLakeSchemaCacheEntry> FindTableCacheEntry(DuckLakeTransaction &transaction, idx_t schema_version,
 	                                                         TableIndex table_id);
@@ -689,7 +699,7 @@ private:
 	mutex cache_entries_lock;
 	//! The schema and record count entries this DuckLake put in the object cache, an expired one was evicted
 	unordered_map<string, weak_ptr<ObjectCacheEntry>> cache_entries;
-	//! The tables that were loaded without the rest of their schema version, also once their entry was evicted
+	//! The tables whose look-up loaded an entry without the rest of the schema version, also once it was evicted
 	unordered_map<idx_t, set<TableIndex>> table_loads;
 	vector<TrackedStatsEntry> stats_cache_entries;
 	//! The number of tracked entries at which the evicted ones are forgotten

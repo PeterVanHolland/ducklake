@@ -295,10 +295,8 @@ static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &
 
 static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, DuckLakeCatalog &catalog,
                                                         DuckLakeTransaction &transaction, Binder &binder,
-                                                        TableIndex table_id,
+                                                        optional_ptr<DuckLakeTableEntry> table_entry,
                                                         const DuckLakeInlinedTableInfo &inlined_table) {
-	auto table_entry =
-	    catalog.GetTableAtSchemaVersion(transaction, table_id, inlined_table.schema_version, inlined_table.branch_id);
 	if (!table_entry) {
 		throw InternalException("DuckLakeDataFlusher: failed to find table entry for given schema version");
 	}
@@ -661,6 +659,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	vector<unique_ptr<LogicalOperator>> flushes;
 	auto tables_in_scope = DuckLakeBaseMetadataFunction::GetTablesInScope(context, ducklake_catalog, schema, table);
 	vector<reference<DuckLakeTableEntry>> tables;
+	vector<pair<TableIndex, DuckLakeInlinedTableInfo>> flushed_tables;
 	for (auto &table_ref : tables_in_scope) {
 		auto &table_entry = table_ref.get();
 		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
@@ -673,10 +672,14 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 				// the rows of a table another branch registered leave by a flush of that branch
 				continue;
 			}
-			flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder,
-			                                       table_entry.GetTableId(), inlined_table));
+			flushed_tables.emplace_back(table_entry.GetTableId(), inlined_table);
 		}
 		tables.push_back(table_entry);
+	}
+	auto version_tables = ducklake_catalog.GetTablesAtSchemaVersions(transaction, flushed_tables);
+	for (idx_t i = 0; i < flushed_tables.size(); i++) {
+		flushes.push_back(GenerateFlushCommand(context, ducklake_catalog, transaction, *input.binder, version_tables[i],
+		                                       flushed_tables[i].second));
 	}
 	// a listing binds a view over the flush for its columns while a planned pick or revert writes its delete files
 	if (!transaction.QueryPlannedPick()) {

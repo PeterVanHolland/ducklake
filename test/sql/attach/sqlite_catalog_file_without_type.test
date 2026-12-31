@@ -1,0 +1,68 @@
+# name: test/sql/attach/sqlite_catalog_file_without_type.test
+# description: the attach of a SQLite catalog file without the sqlite: prefix says how the file is attached
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:sqlite:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+statement ok
+DETACH dl
+
+# DuckDB opens the file as SQLite, the options of the attach were those of a DuckDB file
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+<REGEX>:.*The file is a SQLite database. Attach it with the sqlite: prefix .* or with META_TYPE 'sqlite'.*
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    META_TYPE '')
+----
+The file is a SQLite database
+
+# a metadata catalog with a name is attached as a DuckDB file
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta')
+----
+The file is a SQLite database
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    META_TYPE 'sqlite')
+
+query I
+SELECT i FROM dl.t
+----
+1
+
+statement ok
+DETACH dl
+
+# an attach that names the type keeps the message of the scanner
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.sqlite' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files',
+    META_TYPE 'sqlite', META_STORAGE_VERSION 'latest')
+----
+Unsupported parameter for SQLite Attach: storage_version
+
+# a file that is no database keeps the message of DuckDB
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}.txt' (FORMAT csv)
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.txt' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files')
+----
+is not a valid DuckDB database file

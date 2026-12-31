@@ -1,0 +1,49 @@
+# name: test/sql/rest/rest_serve_path_home_directory.test
+# description: The database of a DuckLake served by path looks for extensions under the home directory of the session
+# group: [rest]
+
+require json
+
+require ducklake
+
+require parquet
+
+statement ok rest_db:rest_server_con
+LOAD ducklake
+
+statement ok rest_db:rest_server_con
+SET autoload_known_extensions = true
+
+statement ok rest_db:rest_server_con
+SET autoinstall_known_extensions = false
+
+statement ok rest_db:rest_server_con
+SET home_directory = '{TEST_DIR}/session_home'
+
+# azure is not installed, the error names the directory in which the database of the server looked for it
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_remote.db',
+    attach_options := 'DATA_PATH ''azure://ducklake/served/''')
+----
+<REGEX>:.*session_home.\.duckdb.extensions.*
+
+# a directory of the session below its home directory
+statement ok rest_db:rest_server_con
+SET extension_directories = ['~/session_extensions']
+
+statement error rest_db:rest_server_con
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_remote.db',
+    attach_options := 'DATA_PATH ''azure://ducklake/served/''')
+----
+<REGEX>:.*session_home.session_extensions.*
+
+# a local DuckLake is served under the same settings
+statement ok rest_db:rest_server_con
+SET VARIABLE rest_listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db',
+    attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_files'''))
+
+set variable rest_server <variable:rest_server_con:rest_listen_uri>
+
+include test/template/rest_served_lake_round_trip.test_template
+
+include test/template/rest_teardown.test_template

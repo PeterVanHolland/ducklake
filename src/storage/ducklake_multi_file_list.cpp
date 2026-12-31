@@ -745,8 +745,11 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
     DuckLakeTransaction &transaction, identifier_map_t<shared_ptr<DuckLakeCommittedInlinedRows>> &inlined_rows) const {
 	static constexpr idx_t MAX_ATTEMPTS = 10;
 	auto &metadata_manager = transaction.GetMetadataManager();
+	// a branch attach at READ COMMITTED is read only and scans as at the default level
+	bool reads_latest_commits = metadata_manager.CommitsEachStatement() ||
+	                            (metadata_manager.ShowsConcurrentCommits() && !transaction.GetCatalog().OnBranch());
 	// a remote metadata manager reads the files and the inlined rows of the same snapshot
-	if (!metadata_manager.CommitsEachStatement() || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
+	if (!reads_latest_commits || metadata_manager.IsRemote() || inlined_data_tables.empty()) {
 		return metadata_manager.GetFilesForTable(read_info.table, read_info.snapshot, filter_info.get(),
 		                                         read_info.include_local_changes, GetProjection());
 	}
@@ -758,6 +761,10 @@ vector<DuckLakeFileListEntry> DuckLakeMultiFileList::ReadCommittedFiles(
 			// the flush can have dropped an inlined table it emptied
 			inlined_data_tables =
 			    read_info.table.GetInlinedDataTables(transaction, read_info.snapshot, read_info.include_local_changes);
+		}
+		if (!metadata_manager.CommitsEachStatement()) {
+			// one query can take several statements here, so the id is read before the rows instead of with them
+			next_file_id = metadata_manager.GetSnapshot()->next_file_id;
 		}
 		for (auto &table : inlined_data_tables) {
 			auto columns = DuckLakeMultiFileReader::GetInlinedTableColumns(read_info, table);

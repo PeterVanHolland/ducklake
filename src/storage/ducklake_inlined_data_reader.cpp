@@ -80,31 +80,32 @@ DuckLakeInlinedDataReader::ReadCommittedRows(DuckLakeFunctionInfo &read_info, co
 		result->columns.push_back(std::move(column));
 		types.push_back(std::move(type));
 	}
+	// the first read that returns rows gives the lowest id, the ids of later reads are not below it
+	bool reads_next_file_id = !next_file_id.IsValid();
 	auto &catalog = transaction->GetCatalog();
-	if (catalog.OnBranch()) {
-		// a branch reads the id counter row, a file any lineage writes since the read takes its id at or above it
-		result->columns.push_back("(SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter)");
-	} else if (catalog.SupportsBranching()) {
-		// a flush of main since the read takes its file id from the id counter row, at or above this counter
-		result->columns.push_back(
-		    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
-	} else {
-		result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+	if (reads_next_file_id) {
+		if (catalog.OnBranch()) {
+			// a branch reads the id counter row, a file any lineage writes since the read takes its id at or above it
+			result->columns.push_back("(SELECT next_file_id FROM {METADATA_CATALOG}.ducklake_id_counter)");
+		} else if (catalog.SupportsBranching()) {
+			// a flush of main since the read takes its file id from the id counter row, at or above this counter
+			result->columns.push_back(
+			    "(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot WHERE branch_id = 0)");
+		} else {
+			result->columns.push_back("(SELECT MAX(next_file_id) FROM {METADATA_CATALOG}.ducklake_snapshot)");
+		}
+		types.push_back(LogicalType::BIGINT);
 	}
-	types.push_back(LogicalType::BIGINT);
 	auto query_result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, result->columns);
 	result->rows = metadata_manager.TransformInlinedData(*query_result, types, table_name);
 	auto &rows = *result->rows->data;
-	if (rows.Count() > 0) {
+	if (reads_next_file_id && rows.Count() > 0) {
 		auto file_counter = rows.GetValue(types.size() - 1, 0);
 		if (file_counter.IsNull() && catalog.OnBranch()) {
 			// an id counter table without a row or without a file counter answers a branch NULL
 			DuckLakeMetadataManager::ThrowCorruptIdCounter();
 		}
-		auto file_id = file_counter.GetValue<idx_t>();
-		if (!next_file_id.IsValid() || file_id < next_file_id.GetIndex()) {
-			next_file_id = file_id;
-		}
+		next_file_id = file_counter.GetValue<idx_t>();
 	}
 	return result;
 }

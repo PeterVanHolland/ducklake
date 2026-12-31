@@ -59,4 +59,34 @@ unique_ptr<SecretEntry> DuckLakeSecret::GetSecret(ClientContext &context, const 
 	}
 	return nullptr;
 }
+
+unique_ptr<SecretEntry> DuckLakeSecret::GetAttachSecret(ClientContext &context, const string &path) {
+	return GetSecret(context, path.empty() ? DEFAULT_SECRET : path);
+}
+
+bool DuckLakeSecret::SameSecret(optional_ptr<const SecretEntry> left, optional_ptr<const SecretEntry> right) {
+	if (!left || !right) {
+		return !left && !right;
+	}
+	auto &left_values = left->secret->Cast<KeyValueSecret>().secret_map;
+	auto &right_values = right->secret->Cast<KeyValueSecret>().secret_map;
+	if (left_values.size() != right_values.size()) {
+		return false;
+	}
+	for (auto &entry : left_values) {
+		auto other = right_values.find(entry.first);
+		if (other == right_values.end()) {
+			return false;
+		}
+		// values that are equal can still be written differently, and the options are read from what is written
+		auto &value = entry.second;
+		auto &other_value = other->second;
+		if (value.type() != other_value.type() || value.ToString() != other_value.ToString() ||
+		    value.ToSQLString() != other_value.ToSQLString()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 } // namespace duckdb

@@ -1278,6 +1278,7 @@
         "test/sql/branches/branch_listing.test",
         "test/sql/branches/branch_listing_after_main_flush.test",
         "test/sql/branches/branch_macro_rows.test",
+        "test/sql/branches/branch_macro_replace_outside_lake.test",
         "test/sql/branches/branch_merge_adjacent.test",
         "test/sql/branches/branch_merge_maintained_branch.test",
         "test/sql/branches/branch_merge_rewritten_branch.test",

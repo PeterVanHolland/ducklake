@@ -67,10 +67,12 @@ mutex DuckLakeMetadataManager::metadata_managers_lock;
 // LCOV_EXCL_START
 void DuckLakeMetadataManager::Register(const string &name, DuckLakeMetadataManager::create_t create) {
 	lock_guard<mutex> lock(metadata_managers_lock);
-	if (metadata_managers.find(name) != metadata_managers.end()) {
+	// the type of a catalog is looked up in lower case
+	auto type = StringUtil::Lower(name);
+	if (metadata_managers.find(type) != metadata_managers.end()) {
 		throw InternalException("Metadata manager with name \"%s\" already exists!", name);
 	}
-	metadata_managers[name] = create;
+	metadata_managers[type] = create;
 }
 // LCOV_EXCL_STOP
 
@@ -7386,11 +7388,19 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 		// Postgres stores VARCHAR and JSON as BYTEA.
 		expression = "decode(" + expression + ")";
 	}
-	expression = "CAST(" + expression + " AS " + storage_type.ToString() + ")";
-	if (storage_type != type) {
-		expression = DuckLakeUtil::InlinedVariantExpression(expression, type, false);
+	if (type.id() == LogicalTypeId::VARIANT && ReadsInlinedVariantBytes()) {
+		return DuckLakeUtil::InlinedVariantExpression(expression, type, "ducklake_decode_inlined_variant");
 	}
-	return expression;
+	if (storage_type != type) {
+		return ReadInlinedVariants(expression, type, storage_type);
+	}
+	return "CAST(" + expression + " AS " + storage_type.ToString() + ")";
+}
+
+string DuckLakeMetadataManager::ReadInlinedVariants(const string &column, const LogicalType &type,
+                                                    const LogicalType &storage_type) {
+	return DuckLakeUtil::InlinedVariantExpression("CAST(" + column + " AS " + storage_type.ToString() + ")", type,
+	                                              "ducklake_decode_inlined_variant");
 }
 
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,
@@ -8012,6 +8022,7 @@ static unique_ptr<SQLStatement> InlinedDataInsert(ClientContext &context, DuckLa
 }
 
 Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+                                                           optional_ptr<const vector<LogicalType>> types,
                                                            const DuckLakeTableSchemaVersions &schema_versions,
                                                            optional_ptr<const DuckLakeTableInfo> new_inlined_table,
                                                            const vector<DuckLakeTableInfo> &new_tables,
@@ -8037,6 +8048,7 @@ Identifier DuckLakeMetadataManager::InlinedTableForNewRows(DuckLakeSnapshot &com
 				// the name of a table of a branch carries the branch and the number of its registration
 				VerifyInlinedTableName(inlined_table_name, table_id, commit_snapshot.branch_id, row.GetValue<idx_t>(1));
 			}
+			VerifyInlinedTableStorage(inlined_table_name, table_id, types);
 			insert_inlined_table_name_cache[table_id.index] = inlined_table_name;
 		}
 	}
@@ -8104,7 +8116,7 @@ Identifier DuckLakeMetadataManager::MergedInlinedTarget(DuckLakeSnapshot &commit
 	bool new_schema_version = true;
 	// as in a commit with schema changes, a new inlined table registers at a version row of its table
 	string new_table;
-	auto target = InlinedTableForNewRows(commit_snapshot, table_id, schema_versions, nullptr,
+	auto target = InlinedTableForNewRows(commit_snapshot, table_id, nullptr, schema_versions, nullptr,
 	                                     vector<DuckLakeTableInfo>(), true, false, new_schema_version, new_table);
 	// a branch reads the tables registered up to its fork, which can be any of the replayed snapshots
 	batch_query += DuckLakeUtil::ReplacePlaceholders(new_table, {{"{SNAPSHOT_ID}", to_string(first_snapshot)}});
@@ -8136,9 +8148,9 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 		if (!new_inlined_table) {
 			schema_versions = transaction.GetCatalog().GetTableSchemaVersions(transaction, entry.table_id);
 		}
-		auto inlined_table_name =
-		    InlinedTableForNewRows(commit_snapshot, entry.table_id, schema_versions, new_inlined_table, new_tables,
-		                           schema_changes, true, new_schema_version, batch_query);
+		auto inlined_table_name = InlinedTableForNewRows(commit_snapshot, entry.table_id, entry.data->data->Types(),
+		                                                 schema_versions, new_inlined_table, new_tables, schema_changes,
+		                                                 true, new_schema_version, batch_query);
 
 		bool needs_encoding = false;
 		for (auto &type : entry.data->data->Types()) {

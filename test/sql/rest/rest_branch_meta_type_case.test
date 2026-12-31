@@ -1,0 +1,31 @@
+# name: test/sql/rest/rest_branch_meta_type_case.test
+# description: An attach at a branch finds the REST metadata manager for a META_TYPE in any case
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t AS SELECT 42 AS i
+
+statement ok rest_db:rest_server_con
+CALL ducklake_create_branch('rest_lake', 'dev')
+
+include test/template/rest_branch_setup.test_template
+
+# the address that serves dev without its prefix, the type as an option
+foreach type Rest rest
+
+statement ok
+ATTACH 'ducklake:{rest_server_dev}' AS at_dev (META_TYPE '{type}', BRANCH 'dev')
+
+query I
+SELECT i FROM at_dev.t
+----
+42
+
+statement ok
+DETACH at_dev
+
+endloop
+
+include test/template/rest_teardown.test_template

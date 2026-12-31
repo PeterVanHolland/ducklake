@@ -265,6 +265,10 @@ public:
 	const DuckLakeMetadataProfile &GetMetadataProfile() const;
 
 	virtual bool TypeIsNativelySupported(const LogicalType &type);
+	//! Whether the inlined column of a scalar VARIANT is read as the bytes that it stores, without a cast
+	virtual bool ReadsInlinedVariantBytes() const {
+		return false;
+	}
 	//! Check if a type supports data inlining on this metadata backend
 	virtual bool SupportsInlining(const LogicalType &type);
 	//! Check if the inlined data tables of this metadata backend can store the values of the chunk
@@ -365,6 +369,10 @@ public:
 
 	virtual void ClearCache() {
 	}
+	//! Throws if the inlined data table does not store the types, by default those of the table, as this manager does
+	virtual void VerifyInlinedTableStorage(const Identifier &inlined_table_name, TableIndex table_id,
+	                                       optional_ptr<const vector<LogicalType>> types) {
+	}
 	//! Whether a table that a commit creates is only found once the cache is cleared
 	virtual bool NewTablesRequireCacheClear() const {
 		return true;
@@ -395,6 +403,8 @@ public:
 	bool InlinedTableFits(idx_t column_count) const;
 	bool CanInlineColumns(const vector<DuckLakeColumnInfo> &columns);
 
+	//! Reads an inlined column whose type holds a VARIANT on a catalog that stores it as bytes
+	virtual string ReadInlinedVariants(const string &column, const LogicalType &type, const LogicalType &storage_type);
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
@@ -838,6 +848,7 @@ public:
 	                                  bool row_visibility);
 	//! The inlined data table that takes new rows of a table, the current one or one the batch creates
 	Identifier InlinedTableForNewRows(DuckLakeSnapshot &commit_snapshot, TableIndex table_id,
+	                                  optional_ptr<const vector<LogicalType>> types,
 	                                  const DuckLakeTableSchemaVersions &schema_versions,
 	                                  optional_ptr<const DuckLakeTableInfo> new_inlined_table,
 	                                  const vector<DuckLakeTableInfo> &new_tables, bool schema_changes,

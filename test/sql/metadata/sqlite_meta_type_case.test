@@ -1,0 +1,28 @@
+# name: test/sql/metadata/sqlite_meta_type_case.test
+# description: Two attaches of one DuckLake that spell the type of its SQLite metadata catalog in another case share it
+# group: [metadata]
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/sqlite_meta_type_case.db' AS lower_case
+(DATA_PATH '{TEST_DIR}/sqlite_meta_type_case_files', METADATA_CATALOG 'sqlite_meta_type_case', META_TYPE 'sqlite')
+
+statement ok
+CREATE TABLE lower_case.t(i INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lower_case.t VALUES (1, 'a')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/sqlite_meta_type_case.db' AS mixed_case
+(METADATA_CATALOG 'sqlite_meta_type_case', META_TYPE 'SQLite')
+
+query II
+SELECT * FROM mixed_case.t
+----
+1	a

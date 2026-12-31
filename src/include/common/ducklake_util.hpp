@@ -142,8 +142,10 @@ public:
 
 	//! Storage type of an inlined column, VARIANT becomes a BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
-	//! SQL expression encoding or decoding VARIANT leaves in an inlined column
-	static string InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,
+	//! Decodes the bytes that an inlined column stores for VARIANT values
+	static void DecodeInlinedVariants(Vector &input, idx_t count, Vector &result);
+	//! SQL expression decoding VARIANT leaves in an inlined column with a function, or encoding them without one
+	static string InlinedVariantExpression(const string &expression, const LogicalType &type, const string &decoder,
 	                                       idx_t depth = 0);
 	//! SQL expression converting a value of the given type to the representation stored in an inlined column
 	static string InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,

@@ -21,6 +21,7 @@ ScalarFunction DuckLakeMurmur3Function();
 ScalarFunction DuckLakeUnreadableMacroDefaultFunction();
 ScalarFunction DuckLakeEncodeInlinedVariantFunction();
 ScalarFunction DuckLakeDecodeInlinedVariantFunction();
+ScalarFunction DuckLakeVariantFromBytesFunction();
 
 //! Refuses NULL for a setting that has a default value
 struct DuckLakeNotNullSetting : public ExtensionOptionInfo {
@@ -186,6 +187,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	auto uncallable_macro_func = DuckLakeUncallableMacroFunction();
 	loader.RegisterFunction(uncallable_macro_func);
+	loader.RegisterFunction(DuckLakeVariantFromBytesFunction());
 
 	// Register murmur3_32 scalar function for Iceberg-compatible bucket partitioning
 	loader.RegisterFunction(DuckLakeMurmur3Function());

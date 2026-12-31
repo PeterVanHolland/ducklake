@@ -21,6 +21,10 @@ public:
 	}
 
 	bool TypeIsNativelySupported(const LogicalType &type) override;
+	//! a cast would take the text that another metadata manager stored for the bytes of a value
+	bool ReadsInlinedVariantBytes() const override {
+		return true;
+	}
 	bool CanInlineValues(DataChunk &chunk) override;
 	bool SupportsAppender() const override {
 		return false;
@@ -41,6 +45,7 @@ public:
 	}
 
 	string GetColumnTypeInternal(const LogicalType &type) override;
+	string ReadInlinedVariants(const string &column, const LogicalType &type, const LogicalType &storage_type) override;
 	string GetSnapshotAndStatsAndChangesQuery(DuckLakeSnapshot snapshot, bool include_exactness) const override;
 	bool ListsInlinedDeletionTables() const override {
 		return true;
@@ -67,6 +72,8 @@ public:
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
 
 	void ClearCache() override;
+	void VerifyInlinedTableStorage(const Identifier &inlined_table_name, TableIndex table_id,
+	                               optional_ptr<const vector<LogicalType>> types) override;
 	//! postgres_scanner looks up a table it has not cached
 	bool NewTablesRequireCacheClear() const override {
 		return false;

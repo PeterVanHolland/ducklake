@@ -546,6 +546,9 @@ public:
 	InlinedDeletionCacheResult CheckInlinedDeletionTableCache(TableIndex table_id, DuckLakeSnapshot snapshot);
 	//! Cache the result of an inlined deletion table existence check
 	void CacheInlinedDeletionTableResult(TableIndex table_id, DuckLakeSnapshot snapshot, bool exists);
+	//! The delete files of DuckDB 1.4 as a transaction at snapshot_id reads them, or as they were last read
+	shared_ptr<const DuckLakeLegacyDeleteFiles>
+	GetLegacyDeleteFiles(optional_idx snapshot_id, const std::function<DuckLakeLegacyDeleteFiles()> &load);
 	//! The inlined deletion tables at the snapshot, list runs once per snapshot even for concurrent callers
 	shared_ptr<const unordered_set<string>>
 	GetInlinedDeletionTables(idx_t snapshot_id, const std::function<unordered_set<string>()> &list);
@@ -699,6 +702,11 @@ private:
 	//! Table IDs where the inlined deletion table is known to NOT exist, with the snapshot_id at which we checked
 	//! Valid as long as current snapshot.snapshot_id <= cached snapshot_id
 	unordered_map<idx_t, idx_t> inlined_deletion_not_exists;
+	//! No release after DuckDB 1.4 writes such delete files, so a catalog only loses them
+	mutex legacy_delete_files_lock;
+	shared_ptr<const DuckLakeLegacyDeleteFiles> legacy_delete_files;
+	//! The snapshot of the transaction that read them, if it is known
+	optional_idx legacy_delete_files_snapshot;
 	//! The inlined deletion tables of the metadata catalog, listed per snapshot id for the latest snapshots
 	map<idx_t, shared_ptr<const unordered_set<string>>> inlined_deletion_tables;
 	//! Held while the inlined deletion tables are listed

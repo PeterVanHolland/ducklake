@@ -108,6 +108,7 @@ public:
 
 	static vector<MultiFileColumnDefinition> ColumnsFromFieldData(const DuckLakeFieldData &field_data,
 	                                                              bool emit_key_value = false);
+	static optional_idx FindColumnByFieldId(const vector<MultiFileColumnDefinition> &columns, int32_t field_id);
 	//! The columns of a committed inlined table, throws if the table does not exist at its schema version
 	static vector<MultiFileColumnDefinition> GetInlinedTableColumns(DuckLakeFunctionInfo &read_info,
 	                                                                const DuckLakeInlinedTableInfo &inlined_table);

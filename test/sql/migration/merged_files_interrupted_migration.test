@@ -1,0 +1,70 @@
+# name: test/sql/migration/merged_files_interrupted_migration.test
+# description: An interrupted migration to 2.0 resumes on a catalog that holds files that DuckDB 1.4 merged
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4 and migrated to 1.1 by DuckDB 2.0.1
+unzip data/old_ducklake/merged_files_v11.db.gz {TEST_DIR}/merged_files_interrupted_snapshot.db
+
+unzip data/old_ducklake/merged_files_v11.db.gz {TEST_DIR}/merged_files_interrupted_column.db
+
+# the first batch stopped after the rename of the snapshot table
+statement ok
+ATTACH '{TEST_DIR}/merged_files_interrupted_snapshot.db' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_snapshot RENAME TO ducklake_snapshot_old
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_files_interrupted_snapshot.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the merged files stay as they are, the flushed file 72 has its own partial_max
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.t),
+       (SELECT list(data_file_id) FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL)
+----
+[1, 3, 4, 6, 7, 8, 9, 10, 11]	[72]
+
+statement ok
+DETACH x
+
+# the second batch stopped after it moved the ends of the columns to their companion
+statement ok
+ATTACH '{TEST_DIR}/merged_files_interrupted_column.db' AS meta
+
+statement ok
+ALTER TABLE meta.ducklake_column ADD COLUMN branch_id BIGINT DEFAULT 0
+
+statement ok
+UPDATE meta.ducklake_column SET branch_id = 0 WHERE branch_id IS NULL
+
+statement ok
+CREATE TABLE meta.ducklake_column_visibility(branch_id BIGINT, table_id BIGINT, column_id BIGINT, row_branch_id BIGINT,
+    row_snapshot BIGINT, end_snapshot BIGINT, PRIMARY KEY(branch_id, table_id, column_id, row_branch_id, row_snapshot))
+
+statement ok
+INSERT INTO meta.ducklake_column_visibility
+SELECT 0, table_id, column_id, 0, begin_snapshot, end_snapshot FROM meta.ducklake_column WHERE end_snapshot IS NOT NULL
+
+statement ok
+ALTER TABLE meta.ducklake_column DROP COLUMN end_snapshot
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/merged_files_interrupted_column.db' AS x
+(DATA_PATH 'data/old_ducklake/merged_files/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM x.t),
+       (SELECT list(data_file_id) FROM __ducklake_metadata_x.ducklake_data_file WHERE partial_max IS NOT NULL)
+----
+[1, 3, 4, 6, 7, 8, 9, 10, 11]	[72]

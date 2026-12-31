@@ -1,0 +1,36 @@
+# name: test/sql/migration/v03_rewritten_late_deletes_merged.test
+# description: Time travel reads a row once that DuckDB 1.4 rewrote before the last delete of its file and then merged
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.4.4, whose rewrites ended the files of t at snapshot 5 and those of u at snapshot 12
+unzip data/old_ducklake/rewritten_late_deletes_merged.db.gz {TEST_DIR}/v03_rewritten_late_deletes_merged.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_merged.db' AS x
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes_merged/', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE)
+
+# the update at snapshot 13 changed row 2 of the first file, the merged file begins at snapshot 12 and holds its new row
+query II
+SELECT list(v ORDER BY v), count(*) FROM x.u AT (VERSION => 12)
+----
+[1, 2, 3, 5]	4
+
+statement ok
+CALL ducklake_create_branch('x', 'middle', version => 5)
+
+statement ok
+DETACH x
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v03_rewritten_late_deletes_merged.db' AS middle
+(DATA_PATH 'data/old_ducklake/rewritten_late_deletes_merged/', OVERRIDE_DATA_PATH TRUE, BRANCH 'middle')
+
+# the file with rows 1, 2 and 3 lost row 1 behind the fork, the merged file begins at snapshot 4 and holds rows 2 and 3
+query II
+SELECT list(id ORDER BY id), count(*) FROM middle.t AT (VERSION => 4)
+----
+[1, 2, 3, 4, 5, 6]	6

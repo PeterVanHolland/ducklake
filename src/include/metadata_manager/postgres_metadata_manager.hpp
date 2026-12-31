@@ -45,7 +45,7 @@ public:
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
-	unordered_set<string> ListInlinedDeletionTables() override;
+	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
 	vector<bool> InlinedColumnsStoredAsValues(const Identifier &inlined_table_name,
 	                                          const vector<LogicalType> &types) override;

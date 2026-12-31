@@ -1,0 +1,153 @@
+# name: test/sql/data_inlining/data_inlining_unrecorded_column_change.test
+# description: inlined rows around a column that another writer added without a schema version of the table
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+foreach table t m
+
+statement ok
+CREATE TABLE dl.{table} (a INTEGER)
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN b INTEGER
+
+endloop
+
+# o already has an inlined row when it gets the column
+statement ok
+CREATE TABLE dl.o (a INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'o')
+
+statement ok
+INSERT INTO dl.o VALUES (1)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'o')
+
+statement ok
+ALTER TABLE dl.o ADD COLUMN b INTEGER
+
+# the other writer leaves the schema versions of the creation alone
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_schema_versions WHERE begin_snapshot NOT IN (
+	SELECT begin_snapshot FROM __ducklake_metadata_dl.ducklake_table)
+
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_schema_versions
+----
+3
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+foreach table t m
+
+statement ok
+INSERT INTO dl.{table} VALUES (1, 2)
+
+endloop
+
+foreach table t m o
+
+statement ok
+ALTER TABLE dl.{table} ADD COLUMN c INTEGER
+
+endloop
+
+# m has no version row below its last one, as behind a migration of a lake whose first snapshots were expired
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_schema_versions WHERE begin_snapshot = (
+	SELECT begin_snapshot FROM __ducklake_metadata_dl.ducklake_table WHERE table_name = 'm')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+foreach rows inlined flushed
+
+onlyif rows=flushed
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+query III
+SELECT a, b, c FROM dl.t
+----
+1	2	NULL
+
+query III
+SELECT a, b, c FROM dl.m
+----
+1	2	NULL
+
+query III
+SELECT a, b, c FROM dl.o
+----
+1	NULL	NULL
+
+endloop
+
+# an inlined table of k holds rows of two versions, as releases before DuckDB 1.5.2 left them
+statement ok
+CREATE TABLE dl.k (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO dl.k VALUES (1, 10)
+
+statement ok
+ALTER TABLE dl.k DROP COLUMN b
+
+statement ok
+ALTER TABLE dl.k ADD COLUMN b INTEGER
+
+statement ok
+INSERT INTO dl.k VALUES (2, 20)
+
+statement ok
+INSERT INTO __ducklake_metadata_dl.ducklake_inlined_data_4_13 FROM __ducklake_metadata_dl.ducklake_inlined_data_4_15
+
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_inlined_data_tables WHERE schema_version = 15
+
+statement ok
+ALTER TABLE dl.k ADD COLUMN c INTEGER
+
+statement ok
+DELETE FROM __ducklake_metadata_dl.ducklake_schema_versions WHERE schema_version IN (14, 15)
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+	(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 10)
+
+# the first row lost its b with the column
+query III
+SELECT a, b, c FROM dl.k WHERE a = 1
+----
+1	NULL	NULL
+
+statement error
+CALL ducklake_flush_inlined_data('dl', table_name => 'k')
+----
+the columns of its rows cannot be told

@@ -77,6 +77,7 @@ operation GetLatestSnapshot {
         @httpQuery("cached_options_hash")
         cached_options_hash: String
     }
+
     output: SnapshotData
 }
 

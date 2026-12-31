@@ -7208,6 +7208,10 @@ LogicalType DuckLakeMetadataManager::GetInlinedColumnType(const LogicalType &typ
 	if (!resolved) {
 		return type;
 	}
+	if (column_type.IsJSONType() && !IsDuckDBMetadataType(transaction.GetCatalog().MetadataType())) {
+		// the scanner of SQLite reads a JSON column as text
+		return LogicalType::VARCHAR;
+	}
 	return !supported && column_type == type ? LogicalType::VARCHAR : column_type;
 }
 

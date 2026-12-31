@@ -597,6 +597,10 @@ static string InlinedLeafExpression(const string &expression, const LogicalType 
 	if (!has_variant && !has_text) {
 		return expression;
 	}
+	if (column_type.IsJSONType() && type.IsNested()) {
+		// the values inside a JSON column are text
+		return InlinedLeafExpression(expression, type, variant, LogicalType::VARCHAR, depth);
+	}
 	// below a text column every value is text
 	bool is_text = column_type.id() == LogicalTypeId::VARCHAR;
 	switch (type.id()) {
@@ -605,8 +609,14 @@ static string InlinedLeafExpression(const string &expression, const LogicalType 
 		                                                 : "ducklake_encode_inlined_variant(") +
 		       expression + ")";
 	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return is_text ? DuckLakeUtil::TimeZoneTextExpression(expression, type) : expression;
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		if (!is_text) {
+			return expression;
+		}
+		auto text = DuckLakeUtil::TimeZoneTextExpression(expression, type);
+		// a cast to JSON would parse the text
+		return column_type.IsJSONType() ? "to_json(" + text + ")" : text;
+	}
 	case LogicalTypeId::LIST: {
 		auto element = "__ducklake_element_" + to_string(depth);
 		reference<const LogicalType> child_column(column_type);

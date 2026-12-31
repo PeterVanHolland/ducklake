@@ -246,3 +246,46 @@ SELECT k, epoch_us(v) FROM dl.t WHERE k IN (2, 9) ORDER BY k
 ----
 2	-5364662400000000
 9	1719835200000000
+
+statement ok
+DETACH dl
+
+require json
+
+# a JSON column takes the text as a JSON string (a profile cannot be registered for PostgreSQL)
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"column_type_overrides": {"TIMESTAMP WITH TIME ZONE": "JSON", "LIST": "JSON[]", "STRUCT": "STRUCT(a JSON, b JSON)", "MAP": "MAP(VARCHAR, JSON)"}}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_time_zone_text_profile_json.db' AS dl (DATA_PATH '{TEST_DIR}/inlined_time_zone_text_profile_json', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (k INTEGER, v TIMESTAMPTZ, l TIMESTAMPTZ[], s STRUCT(a TIMESTAMPTZ_NS, b TIMESTAMPTZ), m MAP(VARCHAR, TIMESTAMPTZ))
+
+statement ok
+INSERT INTO dl.t VALUES (1, TIMESTAMPTZ '1800-01-01 00:00:00+00', [TIMESTAMPTZ '1800-01-01 00:00:00+00', NULL], {'a': TIMESTAMPTZ_NS '2024-07-01 12:00:00.123456789+00', 'b': NULL}, MAP {'x': TIMESTAMPTZ '1800-01-01 00:00:00+00', 'y': NULL}), (2, TIMESTAMPTZ '2024-07-01 12:00:00+00', [TIMESTAMPTZ '2024-07-01 12:00:00+00'], {'a': TIMESTAMPTZ_NS '1800-01-01 00:00:00+00', 'b': NULL}, MAP {'x': TIMESTAMPTZ '2024-07-01 12:00:00+00'}), (3, NULL, NULL, NULL, NULL)
+
+query IIIII
+SELECT k, v, l, s, m FROM __ducklake_metadata_dl.ducklake_inlined_data_1_1 ORDER BY k
+----
+1	"1800-01-01 00:00:00+00"	["1800-01-01 00:00:00+00", NULL]	{'a': '"2024-07-01 12:00:00.123456789+00"', 'b': NULL}	{x='"1800-01-01 00:00:00+00"', y=NULL}
+2	"2024-07-01 12:00:00+00"	["2024-07-01 12:00:00+00"]	{'a': '"1800-01-01 00:00:00+00"', 'b': NULL}	{x='"2024-07-01 12:00:00+00"'}
+3	NULL	NULL	NULL	NULL
+
+# the text of an older version for the same value
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_inlined_data_1_1 SET v = '"2024-07-01 21:00:00+09"', l = ['"2024-07-01 21:00:00+09"'] WHERE k = 2
+
+loop i 0 2
+
+query IIIIIIII
+SELECT k, epoch_us(v), epoch_us(l[1]), len(l), epoch_ns(s.a), s.b, epoch_us(m['x']), m['y'] FROM dl.t ORDER BY k
+----
+1	-5364662400000000	-5364662400000000	2	1719835200123456789	NULL	-5364662400000000	NULL
+2	1719835200000000	1719835200000000	1	-5364662400000000000	NULL	1719835200000000	NULL
+3	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+endloop

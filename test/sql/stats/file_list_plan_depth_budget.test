@@ -1,5 +1,5 @@
 # name: test/sql/stats/file_list_plan_depth_budget.test
-# description: The file list query that a thread with a small stack sends: six joins and subqueries in all, for the order terms, the conditions, the bucket subqueries and the runtime statistics
+# description: The file list query that a thread with a small stack sends, six joins and subqueries in all, for the order terms, the conditions, the bucket subqueries and the runtime statistics
 # group: [stats]
 
 require ducklake
@@ -44,7 +44,7 @@ ducklake_debug_plan_depth_budget setting cannot be NULL
 statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
-# the statistics joins, the bucket subqueries and the columns with runtime statistics: conditions on six columns
+# the statistics joins, the bucket subqueries and the columns with runtime statistics, conditions on six columns
 statement ok
 CALL truncate_duckdb_logs()
 

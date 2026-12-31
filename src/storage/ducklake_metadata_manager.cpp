@@ -136,6 +136,10 @@ idx_t DuckLakeMetadataManager::MaxColumnCount() const {
 	return GetMetadataProfile().max_column_count;
 }
 
+idx_t DuckLakeMetadataManager::PlanDepthBudget() const {
+	return DuckLakeUtil::PlanDepthBudget(transaction.GetCatalog().GetDatabase());
+}
+
 vector<string> DuckLakeMetadataManager::SystemColumnNames() const {
 	return GetMetadataProfile().system_column_names;
 }
@@ -5165,7 +5169,7 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 	for (const auto &entry : filter_info.column_filters) {
 		if (result.required_ctes.size() >= max_stats_joins &&
 		    result.required_ctes.count(entry.second.column_field_index) == 0) {
-			// one join too many: the scan filters the rows of this column
+			// one join too many, the scan filters the rows of this column
 			result.unexpressed_columns.insert(entry.first);
 			continue;
 		}
@@ -5187,7 +5191,7 @@ FilterSQLResult DuckLakeMetadataManager::ConvertFilterPushdownToSQL(const Filter
 		auto with_tree = result;
 		auto condition = GenerateFilterTreeCondition(*tree.root, with_tree);
 		if (with_tree.required_ctes.size() > max_stats_joins) {
-			// too many joins: the scan filters the rows of this tree
+			// too many joins, the scan filters the rows of this tree
 			continue;
 		}
 		result = std::move(with_tree);
@@ -5263,7 +5267,7 @@ bool DuckLakeMetadataManager::MaterializeStatsCTEs() const {
 }
 
 idx_t DuckLakeMetadataManager::FileListJoinBudget() const {
-	return DuckLakeUtil::PlanDepthBudget(transaction.GetCatalog().GetDatabase());
+	return PlanDepthBudget();
 }
 
 //! Whether equal values can hash to other buckets, as for NaNs and for zeros inside nested values
@@ -5780,7 +5784,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	// the statistics of a column and a bucket subquery are a join each, the order terms get theirs first
 	auto max_joins = FileListJoinBudget();
 	if (file_order.size() > max_joins) {
-		// the order is a hint: the terms past the budget leave the list
+		// the order is a hint, the terms past the budget leave the list
 		file_order.resize(max_joins);
 	}
 	max_joins -= file_order.size();
@@ -5790,7 +5794,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 	if (filter_info && !filter_info->Empty()) {
 		partition_files = FindPartitionFiles(table, snapshot, *filter_info, metadata_table_prefix);
 		if (partition_files.subquery_count > max_joins) {
-			// the lookup is deeper than the budget: the conditions prune the files of every partition
+			// the lookup is deeper than the budget, the conditions prune the files of every partition
 			partition_files = PartitionFiles();
 		}
 		max_joins -= partition_files.subquery_count;
@@ -5836,7 +5840,7 @@ string DuckLakeMetadataManager::GenerateFileListQuery(DuckLakeTableEntry &table,
 		});
 		if (!ordered && filter_result.required_ctes.count(column_field_index) == 0 &&
 		    filter_result.required_ctes.size() >= max_joins) {
-			// one join too many: the runtime filter of this column does without the statistics
+			// one join too many, the runtime filter of this column does without the statistics
 			continue;
 		}
 		AddCTERequirement(filter_result.required_ctes, column_field_index, runtime_stats);

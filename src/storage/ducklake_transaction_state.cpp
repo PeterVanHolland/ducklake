@@ -4667,7 +4667,7 @@ string DuckLakeTransactionState::CommitChanges(DuckLakeCommitState &commit_state
 	for (auto &merge : branch_merges) {
 		try {
 			ReadMergedInlinedTables(merge, inlined_tables, context.registered_inlined_table_exists,
-			                        context.conflict_query_executor, DuckLakeUtil::PlanDepthBudget(db));
+			                        context.conflict_query_executor, context.plan_depth_budget());
 			if (!merge.rebase) {
 				CheckMergedInlinedColumns(merge, merged_chains.at(merge.branch.branch_id), commit_state.commit_snapshot,
 				                          context.SupportsRowVisibility(), context.query_metadata_with_snapshot);

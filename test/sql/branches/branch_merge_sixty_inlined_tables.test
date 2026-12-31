@@ -51,7 +51,7 @@ SELECT (SELECT i FROM dl.t0), (SELECT i FROM dl.t59)
 ----
 0	59
 
-# the statements that a thread with a small stack sends: the debug setting allows seven probes in a statement
+# the statements that a thread with a small stack sends, the debug setting allows seven probes in a statement
 statement ok
 CALL ducklake_create_branch('dl', 'dev2')
 

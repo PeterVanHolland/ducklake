@@ -92,7 +92,7 @@ idx_t DuckLakeUtil::DebugPlanDepthBudget(DatabaseInstance &db) {
 }
 
 idx_t DuckLakeUtil::BindDepthBudget(DatabaseInstance &db, idx_t max_expression_depth) {
-	// measured: a file list query is up to 14 levels deep, the statistics of a column add 2 and a subquery 1
+	// measured, a file list query is up to 14 levels deep, the statistics of a column add 2 and a subquery 1
 	static constexpr idx_t MIN_RESERVE = 32;
 	auto reserve = MaxValue<idx_t>(max_expression_depth / 5, MIN_RESERVE);
 	auto levels = max_expression_depth > reserve ? (max_expression_depth - reserve) / 2 : 0;
@@ -103,7 +103,7 @@ idx_t DuckLakeUtil::PlanDepthBudget(DatabaseInstance &db) {
 	// the metadata connection binds with the global setting
 	auto bind_budget = BindDepthBudget(db, Settings::Get<MaxExpressionDepthSetting>(db));
 #if defined(__linux__) || defined(__APPLE__)
-	// measured on a release build: a stack of 48 KiB plans a file list query with one join, each further join 3 KiB
+	// measured on a release build, a stack of 48 KiB plans a file list query with one join, each further join 3 KiB
 	static constexpr idx_t BASE_STACK = 48 * 1024;
 	static constexpr idx_t STACK_PER_LEVEL = 4 * 1024;
 	static thread_local ThreadStack stack = GetThreadStack();

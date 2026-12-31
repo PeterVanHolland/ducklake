@@ -379,6 +379,8 @@ public:
 	}
 	//! Maximum number of columns of a table supported by this backend
 	virtual idx_t MaxColumnCount() const;
+	//! How many joins or subqueries a statement of Query can have, by the limits of the database that plans it
+	virtual idx_t PlanDepthBudget() const;
 	//! Names of the system columns that the tables of this backend have
 	virtual vector<string> SystemColumnNames() const;
 

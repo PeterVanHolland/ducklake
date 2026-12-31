@@ -51,6 +51,9 @@ struct TransactionChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
+	//! The tables a merge of the commit leaves out by the answer main, and those whose conflicts it passes by both
+	set<TableIndex> tables_resolved_main;
+	set<TableIndex> tables_resolved_both;
 	//! The snapshots the commit expires, read in each commit attempt
 	set<idx_t> expired_snapshots;
 
@@ -73,11 +76,11 @@ struct TransactionChangeInformation {
 		return ChangesNoCatalogEntry() && !HasRefChanges();
 	}
 
-	//! Whether the commit only writes files, ends them, compacts them, expires snapshots or changes snapshot tags
-	bool OnlyWritesFiles() const {
+	//! Whether the commit only writes data or snapshot tags, compacts or expires, or flushes where admitted
+	bool OnlyWritesData(bool admits_flush = false) const {
 		return ChangesNoCatalogEntry() && created_branches.empty() && dropped_branches.empty() &&
-		       tables_set_not_null.empty() && tables_inserted_inlined.empty() && tables_deleted_inlined.empty() &&
-		       tables_flushed_inlined.empty() && merged_branches.empty();
+		       merged_branches.empty() && tables_set_not_null.empty() &&
+		       (admits_flush || tables_flushed_inlined.empty());
 	}
 
 	//! The tables whose data or schema the transaction changes
@@ -121,10 +124,19 @@ struct SnapshotChangeInformation {
 	case_insensitive_set_t created_branches;
 	case_insensitive_set_t dropped_branches;
 	case_insensitive_set_t merged_branches;
+	//! The tables a merge left out by the answer main or passed by the answer both, no rule of a commit reads them
+	set<TableIndex> tables_resolved_main;
+	set<TableIndex> tables_resolved_both;
 	set<idx_t> expired_snapshots;
+	//! The snapshots whose commits the reverts of the commit undid
+	set<idx_t> reverted_snapshots;
 	static SnapshotChangeInformation ParseChangesMade(const string &changes_made);
-	//! The change list with every expired snapshot above the given one moved by the offset
-	static string MoveExpiredSnapshots(const string &changes_made, idx_t after_snapshot, idx_t offset);
+	//! Finds the first entry a pick or a revert does not take, a revert takes the inlined kinds with inlined_rows
+	static bool FindChangeNotPicked(const string &changes_made, bool inlined_rows, string &entry);
+	//! The change list without created branches and without the expired snapshots above the given one
+	static string WithoutExpiredSnapshots(const string &changes_made, idx_t after_snapshot);
+	//! The change list without the inserts, deletes and attempted deletes of rows of the given tables
+	static string WithoutRowChanges(const string &changes_made, const set<TableIndex> &tables);
 };
 
 } // namespace duckdb

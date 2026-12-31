@@ -91,26 +91,32 @@ INSERT INTO dl.by_hand VALUES (1, MAP {'k': 'x'::VARIANT}), (2, MAP {'k': 'x'::V
 (4, MAP {'k': 'x'::VARIANT}), (5, MAP {'k': 'x'::VARIANT}), (6, MAP {'k': 7::VARIANT}), (7, MAP {'k': 'x'::VARIANT})
 
 statement ok
-CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=hello}'' WHERE _ducklake_row_id = 0')
+SET VARIABLE by_hand = (SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables
+WHERE table_id = 3)
+
+set variable by_hand <variable:by_hand>
 
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=42}'' WHERE _ducklake_row_id = 1')
+'UPDATE {by_hand} SET v = ''{k=hello}'' WHERE _ducklake_row_id = 0')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_dl',
+'UPDATE {by_hand} SET v = ''{k=42}'' WHERE _ducklake_row_id = 1')
 
 # DuckDB 2.0.1 writes a string with a comma as a quoted string
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=''''a, b=c}''''}'' WHERE _ducklake_row_id = 2')
+'UPDATE {by_hand} SET v = ''{k=''''a, b=c}''''}'' WHERE _ducklake_row_id = 2')
 
 # before DuckDB quoted a string with a backslash, this manager wrote the bytes of hello without quotes
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=\x01\x00\x00\x15hello}'' WHERE _ducklake_row_id = 3')
+'UPDATE {by_hand} SET v = ''{k=\x01\x00\x00\x15hello}'' WHERE _ducklake_row_id = 3')
 
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=[=''''\\x'''']}'' WHERE _ducklake_row_id = 4')
+'UPDATE {by_hand} SET v = ''{k=[=''''\\x'''']}'' WHERE _ducklake_row_id = 4')
 
 # the generic manager reads every value back as a string
 query IIII
@@ -126,7 +132,7 @@ SELECT id, v['k']::VARCHAR, variant_typeof(v['k']), length(v['k']::VARCHAR) FROM
 # a text that is no map fails as it does for the generic manager
 statement ok
 CALL postgres_execute('__ducklake_metadata_dl',
-'UPDATE ducklake_inlined_data_3_3 SET v = ''{k=a, b=c}}'' WHERE _ducklake_row_id = 6')
+'UPDATE {by_hand} SET v = ''{k=a, b=c}}'' WHERE _ducklake_row_id = 6')
 
 statement error
 SELECT v FROM dl.by_hand

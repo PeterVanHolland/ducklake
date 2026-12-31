@@ -43,7 +43,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 
 	result->dry_run = DuckLakeTableFunctionUtil::GetBooleanOption(input, "dry_run", false);
 	if (!result->dry_run) {
-		ducklake_catalog.VerifyWritable();
+		DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	}
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
@@ -74,8 +74,14 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            "the expiry first",
 			                            result->GetFunctionName());
 		}
+		if (type == CleanupType::ORPHANED_FILES && transaction.MigratedCatalog()) {
+			throw InvalidInputException("%s cannot run in the transaction that migrated the DuckLake, since it "
+			                            "reads the committed catalog for the files of other transactions. Commit "
+			                            "the migration first",
+			                            result->GetFunctionName());
+		}
 		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
+		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}

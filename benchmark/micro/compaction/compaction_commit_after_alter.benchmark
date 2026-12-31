@@ -1,0 +1,37 @@
+# name: benchmark/micro/compaction/compaction_commit_after_alter.benchmark
+# description: Commit a merge of 1000 files and a rewrite of 500 files after another attachment added a column
+# group: [compaction]
+
+name Compaction Commit After Alter
+group micro
+subgroup compaction
+
+require ducklake
+
+require parquet
+
+argument work compaction_after_alter_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# Retries do not sleep, so the timing has no random backoff
+init
+SET ducklake_retry_wait_ms = 0;
+
+# lake2 shares the metadata catalog of lake and commits first, so each compaction commits over an altered table
+run
+@attach ${work} AS lake2 (METADATA_CATALOG '__ducklake_metadata_lake')
+BEGIN; CALL ducklake_merge_adjacent_files('lake', 'frag'); ALTER TABLE lake2.frag ADD COLUMN c INTEGER; COMMIT;
+BEGIN; CALL ducklake_rewrite_data_files('lake', 'rw', delete_threshold => 0.5); ALTER TABLE lake2.rw ADD COLUMN c INTEGER; COMMIT;
+DETACH lake2;
+
+# A missed reset fails the ALTER because the column exists
+result_query III
+SELECT (SELECT count(*) FROM ducklake_list_files('lake', 'frag')),
+(SELECT count(*) FROM ducklake_list_files('lake', 'rw')),
+(SELECT count(*) FROM lake.snapshots() WHERE changes::VARCHAR LIKE '%merge_adjacent%'
+OR changes::VARCHAR LIKE '%rewrite_delete%')
+----
+1	1	2

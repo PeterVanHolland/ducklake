@@ -1,0 +1,60 @@
+# name: test/sql/compaction/compaction_type_name_conflict.test
+# description: A merge commits next to a rename that writes another name of the same column type
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/compaction_type_name_conflict', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE ducklake.t (v TIMESTAMP)
+
+statement ok
+INSERT INTO ducklake.t VALUES (TIMESTAMP '2024-01-01 00:00:00')
+
+statement ok
+INSERT INTO ducklake.t VALUES (TIMESTAMP '2024-01-02 00:00:00')
+
+# a catalog whose writer names the type of v timestamp_us
+statement ok
+UPDATE ducklake_meta.ducklake_column SET column_type = 'timestamp_us' WHERE column_name = 'v'
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT files_created FROM ducklake_merge_adjacent_files('ducklake', 't')
+----
+1
+
+# the rename writes the column with the name timestamp
+statement ok con2
+ALTER TABLE ducklake.t RENAME COLUMN v TO w
+
+query TT
+SELECT column_name, column_type FROM ducklake_meta.ducklake_column ORDER BY ALL
+----
+v	timestamp_us
+w	timestamp
+
+statement ok con1
+COMMIT
+
+query I
+SELECT w FROM ducklake.t ORDER BY ALL
+----
+2024-01-01 00:00:00
+2024-01-02 00:00:00
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+1

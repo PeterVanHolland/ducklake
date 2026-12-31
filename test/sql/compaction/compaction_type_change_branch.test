@@ -1,0 +1,179 @@
+# name: test/sql/compaction/compaction_type_change_branch.test
+# description: A branch that merged or rewrote its files is not merged into main behind a type change of their table
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/compaction_type_change_branch',
+    METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+# two files of main without x, and two that store INTEGER below a FLOAT snapshot
+statement ok
+CREATE TABLE ducklake.t (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.t VALUES (1)
+
+statement ok
+INSERT INTO ducklake.t VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.t ADD COLUMN x FLOAT DEFAULT 0.1
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE ducklake.rewritten (v INTEGER)
+
+statement ok
+INSERT INTO ducklake.rewritten VALUES (16777217), (5)
+
+statement ok
+INSERT INTO ducklake.rewritten VALUES (16777219), (6)
+
+statement ok
+ALTER TABLE ducklake.rewritten ALTER v TYPE FLOAT
+
+statement ok
+COMMIT
+
+statement ok
+CALL ducklake_create_branch('ducklake', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/compaction_type_change_branch',
+    METADATA_CATALOG 'ducklake_meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO dev.t (id) VALUES (3)
+
+statement ok
+INSERT INTO dev.t (id) VALUES (4)
+
+statement ok
+INSERT INTO dev.rewritten VALUES (7), (8)
+
+# the branch deletes a row of each file of main and one of its own file
+statement ok
+DELETE FROM dev.rewritten WHERE v < 8
+
+# a merge of the branch takes its own two files, and is open while main changes the type of x
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dev', 't')
+----
+2	1
+
+statement ok con2
+ALTER TABLE ducklake.t ALTER x TYPE DOUBLE
+
+# the branch keeps the types of its fork, so the merge commits
+statement ok con1
+COMMIT
+
+# so does a rewrite, which takes the one file the branch wrote
+statement ok con1
+BEGIN
+
+query II con1
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('dev', 'rewritten', delete_threshold => 0)
+----
+1	1
+
+statement ok con2
+ALTER TABLE ducklake.rewritten ALTER v TYPE DOUBLE
+
+statement ok con1
+COMMIT
+
+query ITT
+SELECT id, x::VARCHAR, typeof(x) FROM dev.t ORDER BY id
+----
+1	0.1	FLOAT
+2	0.1	FLOAT
+3	0.1	FLOAT
+4	0.1	FLOAT
+
+query IT
+SELECT v::BIGINT, typeof(v) FROM dev.rewritten ORDER BY ALL
+----
+8	FLOAT
+16777216	FLOAT
+16777220	FLOAT
+
+# the inserts and the delete of the branch meet the type changes of main, the merge and the rewrite come behind them
+query IIT
+SELECT source_snapshot, snapshot, conflict FROM ducklake_merge_branch('ducklake', 'dev', dry_run => true) ORDER BY ALL
+----
+6	9	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has altered it
+7	10	snapshot 7 of main - attempting to insert into table with index "1" - but another transaction has altered it
+8	11	snapshot 8 of main - attempting to insert into table with index "2" - but another transaction has altered it
+9	12	snapshot 8 of main - attempting to delete from table with index "2" - but another transaction has altered it
+10	13	NULL
+11	14	NULL
+
+statement error
+CALL ducklake_merge_branch('ducklake', 'dev')
+----
+<REGEX>:.*Transaction conflict.*merge branch "dev".*insert into table.*altered it.*
+
+# main reads the values of its own files in the new types
+query ITT
+SELECT id, x::VARCHAR, typeof(x) FROM ducklake.t ORDER BY id
+----
+1	0.1	DOUBLE
+2	0.1	DOUBLE
+
+query IT
+SELECT v::BIGINT, typeof(v) FROM ducklake.rewritten ORDER BY ALL
+----
+5	DOUBLE
+6	DOUBLE
+16777217	DOUBLE
+16777219	DOUBLE
+
+# a checkpoint of the branch merges its files of t again
+statement ok
+INSERT INTO dev.t (id) VALUES (5)
+
+statement ok
+CHECKPOINT dev
+
+query I
+SELECT count(*) FROM ducklake_list_files('dev', 't')
+----
+3
+
+query II
+SELECT count(*), count(conflict) FROM ducklake_merge_branch('ducklake', 'dev', dry_run => true)
+----
+8	5
+
+statement error
+CALL ducklake_merge_branch('ducklake', 'dev')
+----
+<REGEX>:.*Transaction conflict.*merge branch "dev".*insert into table.*altered it.*
+
+query IT
+SELECT id, x::VARCHAR FROM ducklake.t ORDER BY id
+----
+1	0.1
+2	0.1
+
+query I
+SELECT v::BIGINT FROM ducklake.rewritten ORDER BY ALL
+----
+5
+6
+16777217
+16777219

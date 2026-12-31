@@ -1,0 +1,69 @@
+# Several ducklake_set_option calls next to ducklake_options readers in one statement, on the DuckLake attached as lake
+
+statement ok
+SET threads = 8
+
+statement ok
+SET preserve_insertion_order = false
+
+statement ok
+CALL lake.set_option('parquet_compression', 'snappy')
+
+# the calls run on several threads and two of them set the same option, a rollback restores every option
+loop k 0 40
+
+statement ok
+BEGIN
+
+statement ok
+SELECT * FROM (SELECT count(*) FROM ducklake_options('lake')) r1
+CROSS JOIN (SELECT count(*) FROM ducklake_options('lake')) r2
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_compression', 'zstd')) w1
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_compression', 'gzip')) w2
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_version', '2')) w3
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_compression_level', '3')) w4
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_row_group_size', '10000')) w5
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'target_file_size', '100MB')) w6
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'per_thread_output', 'true')) w7
+
+query I
+SELECT count(*) FROM lake.options() WHERE option_name IN ('parquet_compression', 'parquet_version', 'parquet_compression_level', 'parquet_row_group_size', 'target_file_size', 'per_thread_output')
+----
+6
+
+statement ok
+ROLLBACK
+
+query II
+SELECT option_name, value FROM lake.options() WHERE option_name IN ('parquet_compression', 'parquet_version', 'parquet_compression_level', 'parquet_row_group_size', 'target_file_size', 'per_thread_output') ORDER BY ALL
+----
+parquet_compression	snappy
+
+endloop
+
+# the options of a statement that is committed
+statement ok
+BEGIN
+
+statement ok
+SELECT * FROM (SELECT count(*) FROM ducklake_options('lake')) r1
+CROSS JOIN (SELECT count(*) FROM ducklake_options('lake')) r2
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_compression', 'zstd')) w1
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_version', '2')) w2
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_compression_level', '3')) w3
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'parquet_row_group_size', '10000')) w4
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'target_file_size', '100MB')) w5
+CROSS JOIN (SELECT count(*) FROM ducklake_set_option('lake', 'per_thread_output', 'true')) w6
+
+statement ok
+COMMIT
+
+query II
+SELECT option_name, value FROM lake.options() WHERE option_name IN ('parquet_compression', 'parquet_version', 'parquet_compression_level', 'parquet_row_group_size', 'target_file_size', 'per_thread_output') ORDER BY ALL
+----
+parquet_compression	zstd
+parquet_compression_level	3
+parquet_row_group_size	10000
+parquet_version	V2
+per_thread_output	true
+target_file_size	100000000

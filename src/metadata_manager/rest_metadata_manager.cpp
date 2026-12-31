@@ -66,6 +66,7 @@ void RESTMetadataManager::SetSnapshot(RESTSnapshotReference &request, const Duck
 }
 
 bool RESTMetadataManager::HasPendingChanges() const {
+	lock_guard<mutex> guard(requests_lock);
 	return !catalog_requests.empty();
 }
 
@@ -122,6 +123,7 @@ static void ApplyOptionChange(DuckLakeMetadata &metadata, const RESTOptionSettin
 DuckLakeMetadata RESTMetadataManager::LoadDuckLake() {
 	auto result = GetClient().GetMetadata(RESTGetMetadataRequest());
 	// the options of the transaction are only sent to the server when it commits
+	lock_guard<mutex> guard(requests_lock);
 	for (auto &request : catalog_requests) {
 		if (request->type == RESTCommitRequestType::SET_OPTION) {
 			auto &set_option = request->Cast<RESTSetOptionRequest>();
@@ -737,6 +739,7 @@ static RESTOptionSetting GetOptionSetting(const DuckLakeConfigOption &option) {
 }
 
 idx_t RESTMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
 	request.option = GetOptionSetting(option);
 	// the server writes the option when the transaction commits
@@ -744,6 +747,7 @@ idx_t RESTMetadataManager::SetConfigOption(const DuckLakeConfigOption &option) {
 }
 
 bool RESTMetadataManager::ResetConfigOption(const DuckLakeConfigOption &option) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTSetOptionRequest>(catalog_requests);
 	request.option = GetOptionSetting(option);
 	request.reset = true;
@@ -861,6 +865,7 @@ void RESTMetadataManager::RemoveFilesScheduledForCleanup(const vector<DuckLakeFi
 // Catalog Changes
 //===--------------------------------------------------------------------===//
 void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTCreateSchemaRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(schema.GetSchemaId().index);
 	created_oids[request.placeholder_id] = schema.oid;
@@ -875,6 +880,7 @@ void RESTMetadataManager::OnCreateSchema(DuckLakeSchemaEntry &schema) {
 
 void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const CreateTableInfo &info,
                                         const DuckLakeTableEntry &table) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTCreateTableRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(table.GetTableId().index);
 	created_oids[request.placeholder_id] = table.oid;
@@ -907,6 +913,7 @@ void RESTMetadataManager::OnCreateTable(DuckLakeSchemaEntry &schema, const Creat
 }
 
 void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTCreateViewRequest>(catalog_requests);
 	request.placeholder_id = ToRequestId(view.GetViewId().index);
 	created_oids[request.placeholder_id] = view.oid;
@@ -928,6 +935,7 @@ void RESTMetadataManager::OnCreateView(DuckLakeViewEntry &view) {
 }
 
 void RESTMetadataManager::OnCreateMacro(MacroCatalogEntry &macro) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTCreateMacroRequest>(catalog_requests);
 	// macros have no id before the commit: the placeholder id is a local id
 	auto placeholder_id = ToRequestId(transaction.GetLocalCatalogId());
@@ -985,6 +993,7 @@ void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &ent
 		DuckLakeTypes::ToString(altered_type);
 		DuckLakeTypes::CheckSupportedType(altered_type, transaction.GetCatalog().GetDuckLakeVersion());
 	}
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTAlterRequest>(catalog_requests);
 	if (entry.type == CatalogType::TABLE_ENTRY) {
 		request.entry_id = ToRequestId(entry.Cast<DuckLakeTableEntry>().GetTableId().index);
@@ -995,6 +1004,7 @@ void RESTMetadataManager::OnAlterEntry(ClientContext &context, CatalogEntry &ent
 }
 
 void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
+	lock_guard<mutex> guard(requests_lock);
 	auto &request = AddRequest<RESTDropRequest>(catalog_requests);
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY:
@@ -1029,6 +1039,7 @@ void RESTMetadataManager::OnDropEntry(CatalogEntry &entry) {
 }
 
 void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
+	lock_guard<mutex> guard(requests_lock);
 	if (catalog_requests.empty() || entry.type != CatalogType::TABLE_ENTRY) {
 		return;
 	}
@@ -1041,11 +1052,24 @@ void RESTMetadataManager::OnEntryChanged(CatalogEntry &entry) {
 	if (!partition_data || !DuckLakeTransaction::IsTransactionLocal(partition_data->partition_id)) {
 		return;
 	}
-	// files written for the new partitioning refer to it by this id
-	if (last_request.type == RESTCreateTableRequest::TYPE) {
-		last_request.Cast<RESTCreateTableRequest>().partition_id = partition_data->partition_id;
-	} else if (last_request.type == RESTAlterRequest::TYPE) {
-		last_request.Cast<RESTAlterRequest>().partition_id = partition_data->partition_id;
+	// files written for the new partitioning refer to it by this id, in the last request that created or altered
+	// the table: another scan of the statement can have added requests after it
+	auto table_id = ToRequestId(table.GetTableId().index);
+	for (auto request = catalog_requests.rbegin(); request != catalog_requests.rend(); ++request) {
+		auto &changed = **request;
+		if (changed.type == RESTCreateTableRequest::TYPE) {
+			auto &create = changed.Cast<RESTCreateTableRequest>();
+			if (create.placeholder_id == table_id) {
+				create.partition_id = partition_data->partition_id;
+				return;
+			}
+		} else if (changed.type == RESTAlterRequest::TYPE) {
+			auto &alter = changed.Cast<RESTAlterRequest>();
+			if (alter.entry_id == table_id) {
+				alter.partition_id = partition_data->partition_id;
+				return;
+			}
+		}
 	}
 }
 
@@ -1177,18 +1201,21 @@ void RESTMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLak
 	// deletes go ahead of the catalog changes, which can depend on them (e.g. SET NOT NULL)
 	AddDeletes(transaction_changes, requests);
 	auto &dropped_tables = transaction_changes.dropped_tables;
-	for (auto &catalog_request : catalog_requests) {
-		if (catalog_request->type == RESTAlterRequest::TYPE) {
-			auto &alter = catalog_request->Cast<RESTAlterRequest>();
-			if (alter.entry_id >= 0 &&
-			    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
-				// the alters of a table that the transaction drops name no number
-				alter.next_column_id = optional_idx();
+	{
+		lock_guard<mutex> guard(requests_lock);
+		for (auto &catalog_request : catalog_requests) {
+			if (catalog_request->type == RESTAlterRequest::TYPE) {
+				auto &alter = catalog_request->Cast<RESTAlterRequest>();
+				if (alter.entry_id >= 0 &&
+				    dropped_tables.find(TableIndex(NumericCast<idx_t>(alter.entry_id))) != dropped_tables.end()) {
+					// the alters of a table that the transaction drops name no number
+					alter.next_column_id = optional_idx();
+				}
 			}
+			requests.push_back(std::move(catalog_request));
 		}
-		requests.push_back(std::move(catalog_request));
+		catalog_requests.clear();
 	}
-	catalog_requests.clear();
 	// drops go ahead of the creations, a new branch can take the name of a dropped one
 	for (auto &branch : flush_transaction.GetDroppedBranches()) {
 		auto &drop_branch = AddRequest<RESTDropBranchRequest>(requests);

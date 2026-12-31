@@ -1,0 +1,119 @@
+# name: test/sql/time_travel/null_safe_exists_other_state.test
+# description: A null-safe EXISTS over an older version, a change feed or a pinned catalog keeps the rows with NULL
+# group: [time_travel]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/null_safe_exists_other_state',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (id INTEGER, c INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10), (3, 30)
+
+statement ok
+INSERT INTO lake.t VALUES (2, NULL), (4, NULL)
+
+statement ok
+SET VARIABLE with_null = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+# deleting the file with the NULLs removes them from the table statistics
+statement ok
+DELETE FROM lake.t WHERE c IS NULL
+
+statement ok
+SET VARIABLE deleted = (SELECT max(snapshot_id) FROM lake.snapshots())
+
+query I
+SELECT count(*) FROM lake.t WHERE c IS NULL
+----
+0
+
+# an older version against itself
+query II
+SELECT o.id, o.c FROM lake.t AS o AT (VERSION => getvariable('with_null'))
+WHERE EXISTS (SELECT 1 FROM lake.t AS p AT (VERSION => getvariable('with_null'))
+              WHERE p.c IS NOT DISTINCT FROM o.c AND p.id <> o.id)
+ORDER BY o.id
+----
+2	NULL
+4	NULL
+
+# an older version against the deletions feed
+query II
+SELECT o.id, o.c FROM lake.t AS o AT (VERSION => getvariable('with_null'))
+WHERE EXISTS (SELECT 1
+              FROM ducklake_table_deletions('lake', 'main', 't', getvariable('deleted'), getvariable('deleted')) d
+              WHERE d.id = o.id AND d.c IS NOT DISTINCT FROM o.c)
+ORDER BY o.id
+----
+2	NULL
+4	NULL
+
+# the deletions feed against itself
+query II
+SELECT o.id, o.c FROM ducklake_table_deletions('lake', 'main', 't', getvariable('deleted'), getvariable('deleted')) o
+WHERE EXISTS (SELECT 1
+              FROM ducklake_table_deletions('lake', 'main', 't', getvariable('deleted'), getvariable('deleted')) p
+              WHERE p.c IS NOT DISTINCT FROM o.c AND p.id <> o.id)
+ORDER BY o.id
+----
+2	NULL
+4	NULL
+
+# the current table against an older version
+query II
+SELECT o.id, o.c FROM lake.t AS o AT (VERSION => getvariable('with_null'))
+WHERE NOT EXISTS (SELECT 1 FROM lake.t AS p WHERE p.c IS NOT DISTINCT FROM o.c)
+ORDER BY o.id
+----
+2	NULL
+4	NULL
+
+# a catalog opened at the older version
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/null_safe_exists_other_state',
+    SNAPSHOT_VERSION 3)
+
+query II
+SELECT id, c FROM lake.t ORDER BY id
+----
+1	10
+2	NULL
+3	30
+4	NULL
+
+query II
+SELECT o.id, o.c FROM lake.t o
+WHERE EXISTS (SELECT 1 FROM lake.t p WHERE p.c IS NOT DISTINCT FROM o.c AND p.id <> o.id)
+ORDER BY o.id
+----
+2	NULL
+4	NULL
+
+query I
+SELECT count(*) FROM lake.t o WHERE EXISTS (SELECT 1 FROM lake.t p WHERE p.c IS NOT DISTINCT FROM o.c)
+----
+4
+
+# only the outer side is a table of the catalog
+query I
+SELECT o.id FROM lake.t o
+WHERE EXISTS (SELECT 1 FROM (VALUES (10), (NULL)) w(x) WHERE w.x IS NOT DISTINCT FROM o.c)
+ORDER BY o.id
+----
+1
+2
+4

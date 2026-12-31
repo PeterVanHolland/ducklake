@@ -89,6 +89,17 @@ SELECT count(*) FROM dl.t AT (TIMESTAMP => getvariable('t1'))
 ----
 snapshot 2 was expired and its commit time is not kept
 
+# and a change feed that ends at such a time
+statement error
+SELECT count(*) FROM ducklake_table_changes('dl', 'main', 't', getvariable('t1'), getvariable('t1'))
+----
+Cannot end a change feed at timestamp
+
+query I
+SELECT list(a ORDER BY a) FROM ducklake_table_changes('dl', 'main', 't', getvariable('t1'), now())
+----
+[1, 2, 3]
+
 # the tagged snapshot remains
 query I
 SELECT list(a ORDER BY a) FROM dl.t AT (VERSION => 'v3')

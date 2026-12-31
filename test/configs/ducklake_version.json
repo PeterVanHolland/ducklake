@@ -95,7 +95,8 @@
       "reason": "Time travel by timestamp checks the expired_snapshot changes that expiries write from DuckLake 2.0 on, a catalog pinned to 1.0 writes none",
       "paths": [
         "test/sql/time_travel/at_timestamp_expired_snapshots.test",
-        "test/sql/time_travel/at_timestamp_expired_in_transaction.test"
+        "test/sql/time_travel/at_timestamp_expired_in_transaction.test",
+        "test/sql/table_changes/table_changes_end_timestamp_expired.test"
       ]
     },
     {

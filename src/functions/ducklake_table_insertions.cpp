@@ -58,7 +58,7 @@ static unique_ptr<FunctionData> DuckLakeTableChangesBind(ClientContext &context,
 	auto &catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
 	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	auto table_name = DuckLakeTableFunctionUtil::GetTableName(input.inputs[2]);
-	// the end of a change feed is the newest snapshot at or before its timestamp, also before expired snapshots
+	// the end of a change feed is the newest snapshot at or before its timestamp
 	auto end_snapshot = transaction.GetSnapshot(end_at_clause, SnapshotBound::UPPER_BOUND);
 	unique_ptr<FunctionData> bind_data;
 	auto &function_info =

@@ -85,6 +85,7 @@
         "test/sql/cleanup/cleanup_old_files.test",
         "test/sql/cleanup/cleanup_old_files_migration.test",
         "test/sql/compaction/cleanup_old_files_global_option.test",
+        "test/sql/table_changes/table_changes_end_timestamp_expired.test",
         "test/sql/compaction/compaction_alter_table.test",
         "test/sql/compaction/compaction_cleanup_global.test",
         "test/sql/compaction/compaction_expired_source_file.test",

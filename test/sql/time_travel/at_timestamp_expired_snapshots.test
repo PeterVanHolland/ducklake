@@ -122,11 +122,11 @@ SELECT count(*) FROM ducklake_list_files('l', 't', snapshot_time => getvariable(
 ----
 3
 
-# the end of a change feed keeps taking the newest remaining snapshot at or before its timestamp, snapshot 1 here
-query I
+# the end of a change feed is refused at such a time as well
+statement error
 SELECT count(*) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t3'))
 ----
-0
+Cannot end a change feed at timestamp
 
 query II
 SELECT snapshot_id, a FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t4')) ORDER BY ALL
@@ -135,14 +135,14 @@ SELECT snapshot_id, a FROM ducklake_table_changes('l', 'main', 't', getvariable(
 3	2
 4	3
 
-# in one transaction the end of a change feed and time travel at the same timestamp resolve apart
+# a change feed that ends behind the gap leaves time travel before the gap refused in its transaction
 statement ok
 BEGIN
 
 query I
-SELECT count(*) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t3'))
+SELECT count(*) FROM ducklake_table_changes('l', 'main', 't', getvariable('t1'), getvariable('t4'))
 ----
-0
+3
 
 statement error
 SELECT * FROM l.t AT (TIMESTAMP => getvariable('t3'))

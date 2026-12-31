@@ -1,6 +1,7 @@
 {
   "description": "Run DuckLake tests with every DuckLake served by a DuckLake REST server that the test starts.",
   "on_init": "SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}__ducklake.db', port := 19878, attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}__ducklake.db.files''');",
+  "on_cleanup": "SELECT * FROM ducklake_rest_stop('http://localhost:19878');",
   "autoloading": "none",
   "statically_loaded_extensions": [
     "core_functions",
@@ -1153,7 +1154,9 @@
         "test/sql/rest/rest_branch_write_read_committed_postgres.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_read.test",
         "test/sql/branches/postgres_branch_merge_resolve_held_call.test",
-        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test"
+        "test/sql/branches/postgres_branch_merge_resolve_held_listing.test",
+        "test/sql/migration/postgres_inlined_column_limit_migration.test",
+        "test/sql/sorted_table/insert_sorted_inlining_refused_parallel.test"
       ]
     },
     {

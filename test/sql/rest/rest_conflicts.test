@@ -100,6 +100,6 @@ statement ok
 DETACH dl2
 
 statement ok rest_db:rest_server_con
-SELECT * FROM ducklake_rest_stop(getvariable('second_listen_uri'))
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('second_listen_uri'), '^(.*://[^/]+)', 1))
 
 include test/template/rest_teardown.test_template

@@ -108,3 +108,6 @@ statement error
 SELECT * FROM ducklake_commit('main', 1, files_owned_by_client => true, max_retry_count => 0)
 ----
 It is unknown whether the transaction was committed
+
+# the failed checkpoint invalidated the database, the cleanup of a config runs on an open one
+restart

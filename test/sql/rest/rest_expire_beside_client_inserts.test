@@ -28,4 +28,4 @@ statement ok
 DETACH client
 
 statement ok
-SELECT * FROM ducklake_rest_stop(getvariable('rest_listen_uri'))
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('rest_listen_uri'), '^(.*://[^/]+)', 1))

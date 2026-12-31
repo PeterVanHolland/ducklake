@@ -190,3 +190,5 @@ vc
 
 statement ok
 DETACH mem
+
+include test/template/rest_teardown.test_template

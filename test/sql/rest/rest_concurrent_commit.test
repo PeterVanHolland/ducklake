@@ -58,3 +58,5 @@ SELECT status, response->>'$.snapshot.snapshot_id', response->>'$.snapshot.schem
 FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"snapshot_id": 1, "requests": [{"create_schema": {"placeholder_id": -1, "schema_name": "s"}}]}')
 ----
 200	6	4	4	2
+
+include test/template/rest_teardown.test_template

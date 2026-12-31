@@ -179,3 +179,5 @@ query II
 SELECT i, s FROM dl.r AT (VERSION => getvariable('r_version'))
 ----
 1	{'a': 1, 'b': 2}
+
+include test/template/rest_teardown.test_template

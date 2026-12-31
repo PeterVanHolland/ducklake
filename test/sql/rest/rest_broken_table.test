@@ -42,3 +42,5 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 '/v1/transactions/commit', '{"requests": [{"insert_files": {"table_id": 2, "files": []}}]}')
 ----
 501	<REGEX>:.*Table entry "t": Invalid DECIMAL type.*
+
+include test/template/rest_teardown.test_template

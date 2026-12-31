@@ -1,0 +1,46 @@
+# name: test/sql/attach/lake_name_reused_before_commit_retry.test
+# description: a commit that is retried after another DuckLake took the name is written to its own DuckLake
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/lake_name_reused_before_commit_retry_a.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/lake_name_reused_before_commit_retry_a/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (2)
+
+# another connection commits to the table, so the commit of the transaction is retried
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+# and attaches another DuckLake under the name
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/lake_name_reused_before_commit_retry_b.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/lake_name_reused_before_commit_retry_b/')
+
+statement ok con1
+COMMIT
+
+# the other DuckLake has no new snapshot
+query I
+SELECT max(snapshot_id) FROM __ducklake_metadata_lake.ducklake_snapshot
+----
+0
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/lake_name_reused_before_commit_retry_a.ducklake' AS lake
+
+query I
+SELECT sum(i) FROM lake.t
+----
+6

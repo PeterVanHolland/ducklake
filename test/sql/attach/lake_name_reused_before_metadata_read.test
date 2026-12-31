@@ -1,0 +1,45 @@
+# name: test/sql/attach/lake_name_reused_before_metadata_read.test
+# description: an orphan cleanup is refused when another DuckLake took the name before the transaction read its metadata
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/lake_name_reused_before_metadata_read_a.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/lake_name_reused_before_metadata_read_a/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# a transaction uses the DuckLake in a statement that reads no metadata
+statement ok con1
+BEGIN
+
+query I con1
+SELECT catalog_type FROM ducklake_settings('lake')
+----
+duckdb
+
+# another DuckLake gets the name
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/lake_name_reused_before_metadata_read_b.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/lake_name_reused_before_metadata_read_b/')
+
+# the transaction does not compare the files of its DuckLake with the catalog of the other one
+statement error con1
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+The metadata database "__ducklake_metadata_lake" of DuckLake "lake" was detached
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/lake_name_reused_before_metadata_read_a/main/t/*.parquet')
+----
+1

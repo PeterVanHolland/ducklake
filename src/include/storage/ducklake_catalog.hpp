@@ -151,6 +151,15 @@ struct DuckLakeAttachedCatalogs : public ObjectCacheEntry {
 	}
 };
 
+//! The attached metadata database of the DuckLakes that share it
+struct DuckLakeMetadataDatabase {
+	mutex lock;
+	weak_ptr<AttachedDatabase> database;
+	//! The id and the resolved path of the database, the next ATTACH of the same path can lead to another one
+	idx_t oid = DConstants::INVALID_INDEX;
+	string path;
+};
+
 //! Holds pins on DuckLake schema cache entries, keeping them alive while they are still referenced.
 class DuckLakeSchemaPinState {
 public:
@@ -246,6 +255,11 @@ public:
 	bool OwnsMetadataDatabase() const {
 		return metadata_type != "rest";
 	}
+	//! The metadata database this DuckLake attached, nullptr once it is closed
+	shared_ptr<AttachedDatabase> GetMetadataDatabase() const;
+	//! Held from the ATTACH of the metadata database until it is set, DuckLakes that share it attach it in turn
+	unique_lock<mutex> LockMetadataDatabase() const;
+	void SetBoundMetadataDatabase(const unique_lock<mutex> &lock, AttachedDatabase &database);
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
 	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
@@ -730,6 +744,10 @@ private:
 	pair<optional_idx, optional_idx> metadata_file;
 	case_insensitive_map_t<Value> attached_parameters;
 	weak_ptr<DuckLakeTransaction> attaching_transaction;
+	//! Set once this DuckLake is registered, unless a REST server holds its metadata
+	shared_ptr<DuckLakeMetadataDatabase> bound_metadata_database;
+	//! The id of the metadata database that this DuckLake was attached with
+	idx_t metadata_database_oid = DConstants::INVALID_INDEX;
 };
 
 } // namespace duckdb

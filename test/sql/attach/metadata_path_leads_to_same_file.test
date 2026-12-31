@@ -1,0 +1,92 @@
+# name: test/sql/attach/metadata_path_leads_to_same_file.test
+# description: a DuckLake that was attached by another path to the same SQLite file keeps its metadata database
+# group: [attach]
+
+require notwindows
+
+require ducklake
+
+require parquet
+
+require sqlite_scanner
+
+test-env DATA_PATH {TEST_DIR}
+
+# leads to the root directory: SQLite takes ~ as the name of a directory, DuckDB takes it as the home directory
+test-env PATH_TO_ROOT ~/../../../../../../../../../../../../../../../..
+
+statement ok
+SET GLOBAL home_directory = '{TEMP_DIR_ABSOLUTE}'
+
+statement ok
+ATTACH 'ducklake:sqlite:{PATH_TO_ROOT}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}.sqlite' AS lake (METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# DuckDB resolves the path below this directory now, SQLite opens the same file
+statement ok
+SET GLOBAL home_directory = '{TEMP_DIR_ABSOLUTE}/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'
+
+statement ok
+ATTACH 'ducklake:sqlite:{PATH_TO_ROOT}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}.sqlite' AS second (METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+statement ok
+DETACH meta
+
+statement ok
+ATTACH 'ducklake:sqlite:{PATH_TO_ROOT}{TEMP_DIR_ABSOLUTE}/{BASE_TEST_NAME}.sqlite' AS third (METADATA_CATALOG 'meta',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}')
+
+query I
+FROM second.t
+----
+1
+
+statement ok
+INSERT INTO second.t VALUES (2)
+
+query I
+FROM third.t ORDER BY ALL
+----
+1
+2
+
+# the DuckLakes still share a metadata database after a branch switch that spells its path in another way
+statement ok
+CREATE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/{BASE_TEST_NAME}_switched.sqlite',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_switched')
+
+statement ok
+ATTACH 'ducklake:s' AS switched (METADATA_CATALOG 'switched_meta', DUCKLAKE_VERSION '2.0-dev1')
+
+statement ok
+CREATE TABLE switched.t AS SELECT 1 AS i
+
+statement ok
+ATTACH 'ducklake:s' AS beside (METADATA_CATALOG 'switched_meta')
+
+statement ok
+CREATE OR REPLACE SECRET s (TYPE ducklake, METADATA_PATH 'sqlite:{TEST_DIR}/./{BASE_TEST_NAME}_switched.sqlite',
+    DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_switched')
+
+statement ok
+CALL ducklake_switch_branch('switched', 'main')
+
+statement ok con2
+BEGIN
+
+statement error con2
+ATTACH OR REPLACE 'ducklake:s' AS beside (METADATA_CATALOG 'switched_meta', BRANCH 'missing')
+----
+No branch with the name "missing" exists
+
+query I
+FROM beside.t
+----
+1
+
+statement ok con2
+ROLLBACK

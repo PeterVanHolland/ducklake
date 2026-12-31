@@ -1,0 +1,81 @@
+# name: test/sql/quack/shared_metadata_catalog_replaced.test
+# description: a DuckLake works after a second DuckLake of the same metadata catalog replaced the attached database
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS a (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_meta_a',
+    DATA_PATH '{DATA_PATH}/shared_metadata_catalog_replaced_a')
+
+statement ok
+CREATE TABLE a.t AS SELECT 1 AS i
+
+statement ok
+SET VARIABLE first_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'shared_meta')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM a.t
+----
+1
+
+# a Quack catalog is attached again for the second DuckLake, which replaces the attached metadata database
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_meta_b',
+    DATA_PATH '{DATA_PATH}/shared_metadata_catalog_replaced_b')
+
+query I
+SELECT database_oid <> getvariable('first_oid') FROM duckdb_databases() WHERE database_name = 'shared_meta'
+----
+true
+
+statement ok
+CREATE TABLE b.t AS SELECT 10 AS i
+
+# the open transaction of the first DuckLake goes on
+statement ok con1
+INSERT INTO a.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+# and so do its next transactions, after the replaced database is closed
+query I
+SELECT sum(i) FROM a.t
+----
+3
+
+statement ok
+INSERT INTO a.t VALUES (4)
+
+statement ok
+DETACH b
+
+query I
+SELECT sum(i) FROM a.t
+----
+7
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS b (METADATA_CATALOG 'shared_meta', METADATA_SCHEMA 'shared_meta_b',
+    DATA_PATH '{DATA_PATH}/shared_metadata_catalog_replaced_b')
+
+statement ok
+DETACH a
+
+query I
+SELECT i FROM b.t
+----
+10
+
+statement ok
+DETACH b

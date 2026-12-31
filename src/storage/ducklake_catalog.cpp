@@ -2062,22 +2062,28 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_bran
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
+		bool shares_metadata_catalog = OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		                               other.MetadataDatabaseName() == MetadataDatabaseName();
+		bool same_metadata_database =
+		    (!metadata_database.expired() && other.metadata_database.lock() == metadata_database.lock()) ||
+		    (!other.options.takes_metadata_catalog && other.MetadataType() == MetadataType() &&
+		     other.MetadataPath() == MetadataPath());
 		if (other_name == name) {
 			if (!replace) {
 				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
-			continue;
-		}
-		// only DuckLakes with the same metadata database share their metadata catalog
-		if (!switches_branch && OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
-		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    (metadata_database.expired() || other.metadata_database.lock() != metadata_database.lock()) &&
-		    (other.options.takes_metadata_catalog || other.MetadataType() != MetadataType() ||
-		     other.MetadataPath() != MetadataPath())) {
+		} else if (!switches_branch && shares_metadata_catalog && !same_metadata_database) {
+			// only DuckLakes with the same metadata database share their metadata catalog
 			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s - "
 			                      "attach this one with a METADATA_CATALOG of its own",
 			                      MetadataDatabaseName(), other_name);
 		}
+		if (shares_metadata_catalog && (switches_branch || same_metadata_database)) {
+			bound_metadata_database = other.bound_metadata_database;
+		}
+	}
+	if (OwnsMetadataDatabase() && !bound_metadata_database) {
+		bound_metadata_database = make_shared_ptr<DuckLakeMetadataDatabase>();
 	}
 	if (OwnsMetadataDatabase() && MetadataDatabaseName() == name) {
 		// such a DuckLake would read its metadata from itself
@@ -2085,6 +2091,30 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_bran
 		                      MetadataDatabaseName());
 	}
 	attached_catalogs->catalogs.push_back(*this);
+}
+
+shared_ptr<AttachedDatabase> DuckLakeCatalog::GetMetadataDatabase() const {
+	if (!bound_metadata_database) {
+		return nullptr;
+	}
+	lock_guard<mutex> guard(bound_metadata_database->lock);
+	if (bound_metadata_database->oid != metadata_database_oid && bound_metadata_database->path != metadata_target[1]) {
+		// a later ATTACH of the same path has brought the metadata database of another DuckLake
+		return nullptr;
+	}
+	return AttachedDatabase::TryGetReference(bound_metadata_database->database);
+}
+
+unique_lock<mutex> DuckLakeCatalog::LockMetadataDatabase() const {
+	return unique_lock<mutex>(bound_metadata_database->lock);
+}
+
+void DuckLakeCatalog::SetBoundMetadataDatabase(const unique_lock<mutex> &, AttachedDatabase &database) {
+	metadata_database_oid = database.oid;
+	bound_metadata_database->database = database.shared_from_this();
+	bound_metadata_database->oid = database.oid;
+	// all databases in memory have the same path
+	bound_metadata_database->path = database.GetCatalog().InMemory() ? string() : metadata_target[1];
 }
 
 //! The device and the id of the file that the path of the database leads to, none if it is gone

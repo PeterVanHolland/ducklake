@@ -1,0 +1,91 @@
+# name: test/sql/attach/detach_during_merge.test
+# description: a merge commits to its own DuckLake after another DuckLake took its name while the merge wrote its file
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+# lake B has a table with eight small files
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_during_merge_b.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_during_merge_b/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+loop j 0 8
+
+statement ok
+INSERT INTO lake.t VALUES (1000 + {j})
+
+endloop
+
+statement ok
+DETACH lake
+
+# lake A has a table with eight files of five million rows, so that a merge takes a while
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_during_merge_a.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_during_merge_a/', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i BIGINT)
+
+loop j 0 8
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(5000000)
+
+endloop
+
+# with this setting a transaction begins in every attached database, the metadata connection has it off
+statement ok
+SET GLOBAL immediate_transaction_mode = true
+
+concurrentloop k 0 2
+
+# one connection merges the files of the DuckLake that has the name
+# a merge that begins while no DuckLake has the name, or that finds its DuckLake detached before it reads, fails
+onlyif k=0
+statement maybe
+CALL ducklake_merge_adjacent_files('lake')
+----
+<REGEX>:.*(Failed to find attached database|was detached).*
+
+# the other one waits for the file of the merge, which the merge writes without a metadata transaction
+loop attempt 0 50
+
+onlyif k=1
+statement ok
+SELECT sleep_ms(CASE WHEN count(*) > 8 THEN 0 ELSE 200 END)
+FROM glob('{TEST_DIR}/detach_during_merge_a/**/*.parquet')
+
+endloop
+
+# and then attaches lake B under the name
+onlyif k=1
+statement ok
+DETACH lake
+
+onlyif k=1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_during_merge_b.ducklake' AS lake
+    (DATA_PATH '{TEST_DIR}/detach_during_merge_b/', DATA_INLINING_ROW_LIMIT 0)
+
+endloop
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/detach_during_merge_a.ducklake' AS lake_a
+    (DATA_PATH '{TEST_DIR}/detach_during_merge_a/', DATA_INLINING_ROW_LIMIT 0)
+
+# each DuckLake reads its own rows from its files, whichever of the two was merged
+query II
+SELECT count(*), sum(i) FROM lake.t
+----
+8	8028
+
+query II
+SELECT count(*), sum(i) FROM lake_a.t
+----
+40000000	99999980000000

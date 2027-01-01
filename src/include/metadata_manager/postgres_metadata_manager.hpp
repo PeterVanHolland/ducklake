@@ -47,6 +47,10 @@ public:
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
+	string AfterCreateTableSql(const Identifier &table_name) const override;
+	void CompleteMetadataTables() override;
+	void ExecuteMigration(string migrate_query, bool allow_failures, const string &from_version,
+	                      const string &to_version) override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
@@ -86,6 +90,10 @@ protected:
 	                          DuckLakeSnapshot snapshot, const string &metadata_table_prefix,
 	                          PartitionFiles &files) override;
 	bool MaterializeStatsCTEs() const override;
+	//! Runs the statements on the Postgres server, as written
+	unique_ptr<QueryResult> ExecuteOnServer(const string &query);
+	//! Whether the role of the metadata catalog may run the block that sets a replica identity
+	bool RunsIdentityBlock() const;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
 	string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,

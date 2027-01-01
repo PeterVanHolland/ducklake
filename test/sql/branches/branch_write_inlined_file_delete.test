@@ -229,12 +229,13 @@ FROM attach_statements('dev')
 ----
 1	1
 
-# the window holds the read of the branch rows and the batch, through Quack as one call with the cache clear behind it
+# the window holds the read of the branch rows and the batch, through Quack as one call with the cache clear behind it,
+# on Postgres also the question for the right to run the block that gives the new table its replica identity
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'duckdb' THEN statements = 2 AND cache_clears = 0
            WHEN 'sqlite' THEN statements = 2 AND cache_clears = 0
-           WHEN 'postgres' THEN statements = 2 AND cache_clears = 0
+           WHEN 'postgres' THEN statements = 3 AND cache_clears = 0
            WHEN 'quack' THEN statements = 3 AND cache_clears = 1 AND one_call AND clear_follows END
 FROM (SELECT count(*) AS statements, count(*) FILTER (WHERE query LIKE '%quack_clear_cache()%') AS cache_clears,
              count(*) FILTER (WHERE query LIKE '%BEGIN TRANSACTION;%CREATE TABLE IF NOT EXISTS %'

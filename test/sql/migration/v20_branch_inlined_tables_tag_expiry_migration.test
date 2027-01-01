@@ -314,11 +314,12 @@ SELECT getvariable('refused_statements'), getvariable('migrating_statements'), g
 ----
 5	7	4
 
+# on Postgres an attach that is not refused reads the replica identities, a migrating one again behind its batch
 onlyif catalog=postgres
 query III
 SELECT getvariable('refused_statements'), getvariable('migrating_statements'), getvariable('plain_statements')
 ----
-6	10	4
+6	12	5
 
 onlyif catalog=quack
 query III

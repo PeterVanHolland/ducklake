@@ -52,23 +52,21 @@ static InvalidInputException InvalidServerURL(const string &server_url, const st
 	return InvalidInputException("\"%s\" is not a valid URL of a DuckLake REST server: %s", server_url, reason);
 }
 
-//! Fails where httplib would read another host or port than the server URL names
+//! Fails for user information and for a port that is not one, httplib gives no reason and skips an empty port
 static void VerifyServerURL(const string &server_url) {
-	duckdb_httplib::detail::UrlComponents url;
-	if (!duckdb_httplib::detail::parse_url(server_url, url) || url.host.empty()) {
-		// httplib takes such a text for the name of a host
-		return;
-	}
 	auto authority = server_url.substr(0, server_url.find_first_of("?#"));
 	if (authority.find('@') != string::npos) {
 		throw InvalidServerURL(server_url, "user information is not supported");
 	}
+	duckdb_httplib::detail::UrlComponents url;
+	if (!duckdb_httplib::detail::parse_url(server_url, url) || url.host.empty()) {
+		return;
+	}
 	if (url.port.empty() && !StringUtil::EndsWith(authority, ":")) {
 		return;
 	}
-	// httplib takes a number in front of other text for the port
 	int32_t port = 0;
-	if (!duckdb_httplib::detail::is_numeric(url.port) || !duckdb_httplib::detail::parse_port(url.port, port)) {
+	if (!duckdb_httplib::detail::parse_port(url.port, port)) {
 		throw InvalidServerURL(server_url, "the port has to be a number from 1 to 65535");
 	}
 }

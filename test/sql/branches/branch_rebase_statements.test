@@ -196,7 +196,7 @@ WHERE NOT written_otherwise ORDER BY position
 11	DELETE FROM ducklake_delete_file
 12	DELETE FROM ducklake_delete_file_visibility
 13	UPDATE ducklake_table_stats
-14	WITH new_values
+14	UPDATE ducklake_table_column_stats
 86	UPDATE ducklake_table_stats
 
 # the move of the snapshot rows reads the time of the commit from the snapshot of the rebase, a row of main

@@ -733,7 +733,8 @@
         "test/sql/branches/branch_cherry_pick_shared_transaction.test",
         "test/sql/branches/branch_cherry_pick_rewrite_number.test",
         "test/sql/branches/branch_cherry_pick_merge_into.test",
-        "test/sql/catalog/schema_cache_failed_load.test"
+        "test/sql/catalog/schema_cache_failed_load.test",
+        "test/sql/stats/column_stats_update_plain.test"
       ]
     },
     {

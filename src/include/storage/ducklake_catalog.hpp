@@ -236,6 +236,9 @@ public:
 	void SetMetadataCatalogType(string catalog_type) {
 		metadata_catalog_type = std::move(catalog_type);
 	}
+	void SetMetadataTarget(DuckLakeTransaction &transaction) {
+		metadata_target = ResolveMetadataTarget(transaction);
+	}
 	const DuckLakeMetadataProfile &MetadataProfile() const;
 	//! Set once the metadata database is attached, when its extension has had the chance to register the profile
 	void SetMetadataProfile(shared_ptr<const DuckLakeMetadataProfile> profile);
@@ -245,10 +248,12 @@ public:
 	}
 	//! Whether a DuckLake that is attached under its name has the metadata catalog of this one
 	bool SharesMetadataCatalog();
+	//! Records the attached metadata database for the DuckLakes that share it, and its file if this ATTACH opened it
+	void SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened);
 	bool IsInitialized() const {
 		return initialized;
 	}
-	//! The inlining limit writers apply, 0 on an attach at a branch
+	//! The inlining limit writers apply, 0 for a REST client at a branch
 	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
@@ -263,12 +268,16 @@ public:
 	void VerifyWritable() const;
 	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
 	void VerifyCheckpointStep(ClientContext &context) const;
+	//! Whether the ATTACH switches the branch and so keeps the metadata connection, throws where it leads elsewhere
+	bool VerifySwitchBranch(ClientContext &context);
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
 	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
 	string &Separator() {
 		return separator;
 	}
+	//! The separator of a path without asking its file system, '/' for a URL and otherwise that of the data path
+	string PathSeparator(const string &path) const;
 	//! Sets a config option, returning what it held before so a rollback can put it back
 	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
 	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
@@ -342,7 +351,8 @@ public:
 	}
 	//! The data path of a table at the snapshot if its schema is loaded, empty otherwise
 	string GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableIndex table_id);
-	string GeneratePathFromName(const string &uuid, const string &name);
+	//! The path of a new directory below the parent path, with a separator at its end
+	string GeneratePathFromName(const string &parent_path, const string &uuid, const string &name);
 
 	bool InMemory() override;
 	string GetDBPath() override;
@@ -412,6 +422,9 @@ public:
 	bool SchedulesFileSizes() const {
 		return SupportsBranching();
 	}
+	bool SupportsColumnMappingKey() const {
+		return duckdb::SupportsColumnMappingKey(ducklake_version);
+	}
 	//! Whether an expiry commits a snapshot whose changes list the expired snapshots
 	bool RecordsExpiredSnapshots() const {
 		return SupportsSnapshotTags();
@@ -426,6 +439,12 @@ public:
 	//! The name the BRANCH option of the attach gave, empty without the option
 	const string &AttachedBranchName() const {
 		return options.branch_name;
+	}
+	//! Identifies the DuckLake and the branch it is attached at to the clients of a REST server, empty for main
+	string GetCatalogToken(DuckLakeTransaction &transaction);
+	//! The ATTACH with the options that it gave
+	const AttachInfo &GetAttachInfo() const {
+		return *options.attach_info;
 	}
 	//! The branches the attached branch reads through, main alone by default
 	const DuckLakeBranchChain &AttachedChain() const {
@@ -479,7 +498,7 @@ public:
 	}
 
 	std::recursive_mutex &GetMetadataQueryLock() {
-		return metadata_query_lock;
+		return *metadata_query_lock;
 	}
 	StorageLock &GetCommitAttemptLock() {
 		return commit_attempt_lock;
@@ -500,8 +519,9 @@ public:
 
 	shared_ptr<const DuckLakeNameMap> TryGetMappingById(DuckLakeTransaction &transaction, MappingIndex mapping_id);
 	MappingIndex TryGetCompatibleNameMap(DuckLakeTransaction &transaction, const DuckLakeNameMap &name_map);
+	//! The table at a schema version, the registrar is the branch whose inlined data table binds there, 0 for main
 	optional_ptr<DuckLakeTableEntry> GetTableAtSchemaVersion(DuckLakeTransaction &transaction, TableIndex table_id,
-	                                                         idx_t schema_version);
+	                                                         idx_t schema_version, idx_t registrar = 0);
 
 	static unique_ptr<DuckLakeStats> ConstructStatsMap(vector<DuckLakeGlobalStatsInfo> &global_stats,
 	                                                   DuckLakeCatalogSet &schema);
@@ -613,9 +633,15 @@ private:
 	//! Removes the entries of this DuckLake from the object cache, as their keys belong to this instance only
 	void EvictCacheEntries();
 	//! Fails when the name or the metadata catalog is taken, or the calling transaction holds writes under the name
-	void RegisterCatalog(ClientContext &context);
+	void RegisterCatalog(ClientContext &context, bool switches_branch);
+	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
+	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
+	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
+	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog
 	bool UnregisterCatalog();
+	//! The path of the ATTACH, the one of the metadata database, the schema and the type, a file has its absolute path
+	vector<string> ResolveMetadataTarget(DuckLakeTransaction &transaction);
 	//! Gives an entry loaded from the catalog the oid of its id, so it keeps its oid across snapshots
 	void AssignStableOid(CatalogEntry &entry, idx_t id);
 
@@ -639,6 +665,8 @@ private:
 	//! The metadata server type
 	string metadata_type;
 	string metadata_catalog_type;
+	//! What the ATTACH led to, a path can lead elsewhere later
+	vector<string> metadata_target;
 	//! The profile of the metadata database, nullptr if it has none
 	shared_ptr<const DuckLakeMetadataProfile> metadata_profile;
 	//! The client of the REST server that serves the metadata, for REST catalogs
@@ -687,14 +715,21 @@ private:
 	//! The id of the last committed snapshot, set at FlushChanges on a successful commit
 	mutable mutex commit_lock;
 	optional_idx last_committed_snapshot;
+	mutex catalog_token_lock;
+	string catalog_token;
 	//! Serializes metadata statements on the shared metadata connection
-	std::recursive_mutex metadata_query_lock;
+	shared_ptr<std::recursive_mutex> metadata_query_lock = make_shared_ptr<std::recursive_mutex>();
 	//! Shared by the attempts of commits, the retry of an expiry holds it alone
 	StorageLock commit_attempt_lock;
 	//! Optional callback for instrumenting metadata queries
 	QueryCallback query_callback;
 	//! Set once this DuckLake is registered
 	shared_ptr<DuckLakeAttachedCatalogs> attached_catalogs;
+	//! The attached metadata database, its file if a DuckLake opened it to write, its META_ options and transaction
+	weak_ptr<AttachedDatabase> metadata_database;
+	pair<optional_idx, optional_idx> metadata_file;
+	case_insensitive_map_t<Value> attached_parameters;
+	weak_ptr<DuckLakeTransaction> attaching_transaction;
 };
 
 } // namespace duckdb

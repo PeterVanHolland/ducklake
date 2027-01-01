@@ -1,0 +1,66 @@
+# name: test/sql/sorted_table/sort_key_single_arrow_lambda.test
+# description: A sort key stored with the single arrow lambda is read like that of a database file
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/sort_key_single_arrow_lambda')
+
+# the parameter of the lambda needs the name of a column
+statement ok
+CREATE TABLE lake.s (id INTEGER, l INTEGER[])
+
+# DuckDB 1.5 took the arrow without this setting
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW'
+
+statement ok
+ALTER TABLE lake.s SET SORTED BY (len(list_filter(l, id -> id > 1)) ASC)
+
+statement ok
+RESET lambda_syntax
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/sort_key_single_arrow_lambda')
+
+statement ok
+INSERT INTO lake.s VALUES (3, [4, 5, 6]), (4, [0])
+
+query I
+SELECT id FROM lake.s ORDER BY rowid
+----
+4
+3
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 's')
+
+statement ok
+DELETE FROM lake.s WHERE id = 4
+
+statement ok
+CALL ducklake_rewrite_data_files('lake', 's', delete_threshold => 0)
+
+# a new name of its column keeps the arrow in the stored key
+statement ok
+ALTER TABLE lake.s RENAME COLUMN l TO m
+
+statement ok
+INSERT INTO lake.s VALUES (5, [7, 8]), (6, [])
+
+query I
+SELECT id FROM lake.s ORDER BY rowid
+----
+3
+6
+5

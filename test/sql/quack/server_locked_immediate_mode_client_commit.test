@@ -1,0 +1,117 @@
+# name: test/sql/quack/server_locked_immediate_mode_client_commit.test
+# description: a commit of the client that an invalidated database of a locked Quack server ends is not sent again
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+# the names of the other databases hold a word of a conflict that is retried
+foreach change insert flush create
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ATTACH ''{DATA_PATH}/{BASE_TEST_NAME}_{change}.db'' AS unique_{change}')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'CREATE TABLE unique_{change}.x (i INTEGER)')
+
+endloop
+
+foreach setting immediate_transaction_mode=true auto_checkpoint_skip_wal_threshold=0 wal_autocheckpoint_entries=1
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SET GLOBAL {setting}')
+
+endloop
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SET GLOBAL debug_checkpoint_abort = ''before_truncate''')
+
+# the server keeps the mode for every session, it ends with this test
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SET GLOBAL lock_configuration = true')
+
+statement error
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'SET SESSION immediate_transaction_mode = false')
+----
+the configuration has been locked
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1), (2)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
+
+# every commit pauses in its batch from now on
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'ALTER TABLE ducklake_snapshot_changes ADD COLUMN pause INTEGER')
+
+statement ok
+CALL quack_query('{DUCKLAKE_CONNECTION}',
+    'ALTER TABLE ducklake_snapshot_changes ALTER pause SET DEFAULT sleep_ms(1500)')
+
+# a failed checkpoint invalidates another database during the pause
+foreach change insert flush create
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+onlyif change=insert
+statement maybe
+INSERT INTO dev.t VALUES (7)
+----
+It is unknown whether the transaction was committed
+
+onlyif threadid=0
+onlyif change=flush
+statement maybe
+CALL ducklake_flush_inlined_data('dl')
+----
+It is unknown whether the transaction was committed
+
+onlyif threadid=0
+onlyif change=create
+statement maybe
+CREATE TABLE dl.n AS SELECT range AS i FROM range(30)
+----
+It is unknown whether the transaction was committed
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(750)
+
+onlyif threadid=1
+statement error
+CALL quack_query('{DUCKLAKE_CONNECTION}', 'INSERT INTO unique_{change}.x VALUES (1)')
+----
+Checkpoint failed for database
+
+endloop
+
+endloop
+
+# no change is stored twice, and the files of a stored change are in the data path
+query II
+SELECT (SELECT count(*) < 2 FROM dev.t WHERE i = 7), (SELECT list(i ORDER BY i) FROM dl.t)
+----
+true	[1, 2]
+
+statement maybe
+SELECT sum(i) FROM dl.n
+----
+does not exist

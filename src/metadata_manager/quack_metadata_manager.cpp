@@ -53,6 +53,15 @@ unique_ptr<QueryResult> QuackMetadataManager::AttachMetadata(const string &attac
 		}
 		result = fresh_conn.Query(query);
 	}
+	if (!result->HasError()) {
+		// a global immediate_transaction_mode of the server would open its other databases in every commit batch
+		string set_mode = "CALL system.main.quack_query_by_name({METADATA_CATALOG_NAME_LITERAL}, "
+		                  "'SET SESSION immediate_transaction_mode = false')";
+		SubstituteCatalogPlaceholders(set_mode);
+		lock_guard<std::recursive_mutex> guard(transaction.GetCatalog().GetMetadataQueryLock());
+		// a server with a locked configuration refuses this and keeps its mode
+		fresh_conn.Query(set_mode);
+	}
 	return std::move(result);
 }
 

@@ -352,8 +352,8 @@ static bool VectorContainsNaN(Vector &input_vec, idx_t row_count) {
 	return false;
 }
 
-//! Inlined rows are flushed to Parquet files, which cannot hold negative intervals
-static void ThrowIfNegativeInterval(Vector &input_vec, idx_t row_count) {
+//! Refuse INTERVAL values that a Parquet file cannot store, so they never get stuck inlined
+static void VerifyParquetIntervals(Vector &input_vec, idx_t row_count) {
 	UnifiedVectorFormat fmt;
 	input_vec.ToUnifiedFormat(fmt);
 	auto data = UnifiedVectorFormat::GetData<interval_t>(fmt);
@@ -365,6 +365,16 @@ static void ThrowIfNegativeInterval(Vector &input_vec, idx_t row_count) {
 		auto &interval = data[idx];
 		if (interval.months < 0 || interval.days < 0 || interval.micros < 0) {
 			throw InvalidInputException("Parquet files do not support negative intervals");
+		}
+		// the writer moves the whole days of a time above 32 bits of milliseconds into the days
+		auto days = int64_t(interval.days);
+		if (interval.micros / Interval::MICROS_PER_MSEC > NumericLimits<uint32_t>::Maximum()) {
+			days += interval.micros / Interval::MICROS_PER_DAY;
+		}
+		if (days > NumericLimits<int32_t>::Maximum()) {
+			throw OutOfRangeException(
+			    "Cannot write the interval %s to Parquet, as its days plus the whole days of its time exceed %d",
+			    Interval::ToString(interval), NumericLimits<int32_t>::Maximum());
 		}
 	}
 }
@@ -452,7 +462,7 @@ static void UpdateStats(vector<DuckLakeBaseColumnStats> &stats, idx_t c, Vector 
 		return;
 	}
 	if (type.id() == LogicalTypeId::INTERVAL) {
-		ThrowIfNegativeInterval(data, row_count);
+		VerifyParquetIntervals(data, row_count);
 	}
 	auto new_stats = GetVectorStats(data, row_count);
 	if (skipped_fields.count(field_id.GetFieldIndex().index)) {

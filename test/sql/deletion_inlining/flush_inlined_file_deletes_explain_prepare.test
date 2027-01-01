@@ -236,3 +236,63 @@ query I
 SELECT count(*) FROM lake.u
 ----
 0
+
+# a listing of the columns binds a view over the flush, once an attach, and writes no delete file
+statement ok
+CREATE TABLE lake.w (i INTEGER)
+
+statement ok
+INSERT INTO lake.w SELECT range FROM range(20)
+
+statement ok
+CREATE VIEW lake.flushed AS FROM ducklake_flush_inlined_data('lake')
+
+statement ok
+DELETE FROM lake.w WHERE i = 0
+
+statement ok
+SET VARIABLE newest = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+loop k 0 3
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_deletes_explain_prepare',
+	METADATA_CATALOG 'lake_meta')
+
+onlyif k=0
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'lake' AND table_name = 'flushed'
+----
+3
+
+onlyif k=1
+query I
+SELECT count(*) FROM information_schema.columns WHERE table_catalog = 'lake' AND table_name = 'flushed'
+----
+3
+
+onlyif k=2
+query I
+SELECT len(column_names) FROM (SHOW ALL TABLES) WHERE database = 'lake' AND name = 'flushed'
+----
+3
+
+query II
+SELECT max(snapshot_id) - getvariable('newest'), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'w'))
+FROM ducklake_snapshots('lake')
+----
+0	0
+
+endloop
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+query II
+SELECT max(snapshot_id) - getvariable('newest'), (SELECT count(delete_file) FROM ducklake_list_files('lake', 'w'))
+FROM ducklake_snapshots('lake')
+----
+1	1

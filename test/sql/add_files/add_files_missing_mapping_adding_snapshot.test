@@ -1,0 +1,279 @@
+# name: test/sql/add_files/add_files_missing_mapping_adding_snapshot.test
+# description: a file without field ids and without a name mapping is read by name if its snapshot only drops columns
+# group: [add_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/add_files_missing_mapping_adding_snapshot', METADATA_CATALOG 'ducklake_meta',
+ DATA_INLINING_ROW_LIMIT 0)
+
+# the transaction that adds the file drops a column afterwards
+statement ok
+CREATE TABLE ducklake.dropped(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{DATA_PATH}/add_files_adding_snapshot_dropped.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dropped', '{DATA_PATH}/add_files_adding_snapshot_dropped.parquet')
+
+statement ok
+ALTER TABLE ducklake.dropped DROP COLUMN a
+
+statement ok
+COMMIT
+
+# the same for a field of a struct
+statement ok
+CREATE TABLE ducklake.dropped_field(id INTEGER, s STRUCT(x INTEGER, y INTEGER))
+
+statement ok
+COPY (SELECT 1 AS id, {'x': 1, 'y': 10} AS s) TO '{DATA_PATH}/add_files_adding_snapshot_dropped_field.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dropped_field',
+                             '{DATA_PATH}/add_files_adding_snapshot_dropped_field.parquet')
+
+statement ok
+ALTER TABLE ducklake.dropped_field DROP COLUMN s.x
+
+statement ok
+COMMIT
+
+# the transaction drops one column before it adds the file and another one afterwards
+statement ok
+CREATE TABLE ducklake.dropped_twice(a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 100 AS c) TO '{DATA_PATH}/add_files_adding_snapshot_dropped_twice.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.dropped_twice DROP COLUMN b
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'dropped_twice',
+                             '{DATA_PATH}/add_files_adding_snapshot_dropped_twice.parquet')
+
+statement ok
+ALTER TABLE ducklake.dropped_twice DROP COLUMN a
+
+statement ok
+COMMIT
+
+# the file has the columns in another order than the table
+statement ok
+CREATE TABLE ducklake.reordered(a INTEGER, b INTEGER, c INTEGER)
+
+statement ok
+COPY (SELECT 100 AS c, 1 AS a, 10 AS b) TO '{DATA_PATH}/add_files_adding_snapshot_reordered.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'reordered', '{DATA_PATH}/add_files_adding_snapshot_reordered.parquet')
+
+statement ok
+ALTER TABLE ducklake.reordered DROP COLUMN a
+
+statement ok
+COMMIT
+
+# the transaction gives the name of the column it dropped to another column for a while, the file has that column
+statement ok
+CREATE TABLE ducklake.renamed(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 42 AS a) TO '{DATA_PATH}/add_files_adding_snapshot_renamed.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.renamed DROP COLUMN a
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME COLUMN b TO a
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'renamed', '{DATA_PATH}/add_files_adding_snapshot_renamed.parquet')
+
+statement ok
+ALTER TABLE ducklake.renamed RENAME COLUMN a TO c
+
+statement ok
+COMMIT
+
+# the same with a new column that has the old name of the renamed column for a while
+statement ok
+CREATE TABLE ducklake.reused(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 42 AS a, 99 AS b) TO '{DATA_PATH}/add_files_adding_snapshot_reused.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.reused DROP COLUMN a
+
+statement ok
+ALTER TABLE ducklake.reused RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE ducklake.reused ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'reused', '{DATA_PATH}/add_files_adding_snapshot_reused.parquet')
+
+statement ok
+ALTER TABLE ducklake.reused RENAME COLUMN a TO c
+
+statement ok
+ALTER TABLE ducklake.reused RENAME COLUMN b TO d
+
+statement ok
+COMMIT
+
+# the transaction swaps the names of two columns, adds the file, drops one column and renames the other one back
+statement ok
+CREATE TABLE ducklake.swapped_back(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 42 AS a, 99 AS b) TO '{DATA_PATH}/add_files_adding_snapshot_swapped_back.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.swapped_back RENAME COLUMN a TO tmp
+
+statement ok
+ALTER TABLE ducklake.swapped_back RENAME COLUMN b TO a
+
+statement ok
+ALTER TABLE ducklake.swapped_back RENAME COLUMN tmp TO b
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'swapped_back', '{DATA_PATH}/add_files_adding_snapshot_swapped_back.parquet')
+
+statement ok
+ALTER TABLE ducklake.swapped_back DROP COLUMN b
+
+statement ok
+ALTER TABLE ducklake.swapped_back RENAME COLUMN a TO b
+
+statement ok
+COMMIT
+
+# the transaction replaces a column by a new one with its name and then adds the file
+statement ok
+CREATE TABLE ducklake.replaced(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{DATA_PATH}/add_files_adding_snapshot_replaced.parquet'
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.replaced DROP COLUMN b
+
+statement ok
+ALTER TABLE ducklake.replaced ADD COLUMN b INTEGER
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'replaced', '{DATA_PATH}/add_files_adding_snapshot_replaced.parquet')
+
+statement ok
+COMMIT
+
+# model files that never had a persisted name mapping
+statement ok
+UPDATE ducklake_meta.ducklake_data_file SET mapping_id = NULL
+
+query I
+SELECT b FROM ducklake.dropped
+----
+10
+
+query I
+SELECT count(*) FROM ducklake.dropped WHERE b = 10
+----
+1
+
+query II
+SELECT id, s FROM ducklake.dropped_field
+----
+1	{'y': 10}
+
+query I
+SELECT c FROM ducklake.dropped_twice
+----
+100
+
+query II
+SELECT b, c FROM ducklake.reordered
+----
+10	100
+
+# a snapshot that renamed or added columns can have moved a name, so its files are read in order
+query I
+SELECT c FROM ducklake.renamed
+----
+42
+
+query II
+SELECT c, d FROM ducklake.reused
+----
+42	99
+
+query I
+SELECT b FROM ducklake.swapped_back
+----
+42
+
+query II
+SELECT a, b FROM ducklake.replaced
+----
+1	10
+
+# a column that is added later with the name of the dropped one is not in the file
+statement ok
+ALTER TABLE ducklake.dropped ADD COLUMN a VARCHAR
+
+query II
+SELECT b, a FROM ducklake.dropped
+----
+10	NULL
+
+# the table before the snapshot is still known when the snapshot is expired
+statement ok
+CALL ducklake_expire_snapshots('ducklake', older_than => now())
+
+query II
+SELECT b, a FROM ducklake.dropped
+----
+10	NULL
+
+query II
+SELECT id, s FROM ducklake.dropped_field
+----
+1	{'y': 10}

@@ -1,0 +1,37 @@
+# name: test/sql/rest/rest_file_without_mapping.test
+# description: a REST client reads a file without field ids and without a name mapping with its columns in order
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS lake
+
+statement ok
+CREATE TABLE lake.t (a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_t.parquet')
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN a TO old_a
+
+statement ok
+ALTER TABLE lake.t RENAME COLUMN b TO a
+
+statement ok rest_db:rest_server_con
+UPDATE __ducklake_metadata_rest_lake.ducklake_data_file SET mapping_id = NULL
+
+# the client does not know the earlier columns of the table, a name of the file can belong to another column now
+query II
+SELECT old_a, a FROM lake.t
+----
+1	10
+
+statement ok
+DETACH lake
+
+include test/template/rest_teardown.test_template

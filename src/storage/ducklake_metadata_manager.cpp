@@ -150,8 +150,8 @@ string DuckLakeMetadataManager::TimestampTzColumnType() const {
 	return profile.natively_unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ) ? "VARCHAR" : "TIMESTAMPTZ";
 }
 
-bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) const {
-	auto rule = GetMetadataProfile().FindCommitErrorRule(message);
+bool DuckLakeMetadataManager::IsRetryableCommitError(const ErrorData &error) const {
+	auto rule = GetMetadataProfile().FindCommitErrorRule(error.RawMessage());
 	return rule && rule->retryable;
 }
 
@@ -11208,7 +11208,7 @@ void DuckLakeMetadataManager::VerifyNoCommitBesideMigration() {
 		return snapshots;
 	};
 	auto head = QueryAtHead(query);
-	if (head->HasError() && IsRetryableCommitError(head->GetError())) {
+	if (head->HasError() && DuckLakeMetadataManager::IsRetryableCommitError(head->GetErrorObject())) {
 		// a SQLite writer locked its own second connection out, no other transaction commits beside such a lock
 		return;
 	}
@@ -11245,7 +11245,8 @@ vector<string> DuckLakeMetadataManager::GetKnownFilePaths(CleanupType type, cons
 		// the head names what other transactions committed
 		auto head_files_res = QueryAtHead(query);
 		// a SQLite writer can lock its own second connection out, no other transaction commits beside such a lock
-		bool locked_out = read_view && head_files_res->HasError() && IsRetryableCommitError(head_files_res->GetError());
+		bool locked_out = read_view && head_files_res->HasError() &&
+		                  DuckLakeMetadataManager::IsRetryableCommitError(head_files_res->GetErrorObject());
 		if (!locked_out) {
 			read_paths(std::move(head_files_res));
 		}

@@ -6593,7 +6593,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			auto res = context.execute_commit_batch(commit_snapshot, batch_queries);
 			if (res->HasError()) {
 				auto &commit_error = res->GetErrorObject();
-				retryable_metadata_error = context.is_retryable_metadata_error(commit_error.RawMessage());
+				retryable_metadata_error = context.is_retryable_metadata_error(commit_error);
 				batch_failed = true;
 				commit_error.Throw("Failed to flush changes into DuckLake: ");
 			}
@@ -6623,7 +6623,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			}
 			// a role can limit the wait for a lock, and the retry of an expiry can hold its lock for longer
 			retryable_metadata_error =
-			    retryable_metadata_error || lock_timeout || context.is_retryable_metadata_error(error.RawMessage());
+			    retryable_metadata_error || lock_timeout || context.is_retryable_metadata_error(error);
 			// a refusal of a merge or a rebase is final, a name or a path in its text can hold a word of a conflict
 			bool retryable = !merge_refused && (retryable_metadata_error ||
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));

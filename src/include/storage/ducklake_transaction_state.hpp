@@ -67,7 +67,7 @@ struct DuckLakeCommitContext {
 	//! Executes the batched snapshot/changes SQL against the metadata DB.
 	std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string &)> execute_commit_batch;
 	//! Classifies metadata-catalog errors that are safe to retry.
-	std::function<bool(const string &)> is_retryable_metadata_error = [](const string &) {
+	std::function<bool(const ErrorData &)> is_retryable_metadata_error = [](const ErrorData &) {
 		return false;
 	};
 	//! Whether the attempt failed as a lock was not free in time, which is safe to retry too.

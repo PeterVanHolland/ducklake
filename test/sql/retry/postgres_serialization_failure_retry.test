@@ -1,5 +1,5 @@
 # name: test/sql/retry/postgres_serialization_failure_retry.test
-# description: a commit that Postgres cancels with a serialization failure is retried
+# description: a commit that Postgres cancels with a serialization failure or for a lost creation is retried
 # group: [retry]
 
 require ducklake
@@ -136,6 +136,72 @@ SELECT * FROM dl.t ORDER BY ALL
 3
 4
 6
+
+statement ok
+DETACH dl
+
+# at the default isolation level two branches update one id counter, the translated message names no reason code
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/serialization_retry', METADATA_SCHEMA 'serialization_retry')
+
+statement ok
+CALL postgres_execute('pg', 'ALTER SEQUENCE serialization_retry.attempts RESTART;
+CREATE FUNCTION serialization_retry.cancel_once() RETURNS trigger AS $$
+BEGIN
+	IF nextval(''serialization_retry.attempts'') = 1 THEN
+		RAISE serialization_failure USING MESSAGE =
+			''konnte Zugriff nicht serialisieren wegen gleichzeitiger Aktualisierung'';
+	END IF;
+	RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER cancel_once BEFORE UPDATE ON serialization_retry.ducklake_id_counter
+FOR EACH ROW EXECUTE FUNCTION serialization_retry.cancel_once()', prepare = false)
+
+statement ok
+INSERT INTO dl.t SELECT range + 100 FROM range(100)
+
+query I
+SELECT count(*) FROM dl.t WHERE i >= 100
+----
+100
+
+query I
+SELECT last_value FROM postgres_query('pg', 'SELECT last_value FROM serialization_retry.attempts')
+----
+2
+
+# a creation of the inlined deletion table that lost a race finds its row type or the table, both texts are translated
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER cancel_once ON serialization_retry.ducklake_id_counter;
+ALTER SEQUENCE serialization_retry.attempts RESTART;
+CREATE FUNCTION serialization_retry.lose_creation() RETURNS trigger AS $$
+BEGIN
+	CASE nextval(''serialization_retry.attempts'')
+	WHEN 1 THEN
+		RAISE duplicate_object USING MESSAGE = ''Typ »ducklake_inlined_delete_1« existiert bereits'';
+	WHEN 2 THEN
+		RAISE duplicate_table USING MESSAGE = ''Relation »ducklake_inlined_delete_1« existiert bereits'';
+	ELSE
+		RETURN NEW;
+	END CASE;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER lose_creation BEFORE INSERT ON serialization_retry.ducklake_snapshot
+FOR EACH ROW EXECUTE FUNCTION serialization_retry.lose_creation()', prepare = false)
+
+statement ok
+DELETE FROM dl.t WHERE i = 150
+
+query I
+SELECT count(*) FROM dl.t WHERE i >= 100
+----
+99
+
+query II
+SELECT * FROM postgres_query('pg', 'SELECT last_value, (SELECT count(*) FROM
+	serialization_retry.ducklake_inlined_delete_1) FROM serialization_retry.attempts')
+----
+3	1
 
 statement ok
 DETACH dl

@@ -75,7 +75,17 @@ DESCRIBE SELECT * FROM ducklake_merge_branch('dl', 'dev', dry_run => true)
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
 statement error
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
 CALL ducklake_rebase_branch('dl', 'dev')
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+DESCRIBE SELECT * FROM ducklake_merge_conflicts('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
 
@@ -94,6 +104,29 @@ statement error
 CALL ducklake_cherry_pick('dl', NULL, -1)
 ----
 DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# and ahead of the check of the end of a range, which stands below its start here
+statement error
+CALL ducklake_cherry_pick('dl', 'dev', 3, end_snapshot => 2)
+----
+DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# a revert names no branch, its gate names what it does
+statement error
+CALL ducklake_revert('dl', 1)
+----
+Invalid Input Error: DuckLake 1.1 does not support reverting snapshots - attach with AUTOMATIC_MIGRATION set to TRUE
+
+# its gate answers ahead of the check of the snapshot
+statement error
+CALL ducklake_revert('dl', NULL)
+----
+DuckLake 1.1 does not support reverting snapshots - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+DESCRIBE SELECT * FROM ducklake_revert('dl', -1)
+----
+DuckLake 1.1 does not support reverting snapshots - attach with AUTOMATIC_MIGRATION set to TRUE
 
 query I
 SELECT COUNT(*) FROM ducklake_branches('dl')
@@ -134,6 +167,11 @@ CALL ducklake_merge_branch('dl', 'dev')
 DuckLake 1.1 does not support branches
 
 statement error
+FROM ducklake_merge_conflicts('dl', 'dev')
+----
+DuckLake 1.1 does not support branches
+
+statement error
 CALL ducklake_rebase_branch('dl', 'dev')
 ----
 DuckLake 1.1 does not support branches
@@ -142,6 +180,11 @@ statement error
 CALL ducklake_cherry_pick('dl', 'dev', 1)
 ----
 DuckLake 1.1 does not support branches
+
+statement error
+CALL ducklake_revert('dl', 1)
+----
+DuckLake 1.1 does not support reverting snapshots
 
 statement ok
 DETACH dl
@@ -170,6 +213,11 @@ statement error
 CALL ducklake_cherry_pick('v10', 'dev', 1)
 ----
 DuckLake 1.0 does not support branches - attach with AUTOMATIC_MIGRATION set to TRUE
+
+statement error
+CALL ducklake_revert('v10', 1)
+----
+Invalid Input Error: DuckLake 1.0 does not support reverting snapshots - attach with AUTOMATIC_MIGRATION set to TRUE
 
 statement ok
 DETACH v10
@@ -201,6 +249,17 @@ DuckLake 1.1 does not support branches - attach with AUTOMATIC_MIGRATION set to 
 
 statement error
 FROM ducklake_snapshots_since('dl', NULL)
+----
+DuckLake 1.1 does not support branches
+
+# and ahead of the branch option
+statement error
+SELECT branch_id, snapshot_id FROM ducklake_shared_snapshot('dl', 'dev', branch => NULL)
+----
+DuckLake 1.1 does not support branches
+
+statement error
+SELECT snapshot_id FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
 ----
 DuckLake 1.1 does not support branches
 

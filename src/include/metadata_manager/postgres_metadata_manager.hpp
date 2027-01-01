@@ -51,7 +51,7 @@ public:
 	bool ListsInlinedDeletionTables() const override {
 		return true;
 	}
-	unordered_set<string> ListInlinedDeletionTables() override;
+	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	string CommitErrorHint(const string &message) const override;
@@ -94,6 +94,8 @@ protected:
 	bool MaterializeStatsCTEs() const override;
 	string CastValueToTarget(const Value &value, const LogicalType &type) override;
 	string CastStatsToTarget(const string &stats, const LogicalType &type, StatsCastType cast_type) override;
+	string ListLookupCondition(const vector<Value> &values, StatsListLookups &lookups,
+	                           const string &stats_alias) override;
 
 private:
 	//! The raw error of the last query of Execute, empty where it succeeded

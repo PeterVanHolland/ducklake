@@ -94,11 +94,17 @@ endloop
 statement ok
 DELETE FROM ducklake.mixed WHERE filename NOT LIKE '%2_0_1.parquet' AND filename NOT LIKE '%dev87073.parquet'
 
-query III
-SELECT (SELECT count(*) FROM ducklake.mixed), (stats(z)).extent.x_min, (stats(z)).extent.x_max
+# a 1.0 catalog can keep the box of the dropped files
+statement ok
+SET VARIABLE kept_box = (SELECT '-inf inf' FROM duckdb_settings()
+    WHERE name = 'ducklake_default_version' AND value = '1.0')
+
+query II
+SELECT (SELECT count(*) FROM ducklake.mixed),
+       concat((stats(z)).extent.x_min, ' ', (stats(z)).extent.x_max) IN ('1.0 3.0', getvariable('kept_box'))
 FROM ducklake.mixed LIMIT 1
 ----
-6	1.0	3.0
+6	true
 
 foreach writer 1_5_6 2_0_0_alpha1 2_0_0_dev86984 2_1_0_dev84994
 

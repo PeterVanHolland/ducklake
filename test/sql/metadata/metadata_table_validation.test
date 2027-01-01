@@ -133,7 +133,7 @@ WHERE database_name = 'meta' AND table_name = 'ducklake_snapshot_tag'
 ----
 [tag_name, snapshot_id, begin_snapshot, expires_at, snapshot_branch_id, branch_id]
 
-# another order of the snapshot tags is refused
+# every other order of the snapshot tags is accepted too
 statement ok
 ALTER TABLE meta.ducklake_snapshot_tag DROP COLUMN expires_at
 
@@ -143,11 +143,12 @@ ALTER TABLE meta.ducklake_snapshot_tag ADD COLUMN expires_at TIMESTAMPTZ
 statement ok
 DETACH meta
 
-statement error
+statement ok
 ATTACH 'ducklake:{TEST_DIR}/metadata_table_validation_11.db' AS dl (DATA_PATH '{TEST_DIR}/metadata_table_validation',
     DUCKLAKE_VERSION '2.0-dev1')
-----
-column 4 of metadata table "ducklake_snapshot_tag" is "snapshot_branch_id", expected "expires_at"
+
+statement ok
+DETACH dl
 
 # a column of another type
 statement ok

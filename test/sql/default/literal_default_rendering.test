@@ -227,7 +227,7 @@ statement ok
 BEGIN
 
 statement ok
-ALTER TABLE dl.h ALTER v TYPE DECIMAL(38,10)
+ALTER TABLE dl.h ALTER v TYPE DECIMAL(38,0)
 
 query I
 SELECT column_default FROM information_schema.columns
@@ -238,18 +238,18 @@ WHERE table_catalog = 'dl' AND table_name = 'h' AND column_name = 'v'
 statement error
 INSERT INTO dl.h DEFAULT VALUES
 ----
-Could not convert string "170141183460469231731687303715884105727" to DECIMAL(38,10)
+Could not convert string "170141183460469231731687303715884105727" to DECIMAL(38,0)
 
 statement ok
 ROLLBACK
 
 statement ok
-ALTER TABLE dl.h ALTER v TYPE DECIMAL(38,10)
+ALTER TABLE dl.h ALTER v TYPE DECIMAL(38,0)
 
 statement error
 INSERT INTO dl.h DEFAULT VALUES
 ----
-Could not convert string "170141183460469231731687303715884105727" to DECIMAL(38,10)
+Could not convert string "170141183460469231731687303715884105727" to DECIMAL(38,0)
 
 # another spelling that only the old type reads
 statement ok

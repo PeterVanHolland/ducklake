@@ -47,8 +47,7 @@ static void ValidateNoReservedInliningColumns(ClientContext &context, DuckLakeCa
 //! The data path of an attached DuckLake does not change, so only the path it is attached with can be stored
 static string ValidateDataPath(DuckLakeCatalog &catalog, const string &value) {
 	if (catalog.IsREST()) {
-		throw NotImplementedException("DuckLake REST catalogs do not support changing the data path: change it on the "
-		                              "DuckLake that the server serves");
+		DuckLakeUtil::ThrowDataPathChangeOverREST();
 	}
 	auto &separator = catalog.Separator();
 	auto attached_path = DuckLakeMetadataManager::StorePath(catalog.DataPath(), separator);

@@ -133,8 +133,12 @@ public:
 	static void SetExtensionSetting(ClientContext &context, const string &name, const Value &value);
 
 	static string ParseConfigOptionValue(ClientContext &context, const string &option, const Value &val);
+	//! The value of an option that a client sends, in its stored form or in a form that set_option takes
+	static string ParseSentConfigOptionValue(ClientContext &context, const string &option, const string &value);
 	static void ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table);
 	static void ValidateConfigOptionName(const string &option);
+	//! Refuses a change of the data path on a DuckLake REST catalog
+	[[noreturn]] static void ThrowDataPathChangeOverREST();
 	//! The description of a config option, NULL if DuckLake does not know the option
 	static Value GetConfigOptionDescription(const string &option);
 	//! The value of an option of an ATTACH, found by its name in any case

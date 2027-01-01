@@ -28,6 +28,27 @@ DATA_INLINING_ROW_LIMIT 0)
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
+# a session that ends in its COMMIT has not committed when the catalog does not hold the commit, which runs again
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE commit_connection_loss.commits;
+CREATE FUNCTION commit_connection_loss.end_first_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	IF nextval(''commit_connection_loss.commits'') = 1 THEN PERFORM pg_terminate_backend(pg_backend_pid()); END IF;
+	RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER end_first_commit AFTER INSERT ON commit_connection_loss.ducklake_snapshot
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION commit_connection_loss.end_first_commit()', prepare = false)
+
+statement ok
+CREATE TABLE dl.once (i INTEGER)
+
+query I
+SELECT count(*) FROM dl.once
+----
+0
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER end_first_commit ON commit_connection_loss.ducklake_snapshot')
+
 statement ok
 BEGIN
 

@@ -69,11 +69,11 @@ the port has to be a number from 1 to 65535
 
 endloop
 
-# a scheme alone has no port, it is tried as the name of a host
+# a scheme alone has no host and no port
 statement error
 SELECT * FROM ducklake_rest_request('http://', 'GET', '/v1/config', '')
 ----
-Failed to send DuckLake REST request "GET /v1/config" to http://:
+Failed to create a client for the DuckLake REST server "http://"
 
 # user information is refused as such, the colon in it does not start the port
 statement error

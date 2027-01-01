@@ -1,0 +1,66 @@
+# name: test/sql/data_inlining/flush_inlined_tables_failed_alter.test
+# description: a flush behind an ALTER that failed at its commit reads the change that took its schema version
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_failed_alter',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t(a INT, b INT)
+
+statement ok
+INSERT INTO lake.t VALUES (1, 10)
+
+statement ok
+ALTER TABLE lake.t ADD COLUMN c INT
+
+# both connections add d, in the same schema version but with another type
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE lake.t ADD COLUMN d INT
+
+query TI con1
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+t	1
+
+statement ok con2
+ALTER TABLE lake.t ADD COLUMN d VARCHAR
+
+statement error con1
+COMMIT
+----
+Transaction conflict
+
+statement ok
+INSERT INTO lake.t VALUES (2, 20, 200, 'x')
+
+statement ok
+ALTER TABLE lake.t DROP COLUMN c
+
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake')
+----
+t	2
+
+query IIT
+SELECT * FROM lake.t ORDER BY a
+----
+1	10	NULL
+2	20	x
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't')
+----
+2

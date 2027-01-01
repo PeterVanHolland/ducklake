@@ -1,0 +1,174 @@
+# name: test/sql/data_inlining/flush_inlined_tables_altered_since.test
+# description: inlined rows of tables dropped, renamed or altered since are read with the tables of their version
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_altered_since',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# one schema version creates all tables
+statement ok
+BEGIN
+
+statement ok
+CREATE SCHEMA lake.other
+
+statement ok
+CREATE TABLE lake.dropped(a INT)
+
+statement ok
+CREATE TABLE lake.renamed(a INT)
+
+statement ok
+CREATE TABLE lake.other.renamed(a INT)
+
+statement ok
+CREATE TABLE lake.part(a INT, b INT)
+
+statement ok
+ALTER TABLE lake.part SET PARTITIONED BY (a)
+
+statement ok
+CREATE TABLE lake.sorted(a INT, b INT)
+
+statement ok
+ALTER TABLE lake.sorted SET SORTED BY (b DESC)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.dropped VALUES (1)
+
+statement ok
+INSERT INTO lake.renamed VALUES (2)
+
+statement ok
+INSERT INTO lake.other.renamed VALUES (3)
+
+statement ok
+INSERT INTO lake.part VALUES (1, 10), (2, 20)
+
+statement ok
+INSERT INTO lake.sorted VALUES (2, 20), (1, 10)
+
+query I
+SELECT max(snapshot_id) FROM ducklake_snapshots('lake')
+----
+6
+
+# a new table takes the name of the dropped one, and the partition and the sort change with the columns
+statement ok
+DROP TABLE lake.dropped
+
+statement ok
+CREATE TABLE lake.dropped(z VARCHAR)
+
+statement ok
+ALTER TABLE lake.renamed RENAME TO new_name
+
+statement ok
+ALTER TABLE lake.new_name ADD COLUMN c INT
+
+statement ok
+ALTER TABLE lake.other.renamed ADD COLUMN c INT
+
+statement ok
+ALTER TABLE lake.part ADD COLUMN c INT
+
+statement ok
+ALTER TABLE lake.part SET PARTITIONED BY (b)
+
+statement ok
+ALTER TABLE lake.sorted ADD COLUMN c INT
+
+statement ok
+ALTER TABLE lake.sorted SET SORTED BY (a)
+
+# attach again so that no catalog of an old schema version is cached
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_altered_since',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+BEGIN
+
+# one query flushes a table of the version and reads another one at that version
+query TI
+SELECT table_name, rows_flushed FROM ducklake_flush_inlined_data('lake', table_name => 'new_name')
+UNION ALL
+SELECT 'dropped', a FROM lake.dropped AT (VERSION => 6)
+----
+new_name	1
+dropped	1
+
+query I
+SELECT * FROM lake.renamed AT (VERSION => 6)
+----
+2
+
+query II
+SELECT * FROM lake.new_name
+----
+2	NULL
+
+query I
+SELECT * FROM lake.other.renamed AT (VERSION => 6)
+----
+3
+
+statement ok
+COMMIT
+
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('lake') ORDER BY ALL
+----
+main	part	2
+main	sorted	2
+other	renamed	1
+
+query I
+SELECT count(*) FROM lake.dropped
+----
+0
+
+query II
+SELECT * FROM lake.other.renamed
+----
+3	NULL
+
+# the files have the partition of the version and the order of the current sort
+query T
+SELECT regexp_extract(data_file, 'part/([^/]*)', 1) FROM ducklake_list_files('lake', 'part') ORDER BY ALL
+----
+a=1
+a=2
+
+query III
+SELECT * FROM lake.part ORDER BY a
+----
+1	10	NULL
+2	20	NULL
+
+query III
+SELECT * FROM lake.sorted
+----
+1	10	NULL
+2	20	NULL
+
+query II
+SELECT * FROM lake.part AT (VERSION => 6) ORDER BY a
+----
+1	10
+2	20

@@ -590,6 +590,8 @@ public:
 
 	//! Get the catalog information for a specific snapshot
 	virtual DuckLakeCatalogInfo GetCatalogForSnapshot(DuckLakeSnapshot snapshot);
+	//! Get the schemas and the given tables of a specific snapshot, or its whole catalog if none are given
+	DuckLakeCatalogInfo GetTablesForSnapshot(DuckLakeSnapshot snapshot, const set<TableIndex> &table_ids);
 	//! Transaction-free build of the catalog snapshot. Caller supplies a snapshot-aware query
 	//! executor (responsible for `{METADATA_CATALOG}` / `{SNAPSHOT_ID}` substitution) plus the
 	//! data path and separator used for resolving stored relative paths, the rows are those of the chain
@@ -597,7 +599,8 @@ public:
 	BuildCatalogForSnapshot(DuckLakeSnapshot snapshot,
 	                        const std::function<unique_ptr<QueryResult>(DuckLakeSnapshot, string)> &query_executor,
 	                        const string &base_data_path, const string &separator, bool supports_v1_1_metadata,
-	                        bool row_visibility, const DuckLakeBranchChain &chain);
+	                        bool row_visibility, const DuckLakeBranchChain &chain,
+	                        const set<TableIndex> &only_tables = {});
 	//! The global stats of every table of the snapshot, or of the given tables
 	virtual vector<DuckLakeGlobalStatsInfo> GetGlobalTableStats(DuckLakeSnapshot snapshot,
 	                                                            const vector<TableIndex> &table_ids = {});

@@ -1,0 +1,107 @@
+# name: test/sql/data_inlining/flush_inlined_tables_concurrent.test
+# description: two flushes at the same time each load an old schema version at most once and keep every row once
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_concurrent',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# t1 to t3 are created in a schema version each, t4 and t5 share one
+loop i 1 4
+
+statement ok
+CREATE TABLE lake.t{i}(a INT)
+
+endloop
+
+statement ok
+BEGIN
+
+loop i 4 6
+
+statement ok
+CREATE TABLE lake.t{i}(a INT)
+
+endloop
+
+statement ok
+COMMIT
+
+loop i 1 6
+
+statement ok
+INSERT INTO lake.t{i} VALUES ({i})
+
+endloop
+
+statement ok
+BEGIN
+
+loop i 1 6
+
+statement ok
+ALTER TABLE lake.t{i} ADD COLUMN b INT
+
+endloop
+
+statement ok
+COMMIT
+
+# attach again so that no catalog of an old schema version is cached
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_inlined_tables_concurrent',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+concurrentloop threadid 0 2
+
+statement maybe
+CALL ducklake_flush_inlined_data('lake')
+----
+
+endloop
+
+# each flush loads the current version whole and the tables of each of the four old versions at most once
+query II
+SELECT count(DISTINCT tables), max(loads) FROM (
+	SELECT regexp_extract(query, 'tbl\.table_id IN \(([^)]*)\)', 1) AS tables, count(*) AS loads
+	FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
+	GROUP BY tables, connection_id)
+----
+5	1
+
+statement ok
+CALL disable_logging()
+
+# one of the two flushed every row
+query I
+SELECT count(*) FROM ducklake_flush_inlined_data('lake')
+----
+0
+
+loop i 1 6
+
+query II
+SELECT a - {i}, b FROM lake.t{i}
+----
+0	NULL
+
+query I
+SELECT count(*) FROM ducklake_list_files('lake', 't{i}')
+----
+1
+
+endloop

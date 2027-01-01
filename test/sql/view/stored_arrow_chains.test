@@ -164,7 +164,7 @@ SELECT k, x FROM lake.d
 ----
 1	dflt
 
-# a copy of the view holds the chain
+# a copy of the view holds the stored text
 statement ok
 ATTACH ':memory:' AS copy
 
@@ -174,7 +174,7 @@ COPY FROM DATABASE lake TO copy (SCHEMA)
 query T
 SELECT sql FROM duckdb_views() WHERE database_name = 'copy' AND view_name = 'v_key'
 ----
-CREATE VIEW v_key AS SELECT k, ((j -> 'a') ->> 'b') AS x FROM o;
+CREATE VIEW v_key AS SELECT k, (j -> ('a' ->> 'b')) AS x FROM o;
 
 # a macro with one parameter is the prefix operator ->>
 statement ok

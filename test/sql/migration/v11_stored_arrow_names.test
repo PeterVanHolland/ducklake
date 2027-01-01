@@ -1,0 +1,100 @@
+# name: test/sql/migration/v11_stored_arrow_names.test
+# description: A column without an alias keeps the text of the arrow chain that DuckDB 2.0.0 stored as its name
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require json
+
+# written by DuckDB 2.0.0, which named the column of j -> 'a' ->> 'b' by the text (j -> ('a' ->> 'b'))
+unzip data/old_ducklake/stored_arrow_names.db.gz {TEST_DIR}/v11_stored_arrow_names.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v11_stored_arrow_names.db' AS lake (DATA_PATH '{TEST_DIR}/v11_stored_arrow_names_files',
+	OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.o VALUES (1, '{"a": {"b": "x1"}}'), (2, '{"a": {"b": "x2"}}'), (3, '{"\"a\"": {"b": "q"}}'),
+	(4, '{"s": {"t": "{\"u\": \"deep\"}"}}')
+
+query I
+SELECT sql FROM meta.ducklake_view WHERE view_name IN ('plain', 'outer_plain') ORDER BY view_name
+----
+SELECT k, "(j -> ('a' ->> 'b'))" AS x FROM plain
+SELECT k, (j -> ('a' ->> 'b')) FROM o
+
+query I
+SELECT column_name FROM (DESCRIBE lake.plain) ORDER BY ALL
+----
+(j -> ('a' ->> 'b'))
+k
+
+# a view over the view, a subquery, a CTE and table macros are read by that name, also when an argument gives the path
+foreach view outer_plain derived with_cte over_macro over_keyed
+
+query IT
+SELECT k, x FROM lake.{view} WHERE k < 3 ORDER BY k
+----
+1	x1
+2	x2
+
+endloop
+
+query T
+SELECT * FROM lake.set_order
+----
+x2
+x1
+
+# the column of the view, not the one of the outer query with its name
+query T
+SELECT x FROM lake.enclosed
+----
+x1
+
+# the columns of a PIVOT have the text in their names
+query I
+SELECT column_name FROM (DESCRIBE lake.pivoted) ORDER BY ALL
+----
+1_max((j -> ('a' ->> 'b')))
+1_min((j -> ('a' ->> 'b')))
+2_max((j -> ('a' ->> 'b')))
+2_min((j -> ('a' ->> 'b')))
+
+query T
+SELECT x FROM lake.over_pivot
+----
+x1
+
+# a key that is a JSON string and a chain with two ->> operators
+query ITT
+SELECT k, x, (SELECT x FROM lake.two_paths WHERE k = q.k) FROM lake.over_quoted_key q WHERE k > 2 ORDER BY k
+----
+3	q	NULL
+4	NULL	deep
+
+statement ok
+DETACH lake
+
+# the same after the migration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v11_stored_arrow_names.db' AS lake (DATA_PATH '{TEST_DIR}/v11_stored_arrow_names_files',
+	OVERRIDE_DATA_PATH TRUE, METADATA_CATALOG 'meta', DUCKLAKE_VERSION '2.0-dev1', AUTOMATIC_MIGRATION TRUE)
+
+foreach view outer_plain derived with_cte over_macro over_keyed
+
+query IT
+SELECT k, x FROM lake.{view} WHERE k < 3 ORDER BY k
+----
+1	x1
+2	x2
+
+endloop
+
+query TTTTT
+SELECT (SELECT x FROM lake.enclosed), (SELECT x FROM lake.over_pivot), (SELECT x FROM lake.over_quoted_key WHERE k = 3),
+	(SELECT x FROM lake.two_paths WHERE k = 4), (SELECT min(column_name) FROM (DESCRIBE lake.plain))
+----
+x1	x1	q	deep	(j -> ('a' ->> 'b'))

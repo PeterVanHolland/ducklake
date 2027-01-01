@@ -47,7 +47,7 @@ public:
 	}
 	unordered_set<string> ListMetadataTables(const string &prefix) override;
 	void MigrateInlinedDataTypes() override;
-	bool IsRetryableCommitError(const string &message) const override;
+	bool IsRetryableCommitError(const ErrorData &error) const override;
 	string CommitErrorHint(const string &message) const override;
 	unique_ptr<QueryResult> LockSnapshots(bool short_wait) override;
 	bool IsLockTimeout(const ErrorData &error) const override;

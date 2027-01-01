@@ -2000,8 +2000,8 @@ void DuckLakeTransaction::RunCommitLoop(ClientContext &client_context, DuckLakeS
 	};
 	// what a check of the attached branch finds is final, no rule for metadata catalog errors applies to its text
 	bool branch_check_failed = false;
-	context.is_retryable_metadata_error = [&](const string &message) {
-		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(message));
+	context.is_retryable_metadata_error = [&](const ErrorData &error) {
+		return !branch_check_failed && (option_lock_failed || metadata_manager->IsRetryableCommitError(error));
 	};
 	context.is_lock_timeout = [&](const ErrorData &error) {
 		// a reader holds an inlined table while it stays open, so a commit that drops or renames one is not tried again

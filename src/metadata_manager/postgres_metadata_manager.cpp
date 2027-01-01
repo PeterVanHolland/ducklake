@@ -385,7 +385,15 @@ string PostgresMetadataManager::GetColumnTypeInternal(const LogicalType &column_
 	}
 }
 
-bool PostgresMetadataManager::IsRetryableCommitError(const string &message) const {
+//! The code of a server error, empty where an older postgres_scanner or a failed COMMIT reports the text alone
+static string GetSqlState(const ErrorData &error) {
+	auto code = error.ExtraInfo().find("sqlstate");
+	return code == error.ExtraInfo().end() ? string() : code->second;
+}
+
+bool PostgresMetadataManager::IsRetryableCommitError(const ErrorData &error) const {
+	auto code = GetSqlState(error);
+	auto &message = error.RawMessage();
 	// constraint names are not translated, so a conflict on a metadata primary key is found in any language
 	for (auto end = message.find("_pkey"); end != string::npos; end = message.find("_pkey", end + 1)) {
 		auto start = end;
@@ -396,12 +404,21 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 			return true;
 		}
 	}
+	// the server cancels a transaction that it cannot serialize, the reason in its text is not translated
+	if (code == "40001" || StringUtil::Contains(message, "could not serialize access") ||
+	    StringUtil::Contains(message, "Reason code: Canceled on")) {
+		return true;
+	}
 	// another commit created the inlined deletion table of the batch first, the commit sent again finds it
 	if (executed_error.empty() || message != executed_error) {
 		return false;
 	}
 	auto deletion_table = message.find(INLINED_DELETION_TABLE_PREFIX);
-	return deletion_table != string::npos && message.find("already exists", deletion_table) != string::npos;
+	if (deletion_table == string::npos) {
+		return false;
+	}
+	// the server can translate the text of duplicate_table and duplicate_object
+	return code == "42P07" || code == "42710" || message.find("already exists", deletion_table) != string::npos;
 }
 
 string PostgresMetadataManager::CommitErrorHint(const string &message) const {
@@ -427,8 +444,7 @@ unique_ptr<QueryResult> PostgresMetadataManager::LockSnapshots(bool short_wait) 
 
 bool PostgresMetadataManager::IsLockTimeout(const ErrorData &error) const {
 	// the server can translate the text of an error, and an older postgres_scanner does not report the code
-	auto code = error.ExtraInfo().find("sqlstate");
-	return (code != error.ExtraInfo().end() && code->second == "55P03") ||
+	return GetSqlState(error) == "55P03" ||
 	       StringUtil::Contains(error.RawMessage(), "canceling statement due to lock timeout");
 }
 

@@ -181,9 +181,35 @@ ALTER TABLE ducklake.renamed_back RENAME COLUMN b TO a
 statement ok
 COMMIT
 
+# one file is added before a rename and one behind it
+statement ok
+CREATE TABLE ducklake.shared_begin(a INTEGER, b INTEGER)
+
+statement ok
+COPY (SELECT 1 AS a, 10 AS b) TO '{DATA_PATH}/add_files_missing_mapping_shared_begin.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'shared_begin', '{DATA_PATH}/add_files_missing_mapping_shared_begin.parquet')
+
+statement ok
+ALTER TABLE ducklake.shared_begin RENAME COLUMN a TO c
+
+statement ok
+COPY (SELECT 2 AS c, 20 AS b) TO '{DATA_PATH}/add_files_missing_mapping_shared_begin_renamed.parquet'
+
+statement ok
+CALL ducklake_add_data_files('ducklake', 'shared_begin',
+                             '{DATA_PATH}/add_files_missing_mapping_shared_begin_renamed.parquet')
+
 # model files that never had a persisted name mapping
 statement ok
 UPDATE ducklake_meta.ducklake_data_file SET mapping_id = NULL
+
+# the version rows of this table share a begin, as the migration of DuckDB 1.5.1 wrote them
+statement ok
+UPDATE ducklake_meta.ducklake_schema_versions SET begin_snapshot =
+	(SELECT min(begin_snapshot) FROM ducklake_meta.ducklake_table WHERE table_name = 'shared_begin')
+WHERE table_id = (SELECT min(table_id) FROM ducklake_meta.ducklake_table WHERE table_name = 'shared_begin')
 
 statement ok
 SET VARIABLE before_changes = (SELECT max(snapshot_id) FROM ducklake.snapshots())
@@ -302,6 +328,13 @@ query I
 SELECT a FROM ducklake.renamed_back
 ----
 42
+
+# which version a file was added at is not known there, so its columns are taken in order
+query II
+SELECT c, b FROM ducklake.shared_begin ORDER BY b
+----
+1	10
+2	20
 
 statement ok
 ALTER TABLE ducklake.renamed DROP COLUMN a

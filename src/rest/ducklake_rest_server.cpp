@@ -640,6 +640,11 @@ struct DuckLakeRESTIsolatedDatabase : public ObjectCacheEntry {
 	      files_key(DuckLakeRESTIsolatedFiles::ObjectType() + "_" + UUID::ToString(UUID::GenerateRandomUUID())) {
 	}
 	~DuckLakeRESTIsolatedDatabase() override {
+		ReleaseFiles();
+	}
+
+	void ReleaseFiles() {
+		files.clear();
 		// the files in a private path manager of the caller, which releases them itself if it closes first
 		auto db = caller.lock();
 		if (db) {
@@ -771,6 +776,13 @@ void DuckLakeRESTServerRegistry::RegisterIsolatedFile(DatabaseInstance &db, cons
 	auto isolated = db.GetObjectCache().Get<DuckLakeRESTIsolatedDatabase>(DuckLakeRESTIsolatedDatabase::ObjectType());
 	if (isolated) {
 		isolated->RegisterFile(DatabaseManager::Get(db), path, name, access_mode);
+	}
+}
+
+void DuckLakeRESTServerRegistry::ReleaseIsolatedFiles(DatabaseInstance &db) {
+	auto isolated = db.GetObjectCache().Get<DuckLakeRESTIsolatedDatabase>(DuckLakeRESTIsolatedDatabase::ObjectType());
+	if (isolated) {
+		isolated->ReleaseFiles();
 	}
 }
 

@@ -352,8 +352,15 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
 		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
-		D_ASSERT(transaction.GetMetadataCatalog().GetAttached().StoredPath() == metadata_file);
-		D_ASSERT(access_mode != AccessMode::READ_ONLY || transaction.GetMetadataCatalog().GetAttached().IsReadOnly());
+		auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
+		auto stored_path = metadata_database.StoredPath();
+		if (!metadata_file.empty() && stored_path.empty()) {
+			// DuckDB found another format in the file and keeps no database file open
+			DuckLakeRESTServerRegistry::ReleaseIsolatedFiles(*context.db);
+		} else {
+			D_ASSERT(stored_path == metadata_file);
+			D_ASSERT(access_mode != AccessMode::READ_ONLY || metadata_database.IsReadOnly());
+		}
 	}
 	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();
 	catalog.SetMetadataDatabase(transaction, opened);

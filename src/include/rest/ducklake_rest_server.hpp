@@ -284,6 +284,8 @@ public:
 	//! database that no server opened for itself
 	static void RegisterIsolatedFile(DatabaseInstance &db, const string &path, const Identifier &name,
 	                                 AccessMode access_mode);
+	//! Gives the registered files of a database of a server back
+	static void ReleaseIsolatedFiles(DatabaseInstance &db);
 
 private:
 	shared_ptr<DatabaseFilePathManager> isolated_path_manager;

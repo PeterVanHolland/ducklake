@@ -2,6 +2,7 @@
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_transaction.hpp"
+#include "storage/ducklake_multi_file_list.hpp"
 #include "common/ducklake_util.hpp"
 #include "storage/ducklake_transaction_changes.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -90,16 +91,23 @@ static unique_ptr<FunctionData> DuckLakeListFilesBind(ClientContext &context, Ta
 	auto &ducklake_table = DuckLakeBaseMetadataFunction::GetTableEntry(context, catalog, schema, table_lookup);
 	auto snapshot = transaction.GetSnapshot(at_clause.get());
 
-	// fetch the file list
-	auto &metadata_manager = transaction.GetMetadataManager();
-	// FIXME: support predicate pushdown
-	// only the files are listed, not the columns of the inlined rows
-	vector<DuckLakeProjectedColumn> no_columns;
 	// on a branch a listing at a version reads the committed state alone, as a scan at a version does
 	bool include_local_changes = !at_clause || !catalog.OnBranch();
-	auto files =
-	    metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, include_local_changes, no_columns);
+	auto table_id = ducklake_table.GetTableId();
+	vector<DuckLakeFileListEntry> files;
+	if (!IsTransactionLocal(table_id)) {
+		auto &metadata_manager = transaction.GetMetadataManager();
+		// FIXME: support predicate pushdown
+		// only the files are listed, not the columns of the inlined rows
+		vector<DuckLakeProjectedColumn> no_columns;
+		files = metadata_manager.GetFilesForTable(ducklake_table, snapshot, nullptr, include_local_changes, no_columns);
+	}
 	transaction.VerifyAttachedBranchRow();
+	// an AT clause excludes the changes of the transaction, as it does for a scan
+	if (!at_clause) {
+		DuckLakeMultiFileList::ApplyLocalFileChanges(transaction, table_id, files);
+		DuckLakeMultiFileList::AddTransactionLocalFiles(transaction.GetTransactionLocalFiles(table_id), files);
+	}
 	auto result = make_uniq<DuckLakeListFilesBindData>();
 	for (auto &file : files) {
 		result->data_files.push_back(std::move(file.file));

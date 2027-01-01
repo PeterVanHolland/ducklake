@@ -167,6 +167,7 @@ struct RESTSnapshotIncludes;
 struct RESTSnapshotReference;
 struct RESTConfigRequest;
 struct RESTConfigResponse;
+struct RESTGetColumnsWhenAddedRequest;
 struct RESTGetLatestSnapshotRequest;
 struct RESTGetMetadataRequest;
 struct RESTGetSnapshotAtRequest;
@@ -260,6 +261,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const RESTColumnIdentifier &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnStats &value);
+	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeColumnsWhenAdded &value);
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeSnapshotCommit &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTCommitTransactionResponse &value);
@@ -322,6 +324,7 @@ struct DuckLakeRESTSerializer {
 	static JSONMutableValue Write(JSONWriter &writer, const DuckLakeViewInfo &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTConfigRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTConfigResponse &value);
+	static JSONMutableValue Write(JSONWriter &writer, const RESTGetColumnsWhenAddedRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetMetadataRequest &value);
 	static JSONMutableValue Write(JSONWriter &writer, const RESTGetSnapshotAtRequest &value);
@@ -372,6 +375,8 @@ template <>
 DuckLakeColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeColumnStats DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+DuckLakeColumnsWhenAdded DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 DuckLakeSnapshotCommit DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -496,6 +501,8 @@ template <>
 RESTConfigRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in);
+template <>
+RESTGetColumnsWhenAddedRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
 RESTGetLatestSnapshotRequest DuckLakeRESTSerializer::Read(RESTJsonIn in);
 template <>
@@ -1139,6 +1146,15 @@ struct RESTConfigResponse {
 	string catalog_token;
 };
 
+struct RESTGetColumnsWhenAddedRequest {
+	//! The table of the file.
+	idx_t table_id = 0;
+	//! The snapshot that added the file.
+	idx_t snapshot_id = 0;
+	//! The `catalog_token` that `config` returned, absent for `main`.
+	string catalog_token;
+};
+
 struct RESTGetLatestSnapshotRequest : public RESTSnapshotIncludes {};
 
 struct RESTGetMetadataRequest {};
@@ -1507,6 +1523,9 @@ struct RESTVerifyCatalogRequest : public RESTCommitRequest {
 struct DuckLakeRESTEndpoints {
 	//! Returns how a client connects to a catalog of the server. This is the first request of a client.
 	static RESTConfigResponse Config(DuckLakeRESTRequest &request, const RESTConfigRequest &parameters);
+	//! Returns the columns that a table had when a snapshot added a data file to it.
+	static DuckLakeColumnsWhenAdded GetColumnsWhenAdded(DuckLakeRESTRequest &request,
+	                                                    const RESTGetColumnsWhenAddedRequest &parameters);
 	//! Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
 	static RESTSnapshotData GetLatestSnapshot(DuckLakeRESTRequest &request,
 	                                          const RESTGetLatestSnapshotRequest &parameters);
@@ -1621,6 +1640,8 @@ public:
 
 	//! Returns how a client connects to a catalog of the server. This is the first request of a client.
 	RESTConfigResponse Config(const RESTConfigRequest &request);
+	//! Returns the columns that a table had when a snapshot added a data file to it.
+	DuckLakeColumnsWhenAdded GetColumnsWhenAdded(const RESTGetColumnsWhenAddedRequest &request);
 	//! Returns the latest snapshot together with (optionally) the catalog and the table statistics of that snapshot.
 	RESTSnapshotData GetLatestSnapshot(const RESTGetLatestSnapshotRequest &request);
 	//! Returns the global metadata of the DuckLake (the contents of `ducklake_metadata`).

@@ -35,6 +35,8 @@ public:
 	                      const vector<RESTBodyPart> &parts) override;
 	shared_ptr<ClientContext> GetContext() override;
 
+	//! Whether the server names this request among those it supports
+	bool Supports(const string &endpoint) const;
 	//! Asks the server how to connect to a catalog: the properties of the server are merged with the properties of the
 	//! client, which finds the prefix. An empty name is the catalog of the URL, a named branch has to be confirmed
 	void Discover(const string &catalog_name, const string &branch_name);

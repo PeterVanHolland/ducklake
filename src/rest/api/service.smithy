@@ -73,6 +73,7 @@ service DuckLake {
         GetLatestSnapshot
         GetSnapshotAt
         Select
+        GetColumnsWhenAdded
         ListSnapshots
         ListBranches
         Compact

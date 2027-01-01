@@ -686,6 +686,15 @@ RESTListBranchesResponse DuckLakeRESTEndpoints::ListBranches(DuckLakeRESTRequest
 	return result;
 }
 
+DuckLakeColumnsWhenAdded DuckLakeRESTEndpoints::GetColumnsWhenAdded(DuckLakeRESTRequest &request,
+                                                                    const RESTGetColumnsWhenAddedRequest &parameters) {
+	if (!parameters.catalog_token.empty()) {
+		request.VerifyCatalogToken(parameters.catalog_token);
+	}
+	auto &metadata_manager = request.GetMetadataManager();
+	return metadata_manager.GetColumnsWhenAdded(TableIndex(parameters.table_id), parameters.snapshot_id);
+}
+
 RESTListSnapshotsResponse DuckLakeRESTEndpoints::ListSnapshots(DuckLakeRESTRequest &request,
                                                                const RESTListSnapshotsRequest &parameters) {
 	DuckLakeSnapshotFilter filter;

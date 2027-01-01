@@ -629,6 +629,12 @@ public:
 	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
 	void ClearRewriteSnapshotsMemo();
+	//! The schema versions of a table by their begin snapshots, unset where several versions share a begin
+	virtual map<idx_t, optional_idx> GetSchemaVersionBeginSnapshots(TableIndex table_id);
+	//! Whether a snapshot wrote columns of a table, as it does for a column that it adds, renames or changes
+	virtual bool SnapshotWroteColumns(TableIndex table_id, idx_t snapshot_id);
+	//! The columns a table had when a snapshot added a file, for a file without field ids and without a name mapping
+	virtual DuckLakeColumnsWhenAdded GetColumnsWhenAdded(TableIndex table_id, idx_t added_snapshot);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,
@@ -1704,6 +1710,9 @@ private:
 protected:
 	DuckLakeTransaction &transaction;
 	mutex paths_lock;
+	//! The schema versions of tables by their begin snapshots, as far as files without a name mapping asked for them
+	mutex schema_versions_lock;
+	unordered_map<idx_t, map<idx_t, optional_idx>> schema_versions;
 	map<TableIndex, string> table_paths;
 	bool pending_cache_clear = false;
 	//! The columns of the metadata tables probed in the current pass, a missing table has none

@@ -36,7 +36,7 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '
 ----
 404	Table with name "t" already exists!
 
-# the open transaction never sees the limit 0, the next one sees the limit 5
+# behind the failed request the open transaction still has the limit 10, the next one has the limit 5
 statement ok rest_db:reader
 INSERT INTO rest_lake.t VALUES (1)
 

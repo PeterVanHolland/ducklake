@@ -1,5 +1,5 @@
 # name: test/sql/settings/set_option_open_transaction_expiry.test
-# description: An expiry age that an open transaction set does not expire snapshots through another connection
+# description: Expiries beside and in an open transaction that changed an option
 # group: [settings]
 
 require ducklake
@@ -59,3 +59,46 @@ query I
 SELECT count(*) < 5 FROM ducklake_snapshots('dl')
 ----
 true
+
+# an expiry in the transaction reads the options again, its own change still applies to no other connection
+statement ok
+INSERT INTO dl.t VALUES (4)
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM dl.t
+----
+4
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok con1
+CALL ducklake_expire_snapshots('dl')
+
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+statement ok con2
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+5
+
+statement ok con1
+COMMIT
+
+statement ok con2
+INSERT INTO dl.t VALUES (6)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+5

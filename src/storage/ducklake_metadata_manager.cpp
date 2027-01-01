@@ -10391,10 +10391,11 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
-	auto uncommitted_changes = transaction.GetUncommittedOptionChanges();
-	if (uncommitted_changes.empty() && catalog.HasStoredOptions(metadata_hash, metadata_view)) {
+	if (transaction.GetUncommittedOptionChanges().empty() && catalog.HasStoredOptions(metadata_hash, metadata_view)) {
 		return snapshot;
 	}
+	// connections that share the transaction set no option between the load and the read of its changes
+	auto write_guard = transaction.LockOptionWrites();
 	// the catalog version or an option changed since this catalog last loaded them
 	auto metadata = LoadDuckLake();
 	auto attached_version = DuckLakeVersionToString(catalog.GetDuckLakeVersion());
@@ -10405,7 +10406,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 			                            attached_version, tag.value);
 		}
 	}
-	catalog.ApplyStoredOptions(metadata, metadata_view, std::move(uncommitted_changes));
+	catalog.ApplyStoredOptions(metadata, metadata_view, transaction.GetUncommittedOptionChanges());
 	return snapshot;
 }
 

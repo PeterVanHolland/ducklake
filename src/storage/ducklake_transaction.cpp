@@ -2273,6 +2273,7 @@ static void VerifyCanChangeOptions(const DuckLakeCatalog &catalog) {
 
 void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 	VerifyCanChangeOptions(ducklake_catalog);
+	lock_guard<mutex> guard(option_write_lock);
 	// write the config option to the metadata
 	auto metadata_rows = metadata_manager->SetConfigOption(option);
 	AddConfigOptionChange(option, false, metadata_rows);
@@ -2280,6 +2281,7 @@ void DuckLakeTransaction::SetConfigOption(const DuckLakeConfigOption &option) {
 
 void DuckLakeTransaction::ResetConfigOption(const DuckLakeConfigOption &option) {
 	VerifyCanChangeOptions(ducklake_catalog);
+	lock_guard<mutex> guard(option_write_lock);
 	if (metadata_manager->ResetConfigOption(option)) {
 		AddConfigOptionChange(option, true, 0);
 	}
@@ -2317,6 +2319,10 @@ vector<DuckLakeConfigOptionChange> DuckLakeTransaction::GetUncommittedOptionChan
 	}
 	lock_guard<mutex> guard(config_option_changes_lock);
 	return config_option_changes;
+}
+
+unique_lock<mutex> DuckLakeTransaction::LockOptionWrites() {
+	return unique_lock<mutex>(option_write_lock);
 }
 
 void DuckLakeTransaction::ClearMaintenanceChanges() {

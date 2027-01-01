@@ -446,6 +446,8 @@ public:
 	void ResetConfigOption(const DuckLakeConfigOption &option);
 	//! The option changes that only this transaction sees until it commits
 	vector<DuckLakeConfigOptionChange> GetUncommittedOptionChanges() const;
+	//! While the lock is held, every option row that the transaction wrote belongs to one of its changes
+	unique_lock<mutex> LockOptionWrites();
 
 	void SetCommitMessage(const DuckLakeSnapshotCommit &option);
 	//! The initial default of the column that the next ADD COLUMN or ADD FIELD adds, set by the REST server
@@ -776,6 +778,8 @@ private:
 	DuckLakeNameMapSet new_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit
 	vector<MappingIndex> pending_name_map_cache_invalidations;
+	//! Held while an option is written to the metadata and added to the changes
+	mutex option_write_lock;
 	//! Connections that share the transaction can set and read options in parallel, its commit runs alone
 	mutable mutex config_option_changes_lock;
 	//! The config options set and reset by this transaction, in their order

@@ -54,23 +54,42 @@ public:
 	                                                                  optional_idx &next_file_id);
 
 private:
+	struct KeyRange {
+		//! The least and the greatest row id and begin snapshot, more rows can share a key
+		pair<idx_t, idx_t> min_key;
+		pair<idx_t, idx_t> max_key;
+		//! The rows of the scan and their bytes
+		idx_t row_count = 0;
+		idx_t row_bytes = 0;
+		//! The bytes with those of the rows that the scan drops
+		idx_t read_bytes = 0;
+
+		void Append(const KeyRange &next);
+	};
+
 	static void GetColumnToRead(const DuckLakeFunctionInfo &read_info, DuckLakeMetadataManager &metadata_manager,
 	                            const DuckLakeInlinedColNames &col_names, const MultiFileColumnDefinition &col,
 	                            string &column, LogicalType &type);
 	bool TryEvaluateExpression(ClientContext &context, idx_t virtual_col_idx, Vector &input_vector,
 	                           const LogicalType &input_type, Vector &output_vector);
+	//! Finds out how the rows are divided into pages
+	void PlanPages(ClientContext &context);
 	//! Reads the next page of rows from the metadata catalog, false when every row was read
 	bool LoadNextPage(ClientContext &context);
 	//! Maps the deleted row ids of the rows of the page to their ordinals
 	void MapDeletedRows();
 	shared_ptr<DuckLakeInlinedData> ReadPage(const DuckLakeInlinedDataPage &query_page,
 	                                         const vector<LogicalType> &types);
-	//! Reads the next rows behind the previous page, with every row of their last key
+	//! Reads the next rows behind the previous page, with every version of the last row
 	void ReadNextRows();
-	//! Reads the keys of the next rows, false when there are none
+	//! Reads the next keys and divides them into pages, false when no row is left
 	bool ReadNextKeys();
-	//! Reads the rows of the next keys, with every row of the last one
-	void ReadListedRows(idx_t limit);
+	//! Whether a page can read the rows, some of which the scan drops
+	bool FitsPage(idx_t row_bytes, idx_t read_bytes) const;
+	//! Adds the versions of a row to the last page or starts the next ones
+	void AddRow(vector<KeyRange> &versions);
+	//! Reads the rows of the next page of keys
+	void ReadNextKeyRange();
 
 	mutex lock;
 	DuckLakeFunctionInfo &read_info;
@@ -91,21 +110,23 @@ private:
 	vector<LogicalType> expected_types;
 	DuckLakeInlinedDataPage page;
 	bool read_all_pages = false;
-	//! The estimated size of the next rows, from the rows read so far
-	idx_t row_bytes = 0;
-	//! Largest observed average row size
-	idx_t largest_row_bytes = 0;
-	//! The size of the rows of the previous pages
-	idx_t read_bytes = 0;
+	//! The bytes of a page, none before the first one
+	optional_idx page_bytes;
+	//! The bytes that a row counts when the bytes of each row are not read
+	idx_t max_row_bytes = 0;
 	//! Whether the rows are read by their keys, read ahead of their values, since a row can be large
 	bool read_by_keys = false;
-	bool fits_one_page = false;
 	vector<Identifier> source_columns;
-	bool page_type_set = false;
 	DuckLakeInlinedDataPage key_page;
-	//! The row id and begin snapshot of each row, more rows can share one and then stay in one page
-	vector<pair<idx_t, idx_t>> keys;
-	idx_t key_position = 0;
+	//! SQL for the rows of a page of more than one key, the inlined table when empty
+	string row_source;
+	//! The pages of the keys read so far
+	vector<KeyRange> key_ranges;
+	idx_t next_key_range = 0;
+	//! Whether the next row starts a page
+	bool starts_page = true;
+	//! The bytes of the rows behind the last page that the scan drops
+	idx_t dropped_bytes = 0;
 	bool read_all_keys = false;
 	//! The deleted row ids, ascending
 	vector<idx_t> deleted_row_ids;

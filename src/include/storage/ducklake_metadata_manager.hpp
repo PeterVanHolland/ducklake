@@ -74,25 +74,40 @@ enum class DuckLakeInlinedPageType : uint8_t {
 	NEXT_ROWS,
 	//! The row id and begin snapshot of the next rows of the scan, after the previous page
 	NEXT_KEYS,
-	//! The rows of the scan from the first to the last key
+	//! The rows of the scan within the bounds of a range of keys
 	KEY_RANGE,
-	//! The rows of the scan with the first key, in no order
+	//! The rows of the scan with one key, in no order
 	SINGLE_KEY
 };
 
 //! A page of the rows of an inlined data scan
 struct DuckLakeInlinedDataPage {
 	DuckLakeInlinedPageType type = DuckLakeInlinedPageType::NEXT_ROWS;
-	//! The row id and begin snapshot of the last row of the previous page
+	//! The row id of the last row of the previous page
 	optional_idx after_row_id;
-	idx_t after_begin_snapshot = 0;
 	//! The rows of the previous pages
 	idx_t offset = 0;
 	//! The rows of the page, every row when zero
 	idx_t limit = 0;
-	//! The row id and begin snapshot of the first and the last row of a range of keys
-	pair<idx_t, idx_t> first_key;
-	pair<idx_t, idx_t> last_key;
+	//! The least and the greatest row id and begin snapshot of a range of keys
+	pair<idx_t, idx_t> min_key;
+	pair<idx_t, idx_t> max_key;
+	//! SQL for the table that the scan reads, the inlined table when empty
+	string source;
+	//! Whether the keys are those of every row, with the rows that the scan drops
+	bool with_dropped_rows = false;
+};
+
+//! How many bytes the rows of an inlined data table take, and how they are read when they do not fit a page
+struct DuckLakeInlinedDataSize {
+	//! Whether all rows are known to fit a page
+	bool fits = false;
+	//! The bytes that a row counts when the bytes of each row are not read, those of a page for a row of its own
+	idx_t max_row_bytes = 0;
+	//! SQL for the keys of the rows with the bytes of each row, empty when they are not read
+	string key_source;
+	//! SQL for the rows of a range of keys that drops rows without memory for them, the inlined table when empty
+	string row_source;
 };
 
 //! Metadata column names inside ducklake_inlined_data_<table_id>_<schema_version> tables.
@@ -307,14 +322,17 @@ public:
 	virtual bool ReadsInlinedPagesByKeys() const {
 		return false;
 	}
-	//! Whether the rows of an inlined table are known to fit the byte limit
-	virtual bool InlinedDataFits(const Identifier &inlined_table_name, const vector<Identifier> &columns,
-	                             const vector<LogicalType> &types, idx_t bytes);
+	//! The size of the rows of an inlined table, of which a page holds the given bytes
+	virtual DuckLakeInlinedDataSize GetInlinedDataSize(const Identifier &inlined_table_name,
+	                                                   const vector<Identifier> &columns,
+	                                                   const vector<LogicalType> &types, idx_t page_bytes);
 	//! Fixed bytes of a row of the types, none when a type has no bound
 	static optional_idx InlinedRowFixedBytes(const vector<LogicalType> &types);
-	//! SQL for the bytes of the rows of an inlined table on SQLite and Postgres, empty without a bound
-	string InlinedDataBytesSql(const Identifier &inlined_table_name, const vector<Identifier> &columns,
-	                           const vector<LogicalType> &types) const;
+	//! The size of the rows of an inlined table by a query function that runs at the database of the catalog
+	DuckLakeInlinedDataSize GetRemoteInlinedDataSize(const string &query_function, const Identifier &inlined_table_name,
+	                                                 const vector<Identifier> &columns,
+	                                                 const vector<LogicalType> &types, idx_t page_bytes,
+	                                                 const string &filter = string());
 
 	//! Whether the metadata catalog commits each statement on its own, so a rollback cannot undo them
 	virtual bool CommitsEachStatement() const {
@@ -438,6 +456,8 @@ public:
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! SQL that drops the inlined rows that this transaction deleted, empty when it deleted none
+	string InlinedFlushFilter(const Identifier &inlined_table_name, const DuckLakeTableEntry &table);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
 	                          idx_t branch_id = 0, const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage());

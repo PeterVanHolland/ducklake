@@ -25,6 +25,36 @@ INSERT INTO dl.large SELECT {i}, repeat('A', 4194304);
 
 endloop
 
+# a page holds 97 of these rows
+statement ok
+CREATE TABLE dl.updated (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.updated SELECT i, repeat('A', 40960) FROM range(300) t(i);
+
+statement ok
+UPDATE dl.updated SET c = repeat('B', 40960) WHERE id % 10 = 3;
+
+# the statement of a page also reads the deleted rows between its rows
+statement ok
+CREATE TABLE dl.deleted (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.deleted SELECT i, repeat(md5(i::VARCHAR), 12800) FROM range(250) t(i);
+
+statement ok
+DELETE FROM dl.deleted WHERE id % 30 > 0;
+
+# most of the ended rows of the catalog are rows of this table
+statement ok
+CREATE TABLE dl.ended (id INTEGER) WITH (data_inlining_row_limit = 10000);
+
+statement ok
+INSERT INTO dl.ended FROM range(10000);
+
+statement ok
+DELETE FROM dl.ended;
+
 statement ok
 CALL ducklake_create_branch('dl', 'dev')
 
@@ -33,15 +63,21 @@ statement ok
 UPDATE dl.large SET c = repeat('M', 4194304) WHERE id = 7;
 
 statement ok
+UPDATE dl.updated SET c = repeat('M', 40960) WHERE id % 10 = 7;
+
+statement ok
 DETACH dl
 
 statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/branch_inlined_paged_reads_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
 
-# the branch adds a row of its own to the rows it inherits
+# the branch adds rows of its own to the rows it inherits
 statement ok
 INSERT INTO dl.large SELECT 24, repeat('C', 4194304);
+
+statement ok
+INSERT INTO dl.updated SELECT i, repeat('C', 40960) FROM range(300, 310) t(i);
 
 # a reattach checkpoints the inlined rows before the limit is set
 statement ok
@@ -80,3 +116,27 @@ SELECT rowid, id FROM dl.large WHERE id >= 22 ORDER BY id
 22	22
 23	23
 24	24
+
+query III
+SELECT count(*), sum(id), bool_and(c = repeat(md5(id::VARCHAR), 12800)) FROM dl.deleted
+----
+9	1080	true
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIII
+SELECT c[1], count(*), sum(id), sum(length(c)) FROM dl.updated GROUP BY ALL ORDER BY ALL
+----
+A	270	40410	11059200
+B	30	4440	1228800
+C	10	3045	409600
+
+statement ok
+CALL disable_logging()
+
+# a few statements for each of the two inlined tables
+query I
+SELECT count(*) < 20 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
+----
+true

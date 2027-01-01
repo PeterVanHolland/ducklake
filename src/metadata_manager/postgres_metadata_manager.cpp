@@ -646,31 +646,24 @@ static string PostgresQuery(const string &remote_query) {
 	                          SQLString(remote_query));
 }
 
-bool PostgresMetadataManager::InlinedDataFits(const Identifier &inlined_table_name, const vector<Identifier> &columns,
-                                              const vector<LogicalType> &types, idx_t bytes) {
+DuckLakeInlinedDataSize PostgresMetadataManager::GetInlinedDataSize(const Identifier &inlined_table_name,
+                                                                    const vector<Identifier> &columns,
+                                                                    const vector<LogicalType> &types,
+                                                                    idx_t page_bytes) {
 	// a stored row takes 28 bytes or more, and a compressed value at most 255 times its stored size in memory
 	static constexpr idx_t MIN_STORED_ROW_BYTES = 28;
 	static constexpr idx_t MAX_EXPANSION = 255;
+	string filter;
 	auto row_bytes = InlinedRowFixedBytes(types);
-	auto bytes_sql = InlinedDataBytesSql(inlined_table_name, columns, types);
-	if (bytes_sql.empty()) {
-		return false;
+	if (row_bytes.IsValid()) {
+		// the size of the table bounds its rows in constant time
+		auto table = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()) + "." +
+		             SQLQuotedIdentifier::ToString(inlined_table_name);
+		filter = StringUtil::Format(" WHERE (SELECT pg_table_size(%s::regclass)) > %llu", SQLString::ToString(table),
+		                            page_bytes / (MAX_EXPANSION + row_bytes.GetIndex() / MIN_STORED_ROW_BYTES + 1));
 	}
-	auto table = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()) + "." +
-	             SQLQuotedIdentifier::ToString(inlined_table_name);
-	auto fitting_table_size = bytes / (MAX_EXPANSION + row_bytes.GetIndex() / MIN_STORED_ROW_BYTES + 1);
-	// the size of the table bounds its rows in constant time, the lengths are read without a value stored out of line
-	auto remote_query =
-	    StringUtil::Format("SELECT CASE WHEN pg_table_size(%s::regclass) <= %llu THEN TRUE ELSE (%s) <= %llu END",
-	                       SQLString::ToString(table), fitting_table_size, bytes_sql, bytes);
-	auto result = DuckLakeMetadataManager::Query(PostgresQuery(remote_query));
-	if (result->HasError()) {
-		return false;
-	}
-	for (auto &row : *result) {
-		return !row.IsNull(0) && row.GetValue<bool>(0);
-	}
-	return false;
+	// the lengths are read without a value stored out of line
+	return GetRemoteInlinedDataSize("postgres_query", inlined_table_name, columns, types, page_bytes, filter);
 }
 
 bool PostgresMetadataManager::ProbeMetadataColumns() {

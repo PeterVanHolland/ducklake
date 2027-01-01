@@ -31,12 +31,45 @@ INSERT INTO dl.large SELECT {i}, repeat('A', 1048576);
 
 endloop
 
-# a vector of these values takes less than a quarter of the limit
+# the rows of each of these tables take a few pages
 statement ok
 CREATE TABLE dl.medium (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 2000);
 
 statement ok
 INSERT INTO dl.medium SELECT i, repeat('A', 4000) FROM range(2000) t(i);
+
+# the deleted rows in front of a page do not count for it
+statement ok
+DELETE FROM dl.medium WHERE id < 500;
+
+statement ok
+CREATE TABLE dl.lists (id INTEGER, c INTEGER[]) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.lists SELECT i, list_transform(range(8000), lambda x: x % 10) FROM range(150) t(i);
+
+# one row is 50 times larger than the others
+statement ok
+CREATE TABLE dl.one_larger (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 100000);
+
+statement ok
+INSERT INTO dl.one_larger SELECT i, CASE WHEN i = 50000 THEN repeat('A', 1800) ELSE md5(i::VARCHAR) END
+FROM range(100000) t(i);
+
+foreach table large_rows updated_rows
+
+statement ok
+CREATE TABLE dl.{table} (id INTEGER, c VARCHAR, b BLOB) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.{table} SELECT i, repeat('A', 30720), CASE WHEN i % 3 > 0 THEN repeat('B', 15360)::BLOB END
+FROM range(300) t(i);
+
+endloop
+
+# the new versions stand behind the other rows
+statement ok
+UPDATE dl.updated_rows SET c = repeat('C', 30720) WHERE id % 10 = 3;
 
 # a reattach checkpoints the inlined rows before the limit is set
 statement ok
@@ -60,7 +93,7 @@ ab-d
 statement ok
 CALL disable_logging()
 
-# the catalog knows that the small rows fit, no statement reads their keys or measures a first row
+# the catalog knows that the small rows fit, no statement reads their keys
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
 ----
@@ -85,6 +118,31 @@ SELECT count(*) > 2 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_mat
 ----
 true
 
+foreach table large_rows updated_rows
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query IIII
+SELECT count(*), sum(length(c)), count(b), sum(octet_length(b)) FROM dl.{table}
+----
+300	9216000	200	3072000
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) < 10 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
+----
+true
+
+endloop
+
+foreach table medium lists one_larger
+
 statement ok
 CALL truncate_duckdb_logs()
 
@@ -92,15 +150,16 @@ statement ok
 CALL enable_logging('DuckLakeMetadata', storage => 'memory')
 
 query II
-SELECT count(*), sum(length(c)) FROM dl.medium
+SELECT count(*) = max(id) - min(id) + 1, min(length(c::VARCHAR)) > 0 FROM dl.{table}
 ----
-2000	8000000
+true	true
 
 statement ok
 CALL disable_logging()
 
-# the first rows are read one per statement, ranges follow
 query I
-SELECT count(*) < 100 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
+SELECT count(*) < 10 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
 ----
 true
+
+endloop

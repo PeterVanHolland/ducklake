@@ -232,6 +232,7 @@ onlyif step=after
 query TTI
 CALL ducklake_flush_inlined_data('dev')
 ----
+main	t	0
 
 statement ok
 INSERT INTO flush_reads

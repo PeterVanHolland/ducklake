@@ -836,7 +836,7 @@ struct RESTCompactionResult {
 	optional_idx files_processed;
 	//! For `merge_adjacent` and `rewrite_delete`: the number of files that were written.
 	optional_idx files_created;
-	//! For `flush_inlined_data`: the number of rows that were written to files.
+	//! For `flush_inlined_data`: the number of inlined rows written to data files, 0 when only deletions were flushed.
 	optional_idx rows_flushed;
 };
 

@@ -460,10 +460,11 @@ BEGIN
 statement ok
 PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev')
 
-query TTI
+query TTI rowsort
 EXECUTE flush_t
 ----
 main	t	1
+main	u	0
 
 statement ok
 COMMIT
@@ -513,6 +514,7 @@ PREPARE flush_t AS SELECT * FROM ducklake_flush_inlined_data('dev', table_name =
 query TTI
 EXECUTE flush_t
 ----
+main	t	0
 
 statement ok
 COMMIT

@@ -83,6 +83,7 @@ include test/template/branch_lake_state.test_template
 query TTI
 SELECT * FROM ducklake_flush_inlined_data('lake') ORDER BY table_name
 ----
+main	big	0
 main	ins	2
 main	upd	4
 

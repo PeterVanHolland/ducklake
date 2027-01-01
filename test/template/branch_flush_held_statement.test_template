@@ -54,10 +54,11 @@ DELETE FROM w.n WHERE i = 51
 statement ok
 SET VARIABLE files = (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 
-# it answers no row and writes one delete file
+# it lists the table without flushed rows and writes one delete file
 query TTI
 SELECT * FROM ducklake_flush_inlined_data('w')
 ----
+main	n	0
 
 query I
 SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -416,6 +417,7 @@ onlyif event=rebase
 query TTI
 SELECT * FROM ducklake_flush_inlined_data('again')
 ----
+main	n	0
 
 onlyif event=rebase
 query IT

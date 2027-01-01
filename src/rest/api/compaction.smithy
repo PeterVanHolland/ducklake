@@ -69,7 +69,7 @@ structure CompactionResult {
     /// For `merge_adjacent` and `rewrite_delete`: the number of files that were written.
     files_created: UInt64
 
-    /// For `flush_inlined_data`: the number of rows that were written to files.
+    /// For `flush_inlined_data`: the number of inlined rows written to data files, 0 when only deletions were flushed.
     rows_flushed: UInt64
 }
 

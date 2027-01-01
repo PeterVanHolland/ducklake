@@ -1,0 +1,59 @@
+# name: test/sql/catalog/nested_schema/nested_sort_key_attach_name.test
+# description: A sort key that calls a macro of a nested schema keeps the name of its lake
+# group: [nested_schema]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/nested_sort_key_name', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE SCHEMA dl.parent
+
+statement ok
+CREATE SCHEMA dl.parent.child
+
+statement ok
+CREATE SCHEMA dl.child
+
+statement ok
+CREATE MACRO dl.parent.child.sort_key(x) AS -x
+
+statement ok
+CREATE MACRO dl.child.sort_key(x) AS x
+
+statement ok
+CREATE TABLE dl.t (i INTEGER) SORTED BY (dl.parent.child.sort_key(i))
+
+statement ok
+CREATE TABLE dl.a (i INTEGER)
+
+statement ok
+ALTER TABLE dl.a SET SORTED BY (dl.parent.child.sort_key(i))
+
+statement ok
+INSERT INTO dl.t VALUES (2), (3), (1)
+
+statement ok
+INSERT INTO dl.a VALUES (2), (3), (1)
+
+query I
+SELECT i FROM dl.t
+----
+3
+2
+1
+
+query I
+SELECT i FROM dl.a
+----
+3
+2
+1

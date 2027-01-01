@@ -1124,6 +1124,7 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 		ThrowUnsupportedOnBranch("schema changes");
 	}
 	auto &create_info = op.info->Base();
+	DuckLakeTableEntry::StripCatalogFromSortKeys(context, *this, create_info);
 	auto &columns = create_info.columns;
 	auto &duck_transaction = DuckLakeTransaction::Get(context, *this);
 	auto &duck_schema = op.schema.Cast<DuckLakeSchemaEntry>();

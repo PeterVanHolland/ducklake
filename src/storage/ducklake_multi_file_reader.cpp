@@ -683,14 +683,25 @@ const DuckLakeTableEntry &DuckLakeMultiFileReader::GetTableWhenAdded(optional_id
 		return read_info.table;
 	}
 	auto &catalog = transaction->GetCatalog();
+	if (read_info.chain) {
+		auto branch_id = read_info.chain->OwnerOf(added_snapshot.GetIndex());
+		if (!catalog.AttachedChain().Contains(branch_id, added_snapshot.GetIndex())) {
+			// a commit of another branch is only picked when its table has the columns of this one
+			by_name = true;
+			return read_info.table;
+		}
+	}
 	lock_guard<mutex> guard(schema_versions_lock);
 	if (!schema_versions_loaded) {
 		schema_versions = transaction->GetMetadataManager().GetSchemaVersionBeginSnapshots(read_info.table_id);
 		if (!transaction->ChangesMade()) {
 			// the rows are committed
 			for (auto &version : schema_versions) {
-				catalog.CacheSchemaVersionRowSnapshot(read_info.table_id, version.second,
-				                                      DuckLakeSnapshot(version.first, version.second, 0, 0));
+				if (version.second.IsValid()) {
+					auto schema_version = version.second.GetIndex();
+					catalog.CacheSchemaVersionRowSnapshot(read_info.table_id, schema_version,
+					                                      DuckLakeSnapshot(version.first, schema_version, 0, 0));
+				}
 			}
 		}
 		schema_versions_loaded = true;
@@ -701,10 +712,14 @@ const DuckLakeTableEntry &DuckLakeMultiFileReader::GetTableWhenAdded(optional_id
 		return read_info.table;
 	}
 	version--;
-	auto table_entry = schema_version_tables.find(version->second);
+	if (!version->second.IsValid()) {
+		return read_info.table;
+	}
+	auto schema_version = version->second.GetIndex();
+	auto table_entry = schema_version_tables.find(schema_version);
 	if (table_entry == schema_version_tables.end()) {
-		auto version_table = catalog.GetTableAtSchemaVersion(*transaction, read_info.table_id, version->second);
-		table_entry = schema_version_tables.emplace(version->second, version_table).first;
+		auto version_table = catalog.GetTableAtSchemaVersion(*transaction, read_info.table_id, schema_version);
+		table_entry = schema_version_tables.emplace(schema_version, version_table).first;
 	}
 	auto table = table_entry->second;
 	if (!table) {

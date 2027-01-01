@@ -128,7 +128,7 @@ private:
 	//! The schema versions of the table by their begin snapshots
 	mutex schema_versions_lock;
 	bool schema_versions_loaded = false;
-	map<idx_t, idx_t> schema_versions;
+	map<idx_t, optional_idx> schema_versions;
 	//! The table at each schema version that a file without a mapping was added at
 	unordered_map<idx_t, optional_ptr<DuckLakeTableEntry>> schema_version_tables;
 };

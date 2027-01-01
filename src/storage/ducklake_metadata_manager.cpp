@@ -3831,16 +3831,20 @@ vector<DuckLakeMacroImplementation> DuckLakeMetadataManager::LoadMacroImplementa
 	return result;
 }
 
-map<idx_t, idx_t> DuckLakeMetadataManager::GetSchemaVersionBeginSnapshots(TableIndex table_id) {
-	auto query = StringUtil::Format("SELECT begin_snapshot, MAX(schema_version) FROM "
+map<idx_t, optional_idx> DuckLakeMetadataManager::GetSchemaVersionBeginSnapshots(TableIndex table_id) {
+	auto query = StringUtil::Format("SELECT begin_snapshot, MAX(schema_version), COUNT(*) FROM "
 	                                "{METADATA_CATALOG}.ducklake_schema_versions "
 	                                "WHERE table_id = %d%s GROUP BY begin_snapshot",
 	                                table_id.index, SchemaVersionsLineageFilter(""));
 	auto result = Query(query);
 	result->ThrowIfError("Failed to get the schema versions of a table from DuckLake: ");
-	map<idx_t, idx_t> begin_snapshots;
+	map<idx_t, optional_idx> begin_snapshots;
 	for (auto &row : *result) {
-		begin_snapshots[row.GetValue<idx_t>(0)] = row.GetValue<idx_t>(1);
+		auto &schema_version = begin_snapshots[row.GetValue<idx_t>(0)];
+		// the migration of DuckDB 1.5.1 gave the versions of a table one begin, so none of them is known to hold a file
+		if (row.GetValue<idx_t>(2) == 1) {
+			schema_version = row.GetValue<idx_t>(1);
+		}
 	}
 	return begin_snapshots;
 }

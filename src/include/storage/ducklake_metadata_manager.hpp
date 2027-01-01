@@ -629,8 +629,8 @@ public:
 	                                    optional_ptr<const DuckLakeBranchChain> read_chain = nullptr);
 	//! Forgets the memoized rewrite snapshots, as an expiry of the transaction removes some of them
 	void ClearRewriteSnapshotsMemo();
-	//! The schema versions of a table by their begin snapshots
-	virtual map<idx_t, idx_t> GetSchemaVersionBeginSnapshots(TableIndex table_id);
+	//! The schema versions of a table by their begin snapshots, unset where several versions share a begin
+	virtual map<idx_t, optional_idx> GetSchemaVersionBeginSnapshots(TableIndex table_id);
 	virtual vector<DuckLakeFileListExtendedEntry>
 	GetExtendedFilesForTable(DuckLakeTableEntry &table, DuckLakeSnapshot snapshot,
 	                         const FilterPushdownInfo *filter_info = nullptr,

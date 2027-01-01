@@ -1,0 +1,44 @@
+# name: test/sql/quack/revert_default_order.test
+# description: a revert behind another one when the Quack server sets default_order to DESC
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/revert_default_order',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'SET GLOBAL default_order = ''DESC''')
+
+statement ok
+CALL ducklake_revert('lake', 3)
+
+# this call reads the revert above and the snapshot in front of it
+statement ok
+CALL ducklake_revert('lake', 2)
+
+query I
+SELECT count(*) FROM lake.t
+----
+0
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')

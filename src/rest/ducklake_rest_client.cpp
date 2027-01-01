@@ -1,4 +1,5 @@
 #include "rest/ducklake_rest_client.hpp"
+#include "rest/ducklake_rest_arrow.hpp"
 #include "rest/ducklake_rest_multipart.hpp"
 
 #include "duckdb/common/error_data.hpp"
@@ -138,6 +139,10 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 	for (auto &route : response.endpoints) {
 		endpoints.insert(route);
 	}
+	features.clear();
+	for (auto &feature : response.features) {
+		features.insert(feature);
+	}
 	prefix = GetProperty("prefix", prefix);
 	// a catalog at a branch returns its name, a catalog at main and a server that knows no branches return none
 	if (!StringUtil::CIEquals(response.branch_name, branch_name)) {
@@ -196,8 +201,12 @@ RESTHttpResponse DuckLakeRESTClient::Call(const string &endpoint, const string &
 		}
 		body = multipart.Finish(request_content_type);
 	}
+	string accept = "multipart/mixed";
+	if (HasFeature(REST_FEATURE_VARIANT_BYTES)) {
+		accept += string(";") + REST_ACCEPT_VARIANT_BYTES;
+	}
 	auto status = Send(route.method, target, body, idempotent, response, result.content_type,
-	                   "multipart/mixed, application/json;q=0.9", request_content_type);
+	                   accept + ", application/json;q=0.9", request_content_type);
 	if (status != 200) {
 		RESTErrorResponse error;
 		try {

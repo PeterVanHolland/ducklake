@@ -871,8 +871,7 @@
         "test/sql/storage/types/variant/variant_shredding_omit_untyped.test",
         "test/parquet/variant/variant_json_copy.test",
         "test/sql/function/variant/variant_extract_string_shredded.test",
-        "test/sql/function/variant/variant_structure.test",
-        "test/sql/function/variant/variant_value.test"
+        "test/sql/function/variant/variant_structure.test"
       ]
     },
     {

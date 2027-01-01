@@ -185,7 +185,8 @@ plans a table scan. Serve that catalog with `inlined_data_path` set to a private
 server and readable by its workers. On a local filesystem the directory must already exist. The files
 are private to the server's filesystem user, which must be able to read them on the workers as well.
 The server writes a fresh Arrow IPC stream for the projected inline rows of that scan. Publication is
-disabled by default. An encrypted DuckLake cannot publish these unencrypted streams.
+disabled by default. An encrypted DuckLake cannot publish these unencrypted streams. The stream holds
+`VARIANT` columns as variant bytes only if the `Accept` header of the request asks for them, see [Arrow](#arrow).
 
 Request JSON if the planning client must never receive inline values. Require `published_inlined_data`
 on the first response, including scans with zero inline rows. Older servers can ignore an unknown request
@@ -278,6 +279,16 @@ end snapshot is `NULL`. Types that Arrow does not have are
 DuckDB (e.g. `uuid`, `int128`, `timetz`, `geometry`, `variant`). The table is part of the response if the table has
 inlined data, also if it has no rows. The table of an `insert_rows` request has the columns of the table.
 
+The `variant` extension type is the Parquet Variant, which keeps the scale of a decimal but not its width: a
+`DECIMAL(18, 9)` in a `VARIANT` is read back with the width of its digits. A server with the feature `variant_bytes` in
+its `config` also reads and sends `VARIANT` columns as variant bytes, which keep the width. A client asks for them with
+the parameter `variant=ducklake` in its `Accept` header (`Accept: multipart/mixed;variant=ducklake`), and can send the
+rows of an `insert_rows` request as variant bytes without asking. The field of such a column, or of a `VARIANT` inside a
+struct, a list or a map, is binary and has the extension name `ducklake.variant`. Its values are the metadata and the
+value of a Parquet Variant, followed by one byte per decimal with its width. The decimals are in depth first order, with
+the fields of an object ordered by key. A value without these bytes is read like the `variant` extension type. The
+`VARIANT` fields inside one column are all of the same type.
+
 ## Specification
 
 The API is specified as a [Smithy](https://smithy.io) model in `src/rest/api/*.smithy`: the `DuckLake` service, an
@@ -323,7 +334,8 @@ Returns how a client connects to a catalog of the server. This is the first requ
 The client merges the properties of the response with its own: the `defaults` are used unless the client has a
 value of its own, and the `overrides` are used whatever the client has. The `prefix` override is the prefix of the
 catalog in the URLs of all other requests. The `endpoints` are the requests that the server supports, as the method and
-the path without prefix (e.g. `GET /v1/snapshots`).
+the path without prefix (e.g. `GET /v1/snapshots`), and the `features` are the optional parts of the API that it
+supports.
 
 A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
 a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
@@ -347,6 +359,7 @@ Response:
 | `defaults` | object of `string` (default `{}`) | Properties that the client uses if it has no value for them. |
 | `overrides` | object of `string` (default `{}`) | Properties that the client uses instead of its own values, e.g. `prefix`. |
 | `endpoints` | list of `string` (default `[]`) | The requests that the server supports. |
+| `features` | list of `string` (default `[]`) | The optional parts of the API that the server supports, see the Arrow section for `variant_bytes`. |
 | `branch_name` | `string` (optional) | The name of the branch that the catalog is attached at, absent for `main`. A client that named a branch does not connect unless the response has it. |
 | `catalog_token` | `string` (optional) | Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`. A client returns it with every read of a snapshot, scan, request for changes and commit. |
 

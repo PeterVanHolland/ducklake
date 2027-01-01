@@ -41,6 +41,10 @@ public:
 	//! The value of a property: the value of the server if it overrides it, the client value if it has one, else the
 	//! default
 	string GetProperty(const string &name, const string &client_value = string()) const;
+	//! Whether the server supports an optional part of the API
+	bool HasFeature(const string &name) const {
+		return features.count(name) > 0;
+	}
 	//! Identifies the DuckLake and the branch that the client connected to, empty for main
 	const string &CatalogToken() const {
 		return catalog_token;
@@ -81,6 +85,8 @@ private:
 	unique_ptr<RESTPathMapper> path_mapper;
 	//! The requests that the server supports, as the method and the path, unknown before Discover
 	unordered_set<string> endpoints;
+	//! The optional parts of the API that the server supports, unknown before Discover
+	unordered_set<string> features;
 	map<string, string> defaults;
 	map<string, string> overrides;
 	//! The URL of the server and the prefix of the catalog on the server, which is the path of the URL

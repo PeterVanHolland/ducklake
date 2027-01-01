@@ -1,5 +1,6 @@
 #include "rest/ducklake_rest_server.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "rest/ducklake_rest_arrow.hpp"
 #include "rest/ducklake_rest_arrow_responses.hpp"
 #include "rest/ducklake_rest_catalog_changes.hpp"
 #include "rest/ducklake_rest_filters.hpp"
@@ -159,6 +160,7 @@ RESTConfigResponse DuckLakeRESTEndpoints::Config(DuckLakeRESTRequest &request, c
 	for (auto &route : DuckLakeRESTAPI::GetRoutes()) {
 		result.endpoints.push_back(route.method + " " + route.path);
 	}
+	result.features.push_back(REST_FEATURE_VARIANT_BYTES);
 	if (request.catalog->OnBranch()) {
 		// a catalog at a branch answers the request that names its branch, main in any case names none
 		auto &served = request.catalog->AttachedBranchName();
@@ -468,6 +470,7 @@ ReadInlinedRows(DuckLakeRESTRequest &request, DuckLakeTableEntry &table, DuckLak
 		return nullptr; // LCOV_EXCL_LINE: the first inlined table creates the collection
 	}
 	result->rows = RESTRows(std::move(collection));
+	result->rows.variant_bytes = request.accepts_variant_bytes;
 	return result;
 }
 

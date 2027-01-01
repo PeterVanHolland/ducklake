@@ -22,7 +22,7 @@ string WriteInlinedRows(ClientContext &context, const RESTInlinedRows &rows) {
 	for (auto &column : rows.columns) {
 		names.push_back(column.name);
 	}
-	return RESTArrow::Write(context, names, *rows.rows.rows);
+	return RESTArrow::Write(context, names, *rows.rows.rows, rows.rows.variant_bytes);
 }
 
 unique_ptr<RESTInlinedRows> ReadInlinedRows(ClientContext &context, const shared_ptr<const string> &body,
@@ -178,12 +178,12 @@ void DuckLakeRESTSerializer::AddParts<RESTCommitTransactionRequest>(ClientContex
 		if (request.type != RESTInsertRowsRequest::TYPE) {
 			continue;
 		}
-		auto &rows = *request.Cast<RESTInsertRowsRequest>().rows.rows;
+		auto &rows = request.Cast<RESTInsertRowsRequest>().rows;
 		vector<string> names;
-		for (idx_t column = 0; column < rows.ColumnCount(); column++) {
+		for (idx_t column = 0; column < rows.rows->ColumnCount(); column++) {
 			names.push_back("column" + to_string(column));
 		}
-		parts.push_back({"rows." + to_string(i), RESTArrow::Write(context, names, rows)});
+		parts.push_back({"rows." + to_string(i), RESTArrow::Write(context, names, *rows.rows, rows.variant_bytes)});
 	}
 }
 

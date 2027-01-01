@@ -47,6 +47,8 @@ struct RESTRows {
 
 	unique_ptr<ColumnDataCollection> owned_rows;
 	optional_ptr<ColumnDataCollection> rows;
+	//! Whether the VARIANT columns of the rows are sent as variant bytes
+	bool variant_bytes = false;
 };
 
 //===--------------------------------------------------------------------===//

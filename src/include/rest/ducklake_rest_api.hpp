@@ -1133,6 +1133,8 @@ struct RESTConfigResponse {
 	map<string, string> overrides;
 	//! The requests that the server supports.
 	vector<string> endpoints;
+	//! The optional parts of the API that the server supports, see the Arrow section for `variant_bytes`.
+	vector<string> features;
 	//! The name of the branch that the catalog is attached at, absent for `main`.
 	string branch_name;
 	//! Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.

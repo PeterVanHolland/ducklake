@@ -372,6 +372,7 @@ int32_t DuckLakeRESTServer::HandleRequest(const RESTRoute &route, optional_ptr<c
 		// lists are Arrow, unless the request asks for JSON only
 		context.accepts_arrow =
 		    accept.empty() || accept.find("multipart/mixed") != string::npos || accept.find("*/*") != string::npos;
+		context.accepts_variant_bytes = accept.find(REST_ACCEPT_VARIANT_BYTES) != string::npos;
 		bool group_commit = route.endpoint == "group_commit_transaction";
 		if (group_commit || route.endpoint == "commit_transaction") {
 			// the commit runs after the queued ones, so that its metadata transaction sees what they published

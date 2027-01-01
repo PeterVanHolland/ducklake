@@ -13,7 +13,8 @@ use ducklake.rest.codegen#noPrefix
 /// The client merges the properties of the response with its own: the `defaults` are used unless the client has a
 /// value of its own, and the `overrides` are used whatever the client has. The `prefix` override is the prefix of the
 /// catalog in the URLs of all other requests. The `endpoints` are the requests that the server supports, as the method and
-/// the path without prefix (e.g. `GET /v1/snapshots`).
+/// the path without prefix (e.g. `GET /v1/snapshots`), and the `features` are the optional parts of the API that it
+/// supports.
 ///
 /// A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
 /// a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
@@ -43,6 +44,9 @@ operation Config {
 
         /// The requests that the server supports.
         endpoints: StringList = []
+
+        /// The optional parts of the API that the server supports, see the Arrow section for `variant_bytes`.
+        features: StringList = []
 
         /// The name of the branch that the catalog is attached at, absent for `main`.
         /// A client that named a branch does not connect unless the response has it.

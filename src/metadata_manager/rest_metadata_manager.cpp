@@ -12,6 +12,7 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "common/ducklake_types.hpp"
+#include "rest/ducklake_rest_arrow.hpp"
 #include "rest/ducklake_rest_catalog_changes.hpp"
 #include "rest/ducklake_rest_filters.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
@@ -1147,6 +1148,8 @@ void RESTMetadataManager::AddInserts(const TransactionChangeInformation &transac
 			auto &request = AddRequest<RESTInsertRowsRequest>(requests);
 			request.table_id = table_id;
 			request.rows = RESTRows(*inlined_data.data);
+			// an older server stores variant bytes as a BLOB
+			request.rows.variant_bytes = GetClient().HasFeature(REST_FEATURE_VARIANT_BYTES);
 			if (inlined_data.HasPreservedRowIds()) {
 				request.row_ids = inlined_data.row_ids;
 			}

@@ -1820,6 +1820,7 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCon
 	result.Add("defaults", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.defaults));
 	result.Add("overrides", RESTWriteValue<RESTDictCodec<RESTStringCodec>>(writer, value.overrides));
 	result.Add("endpoints", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.endpoints));
+	result.Add("features", RESTWriteValue<RESTListCodec<RESTStringCodec>>(writer, value.features));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "branch_name", value.branch_name,
 	                                   !RESTIsNull(value.branch_name));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
@@ -1834,6 +1835,7 @@ RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "defaults", result.defaults);
 	RESTReadOptional<RESTDictCodec<RESTStringCodec>>(in, "overrides", result.overrides);
 	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "endpoints", result.endpoints);
+	RESTReadOptional<RESTListCodec<RESTStringCodec>>(in, "features", result.features);
 	RESTReadOptional<RESTStringCodec>(in, "branch_name", result.branch_name);
 	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
 	return result;

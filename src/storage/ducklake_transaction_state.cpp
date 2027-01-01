@@ -6629,7 +6629,9 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 			                                    (can_retry && DuckLakeTransaction::RetryOnError(error.RawMessage())));
 			// a rejection is an answer of the catalog: it rolled back, so nothing was published
 			bool rejected = retryable || context.is_catalog_rejection(error.RawMessage());
-			bool publication_unknown = commit_sent && (!rejected || CommitMayHaveBeenPublished(error));
+			// the name of an invalidated database that ended the COMMIT can hold a word of a conflict
+			bool invalidated = StringUtil::Contains(error.RawMessage(), "has been invalidated because");
+			bool publication_unknown = commit_sent && (!rejected || invalidated || CommitMayHaveBeenPublished(error));
 			if (publication_unknown) {
 				// sent and not rejected, as after a lost connection: the commit may have been published
 				ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);

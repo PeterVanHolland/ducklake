@@ -1,0 +1,82 @@
+# name: test/sql/quack/server_immediate_mode_invalidated_database.test
+# description: a commit does not open an invalidated database of a Quack server with immediate_transaction_mode
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# these rows are in a data file
+statement ok
+INSERT INTO dl.t SELECT range FROM range(100, 120)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
+
+statement ok
+CALL quack_query_by_name('meta', 'ATTACH ''ducklake:{DATA_PATH}/{BASE_TEST_NAME}_other.db'' AS other
+    (DATA_PATH ''{DATA_PATH}/{BASE_TEST_NAME}_other_files'', METADATA_CATALOG ''other_meta'')')
+
+# a failed checkpoint invalidates the metadata database of the other DuckLake
+foreach setting immediate_transaction_mode=true auto_checkpoint_skip_wal_threshold=0 wal_autocheckpoint_entries=1 debug_checkpoint_abort=''before_truncate''
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL {setting}')
+
+endloop
+
+statement error
+CALL quack_query_by_name('meta', 'CREATE TABLE other_meta.x (i INTEGER)')
+----
+Checkpoint failed for database
+
+foreach setting debug_checkpoint_abort=''none'' wal_autocheckpoint_entries=0
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL {setting}')
+
+endloop
+
+# the server runs this commit
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT (SELECT list(i) FROM dl.t WHERE i < 100),
+       (SELECT count(*) FROM dl.snapshots() WHERE changes::VARCHAR LIKE '%inlined_insert%')
+----
+[1]	1
+
+# the client sends the other commits in batches of its own
+statement ok
+CREATE TABLE dl.n AS SELECT 2 AS i
+
+statement ok
+DELETE FROM dl.t WHERE i = 100
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+INSERT INTO dev.t VALUES (3)
+
+query IIII
+SELECT (SELECT sum(i) FROM dl.t), (SELECT sum(i) FROM dl.n), (SELECT sum(i) FROM dev.t),
+       (SELECT count(*) FROM dl.snapshots())
+----
+2091	2	2193	8

@@ -30,6 +30,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/unordered_map.hpp"
 
@@ -695,6 +696,10 @@ void DuckLakeUtil::SetExtensionSetting(ClientContext &context, const string &nam
 		// LCOV_EXCL_STOP
 	}
 	PhysicalSet::SetExtensionVariable(context, option, SetScope::SESSION, value);
+}
+
+void DuckLakeUtil::DisableImmediateTransactions(ClientContext &context) {
+	Settings::Set<ImmediateTransactionModeSetting>(context, SetScope::SESSION, Value::BOOLEAN(false));
 }
 
 using config_option_parser_t = string (*)(ClientContext &context, const string &option, const Value &val);

@@ -131,6 +131,8 @@ public:
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
 	//! Sets an extension setting of the session, if the extension that defines it is loaded
 	static void SetExtensionSetting(ClientContext &context, const string &name, const Value &value);
+	//! Keeps a global immediate_transaction_mode from opening the databases that the context does not use
+	static void DisableImmediateTransactions(ClientContext &context);
 
 	static string ParseConfigOptionValue(ClientContext &context, const string &option, const Value &val);
 	static void ValidateConfigOptionScope(const string &option, bool has_schema, bool has_table);

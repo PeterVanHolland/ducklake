@@ -426,7 +426,8 @@
     {
       "reason": "A Quack client stages the commit of the statement and the server commits it without the debug setting, so the statement succeeds.",
       "paths": [
-        "test/sql/transaction/commit_unknown_publication_internal_error.test"
+        "test/sql/transaction/commit_unknown_publication_internal_error.test",
+        "test/sql/transaction/commit_unknown_publication_invalidated_database.test"
       ]
     },
     {

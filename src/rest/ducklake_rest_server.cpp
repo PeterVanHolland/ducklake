@@ -130,6 +130,7 @@ void DuckLakeRESTCommitQueue::Submit(DuckLakeRESTPendingCommit &commit, idx_t ho
 DuckLakeRESTRequest::DuckLakeRESTRequest(DatabaseInstance &db, const string &catalog_name,
                                          DuckLakeRESTRequestContext request_context)
     : DuckLakeRESTRequestContext(std::move(request_context)), connection(db) {
+	DuckLakeUtil::DisableImmediateTransactions(*connection.context);
 	connection.BeginTransaction();
 	auto &context = *connection.context;
 	auto &entry = Catalog::GetCatalog(context, Identifier(catalog_name));

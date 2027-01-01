@@ -1,0 +1,49 @@
+# name: test/sql/rest/rest_immediate_mode_invalidated_database.test
+# description: With immediate_transaction_mode the requests of a REST server do not open a database that was invalidated
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_other.db' AS other (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_other_files',
+    METADATA_CATALOG 'other_meta')
+
+statement ok rest_db:rest_server_con
+SET immediate_transaction_mode = true
+
+# a failed checkpoint invalidates the metadata database of the other DuckLake
+statement ok rest_db:rest_server_con
+SET auto_checkpoint_skip_wal_threshold = 0
+
+statement ok rest_db:rest_server_con
+SET wal_autocheckpoint_entries = 1
+
+statement ok rest_db:rest_server_con
+SET debug_checkpoint_abort = 'before_truncate'
+
+statement error rest_db:rest_server_con
+CREATE TABLE other_meta.x (i INTEGER)
+----
+Checkpoint failed for database
+
+statement ok rest_db:rest_server_con
+SET debug_checkpoint_abort = 'none'
+
+statement ok rest_db:rest_server_con
+SET wal_autocheckpoint_entries = 0
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT (SELECT list(i) FROM dl.t), (SELECT count(*) FROM dl.snapshots() WHERE changes::VARCHAR LIKE '%insert%')
+----
+[1]	1
+
+include test/template/rest_teardown.test_template

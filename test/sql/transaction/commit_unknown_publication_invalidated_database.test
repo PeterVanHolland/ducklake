@@ -1,0 +1,37 @@
+# name: test/sql/transaction/commit_unknown_publication_invalidated_database.test
+# description: a stored commit whose error names an invalidated database is not sent again, whatever that name holds
+# group: [transaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+SET ducklake_max_retry_count = 1
+
+# the catalog stores the commit before this error ends it, no database of this name is attached
+statement ok
+SET ducklake_debug_commit_reply_error = 'Database "unique_a" has been invalidated because checkpointing failed.'
+
+statement error
+INSERT INTO dl.t VALUES (1)
+----
+It is unknown whether the transaction was committed
+
+statement ok
+RESET ducklake_debug_commit_reply_error
+
+query I
+SELECT list(i) FROM dl.t
+----
+[1]

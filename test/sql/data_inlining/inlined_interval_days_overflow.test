@@ -1,0 +1,96 @@
+# name: test/sql/data_inlining/inlined_interval_days_overflow.test
+# description: inlined rows refuse intervals whose days do not fit in Parquet, so the catalog can still be flushed
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/inlined_interval_days_overflow')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER, iv INTERVAL);
+
+statement ok
+CREATE TABLE lake.u (j INTEGER);
+
+statement error
+INSERT INTO lake.t VALUES (1, INTERVAL '2147483647 days' + INTERVAL '1200 hours');
+----
+Cannot write the interval 2147483647 days 1200:00:00 to Parquet, as its days plus the whole days of its time exceed
+
+# this time is the last that fits in 32 bits of milliseconds and stays out of the days
+statement ok
+INSERT INTO lake.t VALUES (2, INTERVAL '2147483647 days' + INTERVAL '1193:02:47.295');
+
+# the 50 whole days of this time bring the days to their limit
+statement ok
+INSERT INTO lake.t VALUES (3, INTERVAL '2147483597 days' + INTERVAL '1200 hours');
+
+statement error
+INSERT INTO lake.t VALUES (4, INTERVAL '2147483598 days' + INTERVAL '1200 hours');
+----
+Cannot write the interval 2147483598 days 1200:00:00 to Parquet
+
+statement error
+UPDATE lake.t SET iv = iv + INTERVAL '1 millisecond' WHERE i = 2;
+----
+Cannot write the interval 2147483647 days 1193:02:47.296 to Parquet
+
+statement ok
+CREATE TABLE lake.n (i INTEGER, s STRUCT(iv INTERVAL), l INTERVAL[], m MAP(INTERVAL, INTERVAL));
+
+statement error
+INSERT INTO lake.n (s) VALUES ({'iv': INTERVAL '2147483647 days' + INTERVAL '1200 hours'});
+----
+Cannot write the interval 2147483647 days 1200:00:00 to Parquet
+
+statement error
+INSERT INTO lake.n (l) VALUES ([INTERVAL '1 day', INTERVAL '2147483647 days' + INTERVAL '1200 hours']);
+----
+Cannot write the interval 2147483647 days 1200:00:00 to Parquet
+
+statement error
+INSERT INTO lake.n (m) VALUES (MAP {INTERVAL '2147483647 days' + INTERVAL '1200 hours': INTERVAL '1 day'});
+----
+Cannot write the interval 2147483647 days 1200:00:00 to Parquet
+
+statement error
+INSERT INTO lake.n (m) VALUES (MAP {INTERVAL '1 day': INTERVAL '2147483647 days' + INTERVAL '1200 hours'});
+----
+Cannot write the interval 2147483647 days 1200:00:00 to Parquet
+
+statement ok
+INSERT INTO lake.n SELECT 1, {'iv': iv}, [iv], MAP {iv: iv} FROM lake.t WHERE i = 3;
+
+statement ok
+INSERT INTO lake.u VALUES (10);
+
+statement ok
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+CHECKPOINT lake
+
+query III
+SELECT (SELECT count(*) FROM ducklake_list_files('lake', 'u')), (SELECT count(*) FROM ducklake_list_files('lake', 't')),
+       (SELECT count(*) FROM ducklake_list_files('lake', 'n'))
+----
+1	1	1
+
+query II
+SELECT i, iv = INTERVAL '2147483647 days' + INTERVAL '1193:02:47.295' FROM lake.t ORDER BY i
+----
+2	true
+3	false
+
+query IIII
+SELECT t.iv = INTERVAL '2147483597 days' + INTERVAL '1200 hours', s.iv = t.iv, l[1] = t.iv, m[t.iv] = t.iv
+FROM lake.n JOIN lake.t ON (t.i = 3)
+----
+true	true	true	true

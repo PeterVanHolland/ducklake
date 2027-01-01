@@ -277,6 +277,12 @@ struct DuckLakeClientQuery {
 	idx_t query = MAXIMUM_QUERY_ID;
 };
 
+//! The tables that a query of a client scans
+struct DuckLakeStatementScans {
+	DuckLakeClientQuery query;
+	set<TableIndex> tables;
+};
+
 //! Holds the per-transaction mutable change state (new/dropped/renamed catalog entries, local file
 //! changes, flushed inlined tables) and owns the Commit() loop that flushes them into the metadata
 //! database. Owned by DuckLakeTransaction via a back-reference.
@@ -589,7 +595,7 @@ public:
 	vector<FlushedInlinedTableInfo> flushed_inlined_tables;
 	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush and its data files
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
-	//! Whether the transaction planned a flush through an attach at a branch
+	//! Whether the transaction ran a flush through an attach at a branch
 	bool holds_branch_flush = false;
 	//! Whether the transaction listed a table of the attached branch
 	bool holds_branch_listing = false;
@@ -660,6 +666,8 @@ public:
 	string pick_function;
 	//! The queries that bound a function or scan a pick or a revert shares no statement with, one a client, by its name
 	map<string, vector<DuckLakeClientQuery>> queries_without_pick;
+	//! The scans of the last query of each client, one note a client
+	vector<DuckLakeStatementScans> statement_scans;
 	//! The id that the commit attempt gives the first branch it creates
 	idx_t next_branch_id = DConstants::INVALID_INDEX;
 	//! The snapshot key that the commit attempt takes for every branch it drops or retires, by the id of the branch

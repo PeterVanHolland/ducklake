@@ -859,6 +859,19 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 }
 
+unique_ptr<LogicalOperator> PlanExecutedFunction(TableIndex table_index, TableFunction function,
+                                                 unique_ptr<FunctionData> bind_data, vector<LogicalType> types,
+                                                 vector<Identifier> names) {
+	auto column_count = names.size();
+	auto get = make_uniq<LogicalGet>(table_index, BoundTableFunction(std::move(function)), std::move(bind_data),
+	                                 std::move(types), std::move(names));
+	auto &column_ids = get->GetMutableColumnIds();
+	for (idx_t i = 0; i < column_count; i++) {
+		column_ids.emplace_back(i);
+	}
+	return std::move(get);
+}
+
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
                                                DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
                                                const vector<Identifier> &names, vector<LogicalType> types) {
@@ -907,13 +920,7 @@ unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, Ta
 	}
 	TableFunction function("ducklake_rest_compaction", {}, RESTCompactionExecute, nullptr, DuckLakeRunOnceState::Init);
 	auto bind_data = make_uniq<RESTCompactionBindData>(ducklake_catalog, std::move(request), flush);
-	auto get = make_uniq<LogicalGet>(bind_index, BoundTableFunction(std::move(function)), std::move(bind_data),
-	                                 std::move(types), names);
-	auto &column_ids = get->GetMutableColumnIds();
-	for (idx_t i = 0; i < names.size(); i++) {
-		column_ids.emplace_back(i);
-	}
-	return std::move(get);
+	return PlanExecutedFunction(bind_index, std::move(function), std::move(bind_data), std::move(types), names);
 }
 
 static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableFunctionBindInput &input,

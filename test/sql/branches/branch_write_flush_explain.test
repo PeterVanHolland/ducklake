@@ -1,0 +1,128 @@
+# name: test/sql/branches/branch_write_flush_explain.test
+# description: EXPLAIN and PREPARE of a flush on a branch write nothing, the flush writes where its statement runs
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 10)
+
+# main writes one data file of twenty rows
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100, 120)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# dev inlines two rows and a deletion on the data file of main
+statement ok
+INSERT INTO dev.t VALUES (1), (2)
+
+statement ok
+DELETE FROM dev.t WHERE i = 100
+
+include test/template/branch_lake_state.test_template
+
+statement ok
+EXPLAIN CALL ducklake_flush_inlined_data('dev')
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+2	1
+
+statement ok
+PREPARE flush AS SELECT * FROM ducklake_flush_inlined_data('dev')
+
+statement ok
+EXPLAIN EXECUTE flush
+
+statement ok
+DESCRIBE SELECT * FROM ducklake_flush_inlined_data('dev')
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+3	1
+
+# a statement that fails behind its flush leaves no file
+statement error
+SELECT CASE WHEN c >= 0 THEN error('behind the flush') END
+FROM (SELECT count(*) AS c FROM ducklake_flush_inlined_data('dev'))
+----
+behind the flush
+
+include test/template/branch_lake_state.test_template
+
+query II
+SELECT count(*), count(DISTINCT (meta, files)) FROM lake_state
+----
+4	1
+
+# a transaction that holds a change explains the flush and commits the change alone
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dev.t VALUES (3)
+
+statement ok
+EXPLAIN CALL ducklake_flush_inlined_data('dev')
+
+statement ok
+COMMIT
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+1	0
+
+query TTI
+EXECUTE flush
+----
+main	t	3
+
+query II
+SELECT (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')),
+       (SELECT count(*) FROM meta.ducklake_delete_file)
+----
+3	1
+
+query I
+SELECT sum(i) FROM dev.t
+----
+2096
+
+# an EXPLAIN ANALYZE runs the flush
+statement ok
+DELETE FROM dev.t WHERE i = 101
+
+statement ok
+EXPLAIN ANALYZE SELECT * FROM ducklake_flush_inlined_data('dev')
+
+query I
+SELECT count(*) FROM meta.ducklake_inlined_delete_1 WHERE branch_id = 1
+----
+0
+
+query I
+SELECT sum(i) FROM dev.t
+----
+1995
+
+include test/template/branch_write_invariants.test_template

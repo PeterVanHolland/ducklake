@@ -157,7 +157,7 @@ EXPLAIN SELECT * FROM ducklake_flush_inlined_data('lake') f, ducklake_cherry_pic
 ----
 ducklake_cherry_pick: not beside ducklake_flush_inlined_data, call it in a statement of its own
 
-# a PREPARE plans nothing and binds the flush, which writes its delete files there as on main, so it is rolled back
+# a PREPARE plans nothing and binds the flush, which writes no delete file there
 statement ok
 BEGIN
 

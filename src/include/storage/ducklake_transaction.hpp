@@ -392,11 +392,14 @@ public:
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);
 	bool InlinedTableFlushed(const Identifier &table_name);
+	//! Notes that the running query of the client scans the table
+	void RegisterStatementScan(ClientContext &context, TableIndex table_id);
+	bool StatementScans(ClientContext &context, TableIndex table_id);
 	//! Marks the inlined file deletions of the table flushed up to the snapshot, on a branch those of the data files
 	void MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,
 	                                     set<DataFileIndex> data_files = {});
 	bool InlinedFileDeletionsFlushed(TableIndex table_id);
-	//! Marks that the transaction plans a flush through an attach at a branch, a flush that is not alone is refused
+	//! Marks that the transaction runs a flush through an attach at a branch, a flush that is not alone is refused
 	void MarkBranchFlush(ClientContext &context);
 	bool HoldsBranchFlush();
 	//! Marks that the running query lists a table of the attached branch, a listing behind a flush is refused
@@ -490,8 +493,6 @@ public:
 	void CheckPickedSource(const DuckLakePickedCommit &commit);
 	//! Notes that the client plans a call of the function, fails in a shared transaction or while a noted query runs
 	void PlanPickAlone(ClientContext &context, const string &function_name);
-	//! Whether a query that planned a cherry pick or a revert still runs in this transaction
-	bool QueryPlannedPick();
 	//! Notes that the client bound a function or a scan, its query fails while another client runs a pick or a revert
 	void BindWithoutPick(ClientContext &context, const string &function_name);
 	//! Whether the error refuses a function or a scan because a cherry pick or a revert runs beside it
@@ -712,6 +713,8 @@ private:
 	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables
 	mutex flushed_inlined_lock;
+	//! The connections that share a transaction bind their scans in parallel
+	mutex statement_scans_lock;
 	//! The delete and insert actions of a MERGE finalize in parallel
 	mutex delete_attempted_lock;
 	//! The tag functions of one statement execute in parallel

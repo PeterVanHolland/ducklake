@@ -1,0 +1,227 @@
+# name: test/sql/migration/postgres_migration_open_transaction.test
+# description: an attach that migrates gives up when another client holds a metadata table in an open transaction
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS migration_open_transaction CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/migration_open_transaction', METADATA_SCHEMA 'migration_open_transaction',
+DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+# the migration to 2.0 converts no inlined rows, the flush writes the row to a file
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+# another client reads the snapshot table and keeps its transaction open
+statement ok holder
+BEGIN
+
+query I holder
+SELECT * FROM postgres_query('pg', 'SELECT count(*) > 0 FROM migration_open_transaction.ducklake_snapshot')
+----
+true
+
+# the first rename of the migration cannot lock the table
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+----
+another client holds it
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT value FROM migration_open_transaction.ducklake_metadata
+WHERE key = ''version''')
+----
+1.1
+
+# the catalog is as it was and other clients use it
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (METADATA_SCHEMA 'migration_open_transaction')
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+statement ok holder
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+query I
+SELECT * FROM postgres_query('pg', 'SELECT value <> ''1.1'' FROM migration_open_transaction.ducklake_metadata
+WHERE key = ''version''')
+----
+true
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA migration_open_transaction CASCADE')
+
+# one attempt is enough for the other steps
+statement ok
+SET ducklake_max_retry_count = 0
+
+# a table that only the second batch of the migration alters
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/migration_open_transaction', METADATA_SCHEMA 'migration_open_transaction',
+DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok holder
+BEGIN
+
+query I holder
+SELECT * FROM postgres_query('pg', 'SELECT count(*) > 0 FROM migration_open_transaction.ducklake_table')
+----
+true
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+----
+another client holds it
+
+statement ok holder
+COMMIT
+
+# the next attach finishes the migration
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT i FROM dl.t
+----
+42
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA migration_open_transaction CASCADE')
+
+# the version row of a 0.4 catalog, which has the tables of 1.0
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/migration_open_transaction', METADATA_SCHEMA 'migration_open_transaction',
+DUCKLAKE_VERSION '1.0')
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'UPDATE migration_open_transaction.ducklake_metadata SET value = ''0.4''
+WHERE key = ''version''')
+
+statement ok holder
+BEGIN
+
+statement ok holder
+CALL postgres_execute('pg', 'UPDATE migration_open_transaction.ducklake_metadata SET value = value
+WHERE key = ''version''')
+
+statement error
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+----
+another client holds it
+
+statement ok holder
+COMMIT
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA migration_open_transaction CASCADE')
+
+# the transaction of a migrating attach waits for locks again afterwards, here until its statement timeout
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/migration_open_transaction', METADATA_SCHEMA 'migration_open_transaction',
+DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t AS SELECT 42 AS i
+
+statement ok
+CALL ducklake_flush_inlined_data('dl')
+
+statement ok
+DETACH dl
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c statement_timeout=2000''' AS dl
+(METADATA_SCHEMA 'migration_open_transaction', AUTOMATIC_MIGRATION TRUE)
+
+statement ok holder
+BEGIN
+
+statement ok holder
+CALL postgres_execute('pg', 'LOCK TABLE migration_open_transaction.ducklake_table_stats IN ACCESS EXCLUSIVE MODE')
+
+statement error
+SELECT i FROM dl.t
+----
+statement timeout
+
+statement ok
+ROLLBACK
+
+statement ok holder
+COMMIT
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA migration_open_transaction CASCADE')

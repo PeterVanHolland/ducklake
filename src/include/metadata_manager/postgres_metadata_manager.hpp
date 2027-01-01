@@ -55,6 +55,10 @@ public:
 	                                        const vector<string> &created_files) override;
 	bool ProbeMetadataColumns() override;
 	string ConfigOptionLockSql() const override;
+	void PrepareMigration() override;
+	void FinishMigration() override;
+	void MigrateV04() override;
+	string MigrationErrorHint(const string &message) const override;
 	string BoundedLockWaitSql(const string &statements) const override;
 	string RowCompanionRenameSql(const string &kind) const override;
 
@@ -94,6 +98,8 @@ protected:
 private:
 	//! The raw error of the last query of Execute, empty where it succeeded
 	string executed_error;
+	//! Whether a migration has limited the lock waits of the metadata transaction
+	bool limits_lock_waits = false;
 };
 
 } // namespace duckdb

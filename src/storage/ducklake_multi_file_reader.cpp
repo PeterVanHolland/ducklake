@@ -90,24 +90,16 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns, 
 	}
 }
 
-static bool IsNullList(const LogicalType &type) {
-	return type.id() == LogicalTypeId::LIST && ListType::GetChildType(type).id() == LogicalTypeId::SQLNULL;
-}
-
+//! DuckDB cannot remap a map whose key has the type NULL in a file
 static bool IsNullKeyMap(const LogicalType &type) {
 	return type.id() == LogicalTypeId::MAP && MapType::KeyType(type).id() == LogicalTypeId::SQLNULL;
 }
 
-//! DuckDB 2.0 cannot remap a list whose elements have the type NULL in a file, or a map whose key has it
-static bool IsCastAsWhole(const LogicalType &type) {
-	return IsNullList(type) || IsNullKeyMap(type);
-}
-
-//! The columns of the file, at one level, that hold such a list or map
+//! The columns of the file, at one level, that hold such a map
 static vector<reference<MultiFileColumnDefinition>> ColumnsToCastAsWhole(vector<MultiFileColumnDefinition> &columns) {
 	vector<reference<MultiFileColumnDefinition>> result;
 	for (auto &col : columns) {
-		if (TypeVisitor::Contains(col.type, IsCastAsWhole)) {
+		if (TypeVisitor::Contains(col.type, IsNullKeyMap)) {
 			result.push_back(col);
 		}
 	}
@@ -115,7 +107,7 @@ static vector<reference<MultiFileColumnDefinition>> ColumnsToCastAsWhole(vector<
 }
 
 static bool TryMapAsWhole(MultiFileColumnDefinition &global_column, MultiFileColumnDefinition &local_column) {
-	if (!IsCastAsWhole(local_column.type)) {
+	if (!IsNullKeyMap(local_column.type)) {
 		return false;
 	}
 	// without the children on both sides the mapper references the column and casts it

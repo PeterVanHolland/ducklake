@@ -23,8 +23,6 @@ public:
 
 	//! Makes a copy register every file that it creates
 	static void Track(CopyFunction &function);
-	//! Keeps a file that is about to be created out of the orphan cleanup, a rollback does not remove it
-	static void Keep(ClientContext &context, const string &file_path);
 	//! Keeps files that exist already, after an orphan cleanup that is removing files is done with them
 	static void KeepExisting(ClientContext &context, const vector<string> &file_paths);
 	//! Makes KeepExisting wait while the orphan cleanup chooses and removes its files

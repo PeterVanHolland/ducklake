@@ -23,14 +23,12 @@ public:
 
 	//! Makes a copy register every file that it creates
 	static void Track(CopyFunction &function);
-	//! Keeps a file that is about to be created out of the orphan cleanup, a rollback does not remove it
-	static void Keep(ClientContext &context, const string &file_path);
 	//! Stops tracking files that a transaction holds
 	static void Release(ClientContext &context, const vector<string> &file_names);
 	//! Adds the files that the statements of the database are writing
 	static void GetPendingFiles(DatabaseInstance &db, vector<string> &result);
 
-	//! A rollback removes the files of copies, a rollback and a commit forget the kept files
+	//! A rollback removes the files, a commit forgets them
 	void TransactionRollback(MetaTransaction &transaction, ClientContext &context,
 	                         optional_ptr<ErrorData> error) override;
 	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override;
@@ -45,8 +43,6 @@ private:
 	mutex lock;
 	//! The files of copies, which a rollback removes
 	unordered_set<string> files;
-	//! The other files that statements are writing
-	unordered_set<string> kept_files;
 	//! Whether the database lists the state
 	bool listed = false;
 };

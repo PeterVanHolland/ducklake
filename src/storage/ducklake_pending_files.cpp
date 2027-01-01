@@ -73,12 +73,6 @@ shared_ptr<DuckLakePendingFiles> DuckLakePendingFiles::GetState(ClientContext &c
 	return state;
 }
 
-void DuckLakePendingFiles::Keep(ClientContext &context, const string &file_path) {
-	auto state = GetState(context);
-	lock_guard<mutex> guard(state->lock);
-	state->kept_files.insert(file_path);
-}
-
 void DuckLakePendingFiles::GetPendingFiles(DatabaseInstance &db, vector<string> &result) {
 	auto states = db.GetObjectCache().Get<DuckLakePendingFileStates>(DuckLakePendingFileStates::KEY);
 	if (!states) {
@@ -87,7 +81,6 @@ void DuckLakePendingFiles::GetPendingFiles(DatabaseInstance &db, vector<string> 
 	for (auto &state : states->GetStates()) {
 		lock_guard<mutex> guard(state->lock);
 		result.insert(result.end(), state->files.begin(), state->files.end());
-		result.insert(result.end(), state->kept_files.begin(), state->kept_files.end());
 	}
 }
 
@@ -110,7 +103,6 @@ void DuckLakePendingFiles::Release(ClientContext &context, const vector<string> 
 	lock_guard<mutex> guard(state->lock);
 	for (auto &file_name : file_names) {
 		state->files.erase(file_name);
-		state->kept_files.erase(file_name);
 	}
 }
 
@@ -121,7 +113,6 @@ void DuckLakePendingFiles::TransactionRollback(MetaTransaction &transaction, Cli
 		lock_guard<mutex> guard(lock);
 		pending_files.assign(files.begin(), files.end());
 		files.clear();
-		kept_files.clear();
 	}
 	if (pending_files.empty()) {
 		return;
@@ -144,7 +135,6 @@ void DuckLakePendingFiles::TransactionRollback(MetaTransaction &transaction, Cli
 void DuckLakePendingFiles::TransactionCommit(MetaTransaction &transaction, ClientContext &context) {
 	lock_guard<mutex> guard(lock);
 	files.clear();
-	kept_files.clear();
 }
 
 } // namespace duckdb

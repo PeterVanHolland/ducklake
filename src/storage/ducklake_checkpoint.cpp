@@ -2,6 +2,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -13,16 +14,23 @@
 namespace duckdb {
 
 void DuckLakeTransactionManager::Checkpoint(ClientContext &context, bool force) {
+	// The maintenance connection does not inherit the caller's transaction.
+	DuckLakeTableFunctionUtil::VerifyTransactionWritable(context, ducklake_catalog);
 	auto conn = make_uniq<Connection>(ducklake_catalog.GetDatabase());
+	// the steps name the catalog, and its name can come to stand for another attach while they run
+	auto &registered_state = conn->context->GetContext().GetRegisteredState();
+	registered_state.GetOrCreate<DuckLakeCheckpointState>(DuckLakeCheckpointState::KEY, ducklake_catalog);
 	DuckLakeUtil::CopyExtensionSettings(context, *conn->context);
 	// the errors of the steps become part of the CHECKPOINT error, which a global SET errors_as_json would nest
 	Settings::Set<ErrorsAsJSONSetting>(*conn->context, SetScope::SESSION, Value::BOOLEAN(false));
 	auto transaction = Transaction::TryGet(context, db);
-	if (transaction && transaction->Cast<DuckLakeTransaction>().GetCommitInfo().is_commit_info_set) {
+	if (transaction) {
 		// the steps commit on their own connection, with the commit message of the transaction of the CHECKPOINT
-		auto &commit_info = transaction->Cast<DuckLakeTransaction>().GetCommitInfo();
-		conn->context->registered_state->Insert(DuckLakeConnectionCommitInfo::KEY,
-		                                        make_shared_ptr<DuckLakeConnectionCommitInfo>(commit_info));
+		auto commit_info = transaction->Cast<DuckLakeTransaction>().GetCommitInfo();
+		if (commit_info.is_commit_info_set) {
+			registered_state.Insert(DuckLakeConnectionCommitInfo::KEY,
+			                        make_shared_ptr<DuckLakeConnectionCommitInfo>(commit_info));
+		}
 	}
 	// 1. We first flush inlined data, since these can generate many files, which would be important for compaction
 	// 2. We expire snapshots since these can create more compaction opportunities.

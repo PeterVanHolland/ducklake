@@ -279,6 +279,8 @@ public:
 	shared_ptr<DatabaseFilePathManager> IsolatedPathManager() {
 		return isolated_path_manager;
 	}
+	//! Whether a server opened the database for itself
+	static bool IsIsolated(DatabaseInstance &db);
 	//! Registers a database file that a database of a server is about to attach. Throws if another database of a
 	//! server or the database that started the server has it and one of the two writes it. Does nothing for a
 	//! database that no server opened for itself

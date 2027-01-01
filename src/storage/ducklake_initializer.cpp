@@ -342,8 +342,12 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 	if (!catalog.VerifySwitchBranch(context)) {
 		const string attach_query =
 		    "ATTACH OR REPLACE {METADATA_PATH} AS {METADATA_CATALOG_NAME_IDENTIFIER}" + GetAttachOptions();
+		const bool isolated = DuckLakeRESTServerRegistry::IsIsolated(*context.db);
 		auto access_mode = AccessMode::AUTOMATIC;
-		auto metadata_file = MetadataDatabaseFile(transaction, attach_query, access_mode);
+		string metadata_file;
+		if (isolated) {
+			metadata_file = MetadataDatabaseFile(transaction, attach_query, access_mode);
+		}
 		if (!metadata_file.empty()) {
 			// the database of a REST server does not open a file that the database that started the server writes
 			DuckLakeRESTServerRegistry::RegisterIsolatedFile(*context.db, metadata_file, catalog.MetadataDatabaseName(),
@@ -352,14 +356,16 @@ void DuckLakeInitializer::AttachMetadata(DuckLakeTransaction &transaction) {
 		auto result = transaction.GetMetadataManager().AttachMetadata(attach_query);
 		result->ThrowIfError("Failed to attach DuckLake MetaData \"" + catalog.MetadataDatabaseName() +
 		                     "\" at path + \"" + catalog.MetadataPath() + "\"");
-		auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
-		auto stored_path = metadata_database.StoredPath();
-		if (!metadata_file.empty() && stored_path.empty()) {
-			// DuckDB found another format in the file and keeps no database file open
-			DuckLakeRESTServerRegistry::ReleaseIsolatedFiles(*context.db);
-		} else {
-			D_ASSERT(stored_path == metadata_file);
-			D_ASSERT(access_mode != AccessMode::READ_ONLY || metadata_database.IsReadOnly());
+		if (isolated) {
+			auto &metadata_database = transaction.GetMetadataCatalog().GetAttached();
+			auto stored_path = metadata_database.StoredPath();
+			if (!metadata_file.empty() && stored_path.empty()) {
+				// DuckDB found another format in the file and keeps no database file open
+				DuckLakeRESTServerRegistry::ReleaseIsolatedFiles(*context.db);
+			} else {
+				D_ASSERT(stored_path == metadata_file);
+				D_ASSERT(access_mode != AccessMode::READ_ONLY || metadata_database.IsReadOnly());
+			}
 		}
 	}
 	bool opened = standing.lock().get() != &transaction.GetMetadataCatalog().GetAttached();

@@ -771,6 +771,10 @@ static shared_ptr<DatabaseInstance> OpenIsolatedDuckLake(ClientContext &context,
 	return db.instance;
 }
 
+bool DuckLakeRESTServerRegistry::IsIsolated(DatabaseInstance &db) {
+	return db.GetObjectCache().Get<DuckLakeRESTIsolatedDatabase>(DuckLakeRESTIsolatedDatabase::ObjectType()) != nullptr;
+}
+
 void DuckLakeRESTServerRegistry::RegisterIsolatedFile(DatabaseInstance &db, const string &path, const Identifier &name,
                                                       AccessMode access_mode) {
 	auto isolated = db.GetObjectCache().Get<DuckLakeRESTIsolatedDatabase>(DuckLakeRESTIsolatedDatabase::ObjectType());

@@ -244,13 +244,16 @@ string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values,
 	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
 	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
 	// a subquery without references to the file is evaluated once
-	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
+	auto sorted_list = StringUtil::Format("ARRAY(SELECT pg_catalog.UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
 	                                      StringUtil::Join(constants, ", "), list_type);
 	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
-	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	auto position =
+	    StringUtil::Format("pg_catalog.WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	auto at_most = BoundsOperator("<=");
+	auto at_least = BoundsOperator(">=");
 	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
-	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
-	                          position, min_value);
+	return StringUtil::Format("%s %s %s AND %s %s %s OR (%s)[%s] %s %s", min_value, at_most, constants[0], max_value,
+	                          at_least, constants[0], sorted_list, position, at_least, min_value);
 }
 
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
@@ -531,7 +534,8 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
-	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
+	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key " + BoundsOperator("=") +
+	       " 'version' AND scope IS NULL;\n";
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
@@ -678,7 +682,8 @@ ROLLBACK TO SAVEPOINT before_insert)",
 			return SQLString::ToString(StringUtil::GetFileName(path));
 		});
 		// Postgres before version 14 hashes the rows of VALUES, but compares every value of an IN list
-		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (VALUES (" + names + "))";
+		is_created_file = "pg_catalog.regexp_replace(path, '^.*[/\\\\]', '') " + BoundsOperator("=") +
+		                  " ANY (VALUES (" + names + "))";
 	}
 	// the changes of the newest snapshot of a branch are never deleted, a file that another writer adds has a name map
 	auto read_commit = StringUtil::Format(R"(
@@ -717,6 +722,10 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
+	// the catalog version as TEXT, since Postgres prefers what a user defined for VARCHAR
+	remote_query = StringUtil::Replace(remote_query, "{METADATA_CATALOG}.ducklake_metadata",
+	                                   "(SELECT key::TEXT AS key, value::TEXT AS value "
+	                                   "FROM {METADATA_CATALOG}.ducklake_metadata) AS ducklake_metadata");
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

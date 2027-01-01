@@ -7564,9 +7564,9 @@ DuckLakeMetadataManager::MoveInlinedTablesSql(const DuckLakeBranchMerge &merge,
 		                              MovedSnapshotColumn(col_names.begin_snapshot.GetIdentifierName(), merge));
 		updates += StringUtil::Format(
 		    "UPDATE {METADATA_CATALOG}.ducklake_inlined_data_tables SET branch_id = %llu, table_name = %s, "
-		    "schema_version = %llu%s WHERE branch_id = %llu AND table_name = %s;\n",
+		    "schema_version = %llu%s WHERE branch_id = %llu AND table_name %s %s;\n",
 		    merge.moved_to, SQLString(table_name.GetIdentifierName()), schema_version,
-		    MovedSnapshotColumn("begin_snapshot", merge), merge.branch.branch_id,
+		    MovedSnapshotColumn("begin_snapshot", merge), merge.branch.branch_id, BoundsOperator("="),
 		    SQLString(table.table_name.GetIdentifierName()));
 	}
 	MarkPendingCacheClear();

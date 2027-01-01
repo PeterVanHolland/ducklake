@@ -47,6 +47,9 @@ without one (`http://localhost:8181`).
 A catalog that is attached at a branch is served like any other, under a prefix of its own, see [Branches](#branches).
 A catalog that is attached `READ_ONLY` or at a snapshot takes no commit.
 
+The catalog of a server can be on another server (`ducklake:rest:`). Such a server passes the requests for snapshots,
+scans and change feeds on to that server and returns its answers, so the pages of a scan are the pages of that server.
+
 `ducklake_rest_request(listen_uri, method, path, body)` sends a GET or POST request (the method is case-insensitive)
 to a server and returns the status code, the response and its content type, which is useful to explore the API.
 The request asks for JSON; the `accept` option sets

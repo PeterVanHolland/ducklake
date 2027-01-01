@@ -677,6 +677,8 @@ private:
 	//! What the commit attempt expires, what the statements expired for the first attempt
 	DuckLakeExpiry ExpiredSnapshotsForCommit(idx_t attempt, idx_t latest_snapshot_id);
 	bool ChangesMadeBesidesExpiry() const;
+	//! Whether this transaction created, changed or dropped a snapshot tag or a branch
+	bool HasSnapshotTagChanges() const;
 	//! Whether the commit holds a change besides the branches it merges or rebases and the snapshots it expires
 	bool CommitChangesMade() const;
 	//! Whether this transaction added a name map

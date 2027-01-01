@@ -1119,12 +1119,21 @@ map<SchemaIndex, unique_ptr<DuckLakeCatalogSet>> &DuckLakeTransaction::GetNewMac
 }
 
 bool DuckLakeTransaction::ChangesMade() const {
-	return ChangesMadeBesidesExpiry() || ExpiresSnapshotsOnCommit();
+	if (ChangesMadeBesidesExpiry()) {
+		return true;
+	}
+	// an expiry function beside the caller adds its criteria under this lock
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return ExpiresSnapshotsOnCommit();
 }
 
 bool DuckLakeTransaction::HasPendingWrites() {
+	// the changes stand under a lock of their own, which an expiry holds while it takes this one
+	if (ChangesMade()) {
+		return true;
+	}
 	lock_guard<mutex> guard(maintenance_lock);
-	return ChangesMade() || !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
+	return !config_option_undo.empty() || !expiry_filters.empty() || expired_in_metadata_transaction ||
 	       !cleaned_up_files.empty() || !state->flushed_inlined_tables.empty() ||
 	       !state->unlisted_file_deletions.empty();
 }
@@ -1165,14 +1174,19 @@ bool DuckLakeTransaction::HasNewNameMaps() const {
 	return !new_name_maps.name_maps.empty();
 }
 
+bool DuckLakeTransaction::HasSnapshotTagChanges() const {
+	lock_guard<mutex> guard(snapshot_tag_lock);
+	return !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() || !state->new_branches.empty() ||
+	       !state->dropped_branches.empty();
+}
+
 bool DuckLakeTransaction::ChangesMadeBesidesExpiry() const {
 	return CommitChangesMade() || !state->merged_branches.empty() || !state->rebased_branches.empty();
 }
 
 bool DuckLakeTransaction::CommitChangesMade() const {
 	return state->SchemaChangesMade() || state->local_changes.HasChanges() || !state->dropped_files.empty() ||
-	       HasNewNameMaps() || !state->new_snapshot_tags.empty() || !state->dropped_snapshot_tags.empty() ||
-	       !state->new_branches.empty() || !state->dropped_branches.empty() || metadata_manager->HasPendingChanges();
+	       HasNewNameMaps() || HasSnapshotTagChanges() || metadata_manager->HasPendingChanges();
 }
 
 bool DuckLakeTransaction::ChangesMadeBesidesMerges() const {

@@ -160,6 +160,14 @@ FROM ducklake_rest_request('{rest_server}', 'GET', '/v1/tables/2/columns-when-ad
 ----
 200	false	0	4	[]
 
+# a request with the token of another DuckLake or branch
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'GET',
+    '/v1/tables/2/columns-when-added?snapshot_id=6&catalog_token=other', '')
+----
+400
+
 # the server still knows the earlier columns when the snapshots are expired
 statement ok rest_db:rest_server_con
 CALL ducklake_expire_snapshots('rest_lake', older_than => now())

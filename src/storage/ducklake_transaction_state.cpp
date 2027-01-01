@@ -136,8 +136,23 @@ void DuckLakeTransactionState::CleanupFiles() {
 		return;
 	}
 	// remove any files that were written
-	local_changes.CleanupFiles(db);
+	if (local_changes.HasChanges()) {
+		RunFileCleanup([&](FileSystem &fs) { local_changes.CleanupFiles(fs); });
+	}
 	RemoveMergedFiles();
+}
+
+void DuckLakeTransactionState::RunFileCleanup(const std::function<void(FileSystem &)> &cleanup) {
+	auto settings_source = file_settings_source ? file_settings_source() : nullptr;
+	if (!settings_source) {
+		cleanup(FileSystem::GetFileSystem(db));
+		return;
+	}
+	Connection cleanup_connection(db);
+	DuckLakeUtil::CopyExtensionSettings(*settings_source, *cleanup_connection.context);
+	// a secret lookup needs a transaction
+	cleanup_connection.context->RunFunctionInTransaction(
+	    [&]() { cleanup(FileSystem::GetFileSystem(*cleanup_connection.context)); });
 }
 
 void DuckLakeTransactionState::AddDataChanges(TransactionChangeInformation &changes,
@@ -1106,11 +1121,15 @@ void DuckLakeTransactionState::KeepMergedFiles() {
 }
 
 void DuckLakeTransactionState::RemoveMergedFiles() {
-	auto &fs = FileSystem::GetFileSystem(db);
-	// only the committing thread changes the list, the files stay listed until they are gone
-	for (const auto &file_name : merged_files) {
-		fs.TryRemoveFile(file_name);
+	if (merged_files.empty()) {
+		return;
 	}
+	RunFileCleanup([&](FileSystem &fs) {
+		// only the committing thread changes the list, the files stay listed until they are gone
+		for (const auto &file_name : merged_files) {
+			fs.TryRemoveFile(file_name);
+		}
+	});
 	KeepMergedFiles();
 }
 

@@ -544,6 +544,8 @@ public:
 	static DuckLakeMacroInfo GetMacroInfo(const MacroCatalogEntry &macro_entry);
 
 	void CleanupFiles();
+	//! Removes files with the settings of the session, without one with those of the instance
+	void RunFileCleanup(const std::function<void(FileSystem &)> &cleanup);
 
 	//! Fails when commit information is required and was not set
 	static void EnsureCommitInfoProvided(bool required, const DuckLakeSnapshotCommit &commit_info);
@@ -561,6 +563,8 @@ public:
 	string data_path;
 	string separator;
 	DuckLakeSnapshotCommit commit_info;
+	//! Gives the context that supplies the settings for the cleanup of files
+	std::function<shared_ptr<ClientContext>()> file_settings_source;
 	//! The files of the transaction belong to a client, which removes them itself if the commit fails
 	//! Its commit starts from the snapshot of the client, so even the first attempt checks for conflicts
 	bool files_owned_by_client = false;

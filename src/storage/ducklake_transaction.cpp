@@ -110,8 +110,7 @@ bool LocalTableChanges::HasChanges() const {
 	return !changes.empty();
 }
 
-void LocalTableChanges::CleanupFiles(DatabaseInstance &db) {
-	auto &fs = FileSystem::GetFileSystem(db);
+void LocalTableChanges::CleanupFiles(FileSystem &fs) {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		auto &table_changes = entry.second;
@@ -875,6 +874,14 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 		starting_context = client->shared_from_this();
 		base_context = client->base_context;
 	}
+	state->file_settings_source = [this]() {
+		auto session = starting_context.lock();
+		if (!session && connection) {
+			// the session has ended, the connection has a copy of its settings
+			session = connection->context;
+		}
+		return session;
+	};
 }
 
 DuckLakeTransaction::~DuckLakeTransaction() {
@@ -1026,9 +1033,9 @@ void DuckLakeTransaction::Rollback() {
 			}
 			throw;
 		}
-		connection.reset();
 	}
 	state->CleanupFiles();
+	connection.reset();
 	state->local_changes.Clear();
 	state->new_snapshot_tags.clear();
 	state->dropped_snapshot_tags.clear();

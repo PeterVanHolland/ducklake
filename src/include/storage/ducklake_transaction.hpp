@@ -152,7 +152,7 @@ public:
 	void Clear();
 	bool HasChanges() const;
 	LocalTableChangeIterationHelper Changes() const;
-	void CleanupFiles(DatabaseInstance &db);
+	void CleanupFiles(FileSystem &fs);
 	void CleanupFiles(ClientContext &context, TableIndex table_id);
 	//! Forgets the changes of a table, the files stay
 	void Forget(TableIndex table_id);

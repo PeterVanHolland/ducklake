@@ -6,6 +6,12 @@
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/types/blob.hpp"
+#include "duckdb/common/types/variant.hpp"
+#include "duckdb/function/scalar/variant_utils.hpp"
+#include "duckdb/main/error_manager.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -1022,7 +1028,7 @@ DuckLakeInsertPipeline DuckLakeInsert::PlanInsertPipeline(ClientContext &context
                                                           const ColumnList &columns, const Identifier &table_name,
                                                           optional_ptr<DuckLakeSort> sort_data, bool sort_on_insert,
                                                           idx_t data_inlining_row_limit) {
-	DuckLakeInsertPipeline result {plan, nullptr, false};
+	DuckLakeInsertPipeline result {DuckLakeVerifyStrings::Plan(planner, columns, table_name, plan), nullptr, false};
 	if (sort_data && sort_on_insert) {
 		PlanInsertSort(context, planner, result, schema, columns, table_name, *sort_data);
 	}
@@ -1089,6 +1095,222 @@ OperatorResultType DuckLakeVerifyNotNull::Execute(ExecutionContext &context, Dat
 
 string DuckLakeVerifyNotNull::GetName() const {
 	return "DUCKLAKE_VERIFY_NOT_NULL";
+}
+
+DuckLakeVerifyStrings::DuckLakeVerifyStrings(PhysicalPlan &physical_plan, PhysicalOperator &child,
+                                             Identifier table_name, vector<pair<idx_t, Identifier>> columns)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, child.types, child.estimated_cardinality),
+      table_name(std::move(table_name)), columns(std::move(columns)) {
+	children.push_back(child);
+}
+
+PhysicalOperator &DuckLakeVerifyStrings::Plan(PhysicalPlanGenerator &planner, const ColumnList &table_columns,
+                                              const Identifier &table_name, PhysicalOperator &plan) {
+	vector<pair<idx_t, Identifier>> columns;
+	for (auto &col : table_columns.Physical()) {
+		if (TypeVisitor::Contains(col.Type(), LogicalTypeId::VARCHAR) ||
+		    TypeVisitor::Contains(col.Type(), LogicalTypeId::VARIANT)) {
+			columns.emplace_back(col.Physical().index, col.Name());
+		}
+	}
+	if (columns.empty()) {
+		return plan;
+	}
+	return planner.Make<DuckLakeVerifyStrings>(plan, table_name, std::move(columns));
+}
+
+static bool IsInvalidString(const string_t &value, string_t &invalid) {
+	// a string is ASCII when none of its bytes has the high bit
+	static constexpr uint64_t HIGH_BITS = 0x8080808080808080ULL;
+	auto data = const_data_ptr_cast(value.GetData());
+	auto size = value.GetSize();
+	if (value.IsInlined()) {
+		static_assert(string_t::INLINE_BYTES == sizeof(uint64_t) + sizeof(uint32_t), "inlined bytes of a string");
+		if (((Load<uint64_t>(data) & HIGH_BITS) | (Load<uint32_t>(data + sizeof(uint64_t)) & HIGH_BITS)) == 0) {
+			return false;
+		}
+	} else if (size >= sizeof(uint64_t)) {
+		// eight bytes at a time, the last eight on their own
+		auto bytes = Load<uint64_t>(data + size - sizeof(uint64_t));
+		for (idx_t i = 0; i + sizeof(uint64_t) <= size; i += sizeof(uint64_t)) {
+			bytes |= Load<uint64_t>(data + i);
+		}
+		if ((bytes & HIGH_BITS) == 0) {
+			return false;
+		}
+	}
+	if (Utf8Proc::IsValid(value.GetData(), size)) {
+		return false;
+	}
+	invalid = value;
+	return true;
+}
+
+//! Finds a VARCHAR among the first rows of a vector of strings that is not valid UTF-8
+static bool FindInvalidString(Vector &vector, idx_t count, string_t &invalid) {
+	if (vector.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		count = MinValue<idx_t>(count, 1);
+	} else if (vector.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		// a dictionary whose strings are all valid needs no look at the rows
+		auto dictionary_size = DictionaryVector::DictionarySize(vector);
+		if (dictionary_size.IsValid() && dictionary_size.GetIndex() <= count &&
+		    !FindInvalidString(DictionaryVector::Child(vector), dictionary_size.GetIndex(), invalid)) {
+			return false;
+		}
+	}
+	UnifiedVectorFormat format;
+	vector.ToUnifiedFormat(count, format);
+	auto strings = UnifiedVectorFormat::GetData<string_t>(format);
+	for (idx_t i = 0; i < count; i++) {
+		auto idx = format.sel->get_index(i);
+		if (format.validity.RowIsValid(idx) && IsInvalidString(strings[idx], invalid)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Finds a VARCHAR among the selected rows that is not valid UTF-8, also in the rows of a nested value
+static bool FindInvalidString(const RecursiveUnifiedVectorFormat &format, const SelectionVector &sel, idx_t count,
+                              string_t &invalid) {
+	auto &unified = format.unified;
+	auto &type = format.logical_type;
+	if (type.id() == LogicalTypeId::VARIANT) {
+		UnifiedVariantVectorData variant(format);
+		vector<uint32_t> pending;
+		for (idx_t i = 0; i < count; i++) {
+			auto row = sel.get_index(i);
+			if (!variant.RowIsValid(row)) {
+				continue;
+			}
+			// every key is written, and the values that the root reaches
+			auto keys_count = variant.GetKeysCount(row);
+			for (idx_t k = 0; k < keys_count; k++) {
+				if (IsInvalidString(variant.GetKey(row, k), invalid)) {
+					return true;
+				}
+			}
+			// most rows have no such value at all, also not one that the root does not reach
+			auto values_count = variant.GetValuesListEntry(row).length;
+			bool found = false;
+			for (uint32_t v = 0; v < values_count && !found; v++) {
+				found = variant.GetTypeId(row, v) == VariantLogicalType::VARCHAR &&
+				        IsInvalidString(VariantUtils::DecodeStringData(variant, row, v), invalid);
+			}
+			if (!found) {
+				continue;
+			}
+			pending.push_back(0);
+			while (!pending.empty()) {
+				auto value_index = pending.back();
+				pending.pop_back();
+				if (VariantUtils::IsNestedType(variant, row, value_index)) {
+					auto nested = VariantUtils::DecodeNestedData(variant, row, value_index);
+					for (idx_t child = 0; child < nested.child_count; child++) {
+						pending.push_back(variant.GetValuesIndex(row, nested.children_idx + child));
+					}
+				} else if (variant.GetTypeId(row, value_index) == VariantLogicalType::VARCHAR &&
+				           IsInvalidString(VariantUtils::DecodeStringData(variant, row, value_index), invalid)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	switch (type.InternalType()) {
+	case PhysicalType::VARCHAR: {
+		if (type.id() != LogicalTypeId::VARCHAR) {
+			return false;
+		}
+		auto strings = UnifiedVectorFormat::GetData<string_t>(unified);
+		for (idx_t i = 0; i < count; i++) {
+			auto idx = unified.sel->get_index(sel.get_index(i));
+			if (unified.validity.RowIsValid(idx) && IsInvalidString(strings[idx], invalid)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	case PhysicalType::STRUCT: {
+		// a child has the rows of its struct
+		SelectionVector child_sel(count);
+		idx_t child_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto row = sel.get_index(i);
+			if (unified.validity.RowIsValid(unified.sel->get_index(row))) {
+				child_sel.set_index(child_count++, row);
+			}
+		}
+		for (auto &child : format.children) {
+			if (FindInvalidString(child, child_sel, child_count, invalid)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	case PhysicalType::LIST: {
+		auto entries = UnifiedVectorFormat::GetData<list_entry_t>(unified);
+		idx_t child_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto idx = unified.sel->get_index(sel.get_index(i));
+			if (unified.validity.RowIsValid(idx)) {
+				child_count += entries[idx].length;
+			}
+		}
+		if (child_count == 0) {
+			return false;
+		}
+		SelectionVector child_sel(child_count);
+		child_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto idx = unified.sel->get_index(sel.get_index(i));
+			if (!unified.validity.RowIsValid(idx)) {
+				continue;
+			}
+			for (idx_t k = 0; k < entries[idx].length; k++) {
+				child_sel.set_index(child_count++, entries[idx].offset + k);
+			}
+		}
+		return FindInvalidString(format.children[0], child_sel, child_count, invalid);
+	}
+	default:
+		return false;
+	}
+}
+
+OperatorResultType DuckLakeVerifyStrings::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
+                                                  GlobalOperatorState &gstate, OperatorState &state) const {
+	// the message shows the start of the value
+	static constexpr idx_t PREVIEW_SIZE = 64;
+	for (auto &column : columns) {
+		auto &vector = input.data[column.first];
+		string_t invalid;
+		if (vector.GetType().id() == LogicalTypeId::VARCHAR) {
+			if (!FindInvalidString(vector, input.size(), invalid)) {
+				continue;
+			}
+		} else {
+			RecursiveUnifiedVectorFormat format;
+			Vector::RecursiveToUnifiedFormat(vector, input.size(), format);
+			if (!FindInvalidString(format, *FlatVector::IncrementalSelectionVector(), input.size(), invalid)) {
+				continue;
+			}
+		}
+		auto preview_size = MinValue<idx_t>(invalid.GetSize(), PREVIEW_SIZE);
+		auto preview = Blob::ToString(string_t(invalid.GetData(), UnsafeNumericCast<uint32_t>(preview_size)));
+		if (preview_size < invalid.GetSize()) {
+			preview += "...";
+		}
+		throw ErrorManager::InvalidUnicodeError(
+		    invalid.GetString(), StringUtil::Format("the value \"%s\" of %s.%s", preview, SQLIdentifier(table_name),
+		                                            SQLIdentifier(column.second)));
+	}
+	chunk.Reference(input);
+	return OperatorResultType::NEED_MORE_INPUT;
+}
+
+string DuckLakeVerifyStrings::GetName() const {
+	return "DUCKLAKE_VERIFY_STRINGS";
 }
 
 PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner, LogicalInsert &op,

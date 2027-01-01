@@ -147,7 +147,12 @@ SET explain_output = 'physical_only'
 query II
 EXPLAIN CALL ducklake_revert('lake', 3)
 ----
-physical_plan	<REGEX>:.*Ducklake Revert .*Ducklake Revert Check.*Ducklake Delete.*Ducklake Insert.*
+physical_plan	<REGEX>:.*Ducklake Revert .*Ducklake Revert Check.*Ducklake Delete.*
+
+query II
+EXPLAIN CALL ducklake_revert('lake', 3)
+----
+physical_plan	<REGEX>:.*Ducklake Revert .*Ducklake Revert Check.*Ducklake Insert.*
 
 statement error
 EXPLAIN (SQL) SELECT * FROM ducklake_revert('lake', 2)

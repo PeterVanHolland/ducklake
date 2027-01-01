@@ -439,6 +439,27 @@ DuckLakeColumnInfo DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeColumnsWhenAdded &value) {
+	auto result = writer.CreateObject();
+	result.Add("columns", RESTWriteValue<RESTListCodec<RESTObjectCodec<DuckLakeColumnInfo>>>(writer, value.columns));
+	result.Add("by_name", RESTWriteValue<RESTBoolCodec>(writer, value.by_name));
+	result.Add("first_snapshot", RESTWriteValue<RESTUInt64Codec>(writer, value.first_snapshot));
+	RESTWriteOptional<RESTUInt64Codec>(writer, result, "last_snapshot", value.last_snapshot,
+	                                   !RESTIsNull(value.last_snapshot));
+	return result;
+}
+
+template <>
+DuckLakeColumnsWhenAdded DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "ColumnsWhenAdded");
+	DuckLakeColumnsWhenAdded result;
+	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeColumnInfo>>>(in, "columns", result.columns);
+	RESTReadOptional<RESTBoolCodec>(in, "by_name", result.by_name, false);
+	RESTReadValue<RESTUInt64Codec>(in.Get("first_snapshot"), result.first_snapshot);
+	RESTReadOptional<RESTUInt64Codec>(in, "last_snapshot", result.last_snapshot);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const DuckLakeSnapshotCommit &value) {
 	auto result = writer.CreateObject();
 	RESTWriteOptional<RESTTextCodec>(writer, result, "author", value.author, !RESTIsNull(value.author));
@@ -1839,6 +1860,25 @@ RESTConfigResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	return result;
 }
 
+JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTGetColumnsWhenAddedRequest &value) {
+	auto result = writer.CreateObject();
+	result.Add("table_id", RESTWriteValue<RESTUInt64Codec>(writer, value.table_id));
+	result.Add("snapshot_id", RESTWriteValue<RESTUInt64Codec>(writer, value.snapshot_id));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
+	                                   !RESTIsNull(value.catalog_token));
+	return result;
+}
+
+template <>
+RESTGetColumnsWhenAddedRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
+	RESTExpectObject(in, "GetColumnsWhenAddedRequest");
+	RESTGetColumnsWhenAddedRequest result;
+	RESTReadValue<RESTUInt64Codec>(in.Get("table_id"), result.table_id);
+	RESTReadValue<RESTUInt64Codec>(in.Get("snapshot_id"), result.snapshot_id);
+	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
+	return result;
+}
+
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTGetLatestSnapshotRequest &value) {
 	auto result = writer.CreateObject();
 	result.Add("include_catalog", RESTWriteValue<RESTBoolCodec>(writer, value.include_catalog));
@@ -2798,6 +2838,12 @@ static string ConfigEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	return DuckLakeRESTSerializer::ToResponse(request, result);
 }
 
+static string GetColumnsWhenAddedEndpoint(DuckLakeRESTRequest &request, const string &body) {
+	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTGetColumnsWhenAddedRequest>(request, body);
+	auto result = DuckLakeRESTEndpoints::GetColumnsWhenAdded(request, parameters);
+	return DuckLakeRESTSerializer::ToResponse(request, result);
+}
+
 static string GetLatestSnapshotEndpoint(DuckLakeRESTRequest &request, const string &body) {
 	auto parameters = DuckLakeRESTSerializer::ReadRequest<RESTGetLatestSnapshotRequest>(request, body);
 	auto result = DuckLakeRESTEndpoints::GetLatestSnapshot(request, parameters);
@@ -2861,6 +2907,7 @@ static string GroupCommitTransactionEndpoint(DuckLakeRESTRequest &request, const
 const unordered_map<string, rest_endpoint_t> &DuckLakeRESTAPI::GetEndpoints() {
 	static const unordered_map<string, rest_endpoint_t> endpoints = {
 	    {"config", ConfigEndpoint},
+	    {"get_columns_when_added", GetColumnsWhenAddedEndpoint},
 	    {"get_latest_snapshot", GetLatestSnapshotEndpoint},
 	    {"get_metadata", GetMetadataEndpoint},
 	    {"get_snapshot_at", GetSnapshotAtEndpoint},
@@ -2882,6 +2929,12 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	     "/v1/config",
 	     {{"catalog_name", RESTParameterType::STRING, "catalog"}, {"branch_name", RESTParameterType::STRING, "branch"}},
 	     true},
+	    {"get_columns_when_added",
+	     "GET",
+	     "/v1/tables/{table_id}/columns-when-added",
+	     {{"table_id", RESTParameterType::UINT, ""},
+	      {"snapshot_id", RESTParameterType::UINT, "snapshot_id"},
+	      {"catalog_token", RESTParameterType::STRING, "catalog_token"}}},
 	    {"get_latest_snapshot",
 	     "GET",
 	     "/v1/snapshots/latest",
@@ -2934,6 +2987,10 @@ void DuckLakeRESTAPI::ValidateResponse(const string &endpoint, const string &res
 	RESTJsonReader document(response_json);
 	if (endpoint == "config") {
 		DuckLakeRESTSerializer::Read<RESTConfigResponse>(document.Root());
+		return;
+	}
+	if (endpoint == "get_columns_when_added") {
+		DuckLakeRESTSerializer::Read<DuckLakeColumnsWhenAdded>(document.Root());
 		return;
 	}
 	if (endpoint == "get_latest_snapshot") {
@@ -2989,6 +3046,16 @@ RESTConfigResponse DuckLakeRESTClientAPI::Config(const RESTConfigRequest &reques
 	auto response = Call("config", DuckLakeRESTSerializer::ToJSON(request), true, parts);
 	response.context = context.get();
 	return DuckLakeRESTSerializer::ReadResponse<RESTConfigResponse>(response);
+}
+
+DuckLakeColumnsWhenAdded DuckLakeRESTClientAPI::GetColumnsWhenAdded(const RESTGetColumnsWhenAddedRequest &request) {
+	RESTPathScope paths(GetPathMapper());
+	auto context = GetContext();
+	vector<RESTBodyPart> parts;
+	DuckLakeRESTSerializer::AddParts(*context, request, parts);
+	auto response = Call("get_columns_when_added", DuckLakeRESTSerializer::ToJSON(request), true, parts);
+	response.context = context.get();
+	return DuckLakeRESTSerializer::ReadResponse<DuckLakeColumnsWhenAdded>(response);
 }
 
 RESTSnapshotData DuckLakeRESTClientAPI::GetLatestSnapshot(const RESTGetLatestSnapshotRequest &request) {

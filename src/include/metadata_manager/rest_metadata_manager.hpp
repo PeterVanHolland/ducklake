@@ -105,6 +105,7 @@ public:
 	idx_t GetNextColumnId(TableIndex table_id) override;
 	vector<DuckLakeInlinedTableInfo> GetInlinedDataTables(const DuckLakeTableEntry &table,
 	                                                      DuckLakeSnapshot snapshot) override;
+	DuckLakeColumnsWhenAdded GetColumnsWhenAdded(TableIndex table_id, idx_t added_snapshot) override;
 
 	void OnCreateSchema(DuckLakeSchemaEntry &schema) override;
 	void OnCreateTable(DuckLakeSchemaEntry &schema, const CreateTableInfo &info,

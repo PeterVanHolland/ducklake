@@ -74,8 +74,10 @@ enum class DuckLakeInlinedPageType : uint8_t {
 	NEXT_ROWS,
 	//! The row id and begin snapshot of the next rows of the scan, after the previous page
 	NEXT_KEYS,
-	//! The rows of the listed keys
-	LISTED_ROWS
+	//! The rows of the scan from the first to the last key
+	KEY_RANGE,
+	//! The rows of the scan with the first key, in no order
+	SINGLE_KEY
 };
 
 //! A page of the rows of an inlined data scan
@@ -88,22 +90,9 @@ struct DuckLakeInlinedDataPage {
 	idx_t offset = 0;
 	//! The rows of the page, every row when zero
 	idx_t limit = 0;
-	//! The row id and begin snapshot of each row of a page of listed rows, in the order of the scan
-	vector<pair<idx_t, idx_t>> keys;
-	//! Whether the query orders the listed rows, a sort of large values takes more memory than the rows
-	bool order_listed_rows = true;
-	//! Whether the keys name the branch of their rows, a flush reads the rows of one branch
-	bool branch_keys = false;
-	//! The branch of the single listed row
-	idx_t listed_branch_id = 0;
-
-	//! The key of the one row a page lists without an order, none for the other pages
-	optional_ptr<const pair<idx_t, idx_t>> ListedRow() const {
-		if (type != DuckLakeInlinedPageType::LISTED_ROWS || order_listed_rows) {
-			return nullptr;
-		}
-		return keys.front();
-	}
+	//! The row id and begin snapshot of the first and the last row of a range of keys
+	pair<idx_t, idx_t> first_key;
+	pair<idx_t, idx_t> last_key;
 };
 
 //! Metadata column names inside ducklake_inlined_data_<table_id>_<schema_version> tables.
@@ -451,7 +440,7 @@ public:
 	string CastColumnToTarget(const string &column, const LogicalType &type);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
-	                          idx_t branch_id = 0, optional_ptr<const pair<idx_t, idx_t>> listed_row = nullptr);
+	                          idx_t branch_id = 0, const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage());
 
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
 
@@ -533,12 +522,11 @@ public:
 	static string EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind, const string &filter);
 	static string EndRows(const DuckLakeBranchChain &chain, const string &kind, const string &filter);
 	//! The inlined rows to read, from 2.0 on those born on the branch with its end under the end column name
-	//! A listed row is the only row of the source, matched with its end by its key
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
 	                               bool row_visibility, idx_t branch_id = 0,
-	                               optional_ptr<const pair<idx_t, idx_t>> listed_row = nullptr);
+	                               const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage());
 	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0,
-	                        optional_ptr<const pair<idx_t, idx_t>> listed_row = nullptr) const;
+	                        const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage()) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);

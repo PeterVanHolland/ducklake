@@ -63,11 +63,14 @@ private:
 	bool LoadNextPage(ClientContext &context);
 	//! Maps the deleted row ids of the rows of the page to their ordinals
 	void MapDeletedRows();
-	unique_ptr<QueryResult> ReadPage(const DuckLakeInlinedDataPage &query_page);
+	shared_ptr<DuckLakeInlinedData> ReadPage(const DuckLakeInlinedDataPage &query_page,
+	                                         const vector<LogicalType> &types);
+	//! Reads the next rows behind the previous page, with every row of their last key
+	void ReadNextRows();
 	//! Reads the keys of the next rows, false when there are none
 	bool ReadNextKeys();
-	//! Orders the rows of a page of listed rows like their keys
-	void OrderListedRows(ClientContext &context, const vector<pair<idx_t, idx_t>> &page_keys);
+	//! Reads the rows of the next keys, with every row of the last one
+	void ReadListedRows(idx_t limit);
 
 	mutex lock;
 	DuckLakeFunctionInfo &read_info;
@@ -100,9 +103,8 @@ private:
 	vector<Identifier> source_columns;
 	bool page_type_set = false;
 	DuckLakeInlinedDataPage key_page;
+	//! The row id and begin snapshot of each row, more rows can share one and then stay in one page
 	vector<pair<idx_t, idx_t>> keys;
-	//! The branch of each key, set for a table scan of a branch attach
-	vector<idx_t> key_branches;
 	idx_t key_position = 0;
 	bool read_all_keys = false;
 	//! The deleted row ids, ascending

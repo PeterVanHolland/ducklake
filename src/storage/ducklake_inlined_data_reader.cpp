@@ -298,62 +298,120 @@ static idx_t ValueBytes(Vector &vector, idx_t count) {
 	}
 }
 
-unique_ptr<QueryResult> DuckLakeInlinedDataReader::ReadPage(const DuckLakeInlinedDataPage &query_page) {
+shared_ptr<DuckLakeInlinedData> DuckLakeInlinedDataReader::ReadPage(const DuckLakeInlinedDataPage &query_page,
+                                                                    const vector<LogicalType> &types) {
 	auto transaction = read_info.GetTransaction();
 	auto &metadata_manager = transaction->GetMetadataManager();
+	unique_ptr<QueryResult> result;
 	switch (read_info.scan_type) {
 	case DuckLakeScanType::SCAN_TABLE:
-		return metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read, query_page);
+		result = metadata_manager.ReadInlinedData(read_info.snapshot, table_name, columns_to_read, query_page);
+		break;
 	case DuckLakeScanType::SCAN_INSERTIONS:
-		return metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot, table_name,
-		                                                  columns_to_read, query_page);
+		result = metadata_manager.ReadInlinedDataInsertions(*read_info.start_snapshot, read_info.snapshot, table_name,
+		                                                    columns_to_read, query_page);
+		break;
 	case DuckLakeScanType::SCAN_DELETIONS:
-		return metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot, table_name,
-		                                                 columns_to_read, query_page);
-	case DuckLakeScanType::SCAN_FOR_FLUSH:
-		return metadata_manager.ReadAllInlinedDataForFlush(read_info.snapshot, table_name, read_info.table,
+		result = metadata_manager.ReadInlinedDataDeletions(*read_info.start_snapshot, read_info.snapshot, table_name,
 		                                                   columns_to_read, query_page);
+		break;
+	case DuckLakeScanType::SCAN_FOR_FLUSH:
+		result = metadata_manager.ReadAllInlinedDataForFlush(read_info.snapshot, table_name, read_info.table,
+		                                                     columns_to_read, query_page);
+		break;
 	default:
 		throw InternalException("Unknown DuckLake scan type");
+	}
+	return metadata_manager.TransformInlinedData(*result, types, table_name);
+}
+
+//! The row id and begin snapshot of a row, from the two columns that start at the given one
+static pair<idx_t, idx_t> InlinedRowKey(const DataChunk &chunk, idx_t key_column, idx_t row) {
+	return make_pair(NumericCast<idx_t>(FlatVector::GetData<int64_t>(chunk.data[key_column])[row]),
+	                 NumericCast<idx_t>(FlatVector::GetData<int64_t>(chunk.data[key_column + 1])[row]));
+}
+
+void DuckLakeInlinedDataReader::ReadNextRows() {
+	page.type = DuckLakeInlinedPageType::NEXT_ROWS;
+	auto key_column = expected_types.size() - 2;
+	while (true) {
+		data = ReadPage(page, expected_types);
+		read_all_pages = page.limit == 0 || data->data->Count() < page.limit;
+		if (read_all_pages) {
+			return;
+		}
+		// a full page can end between the rows of its last key, the next page starts with all of them
+		pair<idx_t, idx_t> previous_key;
+		pair<idx_t, idx_t> last_key;
+		idx_t rows_before_last_key = 0;
+		idx_t row_number = 0;
+		for (auto &chunk : data->data->Chunks({key_column, key_column + 1})) {
+			for (idx_t r = 0; r < chunk.size(); r++, row_number++) {
+				auto key = InlinedRowKey(chunk, 0, r);
+				if (key != last_key) {
+					previous_key = last_key;
+					last_key = key;
+					rows_before_last_key = row_number;
+				}
+			}
+		}
+		if (rows_before_last_key > 0) {
+			data->data->Truncate(rows_before_last_key);
+			page.after_row_id = previous_key.first;
+			page.after_begin_snapshot = previous_key.second;
+			return;
+		}
+		page.limit *= 2;
 	}
 }
 
 bool DuckLakeInlinedDataReader::ReadNextKeys() {
 	static constexpr idx_t KEYS_PER_QUERY = 1ULL << 20ULL;
-	if (read_all_keys) {
-		return false;
-	}
-	key_page.type = DuckLakeInlinedPageType::NEXT_KEYS;
-	key_page.limit = KEYS_PER_QUERY;
-	auto transaction = read_info.GetTransaction();
-	key_page.branch_keys =
-	    read_info.scan_type != DuckLakeScanType::SCAN_FOR_FLUSH && transaction->GetCatalog().OnBranch();
-	auto result = ReadPage(key_page);
-	vector<LogicalType> key_types {LogicalType::BIGINT, LogicalType::BIGINT};
-	if (key_page.branch_keys) {
-		key_types.push_back(LogicalType::BIGINT);
-	}
-	auto key_data = transaction->GetMetadataManager().TransformInlinedData(*result, key_types, table_name);
 	keys.clear();
-	key_branches.clear();
 	key_position = 0;
-	for (auto &chunk : key_data->data->Chunks()) {
-		auto row_ids = FlatVector::GetData<int64_t>(chunk.data[0]);
-		auto begin_snapshots = FlatVector::GetData<int64_t>(chunk.data[1]);
-		for (idx_t r = 0; r < chunk.size(); r++) {
-			keys.emplace_back(NumericCast<idx_t>(row_ids[r]), NumericCast<idx_t>(begin_snapshots[r]));
-			if (key_page.branch_keys) {
-				key_branches.push_back(NumericCast<idx_t>(FlatVector::GetData<int64_t>(chunk.data[2])[r]));
+	key_page.type = DuckLakeInlinedPageType::NEXT_KEYS;
+	for (key_page.limit = KEYS_PER_QUERY; keys.empty() && !read_all_keys; key_page.limit *= 2) {
+		auto key_data = ReadPage(key_page, {LogicalType::BIGINT, LogicalType::BIGINT});
+		for (auto &chunk : key_data->data->Chunks()) {
+			for (idx_t r = 0; r < chunk.size(); r++) {
+				keys.push_back(InlinedRowKey(chunk, 0, r));
+			}
+		}
+		read_all_keys = keys.size() < key_page.limit;
+		if (!read_all_keys) {
+			// more rows can share the last key, the next query starts with all of them
+			auto last_key = keys.back();
+			while (!keys.empty() && keys.back() == last_key) {
+				keys.pop_back();
 			}
 		}
 	}
-	read_all_keys = keys.size() < KEYS_PER_QUERY;
-	key_page.offset += keys.size();
-	if (!keys.empty()) {
-		key_page.after_row_id = keys.back().first;
-		key_page.after_begin_snapshot = keys.back().second;
+	if (keys.empty()) {
+		return false;
 	}
-	return !keys.empty();
+	key_page.offset += keys.size();
+	key_page.after_row_id = keys.back().first;
+	key_page.after_begin_snapshot = keys.back().second;
+	return true;
+}
+
+void DuckLakeInlinedDataReader::ReadListedRows(idx_t limit) {
+	auto page_end = MinValue<idx_t>(keys.size(), key_position + limit);
+	while (page_end < keys.size() && keys[page_end] == keys[page_end - 1]) {
+		page_end++;
+	}
+	DuckLakeInlinedDataPage rows_page;
+	rows_page.first_key = keys[key_position];
+	rows_page.last_key = keys[page_end - 1];
+	rows_page.type = rows_page.first_key == rows_page.last_key ? DuckLakeInlinedPageType::SINGLE_KEY
+	                                                           : DuckLakeInlinedPageType::KEY_RANGE;
+	data = ReadPage(rows_page, expected_types);
+	if (data->data->Count() != page_end - key_position) {
+		throw TransactionException("Failed to read inlined data from DuckLake table %s: another transaction moved its "
+		                           "rows while this statement read them, the statement can be repeated",
+		                           table_name);
+	}
+	key_position = page_end;
 }
 
 bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
@@ -420,49 +478,18 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 	}
 	page.limit = limit;
 
-	unique_ptr<QueryResult> query_result;
-	DuckLakeInlinedDataPage rows_page;
-	if (!read_by_keys) {
-		page.type = DuckLakeInlinedPageType::NEXT_ROWS;
-		query_result = ReadPage(page);
+	if (read_by_keys) {
+		ReadListedRows(limit);
 	} else {
-		rows_page.type = DuckLakeInlinedPageType::LISTED_ROWS;
-		// a single large row is read with filters the scan can apply before reading its values
-		rows_page.order_listed_rows = limit > 1;
-		auto page_end = MinValue<idx_t>(keys.size(), key_position + limit);
-		rows_page.keys.assign(keys.begin() + NumericCast<int64_t>(key_position),
-		                      keys.begin() + NumericCast<int64_t>(page_end));
-		rows_page.branch_keys = key_page.branch_keys;
-		rows_page.listed_branch_id = key_branches.empty() ? 0 : key_branches[key_position];
-		key_position = page_end;
-		query_result = ReadPage(rows_page);
-	}
-	data = metadata_manager.TransformInlinedData(*query_result, expected_types, table_name);
-	query_result.reset();
-	if (read_by_keys && !rows_page.order_listed_rows) {
-		OrderListedRows(context, rows_page.keys);
+		ReadNextRows();
 	}
 	auto row_count = data->data->Count();
-	if (!read_by_keys) {
-		read_all_pages = limit == 0 || row_count < limit;
-	}
 	data->data->InitializeScan(state);
-	if (row_count == 0) {
-		return read_by_keys ? LoadNextPage(context) : false;
-	}
 	if (read_all_pages) {
-		// no page follows the last one, so its last key and the size of its rows are not needed
+		// no page follows the last one, so the size of its rows is not needed
 		MapDeletedRows();
-		return true;
+		return row_count > 0;
 	}
-	DataChunk last_chunk;
-	data->data->InitializeScanChunk(last_chunk);
-	data->data->FetchChunk(data->data->ChunkCount() - 1, last_chunk);
-	auto last_row = last_chunk.size() - 1;
-	auto key_column = expected_types.size() - 2;
-	page.after_row_id = NumericCast<idx_t>(last_chunk.data[key_column].GetValue(last_row).GetValue<int64_t>());
-	page.after_begin_snapshot =
-	    NumericCast<idx_t>(last_chunk.data[key_column + 1].GetValue(last_row).GetValue<int64_t>());
 	if (!read_by_keys && metadata_manager.ReadsInlinedPagesByKeys()) {
 		// the scan applies the bounds of a range of keys, a page behind a row would transfer every later row
 		read_by_keys = true;
@@ -486,52 +513,6 @@ bool DuckLakeInlinedDataReader::LoadNextPage(ClientContext &context) {
 	MapDeletedRows();
 	page.offset += row_count;
 	return true;
-}
-
-void DuckLakeInlinedDataReader::OrderListedRows(ClientContext &context, const vector<pair<idx_t, idx_t>> &page_keys) {
-	// the rows of a page of large values are few, the listed ones are copied one by one in the order of their keys
-	auto key_column = expected_types.size() - 2;
-	vector<unique_ptr<DataChunk>> chunks;
-	map<pair<idx_t, idx_t>, pair<idx_t, idx_t>> row_of_key;
-	bool ordered = true;
-	idx_t row_number = 0;
-	for (auto &chunk : data->data->Chunks()) {
-		chunks.push_back(make_uniq<DataChunk>());
-		auto &stored = *chunks.back();
-		stored.Initialize(context, expected_types, chunk.size());
-		chunk.Copy(stored);
-		for (idx_t r = 0; r < chunk.size(); r++, row_number++) {
-			auto key = make_pair(NumericCast<idx_t>(stored.data[key_column].GetValue(r).GetValue<int64_t>()),
-			                     NumericCast<idx_t>(stored.data[key_column + 1].GetValue(r).GetValue<int64_t>()));
-			ordered = ordered && row_number < page_keys.size() && page_keys[row_number] == key;
-			row_of_key.emplace(key, make_pair(chunks.size() - 1, r));
-		}
-	}
-	if (ordered && row_number == page_keys.size()) {
-		return;
-	}
-	auto ordered_data = make_uniq<ColumnDataCollection>(context, expected_types);
-	DataChunk output;
-	output.Initialize(context, expected_types);
-	for (auto &key : page_keys) {
-		auto entry = row_of_key.find(key);
-		if (entry == row_of_key.end()) {
-			continue;
-		}
-		auto &source = *chunks[entry->second.first];
-		for (idx_t c = 0; c < expected_types.size(); c++) {
-			output.data[c].SetValue(output.size(), source.data[c].GetValue(entry->second.second));
-		}
-		output.SetChildCardinality(output.size() + 1);
-		if (output.size() == STANDARD_VECTOR_SIZE) {
-			ordered_data->Append(output);
-			output.Reset();
-		}
-	}
-	if (output.size() > 0) {
-		ordered_data->Append(output);
-	}
-	data->data = std::move(ordered_data);
 }
 
 void DuckLakeInlinedDataReader::MapDeletedRows() {

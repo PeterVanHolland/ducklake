@@ -1,0 +1,36 @@
+# name: test/sql/data_inlining/inlined_data_paged_missing_row.test
+# description: a row that leaves an inlined data table between the read of its key and the read of its values is an error
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000)
+
+statement ok
+CREATE TABLE dl.large (i INTEGER, c VARCHAR)
+
+statement ok
+INSERT INTO dl.large SELECT i, repeat(md5(i::VARCHAR), 1250) FROM range(120) t(i)
+
+# the view lists a row once
+statement ok
+ALTER TABLE meta.ducklake_inlined_data_1_1 RENAME TO inlined_rows
+
+statement ok
+CREATE SEQUENCE meta.reads
+
+statement ok
+CREATE VIEW meta.ducklake_inlined_data_1_1 AS
+SELECT * FROM meta.inlined_rows WHERE CASE WHEN i = 100 THEN nextval('meta.reads') = 1 ELSE true END
+
+statement ok
+SET memory_limit = '64MB'
+
+statement error
+SELECT sum(length(c)) FROM dl.large
+----
+<REGEX>:TransactionContext Error.*Failed to read inlined data from DuckLake table "ducklake_inlined_data_1_1": another transaction moved its rows while this statement read them, the statement can be repeated.*

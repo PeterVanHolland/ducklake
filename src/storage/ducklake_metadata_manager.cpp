@@ -266,7 +266,7 @@ bool DuckLakeMetadataManager::InlinedDataFits(const Identifier &inlined_table_na
 		}
 		auto entry =
 		    schema->GetEntry(CatalogTransaction(catalog, context), CatalogType::TABLE_ENTRY, inlined_table_name);
-		if (!entry || !entry->Cast<TableCatalogEntry>().IsDuckTable()) {
+		if (!entry || entry->type != CatalogType::TABLE_ENTRY || !entry->Cast<TableCatalogEntry>().IsDuckTable()) {
 			// the storage of a DuckDB table keeps its row count and the largest length of its strings
 			return;
 		}
@@ -7560,7 +7560,7 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,
                                                    const DuckLakeTableEntry &table, idx_t branch_id,
-                                                   optional_ptr<const pair<idx_t, idx_t>> listed_row) {
+                                                   const DuckLakeInlinedDataPage &page) {
 	auto col_names = InlinedColNames();
 	vector<string> projection {SQLIdentifier::ToString(col_names.row_id),
 	                           SQLIdentifier::ToString(col_names.begin_snapshot),
@@ -7584,7 +7584,7 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		                            col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
 		                            col_names.end_snapshot, col_names.end_snapshot);
 	}
-	auto source = InlinedRowSource(inlined_table_name, branch_id, listed_row);
+	auto source = InlinedRowSource(inlined_table_name, branch_id, page);
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
@@ -7645,41 +7645,45 @@ optional_idx DuckLakeMetadataManager::ParseInlinedTableName(const string &name, 
 	return table_id;
 }
 
+//! The rows of an inlined data table, those of its key alone for a page of a single key
+static string InlinedTableSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
+                                 const DuckLakeInlinedDataPage &page) {
+	auto source = "{METADATA_CATALOG}." + inlined_table_name;
+	if (page.type == DuckLakeInlinedPageType::SINGLE_KEY) {
+		// a scan reads only the values of the rows it selects when it does not project the columns of its filter
+		return StringUtil::Format("(SELECT * REPLACE (CAST(%d AS BIGINT) AS %s, CAST(%d AS BIGINT) AS %s) FROM %s "
+		                          "WHERE %s = %d AND %s = %d)",
+		                          page.first_key.first, col_names.row_id, page.first_key.second,
+		                          col_names.begin_snapshot, source, col_names.row_id, page.first_key.first,
+		                          col_names.begin_snapshot, page.first_key.second);
+	}
+	return source;
+}
+
 string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name,
                                                  const DuckLakeInlinedColNames &col_names, bool row_visibility,
-                                                 idx_t branch_id, optional_ptr<const pair<idx_t, idx_t>> listed_row) {
-	auto source = "{METADATA_CATALOG}." + inlined_table_name;
+                                                 idx_t branch_id, const DuckLakeInlinedDataPage &page) {
+	auto source = InlinedTableSource(inlined_table_name, col_names, page);
 	if (!row_visibility) {
 		return source;
 	}
 	// the versions born on the branch with its end, at most one per version, under the end column name of 1.x
 	auto kind = InlinedRowKind(inlined_table_name, col_names);
-	auto row_branch = StringUtil::Format("inlined_data.%s", col_names.branch_id);
-	auto row_snapshot = StringUtil::Format("inlined_data.%s", col_names.begin_snapshot);
-	string listed_filter;
-	if (listed_row) {
-		// the end is matched by the constants of the key, a scan that projects its filter columns reads whole vectors
-		kind.key_literals.back() = to_string(listed_row->first);
-		row_branch = to_string(branch_id);
-		row_snapshot = to_string(listed_row->second);
-		listed_filter = StringUtil::Format(" AND inlined_data.%s = %d AND inlined_data.%s = %d", col_names.row_id,
-		                                   listed_row->first, col_names.begin_snapshot, listed_row->second);
-	}
 	return StringUtil::Format(R"((SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
 FROM %s inlined_data
 LEFT JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
-    ON inlined_data_end.branch_id = %d AND %s AND inlined_data_end.row_branch_id = %s
-       AND inlined_data_end.row_snapshot = %s
-WHERE inlined_data.%s = %d%s))",
+    ON inlined_data_end.branch_id = %d AND %s AND inlined_data_end.row_branch_id = inlined_data.%s
+       AND inlined_data_end.row_snapshot = inlined_data.%s
+WHERE inlined_data.%s = %d))",
 	                          col_names.end_snapshot, source, branch_id,
-	                          KeyMatches(kind, "inlined_data_end", "inlined_data"), row_branch, row_snapshot,
-	                          col_names.branch_id, branch_id, listed_filter);
+	                          KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
+	                          col_names.begin_snapshot, col_names.branch_id, branch_id);
 }
 
 string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id,
-                                                 optional_ptr<const pair<idx_t, idx_t>> listed_row) const {
+                                                 const DuckLakeInlinedDataPage &page) const {
 	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility(),
-	                        branch_id, listed_row);
+	                        branch_id, page);
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
@@ -8953,14 +8957,11 @@ string DuckLakeMetadataManager::InlinedPageQuery(const vector<string> &columns_t
 	auto row_id = "inlined_data." + col_names.row_id;
 	auto begin_snapshot = "inlined_data." + col_names.begin_snapshot;
 	auto projection = GetProjection(columns_to_read);
-	// versions born on different branches can share a row id and a begin snapshot
-	auto branch_id = "inlined_data." + col_names.branch_id;
 	string filter;
 	string limit;
 	switch (page.type) {
 	case DuckLakeInlinedPageType::NEXT_KEYS:
-		projection = page.branch_keys ? GetProjection({row_id, begin_snapshot, branch_id})
-		                              : GetProjection({row_id, begin_snapshot});
+		projection = GetProjection({row_id, begin_snapshot});
 		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case DuckLakeInlinedPageType::NEXT_ROWS:
 		if (page.limit == 0) {
@@ -8974,37 +8975,18 @@ string DuckLakeMetadataManager::InlinedPageQuery(const vector<string> &columns_t
 			                            begin_snapshot, page.after_begin_snapshot);
 		}
 		break;
-	case DuckLakeInlinedPageType::LISTED_ROWS: {
+	case DuckLakeInlinedPageType::KEY_RANGE: {
 		// the rows of a page are consecutive in the row id order, a range is a filter the scan applies first
-		D_ASSERT(!page.keys.empty());
-		auto &first = page.keys.front();
-		auto &last = page.keys.back();
-		auto pushed_filter = StringUtil::Format("%s >= %d AND %s <= %d", row_id, first.first, row_id, last.first);
-		if (!page.order_listed_rows) {
-			// a filter the scan cannot apply first, or a projected filter column, makes it read a whole vector
-			D_ASSERT(page.keys.size() == 1);
-			auto row_id_column = SQLIdentifier::ToString(col_names.row_id);
-			auto begin_snapshot_column = SQLIdentifier::ToString(col_names.begin_snapshot);
-			vector<string> listed_columns;
-			for (auto &column : columns_to_read) {
-				if (column == row_id_column || column == begin_snapshot_column) {
-					auto key = column == row_id_column ? first.first : first.second;
-					listed_columns.push_back(StringUtil::Format("CAST(%d AS BIGINT)", key));
-				} else {
-					listed_columns.push_back(column);
-				}
-			}
-			auto listed_branch =
-			    page.branch_keys ? StringUtil::Format(" AND %s = %d", branch_id, page.listed_branch_id) : "";
-			return StringUtil::Format("\nSELECT %s\nFROM %s inlined_data\nWHERE %s = %d AND %s = %d%s;",
-			                          GetProjection(listed_columns), source, row_id, first.first, begin_snapshot,
-			                          first.second, listed_branch);
-		}
-		filter = StringUtil::Format(" AND %s AND (%s > %d OR %s >= %d) AND (%s < %d OR %s <= %d)", pushed_filter,
-		                            row_id, first.first, begin_snapshot, first.second, row_id, last.first,
-		                            begin_snapshot, last.second);
+		auto &first = page.first_key;
+		auto &last = page.last_key;
+		filter = StringUtil::Format(" AND %s >= %d AND %s <= %d AND (%s > %d OR %s >= %d) AND (%s < %d OR %s <= %d)",
+		                            row_id, first.first, row_id, last.first, row_id, first.first, begin_snapshot,
+		                            first.second, row_id, last.first, begin_snapshot, last.second);
 		break;
 	}
+	case DuckLakeInlinedPageType::SINGLE_KEY:
+		// the source holds the rows of the page alone, a sort of large values takes more memory than the rows
+		return StringUtil::Format("\nSELECT %s\nFROM %s inlined_data\nWHERE %s;", projection, source, condition);
 	}
 	return StringUtil::Format(R"(
 SELECT %s
@@ -9024,12 +9006,12 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapsho
 		// the versions born in the view of the chain that no end of the view closes, one per row id
 		auto visibility = RowVisibility(catalog.AttachedChain(), "inlined_data",
 		                                InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}");
-		auto source = StringUtil::Format("{METADATA_CATALOG}.%s", inlined_table_name);
+		auto source = InlinedTableSource(inlined_table_name, col_names, page);
 		return Query(snapshot, InlinedPageQuery(columns_to_read, source, visibility, page));
 	}
 	auto condition = StringUtil::Format("{SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)",
 	                                    col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
-	auto source = InlinedRowSource(inlined_table_name, catalog.AttachedBranchId(), page.ListedRow());
+	auto source = InlinedRowSource(inlined_table_name, catalog.AttachedBranchId(), page);
 	return Query(snapshot, InlinedPageQuery(columns_to_read, source, condition, page));
 }
 
@@ -9039,7 +9021,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(
 	auto col_names = InlinedColNames();
 	auto condition = StringUtil::Format("inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID}", snapshot_column,
 	                                    start_snapshot.snapshot_id, snapshot_column);
-	auto source = InlinedRowSource(inlined_table_name, transaction.GetCatalog().AttachedBranchId(), page.ListedRow());
+	auto source = InlinedRowSource(inlined_table_name, transaction.GetCatalog().AttachedBranchId(), page);
 	return Query(end_snapshot, InlinedPageQuery(columns_to_read, source, condition, page));
 }
 
@@ -9100,8 +9082,7 @@ unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(Duck
                                                                             const vector<string> &columns_to_read,
                                                                             const DuckLakeInlinedDataPage &page) {
 	// a flush moves the rows of the attached branch
-	auto source =
-	    InlinedFlushSource(inlined_table_name, table, transaction.GetCatalog().AttachedBranchId(), page.ListedRow());
+	auto source = InlinedFlushSource(inlined_table_name, table, transaction.GetCatalog().AttachedBranchId(), page);
 	auto condition = StringUtil::Format("{SNAPSHOT_ID} >= %s", InlinedColNames().begin_snapshot);
 	return Query(snapshot, InlinedPageQuery(columns_to_read, source, condition, page));
 }

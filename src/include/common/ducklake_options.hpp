@@ -32,6 +32,8 @@ struct DuckLakeOptions {
 	AccessMode access_mode = AccessMode::AUTOMATIC;
 	//! Whether the ATTACH names its access mode
 	bool names_access_mode = false;
+	//! Whether the ATTACH, its secret or the DuckLake that it replaces names the metadata schema
+	bool names_metadata_schema = false;
 	//! The ATTACH with its options, those of a main database come from the configuration
 	unique_ptr<AttachInfo> attach_info;
 	OnCreateConflict on_conflict = OnCreateConflict::ERROR_ON_CONFLICT;
@@ -50,6 +52,8 @@ struct DuckLakeOptions {
 	DuckLakeVersion ducklake_version = DuckLakeVersion::UNSET;
 	//! The branch the catalog is attached at, empty for main
 	string branch_name;
+	//! Whether a secret gave options that the statement does not have
+	bool attached_with_secret = false;
 };
 
 } // namespace duckdb

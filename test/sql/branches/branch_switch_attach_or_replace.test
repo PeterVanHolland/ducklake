@@ -1,0 +1,65 @@
+# name: test/sql/branches/branch_switch_attach_or_replace.test
+# description: ATTACH OR REPLACE with the words of the first ATTACH keeps a DuckLake whose branch was switched
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+# the lake is a DuckDB file in every configuration
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (CREATE_IF_NOT_EXISTS true)
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+statement ok
+CALL ducklake_switch_branch('lake', 'main')
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (CREATE_IF_NOT_EXISTS true)
+
+statement ok
+COMMIT
+
+query I
+SELECT i FROM lake.t ORDER BY i
+----
+1
+2
+
+statement ok
+DETACH lake
+
+# a schema that a later ATTACH OR REPLACE left out moves along
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (METADATA_SCHEMA 's1', DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_s1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS i
+
+statement ok
+CALL ducklake_create_branch('lake', 'dev')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_switch_branch('lake', 'dev')
+
+query I
+SELECT i FROM lake.t
+----
+7

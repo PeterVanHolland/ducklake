@@ -136,12 +136,14 @@
     {
       "reason": "SQLite databases do not support creating new schemas",
       "paths": [
+        "test/sql/attach/attach_or_replace_metadata_schema.test",
         "test/sql/transaction/transaction_schema.test"
       ]
     },
     {
       "reason": "Test only for Postgres as catalog",
       "paths": [
+        "test/sql/attach/attach_or_replace_meta_schema.test",
         "test/sql/branches/branch_merge_read_committed_postgres.test",
         "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",

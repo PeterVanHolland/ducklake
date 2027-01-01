@@ -217,6 +217,9 @@ public:
 	const Identifier &MetadataSchemaName() const {
 		return options.metadata_schema;
 	}
+	bool NamesMetadataSchema() const {
+		return options.names_metadata_schema;
+	}
 	const string &MetadataPath() const {
 		return options.metadata_path;
 	}
@@ -356,6 +359,7 @@ public:
 
 	bool InMemory() override;
 	string GetDBPath() override;
+	//! Whether the statement names an option that this DuckLake was not attached with or leaves out its snapshot
 	bool HasConflictingAttachOptions(const string &path, const AttachOptions &attach_options) override;
 
 	bool SupportsTimeTravel() const override {
@@ -636,6 +640,8 @@ private:
 	void RegisterCatalog(ClientContext &context, bool switches_branch);
 	//! Finds the metadata database that this DuckLake shares with an attached one, a switch has compared the path
 	void FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch);
+	//! Fails if the attached metadata database does not have this META_ option with this value
+	void VerifyMetadataParameter(const string &name, const Value &value) const;
 	//! Takes the metadata catalog of another DuckLake, fails if it is not committed or lacks an option of this ATTACH
 	void TakeMetadataCatalog(DuckLakeCatalog &other);
 	//! Returns whether no other DuckLake uses the metadata catalog

@@ -1342,6 +1342,7 @@
         "test/sql/branches/branch_write_inlined_snapshot_tags_merge.test",
         "test/sql/branches/branch_superseded_inlined_tables.test",
         "test/sql/branches/branch_switch.test",
+        "test/sql/branches/branch_switch_attach_or_replace.test",
         "test/sql/branches/branch_switch_elsewhere.test",
         "test/sql/branches/branch_switch_elsewhere_sqlite.test",
         "test/sql/branches/branch_switch_options.test",

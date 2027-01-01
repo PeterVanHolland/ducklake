@@ -1,0 +1,56 @@
+# name: test/sql/quack/attach_or_replace_left_out_schema.test
+# description: ATTACH OR REPLACE over the same Quack server keeps a left-out METADATA_SCHEMA with any token or secret
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+CREATE SECRET server (TYPE quack, SCOPE '{DUCKLAKE_CONNECTION}', TOKEN 'ducklake-test-token')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_SCHEMA 'left_out_s1', META_SECRET 'server')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+# the path names the server, a secret or a token is no other metadata database
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (META_TOKEN 'ducklake-test-token')
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+statement ok
+DETACH lake
+
+# a path without a server takes the one of the secret, which both statements name
+statement ok
+ATTACH 'ducklake:quack:' AS lake (METADATA_SCHEMA 'left_out_s1', META_SECRET 'server')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:quack:' AS lake (META_SECRET 'server', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM lake.t
+----
+1

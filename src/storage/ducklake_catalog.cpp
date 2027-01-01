@@ -1,4 +1,5 @@
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_secret.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "rest/ducklake_rest_client.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -1403,6 +1404,39 @@ bool DuckLakeCatalog::HasConflictingAttachOptions(const string &path, const Atta
 	if (DuckLakeUtil::FindAttachOption(attach_options.options, "branch")) {
 		return true;
 	}
+	if (options.attached_with_secret || path.empty() || DuckLakeSecret::PathIsSecret(path)) {
+		// the options of a secret are not in the statement
+		return true;
+	}
+	// an option of the statement that the attached DuckLake was not given in this form is read again
+	auto &attached_options = GetAttachInfo().options;
+	for (auto &entry : attach_options.options) {
+		if (StringUtil::CIEquals(entry.first, "snapshot_time")) {
+			// a time is read in the time zone of the session
+			return true;
+		}
+		if (StringUtil::CIEquals(entry.first, "create_if_not_exists")) {
+			// an attached DuckLake exists, and a switch of the branch sets the option
+			continue;
+		}
+		auto attached = attached_options.find(StringUtil::Lower(entry.first));
+		if (attached == attached_options.end()) {
+			return true;
+		}
+		// values that are equal can still be written differently, and the options are read from what is written
+		auto &attached_value = attached->second;
+		auto &value = entry.second;
+		if (attached_value.type() != value.type() || attached_value.ToString() != value.ToString() ||
+		    attached_value.ToSQLString() != value.ToSQLString()) {
+			return true;
+		}
+	}
+	// the snapshot of the attached DuckLake also counts when the statement leaves it out
+	for (const string name : {"snapshot_version", "snapshot_time"}) {
+		if (attached_options.count(name) && !DuckLakeUtil::FindAttachOption(attach_options.options, name)) {
+			return true;
+		}
+	}
 	return false;
 }
 
@@ -2118,6 +2152,11 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 			}
 			TakeMetadataCatalog(other);
 		}
+		auto schema = options.metadata_parameters.find("schema");
+		if (!switches_branch && schema != options.metadata_parameters.end()) {
+			// an attached metadata database keeps its default schema
+			other.VerifyMetadataParameter(schema->first, schema->second);
+		}
 		if (options.access_mode == AccessMode::READ_ONLY && !database->IsReadOnly()) {
 			// the metadata database stays writable for the other DuckLake, this one refuses writes itself
 			options.access_mode = AccessMode::READ_WRITE;
@@ -2130,6 +2169,15 @@ void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &
 	}
 }
 
+void DuckLakeCatalog::VerifyMetadataParameter(const string &name, const Value &value) const {
+	auto entry = attached_parameters.find(name);
+	if (entry == attached_parameters.end() || !Value::NotDistinctFrom(entry->second, value)) {
+		throw BinderException("Failed to attach database: database %s has the same metadata database and is attached "
+		                      "without this META_%s - leave the option out",
+		                      GetAttached().GetName(), StringUtil::Upper(name));
+	}
+}
+
 void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
 	if (!other.attaching_transaction.expired()) {
 		throw ResourceInUseException("Failed to attach database: database %s has the same metadata database and its "
@@ -2137,12 +2185,8 @@ void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
 		                             other.GetAttached().GetName());
 	}
 	for (auto &parameter : options.metadata_parameters) {
-		auto entry = other.attached_parameters.find(parameter.first);
-		if (!StringUtil::CIEquals(parameter.first, "type") &&
-		    (entry == other.attached_parameters.end() || !Value::NotDistinctFrom(entry->second, parameter.second))) {
-			throw BinderException("Failed to attach database: database %s has the same metadata database and is "
-			                      "attached without this META_%s - leave the option out",
-			                      other.GetAttached().GetName(), StringUtil::Upper(parameter.first));
+		if (!StringUtil::CIEquals(parameter.first, "type")) {
+			other.VerifyMetadataParameter(parameter.first, parameter.second);
 		}
 	}
 	options.metadata_database = other.MetadataDatabaseName();

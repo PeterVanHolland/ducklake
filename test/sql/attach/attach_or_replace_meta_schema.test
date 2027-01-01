@@ -1,0 +1,95 @@
+# name: test/sql/attach/attach_or_replace_meta_schema.test
+# description: ATTACH OR REPLACE compares META_SCHEMA, the schema parameter of a Postgres metadata database
+# group: [attach]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+# a DuckLake in the default schema and one in a schema of its own
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/replace_meta_schema_default')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS i
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/replace_meta_schema_s1', METADATA_SCHEMA 'metadata_s1')
+
+statement ok
+CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+DETACH lake
+
+# META_SCHEMA selects the DuckLake through the metadata database
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (META_SCHEMA 'metadata_s1')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok
+SET VARIABLE lake_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# the same statement keeps the attached DuckLake
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (META_SCHEMA 'metadata_s1')
+
+query I
+SELECT database_oid = getvariable('lake_oid') FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true
+
+# another option beside it is read
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (META_SCHEMA 'metadata_s1', SNAPSHOT_VERSION 1)
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement error
+INSERT INTO lake.t VALUES (3)
+----
+read-only
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (META_SCHEMA 'metadata_s1')
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1, 2]
+
+statement ok
+SET VARIABLE lake_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
+
+# without META_SCHEMA the statement keeps the attached DuckLake, as without METADATA_SCHEMA
+statement ok
+ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+
+query I
+SELECT database_oid = getvariable('lake_oid') FROM duckdb_databases() WHERE database_name = 'lake'
+----
+true
+
+statement ok
+DETACH lake

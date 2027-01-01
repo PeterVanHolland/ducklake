@@ -97,12 +97,6 @@ shared_ptr<DuckLakePendingFiles> DuckLakePendingFiles::GetState(ClientContext &c
 	return state;
 }
 
-void DuckLakePendingFiles::Keep(ClientContext &context, const string &file_path) {
-	auto state = GetState(context);
-	lock_guard<mutex> guard(state->lock);
-	state->kept_files.insert(file_path);
-}
-
 void DuckLakePendingFiles::KeepExisting(ClientContext &context, const vector<string> &file_paths) {
 	auto state = GetState(context);
 	auto removal_lock = LockRemoval(DatabaseInstance::GetDatabase(context));

@@ -235,34 +235,6 @@ LocalFileDropResult LocalTableChanges::TryDropTransactionLocalFile(ClientContext
 	return LocalFileDropResult::NOT_FOUND;
 }
 
-void LocalTableChanges::DropDeleteFiles(ClientContext &context, TableIndex table_id, const string &data_file_path,
-                                        idx_t snapshot_id) {
-	lock_guard<mutex> guard(lock);
-	auto entry = Find(table_id);
-	if (!entry) {
-		return;
-	}
-	auto delete_files = entry->new_delete_files.find(data_file_path);
-	if (delete_files == entry->new_delete_files.end()) {
-		return;
-	}
-	for (auto &file : delete_files->second) {
-		// new deletes are dated after the snapshot of the transaction, older ones are read before the drop
-		if (file.begin_snapshot.IsValid() && file.begin_snapshot.GetIndex() <= snapshot_id) {
-			return;
-		}
-	}
-	vector<string> dropped_files;
-	for (auto &file : delete_files->second) {
-		dropped_files.push_back(file.file_name);
-	}
-	entry->new_delete_files.erase(delete_files);
-	if (entry->IsEmpty()) {
-		changes.erase(table_id);
-	}
-	DuckLakeUtil::TryRemoveFiles(FileSystem::GetFileSystem(context), dropped_files);
-}
-
 void LocalTableChanges::AppendFiles(TableIndex table_id, vector<DuckLakeDataFile> files) {
 	lock_guard<mutex> guard(lock);
 	auto &table_changes = changes[table_id];
@@ -4278,8 +4250,8 @@ void DuckLakeTransaction::DropTableMacro(DuckLakeTableMacroEntry &macro) {
 	state->dropped_table_macros.insert(macro.GetIndex());
 }
 
-void DuckLakeTransaction::DropFile(ClientContext &context, TableIndex table_id, DataFileIndex data_file_id, string path,
-                                   idx_t row_count, idx_t file_size_bytes) {
+void DuckLakeTransaction::DropFile(TableIndex table_id, DataFileIndex data_file_id, string path, idx_t row_count,
+                                   idx_t file_size_bytes) {
 	state->tables_deleted_from.insert(table_id);
 	auto inserted = state->dropped_files.emplace(data_file_id, path);
 	if (!inserted.second) {
@@ -4288,7 +4260,6 @@ void DuckLakeTransaction::DropFile(ClientContext &context, TableIndex table_id, 
 		// LCOV_EXCL_STOP
 	}
 	metadata_manager->OnDropFile(table_id, data_file_id, path, row_count, file_size_bytes);
-	state->local_changes.DropDeleteFiles(context, table_id, path, GetSnapshot().snapshot_id);
 	auto &stats = state->dropped_file_stats[table_id];
 	stats.row_count += row_count;
 	stats.file_size_bytes += file_size_bytes;

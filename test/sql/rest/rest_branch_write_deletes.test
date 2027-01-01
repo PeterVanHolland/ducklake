@@ -61,7 +61,7 @@ SET VARIABLE verify_value = (SELECT '{"verify_catalog": {"catalog_token": ' || (
 
 set variable verify_dev <variable:verify_value>
 
-# the delete files of a table, each with the branch and the snapshot of its events
+# the delete files of a table, each with the branch and the snapshot of its add event
 statement ok rest_db:rest_server_con
 CREATE MACRO delete_files(tbl) AS TABLE
 SELECT v.branch_id, v.snapshot_id, f.delete_count, f.partial_max
@@ -448,15 +448,13 @@ FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/rest_lake_dev/transacti
 ----
 400	File "r_file" with id 1 was removed from table "r" at or before snapshot 19, which this commit starts from
 
-# the delete file of main stays, the one of dev begins at the first commit and ends with the file of r
+# the delete file of main stays, the one of dev begins at the first commit and its first file is scheduled for deletion
 query IIII rest_db:rest_server_con
 FROM delete_files('r')
 ----
 0	4	1	NULL
 1	17	3	18
-1	19	3	18
 
-# the first file of the delete file of dev is scheduled for deletion
 query I rest_db:rest_server_con
 SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_files_scheduled_for_deletion
 WHERE path = '{TEST_DIR}/{BASE_TEST_NAME}_delete_1.parquet'

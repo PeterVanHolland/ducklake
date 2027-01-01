@@ -1359,7 +1359,7 @@ void DuckLakeRESTCommit::DeleteData(RESTDeleteDataRequest &parameters) {
 		transaction.AddNewInlinedFileDeletes(table_id, deletes.data_file_id, std::move(deletes.row_ids));
 	}
 	for (auto &file : parameters.dropped_files) {
-		transaction.DropFile(context, table_id, DataFileIndex(file.data_file_id), file.path, file.record_count,
+		transaction.DropFile(table_id, DataFileIndex(file.data_file_id), file.path, file.record_count,
 		                     file.file_size_bytes);
 	}
 	if (parameters.delete_attempted) {

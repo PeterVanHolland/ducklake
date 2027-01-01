@@ -27,7 +27,7 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
     METADATA_CATALOG 'meta', BRANCH 'dev', DATA_INLINING_ROW_LIMIT 0)
 
-# dev: 3 a data file, 4 a delete file on it, 5 the data file ends, 6 a row
+# dev: 3 a data file, 4 a delete file on it, 5 the data file ends and its delete file keeps an open range, 6 a row
 statement ok
 INSERT INTO dev.t VALUES (1), (2), (3)
 
@@ -36,10 +36,6 @@ DELETE FROM dev.t WHERE i = 1
 
 statement ok
 DELETE FROM dev.t WHERE i < 100
-
-# a release before left the range of the delete file open
-statement ok
-DELETE FROM meta.ducklake_delete_file_visibility WHERE is_delete
 
 statement ok
 INSERT INTO dev.t VALUES (7)

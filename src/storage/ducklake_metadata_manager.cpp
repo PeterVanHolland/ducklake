@@ -9664,23 +9664,6 @@ string DuckLakeMetadataManager::DropDataFiles(const set<DataFileIndex> &dropped_
 	return EndFiles(false, "data_file_id", dropped_files, file_events, chain);
 }
 
-string DuckLakeMetadataManager::DropDeleteFilesOfDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
-                                                           const DuckLakeBranchChain &chain) {
-	if (!file_events) {
-		return FlushDrop("ducklake_delete_file", "data_file_id", dropped_files);
-	}
-	if (dropped_files.empty()) {
-		return {};
-	}
-	// the events name no data file, the delete file rows do
-	auto delete_file_ids = StringUtil::Format(
-	    "SELECT delete_file_id FROM {METADATA_CATALOG}.ducklake_delete_file WHERE data_file_id IN (%s)",
-	    GenerateIDList(dropped_files));
-	// only the delete files the committing branch wrote get an end
-	return FileEndEvents(chain.OwnSegment(), "ducklake_delete_file_visibility", "delete_file_id", "delete_file_id",
-	                     delete_file_ids, "{SNAPSHOT_ID}");
-}
-
 string DuckLakeMetadataManager::GetDeleteCountForDataFilesSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
                                                               const Identifier &inlined_deletion_table,
                                                               bool file_events, const DuckLakeBranchChain &chain) {
@@ -12578,13 +12561,11 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 	vector<DuckLakeTableSizeInfo> table_sizes;
 	auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto &chain = transaction.GetCatalog().AttachedChain();
+	// a data file can end without its delete file
+	string live_data_file = "del_src.data_file_id IN (SELECT data_file_id FROM live_data_file)";
+	auto delete_files = StringUtil::Format("(SELECT * FROM %s del_src WHERE %s)", DeleteFiles(), live_data_file);
 	// a branch counts the delete file its scan reads per data file, the chosen one of a data file of its view
-	auto delete_files = DeleteFiles();
 	if (chain.OnBranch()) {
-		auto live_data_file = StringUtil::Format(
-		    "EXISTS (SELECT 1 FROM %s data WHERE data.data_file_id = del_src.data_file_id AND {SNAPSHOT_ID} >= "
-		    "data.begin_snapshot AND ({SNAPSHOT_ID} < data.end_snapshot OR data.end_snapshot IS NULL))",
-		    DataFiles());
 		delete_files = "(" +
 		               ChosenDeleteFiles(chain, DeleteFiles(),
 		                                 "{SNAPSHOT_ID} >= del_src.begin_snapshot AND ({SNAPSHOT_ID} < "
@@ -12593,6 +12574,11 @@ vector<DuckLakeTableSizeInfo> DuckLakeMetadataManager::GetTableSizes(DuckLakeSna
 		               ")";
 	}
 	auto result = Query(snapshot, StringUtil::Format(R"(
+WITH live_data_file AS (
+	SELECT data_file_id, table_id, file_size_bytes
+	FROM %s df
+	WHERE {SNAPSHOT_ID} >= begin_snapshot AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)
+)
 SELECT
 	schema_id, table_id, table_name, table_uuid,
 	data_file_info.file_count AS data_file_count,
@@ -12601,8 +12587,8 @@ SELECT
 	delete_file_info.total_file_size AS delete_total_size
 FROM {METADATA_CATALOG}.ducklake_table tbl, LATERAL (
 	SELECT COUNT(*) file_count, SUM(file_size_bytes) total_file_size
-	FROM %s df
-	WHERE df.table_id = tbl.table_id AND {SNAPSHOT_ID} >= begin_snapshot AND ({SNAPSHOT_ID} < end_snapshot OR end_snapshot IS NULL)
+	FROM live_data_file df
+	WHERE df.table_id = tbl.table_id
 ) data_file_info, LATERAL (
 	SELECT COUNT(*) file_count, SUM(file_size_bytes) total_file_size
 	FROM %s df

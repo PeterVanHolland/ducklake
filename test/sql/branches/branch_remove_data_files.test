@@ -111,13 +111,12 @@ SELECT branch_id, data_file_id, snapshot_id FROM meta.ducklake_file_visibility W
 1	0	5
 1	1	6
 
-# main ended its delete file on the second file with the file, the branch wrote no event for it
-query III
-SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1),
-       (SELECT list(snapshot_id) FROM meta.ducklake_delete_file_visibility WHERE is_delete),
+# the delete file of main on the second file got no event and the statistics of main are what main wrote
+query II
+SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility WHERE branch_id = 1 OR is_delete),
        (SELECT record_count FROM meta.ducklake_table_stats)
 ----
-0	[5]	10
+0	10
 
 query IIII
 FROM dl.table_changes('t', 5, 6) WHERE i IN (0, 9, 10, 15, 19) ORDER BY ALL
@@ -151,7 +150,7 @@ SELECT (SELECT count(*) FROM dl.t), (SELECT list(i ORDER BY i) FROM dl.t AT (VER
 ----
 0	[100, 101, 103, 104]	0
 
-# the own file ends by an event of the branch at the snapshot of the removal, its delete file with it
+# the own file ends by an event of the branch at the snapshot of the removal, its delete file keeps its add event alone
 query IIIT
 SELECT branch_id, data_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_file_visibility
 WHERE data_file_id IN (SELECT data_file_id FROM meta.ducklake_file_visibility WHERE branch_id = 1 AND NOT is_delete)
@@ -162,10 +161,9 @@ ORDER BY ALL
 
 query IIIT
 SELECT branch_id, delete_file_id, snapshot_id, is_delete::BOOLEAN FROM meta.ducklake_delete_file_visibility
-WHERE branch_id = 1 ORDER BY ALL
+WHERE branch_id = 1
 ----
 1	5	8	false
-1	5	9	true
 
 query IIII
 FROM dl.table_changes('t', 8, 9) ORDER BY ALL

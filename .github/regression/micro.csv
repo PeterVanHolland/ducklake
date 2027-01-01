@@ -36,7 +36,6 @@ benchmark/micro/write/ctas_lineitem.benchmark
 benchmark/micro/write/delete_lineitem.benchmark
 benchmark/micro/write/delete_commits_retry.benchmark
 benchmark/micro/write/delete_commits_inlined_retry.benchmark
-benchmark/micro/write/delete_whole_files.benchmark
 benchmark/micro/write/merge_into_upsert.benchmark
 benchmark/micro/write/merge_into_insert_one_update.benchmark
 benchmark/micro/write/merge_transaction_local_rows.benchmark

@@ -857,9 +857,6 @@ public:
 	static string LatestInlinedTableQuery(idx_t table_id, bool row_visibility, idx_t branch_id = 0);
 	static string DropDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
 	                            const DuckLakeBranchChain &chain);
-	//! Ends the delete files of the dropped data files
-	static string DropDeleteFilesOfDataFiles(const set<DataFileIndex> &dropped_files, bool file_events,
-	                                         const DuckLakeBranchChain &chain);
 	//! The deletes recorded against the given data files of the table at the snapshot
 	static string GetDeleteCountForDataFilesSql(TableIndex table_id, const set<DataFileIndex> &file_ids,
 	                                            const Identifier &inlined_deletion_table, bool file_events,

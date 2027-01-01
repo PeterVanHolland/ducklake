@@ -27,13 +27,9 @@ DELETE FROM dl.t WHERE i IN (2, 1)
 statement ok
 CALL ducklake_create_branch('dl', 'early')
 
-# the update ends the data file
+# the update ends the data file, its delete file keeps an open range
 statement ok
 UPDATE dl.t SET v = 'xxx' WHERE i = 3
-
-# a release before left the range of the delete file open
-statement ok
-DELETE FROM meta.ducklake_delete_file_visibility WHERE is_delete
 
 # late continues from behind the end of the data file, inside the range of the delete file
 statement ok

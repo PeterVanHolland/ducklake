@@ -41,7 +41,7 @@ INSERT INTO dl.t VALUES (6), (7)
 statement ok
 DELETE FROM dl.t WHERE i = 6
 
-# main ends both data files and the delete file it holds on each
+# main ends both data files
 statement ok
 DELETE FROM dl.t
 
@@ -58,7 +58,7 @@ SELECT count(*) FROM meta.ducklake_delete_file
 query I
 SELECT count(*) FROM meta.ducklake_delete_file_visibility
 ----
-5
+3
 
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
@@ -98,7 +98,7 @@ query II
 SELECT (SELECT count(*) FROM meta.ducklake_delete_file_visibility),
     (SELECT count(*) FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**'))
 ----
-3	3
+2	3
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t

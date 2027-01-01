@@ -20,16 +20,12 @@ CREATE TABLE dl.t (i INTEGER)
 statement ok
 INSERT INTO dl.t VALUES (1), (2), (3)
 
-# 3 a delete file on the data file, 4 the data file ends
+# 3 a delete file on the data file, 4 the data file ends and its delete file keeps an open range
 statement ok
 DELETE FROM dl.t WHERE i = 1
 
 statement ok
 DELETE FROM dl.t
-
-# a release before left the range of the delete file open
-statement ok
-DELETE FROM meta.ducklake_delete_file_visibility WHERE is_delete
 
 query I
 SELECT count(*) FROM meta.ducklake_data_file

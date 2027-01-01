@@ -795,7 +795,7 @@ query IIII
 SELECT v.snapshot_id, d.data_file_id, d.delete_count, d.partial_max FROM meta.ducklake_delete_file d
 JOIN meta.ducklake_delete_file_visibility v USING (delete_file_id) WHERE v.branch_id = 5
 ----
-25	34	2	25
+25	35	2	25
 
 # a picked update while late appends ends with the conflict of a DELETE and lands when it is called again
 statement ok con1
@@ -896,16 +896,16 @@ main	t	0	0	1
 statement ok
 DELETE FROM late.t WHERE id = 107
 
-# the file of eight rows has the id 34
+# the file of eight rows has the id 35
 query I
 SELECT data_file_id FROM meta.ducklake_data_file WHERE record_count = 8
 ----
-34
+35
 
 statement error con1
 COMMIT
 ----
-Transaction conflict - attempting to delete from file with index "34" - but another transaction has deleted from it
+Transaction conflict - attempting to delete from file with index "35" - but another transaction has deleted from it
 
 query TTIII
 CALL ducklake_cherry_pick('late', 'main', 29)

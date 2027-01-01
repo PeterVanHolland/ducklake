@@ -1,0 +1,205 @@
+# name: test/sql/remove_files/table_info_ended_data_files.test
+# description: The table info and the database size count no delete file of a data file that has ended
+# group: [remove_files]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+foreach version 2.0-dev1 1.1 1.0
+
+onlyif version=2.0-dev1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+skipif version=2.0-dev1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (DUCKLAKE_VERSION '{version}',
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DATA_INLINING_ROW_LIMIT 0)
+
+foreach tbl removed emptied rewritten merged
+
+statement ok
+CREATE TABLE dl.{tbl} (i INTEGER)
+
+endloop
+
+# the counts of a table, and whether the file listing has the same files and sizes
+statement ok
+CREATE OR REPLACE TEMP MACRO counted_files(tbl) AS TABLE
+SELECT file_count, delete_file_count, (file_count, delete_file_count, file_size_bytes, delete_file_size_bytes) = (
+    SELECT (count(data_file), count(delete_file), coalesce(sum(data_file_size_bytes), 0),
+        coalesce(sum(delete_file_size_bytes), 0))
+    FROM ducklake_list_files('dl', tbl)) AS as_listed
+FROM ducklake_table_info('dl') WHERE table_name = tbl
+
+# the database size and the sizes in the file listings of all tables
+statement ok
+CREATE OR REPLACE TEMP MACRO listed_size() AS (
+    SELECT format_bytes((sum(data_file_size_bytes) + coalesce(sum(delete_file_size_bytes), 0))::BIGINT)
+    FROM (FROM ducklake_list_files('dl', 'removed') UNION ALL FROM ducklake_list_files('dl', 'emptied')
+        UNION ALL FROM ducklake_list_files('dl', 'rewritten') UNION ALL FROM ducklake_list_files('dl', 'merged')))
+
+# two data files with a delete file each, one of them is removed at snapshot 8
+statement ok
+INSERT INTO dl.removed FROM range(30)
+
+statement ok
+INSERT INTO dl.removed FROM range(30, 60)
+
+statement ok
+DELETE FROM dl.removed WHERE i IN (1, 31)
+
+query III
+FROM counted_files('removed')
+----
+2	2	true
+
+statement ok
+SET VARIABLE removed_file = (SELECT filename FROM dl.removed WHERE i = 2)
+
+statement ok
+CALL ducklake_remove_data_files('dl', 'removed', getvariable('removed_file'))
+
+query III
+FROM counted_files('removed')
+----
+1	1	true
+
+# a DELETE of the rows that are left ends the data file
+statement ok
+INSERT INTO dl.emptied FROM range(30)
+
+statement ok
+DELETE FROM dl.emptied WHERE i = 1
+
+query III
+FROM counted_files('emptied')
+----
+1	1	true
+
+statement ok
+DELETE FROM dl.emptied
+
+query III
+FROM counted_files('emptied')
+----
+0	0	true
+
+# a flush writes the delete file of a deletion before the rewrite that ended the data file
+statement ok
+INSERT INTO dl.rewritten FROM range(30)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10, table_name => 'rewritten')
+
+statement ok
+DELETE FROM dl.rewritten WHERE i = 1
+
+statement ok
+DELETE FROM dl.rewritten WHERE i >= 15
+
+statement ok
+CALL ducklake_rewrite_data_files('dl', 'rewritten', delete_threshold => 0)
+
+query III
+FROM counted_files('rewritten')
+----
+1	0	true
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'rewritten')
+
+query III
+FROM counted_files('rewritten')
+----
+1	0	true
+
+# a branch ends the data file, the delete file of main is not part of its changes
+statement ok
+INSERT INTO dl.merged FROM range(30)
+
+statement ok
+DELETE FROM dl.merged WHERE i = 1
+
+query III
+FROM counted_files('merged')
+----
+1	1	true
+
+onlyif version=2.0-dev1
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+onlyif version=2.0-dev1
+statement ok
+DETACH dl
+
+onlyif version=2.0-dev1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev')
+
+onlyif version=2.0-dev1
+statement ok
+DELETE FROM dl.merged
+
+onlyif version=2.0-dev1
+query III
+FROM counted_files('merged')
+----
+0	0	true
+
+onlyif version=2.0-dev1
+statement ok
+DETACH dl
+
+onlyif version=2.0-dev1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files')
+
+onlyif version=2.0-dev1
+statement ok
+CALL ducklake_merge_branch('dl', 'dev')
+
+onlyif version=2.0-dev1
+query III
+FROM counted_files('merged')
+----
+0	0	true
+
+query I
+SELECT database_size = listed_size() FROM pragma_database_size() WHERE database_name = 'dl'
+----
+true
+
+statement ok
+DETACH dl
+
+# at the snapshot before the removal both data files and both delete files count
+onlyif version=2.0-dev1
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', SNAPSHOT_VERSION 7)
+
+skipif version=2.0-dev1
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS dl (SNAPSHOT_VERSION 7)
+
+query III
+FROM counted_files('removed')
+----
+2	2	true
+
+query I
+SELECT database_size = listed_size() FROM pragma_database_size() WHERE database_name = 'dl'
+----
+true
+
+statement ok
+DETACH dl
+
+endloop

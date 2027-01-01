@@ -147,12 +147,12 @@ SELECT snapshot_id FROM ducklake_expire_snapshots('dev', versions => [6]) ORDER 
 ----
 6
 
-# the delete file of dev ended with the file dev inherits and ended, so it goes, the inherited file is one of main
+# the delete file of dev on the file it inherits and ended stays with dev, the inherited file is one of main
 query II
 SELECT (SELECT COUNT(*) FROM meta.ducklake_delete_file), (SELECT COUNT(*) FROM meta.ducklake_file_visibility
     WHERE branch_id = 0)
 ----
-0	1
+1	1
 
 query I
 SELECT list(i ORDER BY i) FROM dev.t
@@ -168,7 +168,7 @@ include test/template/branch_named_files.test_template
 
 include test/template/branch_write_invariants.test_template
 
-# the drop of dev takes the two files dev still holds
+# the drop of dev takes that delete file and the two files dev still holds
 statement ok
 DETACH dev
 

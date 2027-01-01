@@ -40,13 +40,9 @@ INSERT INTO dev.o VALUES (10)
 statement ok
 DETACH dev
 
-# 6 the data file ends on main
+# 6 the data file ends on main, its delete file keeps an open range
 statement ok
 DELETE FROM dl.t
-
-# a release before left the range of the delete file open
-statement ok
-DELETE FROM meta.ducklake_delete_file_visibility WHERE is_delete
 
 # the rebase is snapshot 7 of main, dev continues from 6 now and reads neither file
 query II

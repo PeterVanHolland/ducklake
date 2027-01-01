@@ -595,7 +595,7 @@ public:
 	vector<FlushedInlinedTableInfo> flushed_inlined_tables;
 	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush and its data files
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
-	//! Whether the transaction planned a flush through an attach at a branch
+	//! Whether the transaction ran a flush through an attach at a branch
 	bool holds_branch_flush = false;
 	//! Whether the transaction listed a table of the attached branch
 	bool holds_branch_listing = false;

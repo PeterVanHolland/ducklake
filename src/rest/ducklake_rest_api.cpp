@@ -2154,6 +2154,8 @@ RESTCompactRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCompactResponse &value) {
 	auto result = writer.CreateObject();
 	result.Add("results", RESTWriteValue<RESTListCodec<RESTObjectCodec<RESTCompactionResult>>>(writer, value.results));
+	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshot>>(writer, result, "snapshot", value.snapshot,
+	                                                     !RESTIsNull(value.snapshot));
 	return result;
 }
 
@@ -2162,6 +2164,7 @@ RESTCompactResponse DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTExpectObject(in, "CompactResponse");
 	RESTCompactResponse result;
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<RESTCompactionResult>>>(in, "results", result.results);
+	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshot>>(in, "snapshot", result.snapshot);
 	return result;
 }
 

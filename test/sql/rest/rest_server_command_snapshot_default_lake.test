@@ -1,0 +1,55 @@
+# name: test/sql/rest/rest_server_command_snapshot_default_lake.test
+# description: A server whose database is a DuckLake itself answers the snapshot that its compaction commits
+# group: [rest]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rest_server_command_snapshot_default.ducklake' AS default_lake (
+    DATA_PATH '{TEST_DIR}/rest_server_command_snapshot_default_files'
+)
+
+statement ok
+DETACH default_lake
+
+load ducklake:{TEST_DIR}/rest_server_command_snapshot_default.ducklake
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/rest_server_command_snapshot_served.ducklake' AS served (
+    DATA_PATH '{TEST_DIR}/rest_server_command_snapshot_served_files', DATA_INLINING_ROW_LIMIT 10
+)
+
+statement ok
+CREATE TABLE served.t(id INTEGER)
+
+statement ok
+SET VARIABLE listen_uri = (SELECT listen_uri FROM ducklake_rest_serve('served'))
+
+set variable served_server <variable:listen_uri>
+
+statement ok
+ATTACH 'ducklake:rest:{served_server}' AS client (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+INSERT INTO client.t VALUES (1), (2)
+
+statement ok
+SET VARIABLE last_committed = (SELECT id FROM client.last_committed_snapshot())
+
+# the statement of the server also reads its own database, which commits no snapshot
+statement ok
+CALL ducklake_flush_inlined_data('client')
+
+query II
+SELECT id > getvariable('last_committed'), id = (SELECT id FROM client.current_snapshot())
+FROM client.last_committed_snapshot()
+----
+true	true
+
+statement ok
+DETACH client
+
+statement ok
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('listen_uri'), '^(.*://[^/]+)', 1))

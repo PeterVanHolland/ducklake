@@ -66,6 +66,14 @@ public:
 	const DuckLakeCatalog &catalog;
 };
 
+//! The last snapshot that a transaction of the connection committed
+class DuckLakeCommittedSnapshotState : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_committed_snapshot";
+
+	DuckLakeSnapshot snapshot;
+};
+
 //! Marks the connection that switches the branch of a DuckLake with the catalog that is attached
 class DuckLakeSwitchBranchState : public ClientContextState {
 public:

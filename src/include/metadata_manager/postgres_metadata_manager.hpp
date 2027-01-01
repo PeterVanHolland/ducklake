@@ -63,8 +63,8 @@ public:
 	unique_ptr<QueryResult> Execute(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteWithoutWaiting(DuckLakeSnapshot snapshot, string &query) override;
 	unique_ptr<QueryResult> ExecuteDropInTransaction(string &query) override;
-	unique_ptr<QueryResult> TryQueryAtHead(string query) override;
 	unique_ptr<QueryResult> AttachMetadata(const string &attach_query) override;
+	vector<string> LockWaitBound(ClientContext &context, idx_t milliseconds) override;
 
 	void ClearCache() override;
 	//! postgres_scanner looks up a table it has not cached

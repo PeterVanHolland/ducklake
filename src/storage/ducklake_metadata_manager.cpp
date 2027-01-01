@@ -4897,6 +4897,18 @@ static string StatsColumn(const string &stats_alias, const string &stat) {
 	return stats_alias + "." + stat;
 }
 
+static const char *const BOUNDS_TRUSTED_FROM = "bounds_trusted_from";
+
+//! The snapshot that created a column which never had another type, files written after it hold bounds of that type
+static string BoundsTrustedFromSql(const string &metadata_table_prefix, TableIndex table_id, idx_t column_id,
+                                   const LogicalType &type) {
+	return StringUtil::Format("(SELECT CASE WHEN MIN(CASE WHEN col.column_type = %s THEN 1 ELSE 0 END) = 1 "
+	                          "THEN MIN(col.begin_snapshot) END FROM %s.ducklake_column col "
+	                          "WHERE col.table_id = %d AND col.column_id = %d)",
+	                          SQLString(DuckLakeTypes::ToString(type)), metadata_table_prefix, table_id.index,
+	                          column_id);
+}
+
 //! The column of a stats CTE that holds the value found in a list
 static string ListLookupName(idx_t list_index) {
 	return StringUtil::Format("list_%d", list_index);
@@ -5254,12 +5266,19 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 	}
 	if (!DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type) &&
 	    (referenced_stats.count("min_value") > 0 || referenced_stats.count("max_value") > 0)) {
-		return string();
+		// such bounds still hold for the files written after the column got its type
+		referenced_stats.insert(BOUNDS_TRUSTED_FROM);
 	}
 
 	string null_checks;
 	for (const auto &stat : referenced_stats) {
 		null_checks += StatsColumn(cte_name, stat) + " IS NULL OR ";
+	}
+	if (referenced_stats.count(BOUNDS_TRUSTED_FROM) > 0) {
+		// a registered file came with the bounds of its own types
+		null_checks +=
+		    "data.mapping_id IS NOT NULL OR data.begin_snapshot <= " + StatsColumn(cte_name, BOUNDS_TRUSTED_FROM) +
+		    " OR ";
 	}
 	string nan_check;
 	if (column_filter.column_type.IsFloating() &&
@@ -5398,6 +5417,12 @@ string DuckLakeMetadataManager::GenerateFileColumnStatsCTEBody(const CTERequirem
 			// every row of a file counts as a value or a NULL, so zero counts of both are unknown
 			select_list += StringUtil::Format(
 			    ", CASE WHEN value_count = 0 AND null_count = 0 THEN NULL ELSE %s END AS %s", stat, stat);
+			continue;
+		}
+		if (stat == BOUNDS_TRUSTED_FROM) {
+			select_list +=
+			    ", " + BoundsTrustedFromSql(metadata_table_prefix, table_id, req.column_field_index, req.lookups.type) +
+			    " AS " + stat;
 			continue;
 		}
 		select_list += ", " + stat;

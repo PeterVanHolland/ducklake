@@ -21,7 +21,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/json_bou
 	METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
 
 statement ok
-CREATE TABLE lake.json_bounds (id INTEGER, c JSON)
+CREATE TABLE lake.json_bounds (id INTEGER, c VARCHAR)
 
 statement ok
 INSERT INTO lake.json_bounds VALUES (4, '2')
@@ -31,6 +31,10 @@ INSERT INTO lake.json_bounds VALUES (1, '5'), (2, '10'), (3, '100')
 
 statement ok
 INSERT INTO lake.json_bounds VALUES (5, NULL)
+
+# the version row of the old type stays in the catalog beside the row of JSON
+statement ok
+ALTER TABLE lake.json_bounds ALTER c SET DATA TYPE JSON
 
 # a column that was created as JSON, with the bounds of its own values
 statement ok
@@ -66,7 +70,8 @@ FROM (
 	SELECT data_file_id, table_id, column_id, min_value, max_value FROM meta.ducklake_file_column_stats
 ) AS stats
 JOIN meta.ducklake_table AS tbl ON tbl.table_id = stats.table_id
-JOIN meta.ducklake_column AS col ON col.table_id = stats.table_id AND col.column_id = stats.column_id
+JOIN (SELECT DISTINCT table_id, column_id, column_name FROM meta.ducklake_column) AS col
+	ON col.table_id = stats.table_id AND col.column_id = stats.column_id
 WHERE tbl.table_name = 'json_bounds' AND col.column_name = 'c' ORDER BY ALL
 ----
 false	2	2	c

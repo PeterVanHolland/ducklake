@@ -2132,6 +2132,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTCom
 	                                      !RESTIsNull(value.older_than));
 	RESTWriteOptional<RESTDoubleCodec>(writer, result, "delete_threshold", value.delete_threshold,
 	                                   !RESTIsNull(value.delete_threshold));
+	RESTWriteOptional<RESTObjectCodec<DuckLakeSnapshotCommit>>(writer, result, "commit_info", value.commit_info,
+	                                                           !RESTIsNull(value.commit_info));
 	return result;
 }
 
@@ -2148,6 +2150,7 @@ RESTCompactRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTTimestampCodec>(in, "newer_than", result.newer_than);
 	RESTReadOptional<RESTTimestampCodec>(in, "older_than", result.older_than);
 	RESTReadOptional<RESTDoubleCodec>(in, "delete_threshold", result.delete_threshold);
+	RESTReadOptional<RESTObjectCodec<DuckLakeSnapshotCommit>>(in, "commit_info", result.commit_info);
 	return result;
 }
 

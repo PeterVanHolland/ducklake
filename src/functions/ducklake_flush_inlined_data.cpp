@@ -45,11 +45,11 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 DuckLakeFlushData::DuckLakeFlushData(PhysicalPlan &physical_plan, const vector<LogicalType> &types,
                                      DuckLakeTableEntry &table, DuckLakeInlinedTableInfo inlined_table_p,
-                                     string encryption_key_p, optional_idx partition_id,
+                                     idx_t flush_number, string encryption_key_p, optional_idx partition_id,
                                      shared_ptr<DuckLakeInlinedRowEnds> row_ends_p, PhysicalOperator &child)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, types, 0), table(table),
-      inlined_table(std::move(inlined_table_p)), encryption_key(std::move(encryption_key_p)),
-      partition_id(partition_id), row_ends(std::move(row_ends_p)) {
+      inlined_table(std::move(inlined_table_p)), flush_number(flush_number),
+      encryption_key(std::move(encryption_key_p)), partition_id(partition_id), row_ends(std::move(row_ends_p)) {
 	children.push_back(child);
 }
 
@@ -165,8 +165,8 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 
 	DuckLakeInsert::RemoveEmptyFiles(context, global_state);
 	bool wrote_files = !global_state.written_files.empty();
-	// the flushes of one statement scan the same rows, only the first to finish registers its files
-	if (!transaction.TryClaimInlinedTableFlush(inlined_table.table_name)) {
+	// flushes with the same number scan the same rows, only the first to finish registers its files
+	if (!transaction.TryClaimInlinedTableFlush(inlined_table.table_name, flush_number)) {
 		RemoveWrittenFiles(context, global_state.written_files);
 		global_state.written_files.clear();
 		return SinkFinalizeType::READY;
@@ -253,6 +253,7 @@ public:
 	TableIndex table_index;
 	DuckLakeTableEntry &table;
 	DuckLakeInlinedTableInfo inlined_table;
+	idx_t flush_number = 0;
 	string encryption_key;
 	optional_idx partition_id;
 	shared_ptr<DuckLakeInlinedRowEnds> row_ends;
@@ -260,8 +261,8 @@ public:
 public:
 	PhysicalOperator &CreatePlan(ClientContext &context, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		return planner.Make<DuckLakeFlushData>(types, table, std::move(inlined_table), std::move(encryption_key),
-		                                       partition_id, std::move(row_ends), child);
+		return planner.Make<DuckLakeFlushData>(types, table, std::move(inlined_table), flush_number,
+		                                       std::move(encryption_key), partition_id, std::move(row_ends), child);
 	}
 
 	string GetName() const override {
@@ -710,6 +711,12 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 		return plan_flush(make_uniq<LogicalEmptyResult>(std::move(return_types), std::move(bindings)));
 	}
 
+	// every call of a transaction lists the flushes of an inlined table in the same order
+	identifier_map_t<idx_t> flush_counts;
+	for (auto &flush : flushes) {
+		auto &logical_flush = flush->Cast<DuckLakeLogicalFlush>();
+		logical_flush.flush_number = flush_counts[logical_flush.inlined_table.table_name]++;
+	}
 	auto child = input.binder->UnionOperators(std::move(flushes), DuckLakeLogicalFlush::GetResultTypes().size());
 	if (child->type == LogicalOperatorType::LOGICAL_UNION) {
 		// the flushes are independent, so their pipelines may run concurrently

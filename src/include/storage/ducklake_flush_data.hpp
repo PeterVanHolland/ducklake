@@ -21,11 +21,13 @@ class DuckLakeTableEntry;
 class DuckLakeFlushData : public PhysicalOperator {
 public:
 	DuckLakeFlushData(PhysicalPlan &physical_plan, const vector<LogicalType> &types, DuckLakeTableEntry &table,
-	                  DuckLakeInlinedTableInfo inlined_table, string encryption_key, optional_idx partition_id,
-	                  shared_ptr<DuckLakeInlinedRowEnds> row_ends, PhysicalOperator &child);
+	                  DuckLakeInlinedTableInfo inlined_table, idx_t flush_number, string encryption_key,
+	                  optional_idx partition_id, shared_ptr<DuckLakeInlinedRowEnds> row_ends, PhysicalOperator &child);
 
 	DuckLakeTableEntry &table;
 	DuckLakeInlinedTableInfo inlined_table;
+	//! How many flushes of the inlined table the same call planned before this one
+	idx_t flush_number;
 	string encryption_key;
 	optional_idx partition_id;
 	//! The ends the scan of a flush of a branch reads ahead of its rows, unset for a flush of main

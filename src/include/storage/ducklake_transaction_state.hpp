@@ -587,8 +587,8 @@ public:
 	map<SchemaIndex, reference<DuckLakeSchemaEntry>> dropped_schemas;
 	LocalTableChanges local_changes;
 	vector<FlushedInlinedTableInfo> flushed_inlined_tables;
-	//! The inlined tables that a flush of the transaction claimed before it registers its files
-	identifier_set_t claimed_inlined_flushes;
+	//! The claimed flushes of each inlined table by their number, a flush claims before it registers its files
+	identifier_map_t<unordered_set<idx_t>> claimed_inlined_flushes;
 	//! The tables whose inlined file deletions were flushed, with the snapshot of the flush and its data files
 	map<TableIndex, FlushedInlinedFileDeletions> flushed_inlined_file_deletions;
 	//! Whether the transaction planned a flush through an attach at a branch

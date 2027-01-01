@@ -14,6 +14,10 @@ use ducklake.rest.codegen#noPrefix
 /// value of its own, and the `overrides` are used whatever the client has. The `prefix` override is the prefix of the
 /// catalog in the URLs of all other requests. The `endpoints` are the requests that the server supports, as the method and
 /// the path without prefix (e.g. `GET /v1/snapshots`).
+///
+/// A catalog is attached at `main` or at a branch of its DuckLake, see [Branches](#branches). A client that attaches at
+/// a branch names it with `branch`, and connects only if the response has the `branch_name` of that branch. A catalog
+/// at a branch fails a request that names another branch or none.
 @http(method: "GET", uri: "/v1/config")
 @readonly
 @noPrefix
@@ -22,6 +26,12 @@ operation Config {
         /// The name that the catalog is served under. The catalog of the server if it serves exactly one.
         @httpQuery("catalog")
         catalog_name: String
+
+        /// The branch that the client attaches the catalog at, absent for `main`.
+        /// A catalog that is attached at a branch fails the request with a `400` unless it names that branch. A catalog
+        /// at `main` does not read it.
+        @httpQuery("branch")
+        branch_name: String
     }
 
     output := {
@@ -33,6 +43,14 @@ operation Config {
 
         /// The requests that the server supports.
         endpoints: StringList = []
+
+        /// The name of the branch that the catalog is attached at, absent for `main`.
+        /// A client that named a branch does not connect unless the response has it.
+        branch_name: String
+
+        /// Identifies the DuckLake and the branch that the catalog is attached at, absent for `main`.
+        /// A client returns it with every read of a snapshot, scan, request for changes and commit.
+        catalog_token: String
     }
 }
 
@@ -67,7 +85,7 @@ operation GetSnapshotAt {
         @httpQuery("unit")
         unit: AtUnit
 
-        /// The snapshot id or the name of a snapshot tag (for `version`), or the timestamp (for `timestamp`).
+        /// The snapshot id or the name of a snapshot tag or branch (for `version`), or the timestamp (for `timestamp`).
         @required
         @httpQuery("value")
         value: String
@@ -105,6 +123,11 @@ structure SnapshotIncludes {
     /// different next file id, its statistics are returned.
     @httpQuery("cached_data_version")
     cached_data_version: UInt64
+
+    /// The `catalog_token` that `config` returned, absent for `main`.
+    /// The request fails with a `400` if another DuckLake or branch is served under the prefix by now.
+    @httpQuery("catalog_token")
+    catalog_token: String
 }
 
 /// A snapshot with its catalog and statistics.
@@ -112,6 +135,9 @@ structure SnapshotData {
     /// The snapshot.
     @required
     snapshot: Snapshot
+
+    /// The `catalog_token` of the request, which a server that is too old to verify it does not return.
+    catalog_token: String
 
     /// The catalog of the snapshot.
     catalog: CatalogInfo
@@ -158,6 +184,11 @@ operation Select {
         /// Aggregates over the whole table that the server answers from statistics if it can. Not with `filters`.
         aggregates: AggregateList = []
 
+        /// Ask the catalog to write the projected inline rows to its publication directory. The first response
+        /// acknowledges the request in `published_inlined_data`, even if there are no rows to publish.
+        /// Repeating the scan can create another object. Neither request changes the catalog.
+        publish_inlined_data: Boolean = false
+
         /// Return the extended file list used to plan deletes and updates in `extended_files`, instead of `files`.
         extended: Boolean = false
 
@@ -186,6 +217,9 @@ operation Select {
         @arrowOnly("inlined_data")
         inlined_data: InlinedRows
 
+        /// Where to read the inline rows of this scan when publication was requested. Absent on subsequent pages.
+        published_inlined_data: PublishedInlinedData
+
         /// The tokens of the other pages of the files of the scan, if there are many. The files of the scan are the files
         /// of the response and the files of all its pages.
         page_tokens: StringList = []
@@ -197,6 +231,16 @@ operation Select {
         /// not have. They map the columns of files that were added with `ducklake_add_data_files` by name.
         column_mappings: NameMapList = []
     }
+}
+
+/// The inline rows returned by one scan. The stream has the same schema as the multipart `inlined_data` part.
+structure PublishedInlinedData {
+    /// The number of rows in the stream. Zero if the scan returns no inline rows.
+    @required
+    row_count: UInt64
+
+    /// The location of the completed Arrow IPC stream. Absent when the row count is zero.
+    path: DataPath
 }
 
 /// Returns the snapshots, optionally filtered.
@@ -233,6 +277,20 @@ operation ListSnapshots {
 
         /// The token of the next page, absent on the last page.
         next_page_token: String
+    }
+}
+
+/// Returns the branches of the DuckLake.
+///
+/// The list is the one of `ducklake_branches` on the DuckLake that the server serves, `main` and every branch that
+/// exists. A DuckLake before 2.0 has no branches and answers an empty list. The request reads the branches in a
+/// transaction of its own, so a client transaction that lists twice can get two lists.
+@http(method: "GET", uri: "/v1/branches")
+@readonly
+operation ListBranches {
+    output := {
+        /// The branches, ordered by their ids.
+        branches: BranchInfoList = []
     }
 }
 

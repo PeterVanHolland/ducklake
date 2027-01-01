@@ -2,6 +2,7 @@
 #include "functions/ducklake_table_functions.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "common/ducklake_util.hpp"
 #include "storage/ducklake_transaction.hpp"
 #include "storage/ducklake_catalog.hpp"
 #include "storage/ducklake_schema_entry.hpp"
@@ -50,6 +51,7 @@ vector<OrderByNode> DuckLakeCompactor::ParseSortOrders(const DuckLakeSort &sort_
 			continue;
 		}
 		auto parsed_expression = Parser::GetBuiltinParser().ParseExpressionList(field.expression);
+		DuckLakeUtil::MarkStoredLambdas(*parsed_expression[0]);
 		pre_bound_orders.emplace_back(field.sort_direction, field.null_order, std::move(parsed_expression[0]));
 	}
 	return pre_bound_orders;

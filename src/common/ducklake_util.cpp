@@ -11,6 +11,10 @@
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "storage/ducklake_metadata_manager.hpp"
 #include "functions/ducklake_table_functions.hpp"
@@ -511,6 +515,35 @@ string DuckLakeUtil::ReplaceSkippingQuotes(const string &sql, const string &from
 	}
 
 	return result;
+}
+
+void DuckLakeUtil::MarkStoredLambdas(ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
+		auto &syntax_type = expr.Cast<LambdaExpression>().GetLambdaSyntaxTypeMutable();
+		if (syntax_type == LambdaSyntaxType::SINGLE_ARROW) {
+			syntax_type = LambdaSyntaxType::SINGLE_ARROW_STORAGE;
+		}
+	} else if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		MarkStoredLambdas(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node);
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [](ParsedExpression &child) { MarkStoredLambdas(child); });
+}
+
+void DuckLakeUtil::MarkStoredLambdas(QueryNode &node) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [](unique_ptr<ParsedExpression> &child) { MarkStoredLambdas(*child); });
+}
+
+unique_ptr<ParsedExpression> DuckLakeUtil::ParseStoredExpression(const string &sql) {
+	auto expr = Parser::GetBuiltinParser().ParseSingleExpression(sql);
+	MarkStoredLambdas(*expr);
+	return expr;
+}
+
+unique_ptr<QueryNode> DuckLakeUtil::ParseStoredQuery(const string &sql) {
+	auto node = Parser::GetBuiltinParser().ParseSelectNode(sql);
+	MarkStoredLambdas(*node);
+	return node;
 }
 
 string DuckLakeUtil::OptionalIdxOrNull(const optional_idx &v) {

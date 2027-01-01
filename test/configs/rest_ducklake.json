@@ -1100,6 +1100,8 @@
         "test/sql/branches/branch_revert_end_snapshot_concurrent_sqlite.test",
         "test/sql/data_inlining/postgres_inlined_end_stays_beside_version.test",
         "test/sql/data_inlining/postgres_inlined_end_waits_for_late_payload.test",
+        "test/sql/data_inlining/postgres_inlined_row_width.test",
+        "test/sql/data_inlining/postgres_inlined_row_width_alter.test",
         "test/sql/branches/branch_add_files_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_concurrent_read_committed_postgres.test",
         "test/sql/branches/branch_rebase_inlined_writers_read_committed_postgres.test",

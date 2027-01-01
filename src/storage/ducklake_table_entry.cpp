@@ -1548,6 +1548,9 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::Alter(ClientContext &context, DuckL
 	// the inlined rows of the transaction are committed with the altered columns
 	auto &columns = result->Cast<DuckLakeTableEntry>().GetColumns();
 	auto obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
+	if (obstacle.empty() && !transaction.CanInlineLocalData(context, GetTableId(), columns.GetColumnTypes())) {
+		obstacle = "the altered rows cannot be inlined";
+	}
 	if (!obstacle.empty()) {
 		throw NotImplementedException(
 		    "ALTER on a table with transaction-local inlined data is not supported when %s, commit the rows first",

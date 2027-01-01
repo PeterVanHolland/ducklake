@@ -206,7 +206,12 @@ bool DuckLakeMetadataManager::SupportsInlining(const LogicalType &type) {
 	return true;
 }
 
-bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk) {
+bool DuckLakeMetadataManager::CanInlineValues(DataChunk &chunk, idx_t column_count) {
+	return true;
+}
+
+bool DuckLakeMetadataManager::CanInlineRowsAs(ClientContext &context, ColumnDataCollection &rows,
+                                              const vector<LogicalType> &column_types, bool cast_rows) {
 	return true;
 }
 

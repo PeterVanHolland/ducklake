@@ -1,0 +1,299 @@
+# name: test/sql/data_inlining/postgres_inlined_row_width_alter.test
+# description: A PostgreSQL catalog refuses an ALTER that makes the inlined rows of its transaction wider than a page
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/pg_row_width_alter', DATA_INLINING_ROW_LIMIT 10)
+
+# a row of 1014 BIGINT values fills a page
+statement ok
+CREATE TABLE dl.bigint_1014 AS FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.bigint_1014 FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v))
+
+# the NULL of the added column needs a mask in the header of the row
+statement error
+ALTER TABLE dl.bigint_1014 ADD COLUMN added BIGINT
+----
+transaction-local inlined data is not supported when the altered rows cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.bigint_1014 FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v))
+
+statement error
+ALTER TABLE dl.bigint_1014 ADD COLUMN added BIGINT DEFAULT 5
+----
+the altered rows cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+# an obstacle in the columns is named first
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.bigint_1014 FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v))
+
+statement error
+ALTER TABLE dl.bigint_1014 ADD COLUMN xmin BIGINT
+----
+column "xmin" has the name of a system column of the metadata database, commit the rows first
+
+statement ok
+ROLLBACK
+
+# the catalog converts a number to the new type of its column
+statement ok
+CREATE TABLE dl.widened AS
+SELECT *, 1 AS narrow, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.widened
+SELECT *, 1 AS narrow, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v))
+
+statement error
+ALTER TABLE dl.widened ALTER COLUMN narrow SET DATA TYPE BIGINT
+----
+the altered rows cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+# a text in the catalog stays the text of the row, here the STRUCT with its removed field
+statement ok
+CREATE TABLE dl.struct_1011 AS
+SELECT *, {'a': 1, 'b': 2} AS s FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.struct_1011
+SELECT *, {'a': 1, 'b': 2} AS s FROM (PIVOT (SELECT i, i AS v FROM range(1011) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.struct_1011 ALTER COLUMN s SET DATA TYPE STRUCT(a INTEGER)
+
+statement error
+ALTER TABLE dl.struct_1011 ADD COLUMN added BIGINT DEFAULT 5
+----
+the altered rows cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+# rows that are committed keep their columns
+statement ok
+INSERT INTO dl.bigint_1014 FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.bigint_1014 ADD COLUMN added BIGINT DEFAULT 5
+
+statement ok
+INSERT INTO dl.widened
+SELECT *, 1 AS narrow, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.widened ALTER COLUMN narrow SET DATA TYPE BIGINT
+
+query IIIII
+SELECT count(*), sum("1013"), sum(added), (SELECT sum(narrow) FROM dl.widened), (SELECT typeof(narrow) FROM dl.widened)
+FROM dl.bigint_1014
+----
+1	1013	5	1	BIGINT
+
+# an ALTER that leaves the width of the rows alone
+statement ok
+CREATE TABLE dl.renamed AS FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.renamed FROM (PIVOT (SELECT i, i AS v FROM range(1014) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.renamed RENAME COLUMN "0" TO first_value
+
+statement ok
+COMMIT
+
+# altered rows that fill the page
+statement ok
+CREATE TABLE dl.bigint_1013 AS FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.bigint_1013 FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.bigint_1013 ADD COLUMN added BIGINT DEFAULT 5
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.bigint_998 AS FROM (PIVOT (SELECT i, i AS v FROM range(998) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.bigint_998 FROM (PIVOT (SELECT i, i AS v FROM range(998) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.bigint_998 ADD COLUMN added BIGINT
+
+statement ok
+COMMIT
+
+statement ok
+CREATE TABLE dl.widened_1012 AS
+SELECT *, 1 AS narrow, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.widened_1012
+SELECT *, 1 AS narrow, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.widened_1012 ALTER COLUMN narrow SET DATA TYPE BIGINT
+
+statement ok
+COMMIT
+
+# the text of a DATE and of a STRUCT is shorter than the text of the new type
+statement ok
+CREATE TABLE dl.texts_1012 AS
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+LIMIT 0
+
+statement ok
+CREATE TABLE dl.struct_1012 AS
+SELECT *, {'a': 1} AS s, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) LIMIT 0
+
+# the commit casts the rows of a transaction that deleted one of them
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.texts_1012
+SELECT p.* REPLACE (r AS "0"), DATE '2024-03-17' AS d, 2 AS other
+FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v)) p, range(2) x(r)
+
+statement ok
+DELETE FROM dl.texts_1012 WHERE "0" = 1
+
+statement error
+ALTER TABLE dl.texts_1012 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+----
+the altered rows cannot be inlined, commit the rows first
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.texts_1012
+SELECT *, DATE '2024-03-17' AS d, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.texts_1012 ALTER COLUMN d SET DATA TYPE TIMESTAMP
+
+statement ok
+INSERT INTO dl.struct_1012
+SELECT *, {'a': 1} AS s, 2 AS other FROM (PIVOT (SELECT i, i AS v FROM range(1012) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.struct_1012 ALTER COLUMN s SET DATA TYPE STRUCT(a INTEGER, b INTEGER)
+
+statement ok
+COMMIT
+
+query III
+SELECT d, (SELECT s FROM dl.struct_1012), (SELECT sum("1011") FROM dl.struct_1012) FROM dl.texts_1012
+----
+2024-03-17 00:00:00	{'a': 1, 'b': NULL}	1011
+
+# a BIGINT that becomes a HUGEINT is converted to its text, which is shorter
+statement ok
+CREATE TABLE dl.huge_1013 AS
+SELECT *, 5::BIGINT AS narrow FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v)) LIMIT 0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.huge_1013
+SELECT *, 5::BIGINT AS narrow FROM (PIVOT (SELECT i, i AS v FROM range(1013) t(i)) ON i USING first(v))
+
+statement ok
+ALTER TABLE dl.huge_1013 ALTER COLUMN narrow SET DATA TYPE HUGEINT
+
+statement ok
+ALTER TABLE dl.huge_1013 ADD COLUMN added INTEGER DEFAULT 5
+
+statement ok
+COMMIT
+
+query III
+SELECT narrow, typeof(narrow), added FROM dl.huge_1013
+----
+5	HUGEINT	5
+
+query IIIIII
+SELECT (SELECT sum(first_value + "1013") FROM dl.renamed), sum("1012"), sum(added),
+       (SELECT count(*) || ' ' || count(added) FROM dl.bigint_998),
+       (SELECT sum(narrow) FROM dl.widened_1012), (SELECT typeof(narrow) FROM dl.widened_1012)
+FROM dl.bigint_1013
+----
+1013	1012	5	1 0	1	BIGINT
+
+query II
+SELECT t.table_name, count(f.data_file_id)
+FROM __ducklake_metadata_dl.ducklake_table t
+LEFT JOIN __ducklake_metadata_dl.ducklake_data_file f USING (table_id)
+GROUP BY ALL ORDER BY ALL
+----
+bigint_1013	0
+bigint_1014	0
+bigint_998	0
+huge_1013	0
+renamed	0
+struct_1011	0
+struct_1012	0
+texts_1012	0
+widened	0
+widened_1012	0

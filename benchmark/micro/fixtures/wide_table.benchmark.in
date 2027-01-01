@@ -1,21 +1,30 @@
 # name: benchmark/micro/fixtures/wide_table.benchmark.in
-# description: Lake with an empty Parquet-backed table of 120 BIGINT, DOUBLE and VARCHAR columns, and an 8-row source
+# description: Lake with an empty table of columns of some types in turn and a source of rows for it, by default
+#              Parquet-backed with 120 BIGINT, DOUBLE and VARCHAR columns and 8 rows
 # group: [fixtures]
 
 argument lake wide_table_v1
+
+argument wide_columns 120
+
+argument wide_types ['BIGINT','DOUBLE','VARCHAR']
+
+argument wide_rows 8
+
+argument wide_inlining 0
 
 cache_file ${lake}_ready.marker
 
 init
 SET VARIABLE wide_source_sql = (SELECT 'SELECT ' || string_agg('CAST(i + ' || j || ' AS ' ||
-['BIGINT', 'DOUBLE', 'VARCHAR'][j % 3 + 1] || ') AS c' || j, ', ' ORDER BY j) || ' FROM range(8) t(i)'
-FROM range(120) t(j));
+${wide_types}[j % len(${wide_types}) + 1] || ') AS c' || j, ', ' ORDER BY j) || ' FROM range(${wide_rows}) t(i)'
+FROM range(${wide_columns}) t(j));
 CREATE TEMP TABLE wide_source AS FROM query(getvariable('wide_source_sql'));
 
 load
 @create ${lake}_pristine
 @attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files')
-CALL lake.set_option('data_inlining_row_limit', 0);
+CALL lake.set_option('data_inlining_row_limit', ${wide_inlining});
 CREATE TABLE lake.wide AS SELECT * FROM wide_source WHERE false;
 CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
 DETACH lake;

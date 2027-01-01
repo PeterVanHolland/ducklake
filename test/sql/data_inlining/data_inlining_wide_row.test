@@ -1,0 +1,53 @@
+# name: test/sql/data_inlining/data_inlining_wide_row.test
+# description: Rows that are wider than a page of a PostgreSQL catalog are inserted, updated and deleted
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlining_wide_row', DATA_INLINING_ROW_LIMIT 10)
+
+# 1100 BIGINT values take 8800 bytes
+statement ok
+CREATE TABLE dl.wide AS PIVOT (SELECT i, i AS v FROM range(1100) t(i)) ON i USING first(v)
+
+query III
+SELECT count(*), sum("0"), sum("1099") FROM dl.wide
+----
+1	0	1099
+
+statement ok
+INSERT INTO dl.wide SELECT w.* REPLACE ("0" + r AS "0") FROM dl.wide w, range(1, 10) t(r)
+
+statement ok
+UPDATE dl.wide SET "1" = 100 WHERE "0" = 5
+
+statement ok
+DELETE FROM dl.wide WHERE "0" = 6
+
+query IIII
+SELECT count(*), sum("0"), sum("1"), sum("1099") FROM dl.wide
+----
+9	39	108	9891
+
+# values of 22 bytes or less, which a PostgreSQL catalog keeps in the row
+statement ok
+CREATE TABLE dl.wide_text AS
+PIVOT (SELECT i, 'text value number ' || i AS v FROM range(500) t(i)) ON i USING first(v)
+
+statement ok
+INSERT INTO dl.wide_text FROM dl.wide_text
+
+statement ok
+UPDATE dl.wide_text SET "0" = 'updated' WHERE rowid = 0
+
+query IIII
+SELECT count(*), min("0"), max("0"), max("499") FROM dl.wide_text
+----
+2	text value number 0	updated	text value number 499

@@ -207,6 +207,9 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 	}
 	if (result->HasError()) {
 		auto &error = result->GetErrorObject();
+		// DuckLake 2.0.0 and 2.0.1 report an internal error in these words also when the commit is published
+		const bool internal_error =
+		    StringUtil::StartsWith(error.RawMessage(), "Server-side ducklake_commit failed with an internal error");
 		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
 			// the server did not answer, or its checkpoint failed after it committed
 			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
@@ -217,7 +220,7 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 			if (error.Type() != ExceptionType::INTERNAL) {
 				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
 			}
-		} else {
+		} else if (!internal_error) {
 			// a rejected commit is not published, and the server may not reach the files of this client
 			try {
 				flush_transaction.CleanupFiles();

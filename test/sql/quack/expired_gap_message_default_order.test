@@ -1,0 +1,55 @@
+# name: test/sql/quack/expired_gap_message_default_order.test
+# description: the message of a read at the time of an expired snapshot when the Quack server sets default_order to DESC
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/expired_gap_message_default_order')
+
+statement ok
+CREATE TABLE lake.t (a INTEGER)
+
+statement ok
+INSERT INTO lake.t VALUES (1)
+
+statement ok
+INSERT INTO lake.t VALUES (2)
+
+statement ok
+INSERT INTO lake.t VALUES (3)
+
+statement ok
+SET VARIABLE t2 = (SELECT snapshot_time FROM lake.snapshots() WHERE snapshot_id = 2)
+
+statement ok
+CALL ducklake_expire_snapshots('lake', versions => [2])
+
+query I
+SELECT list(snapshot_id ORDER BY snapshot_id ASC) FROM lake.snapshots()
+----
+[0, 1, 3, 4, 5]
+
+statement error
+SELECT count(*) FROM lake.t AT (TIMESTAMP => getvariable('t2'))
+----
+Time travel by timestamp reaches snapshot 3
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'SET GLOBAL default_order = ''DESC''')
+
+statement error
+SELECT count(*) FROM lake.t AT (TIMESTAMP => getvariable('t2'))
+----
+Time travel by timestamp reaches snapshot 3
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_lake', 'RESET GLOBAL default_order')

@@ -711,6 +711,10 @@ static string ParseParquetCompression(ClientContext &, const string &, const Val
 }
 
 static string ParseParquetVersion(ClientContext &, const string &, const Value &val) {
+	auto stored_form = StringUtil::Upper(val.ToString());
+	if (stored_form == "V1" || stored_form == "V2") {
+		return stored_form;
+	}
 	auto version = val.DefaultCastAs(LogicalType::UBIGINT).GetValue<idx_t>();
 	if (version != 1 && version != 2) {
 		throw NotImplementedException("Only Parquet version 1 and 2 are supported");
@@ -743,8 +747,17 @@ static string ParseRowGroupSize(ClientContext &, const string &, const Value &va
 	return to_string(row_group_size);
 }
 
+//! A size with a unit, or the plain count of bytes that is stored
+static idx_t ParseByteSize(const Value &val) {
+	auto size = val.ToString();
+	if (std::all_of(size.begin(), size.end(), StringUtil::CharacterIsDigit)) {
+		size += " bytes";
+	}
+	return DBConfig::ParseMemoryLimitOrMaximum(size);
+}
+
 static string ParseRowGroupSizeBytes(ClientContext &, const string &, const Value &val) {
-	auto row_group_size_bytes = DBConfig::ParseMemoryLimitOrMaximum(val.ToString());
+	auto row_group_size_bytes = ParseByteSize(val);
 	if (row_group_size_bytes == 0) {
 		throw NotImplementedException("Row group size bytes cannot be 0");
 	}
@@ -755,7 +768,7 @@ static string ParseRowGroupSizeBytes(ClientContext &, const string &, const Valu
 }
 
 static string ParseMemorySize(ClientContext &, const string &, const Value &val) {
-	return to_string(DBConfig::ParseMemoryLimitOrMaximum(val.ToString()));
+	return to_string(ParseByteSize(val));
 }
 
 static string ParseDeleteThreshold(ClientContext &, const string &, const Value &val) {

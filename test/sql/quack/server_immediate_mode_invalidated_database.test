@@ -1,0 +1,51 @@
+# name: test/sql/quack/server_immediate_mode_invalidated_database.test
+# description: a staged commit does not open a database of the Quack server that was invalidated, with immediate_transaction_mode on the server
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL quack_query_by_name('meta', 'ATTACH ''ducklake:{DATA_PATH}/{BASE_TEST_NAME}_other.db'' AS other
+    (DATA_PATH ''{DATA_PATH}/{BASE_TEST_NAME}_other_files'', METADATA_CATALOG ''other_meta'')')
+
+# a failed checkpoint invalidates the metadata database of the other DuckLake
+foreach setting immediate_transaction_mode=true auto_checkpoint_skip_wal_threshold=0 wal_autocheckpoint_entries=1 debug_checkpoint_abort=''before_truncate''
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL {setting}')
+
+endloop
+
+statement error
+CALL quack_query_by_name('meta', 'CREATE TABLE other_meta.x (i INTEGER)')
+----
+Checkpoint failed for database
+
+foreach setting debug_checkpoint_abort=''none'' wal_autocheckpoint_entries=0
+
+statement ok
+CALL quack_query_by_name('meta', 'SET GLOBAL {setting}')
+
+endloop
+
+statement ok
+INSERT INTO dl.t VALUES (1)
+
+query II
+SELECT (SELECT list(i) FROM dl.t), (SELECT count(*) FROM dl.snapshots() WHERE changes::VARCHAR LIKE '%insert%')
+----
+[1]	1

@@ -90,6 +90,7 @@ DuckLakeServerSideCommit::DuckLakeServerSideCommit(ClientContext &context_p, Ide
     : context(context_p), metadata_schema_name(std::move(metadata_schema_name_p)),
       schema_id(SQLQuotedIdentifier::ToString(metadata_schema_name)), schema_version(schema_version_p),
       fresh_conn(*context_p.db) {
+	DuckLakeUtil::DisableImmediateTransactions(*fresh_conn.context);
 }
 
 void DuckLakeServerSideCommit::SetRetryConfigOverride(const DuckLakeRetryConfig &retry_config_p) {

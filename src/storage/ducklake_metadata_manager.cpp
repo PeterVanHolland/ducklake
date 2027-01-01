@@ -1194,44 +1194,26 @@ static string V1_1MigrationQuery(bool has_additions) {
 	return query;
 }
 
-struct DuckLakeRepairedColumnOrder {
-	const char *table;
-	vector<string> columns;
-};
-
-//! Column orders that a repair step of the migration leaves and that no statement depends on
-static const vector<DuckLakeRepairedColumnOrder> &RepairedColumnOrders() {
-	static const vector<DuckLakeRepairedColumnOrder> ORDERS = {
-	    {"ducklake_snapshot_tag",
-	     {"tag_name", "snapshot_id", "begin_snapshot", "expires_at", "snapshot_branch_id", "branch_id"}}};
-	return ORDERS;
-}
-
-//! The columns a metadata table is created with, in a repaired order when the catalog has exactly that order
+//! The columns a metadata table is created with. A repair step adds a column of the snapshot tags behind the others
+//! and every statement names their columns, so these are expected in the order they are stored in
 static vector<reference<const ColumnDefinition>> ExpectedMetadataColumns(const CreateTableInfo &info,
                                                                          const vector<DuckLakeMetadataColumn> &actual) {
-	vector<reference<const ColumnDefinition>> created;
+	vector<reference<const ColumnDefinition>> result;
 	for (auto &column : info.columns.Logical()) {
-		created.push_back(column);
+		result.push_back(column);
 	}
-	for (auto &order : RepairedColumnOrders()) {
-		if (info.GetTableName().GetIdentifierName() != order.table || order.columns.size() != actual.size()) {
-			continue;
-		}
-		vector<reference<const ColumnDefinition>> repaired;
-		for (idx_t i = 0; i < order.columns.size(); i++) {
-			Identifier name(order.columns[i]);
-			for (const auto &column : created) {
-				if (actual[i].name == name && column.get().Name() == name) {
-					repaired.push_back(column);
-				}
-			}
-		}
-		if (repaired.size() == created.size()) {
-			return repaired;
-		}
+	if (info.GetTableName().GetIdentifierName() != "ducklake_snapshot_tag") {
+		return result;
 	}
-	return created;
+	// a column that the table lacks stays behind the others
+	auto stored_position = [&](const ColumnDefinition &column) {
+		return std::find_if(actual.begin(), actual.end(),
+		                    [&](const DuckLakeMetadataColumn &stored) { return stored.name == column.Name(); });
+	};
+	std::stable_sort(result.begin(), result.end(), [&](const ColumnDefinition &left, const ColumnDefinition &right) {
+		return stored_position(left) < stored_position(right);
+	});
+	return result;
 }
 
 void DuckLakeMetadataManager::ValidateMetadataTables() {

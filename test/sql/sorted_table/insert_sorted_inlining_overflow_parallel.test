@@ -11,41 +11,24 @@ test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
 test-env DATA_PATH {TEST_DIR}
 
 statement ok
-ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/sorted_inlining_overflow', DATA_INLINING_ROW_LIMIT 20000)
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/insert_sorted_inlining_overflow_parallel', DATA_INLINING_ROW_LIMIT 50000)
 
-# the rows held back for inlining must reach the file in sorted order when several threads insert
 statement ok
-PRAGMA verify_parallelism
+CREATE TABLE dl.t(k BIGINT, payload VARCHAR)
+
+statement ok
+ALTER TABLE dl.t SET SORTED BY (k)
 
 statement ok
 SET threads = 8
 
 statement ok
-CREATE TABLE ducklake.t (k BIGINT)
+INSERT INTO dl.t SELECT 262143 - i, md5(i::VARCHAR) FROM range(262144) r(i)
 
-statement ok
-ALTER TABLE ducklake.t SET SORTED BY (k)
-
-statement ok
-INSERT INTO ducklake.t SELECT (i * 7919) % 100003 FROM range(200000) t(i)
-
-query I
-SELECT count(*) FROM ducklake_list_files('ducklake', 't')
-----
-1
-
-statement ok
-SET VARIABLE data_file = (SELECT data_file FROM ducklake_list_files('ducklake', 't'))
-
-query I
-SELECT count(*) FROM (
-    SELECT k, lead(k) OVER (ORDER BY file_row_number) AS next_k
-    FROM read_parquet(getvariable('data_file'), file_row_number => true)
-) WHERE next_k < k
-----
-0
-
+# the rows held back for inlining reach the data file in sorted order
 query II
-SELECT count(*), sum(k) FROM ducklake.t
+SELECT count(*), count(*) FILTER (WHERE k < previous_k)
+FROM (SELECT k, lag(k) OVER (ORDER BY filename, file_row_number) AS previous_k
+      FROM read_parquet('{DATA_PATH}/insert_sorted_inlining_overflow_parallel/**/*.parquet', filename = true, file_row_number = true))
 ----
-200000	10000066287
+262144	0

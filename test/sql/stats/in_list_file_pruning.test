@@ -106,6 +106,13 @@ SELECT count(*) > 0 OR '{DUCKLAKE_CONNECTION}' LIKE 'rest:%' FROM duckdb_logs_pa
 ----
 true
 
+# the values are searched as integers on Postgres too
+query I
+SELECT count(*) > 0 OR '{DUCKLAKE_CONNECTION}' LIKE 'rest:%'
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE contains(query, '-20000') AND contains(query, 'BIGINT[]')
+----
+true
+
 # no query compares a bound with each value
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE len(string_split(query, 'max_value')) > 100

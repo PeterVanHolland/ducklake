@@ -259,11 +259,18 @@ string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values,
 	auto min_value = CastStatsToTarget(stats_alias + ".min_value", type, StatsCastType::MIN);
 	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
 	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
+	auto searched_value = max_value;
+	if (type.IsIntegral() && TypeIsNativelySupported(type)) {
+		// a search in a BIGINT array reads few of its elements, a bound can exceed the range of its type
+		list_type = "BIGINT";
+		searched_value = StringUtil::Format("GREATEST(LEAST(%s, %d), %d)", max_value, NumericLimits<int64_t>::Maximum(),
+		                                    NumericLimits<int64_t>::Minimum());
+	}
 	// a subquery without references to the file is evaluated once
 	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
 	                                      StringUtil::Join(constants, ", "), list_type);
 	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
-	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", searched_value, list_type, sorted_list);
 	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
 	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
 	                          position, min_value);

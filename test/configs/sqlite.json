@@ -396,6 +396,12 @@
       ]
     },
     {
+      "reason": "A DELETE or an orphan cleanup beside it can fail with \"database is locked\", which skip_error_messages turns into a silent skip",
+      "paths": [
+        "test/sql/remove_orphans/orphan_cleanup_during_delete.test"
+      ]
+    },
+    {
       "reason": "Holds two transactions open on one catalog, which a SQLite catalog in rollback journal mode rejects after its busy timeout and skip_error_messages turns into a silent skip",
       "paths": [
         "test/sql/branches/branch_checkpoint_open_writer.test",

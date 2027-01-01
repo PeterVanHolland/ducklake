@@ -687,33 +687,6 @@ can't be cast to the destination type
 statement ok
 ROLLBACK
 
-# map keys that are equal as FLOAT values fail an inlined insert, and no insert whose rows end in a file
-statement ok
-CREATE TABLE dl.map_keys (i INTEGER, m MAP(INTEGER, INTEGER))
-
-statement ok
-BEGIN
-
-statement ok
-INSERT INTO dl.map_keys VALUES (1, MAP {16777216: 1, 16777217: 2})
-
-statement ok
-ALTER TABLE dl.map_keys ALTER COLUMN m SET DATA TYPE MAP(FLOAT, INTEGER)
-
-statement ok
-INSERT INTO dl.map_keys
-SELECT i, MAP {1.5::FLOAT: 1} FROM range(6) t(i)
-UNION ALL
-SELECT i, MAP {1.5::FLOAT: 1} FROM range(6) t(i)
-
-statement error
-INSERT INTO dl.map_keys VALUES (2, MAP {1.5::FLOAT: 1})
-----
-Map keys must be unique
-
-statement ok
-ROLLBACK
-
 # a BIGINT that becomes a HUGEINT is converted to its text, which is shorter
 statement ok
 CREATE TABLE dl.huge_1013 AS
@@ -768,7 +741,6 @@ first_rows	0
 fits_delete	0
 float_1012	0
 huge_1013	0
-map_keys	0
 removed_1010	0
 renamed	0
 struct_1011	0

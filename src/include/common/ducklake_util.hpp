@@ -71,10 +71,14 @@ public:
 
 	static ParsedCatalogEntry ParseCatalogEntry(const string &input);
 	static string JoinPath(FileSystem &fs, const string &a, const string &b);
-	//! Whether the path has a remote scheme, in any case of letters
+	//! Whether the path has any scheme but file, in any case of letters
 	static bool IsRemotePath(const string &path);
+	//! Whether the path has a scheme, in any case of letters
+	static bool IsURL(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
+	//! The data path as DuckLake keeps it, which ends in one separator
+	static string NormalizeDataPath(string data_path, const string &separator);
 
 	//! Combine two filter expressions - both must hold, so AND their conjuncts and drop duplicates
 	static unique_ptr<Expression> MergeFilterExpressions(unique_ptr<Expression> left, unique_ptr<Expression> right);
@@ -141,7 +145,7 @@ public:
 	//! The value of an option of an ATTACH, found by its name in any case
 	static optional_ptr<const Value> FindAttachOption(const unordered_map<string, Value> &options, const string &name);
 
-	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
+	//! Storage type of an inlined column, VARIANT becomes a BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
 	//! SQL expression encoding or decoding VARIANT leaves in an inlined column
 	static string InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,

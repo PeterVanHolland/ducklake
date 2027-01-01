@@ -328,7 +328,7 @@ TableFunction DuckLakeTableEntry::GetScanFunction(ClientContext &context, unique
                                                   const EntryLookupInfo &lookup_info) {
 	auto &transaction = DuckLakeTransaction::Get(context, ParentCatalog());
 	if (!lookup_info.GetAtClause()) {
-		// a scan lists the files of its transaction at its bind and the deletes at its start, a pick writes between
+		// a scan lists files at its bind and deletes at its start, a pick or a revert of its statement writes between
 		transaction.BindWithoutPick(context, "a scan of a table of the same DuckLake");
 	}
 	if (!lookup_info.GetAtClause() && transaction.IsRenamed(*this)) {
@@ -457,6 +457,9 @@ vector<DuckLakeInlinedTableInfo> DuckLakeTableEntry::GetInlinedDataTables(DuckLa
                                                                           DuckLakeSnapshot snapshot,
                                                                           bool include_local_changes) const {
 	vector<DuckLakeInlinedTableInfo> result;
+	if (include_local_changes) {
+		transaction.MarkBranchListing();
+	}
 	for (auto &inlined_table : transaction.GetMetadataManager().GetInlinedDataTables(*this, snapshot)) {
 		if (include_local_changes && transaction.InlinedTableFlushed(inlined_table.table_name)) {
 			continue;

@@ -27,7 +27,9 @@
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_transaction_state.hpp"
 #include "storage/ducklake_view_entry.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -411,10 +413,12 @@ void DuckLakeCatalog::FinalizeLoad(optional_ptr<ClientContext> context) {
 			options.config_options["write_deletion_vectors"] = write_deletion_vectors ? "true" : "false";
 		}
 	}
-	RegisterCatalog(*context);
+	RegisterCatalog(*context, VerifySwitchBranch(*context));
 	DuckLakeInitializer initializer(*context, *this, options);
 	try {
 		initializer.Initialize();
+		// another connection can detach or replace the metadata database during the load
+		VerifySwitchBranch(*context);
 	} catch (...) {
 		// a database that failed to attach does not keep its name in the calling transaction
 		auto &meta_transaction = MetaTransaction::Get(*context);
@@ -449,12 +453,13 @@ static bool CanGeneratePathFromName(const string &name) {
 	return true;
 }
 
-string DuckLakeCatalog::GeneratePathFromName(const string &uuid, const string &name) {
+string DuckLakeCatalog::PathSeparator(const string &path) const {
+	return DuckLakeUtil::IsURL(path) ? "/" : separator;
+}
+
+string DuckLakeCatalog::GeneratePathFromName(const string &parent_path, const string &uuid, const string &name) {
 	// if the name has special characters or is too long we fall back to the uuid
-	if (CanGeneratePathFromName(name)) {
-		return name + separator;
-	}
-	return uuid + separator;
+	return parent_path + (CanGeneratePathFromName(name) ? name : uuid) + PathSeparator(parent_path);
 }
 
 optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
@@ -489,11 +494,11 @@ optional_ptr<CatalogEntry> DuckLakeCatalog::CreateSchemaExtended(CatalogTransact
 		schema_uuid = duck_transaction.GenerateUUID();
 	}
 	if (schema_data_path.empty()) {
-		schema_data_path = DataPath() + (parent ? schema_uuid + separator
-		                                        : GeneratePathFromName(schema_uuid, schema_name.GetIdentifierName()));
+		schema_data_path = parent ? DataPath() + schema_uuid + separator
+		                          : GeneratePathFromName(DataPath(), schema_uuid, schema_name.GetIdentifierName());
 	} else if (schema_data_path.back() != '/' && schema_data_path.back() != '\\') {
 		// the paths of the tables are appended to the path of the schema
-		schema_data_path += separator;
+		schema_data_path += PathSeparator(schema_data_path);
 	}
 	auto schema_entry = make_uniq<DuckLakeSchemaEntry>(*this, info, schema_id, std::move(schema_uuid),
 	                                                   std::move(schema_data_path), parent);
@@ -571,7 +576,8 @@ string DuckLakeCatalog::GetLoadedTableDataPath(DuckLakeSnapshot snapshot, TableI
 }
 
 optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLakeTransaction &transaction,
-                                                                          TableIndex table_id, idx_t schema_version) {
+                                                                          TableIndex table_id, idx_t schema_version,
+                                                                          idx_t registrar) {
 	if (!OnBranch()) {
 		// a table without a version row above the version is the table of the transaction's snapshot
 		auto last_change = GetTableSchemaVersions(transaction, table_id).last_change;
@@ -582,12 +588,10 @@ optional_ptr<DuckLakeTableEntry> DuckLakeCatalog::GetTableAtSchemaVersion(DuckLa
 			}
 		}
 	}
-	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version);
+	auto snapshot = transaction.GetMetadataManager().GetSnapshotForSchemaVersion(table_id, schema_version, registrar);
 	auto entry = GetEntryById(transaction, snapshot, table_id);
 	if (!entry) {
-		// LCOV_EXCL_START
 		return nullptr;
-		// LCOV_EXCL_STOP
 	}
 	return &entry->Cast<DuckLakeTableEntry>();
 }
@@ -1546,8 +1550,8 @@ idx_t DuckLakeCatalog::ConfiguredInliningRowLimit(ClientContext &context, const 
 }
 
 idx_t DuckLakeCatalog::DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const {
-	// an attach at a branch writes rows and deletions to files
-	if (OnBranch()) {
+	// a REST client at a branch writes rows and deletions to files
+	if (OnBranch() && IsREST()) {
 		return 0;
 	}
 	return ConfiguredInliningRowLimit(context, scope);
@@ -1573,8 +1577,8 @@ idx_t DuckLakeCatalog::GetInliningLimit(ClientContext &context, const Identifier
 		return 0;
 	}
 	string obstacle;
-	if (OnBranch()) {
-		obstacle = "the DuckLake is attached at a branch";
+	if (OnBranch() && IsREST()) {
+		obstacle = "the DuckLake is attached at a branch through a REST server";
 	} else {
 		auto &transaction = DuckLakeTransaction::Get(context, *this);
 		obstacle = transaction.GetMetadataManager().GetInliningObstacle(columns);
@@ -1615,6 +1619,51 @@ void DuckLakeCatalog::VerifyCheckpointStep(ClientContext &context) const {
 	}
 }
 
+vector<string> DuckLakeCatalog::ResolveMetadataTarget(DuckLakeTransaction &transaction) {
+	auto &metadata_catalog = transaction.GetMetadataCatalog();
+	string prefix;
+	vector<string> target {options.metadata_path, metadata_catalog.GetDBPath()};
+	if (metadata_type.empty() || !options.metadata_parameters.count("type")) {
+		DBPathAndType::ExtractExtensionPrefix(target[0], prefix);
+	}
+	auto type = ExtensionHelper::ApplyExtensionAlias(metadata_type.empty() ? "duckdb" : metadata_type);
+	if (!metadata_catalog.InMemory() && (type == "duckdb" || type == "sqlite_scanner")) {
+		for (auto &path : target) {
+			// SQLite also opens its file where the file system of DuckDB is disabled
+			path = LocalFileSystem().CanonicalizePath(GetDatabase().GetContext(), path);
+		}
+	}
+	auto schema = options.metadata_schema.empty() ? transaction.GetDefaultSchemaName() : options.metadata_schema;
+	target.push_back(schema.GetIdentifierName());
+	target.push_back(std::move(type));
+	return target;
+}
+
+bool DuckLakeCatalog::VerifySwitchBranch(ClientContext &context) {
+	auto switch_branch =
+	    context.GetContext().GetRegisteredState().Get<DuckLakeSwitchBranchState>(DuckLakeSwitchBranchState::KEY);
+	if (!switch_branch) {
+		return false;
+	}
+	auto &attached = switch_branch->catalog;
+	// the open transactions of the DuckLake go on over the same metadata connection
+	metadata_query_lock = attached.metadata_query_lock;
+	// a switch names the metadata catalog also where the ATTACH of the alias took it
+	options.takes_metadata_catalog = attached.options.takes_metadata_catalog;
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
+	auto metadata_catalog = Catalog::GetCatalogEntry(*transaction.GetConnection().context, MetadataDatabaseName());
+	// the transaction still finds a metadata database that another connection has detached or replaced
+	auto metadata_database = DatabaseManager::Get(context).GetDatabase(MetadataDatabaseName());
+	if (!metadata_catalog || &metadata_catalog->GetAttached() != metadata_database.get() ||
+	    ResolveMetadataTarget(transaction) != attached.metadata_target) {
+		throw BinderException("Cannot switch the branch of DuckLake %s, its path, secret or metadata catalog no longer "
+		                      "matches what was attached: attach it again with ATTACH OR REPLACE, the right path or "
+		                      "secret, its other options and a BRANCH",
+		                      GetName());
+	}
+	return true;
+}
+
 void DuckLakeCatalog::ThrowUnsupportedOnBranch(const string &what, const string &hint) {
 	auto message = StringUtil::Format("A DuckLake attached at a branch does not support %s yet", what);
 	if (!hint.empty()) {
@@ -1643,6 +1692,27 @@ void DuckLakeCatalog::VerifyAttachedBranch(const vector<DuckLakeBranchInfo> &bra
 		throw InvalidInputException("The branch \"%s\" that DuckLake \"%s\" is attached at was dropped", branch_name,
 		                            GetName().GetIdentifierName());
 	}
+}
+
+string DuckLakeCatalog::GetCatalogToken(DuckLakeTransaction &transaction) {
+	lock_guard<mutex> guard(catalog_token_lock);
+	if (OnBranch() && catalog_token.empty()) {
+		// a copy of the metadata has the same uuid, with another data path or another branch at the id
+		auto data_path = FileSystem::GetFileSystem(GetDatabase()).CanonicalizePath(DataPath());
+		auto &metadata_manager = transaction.GetMetadataManager();
+		string fork;
+		auto fork_snapshot = AttachedChain().ForkSnapshot();
+		if (fork_snapshot.IsValid()) {
+			// a restored backup can give the id to a branch from another commit, the commits of a merge share a time
+			auto owner_id = AttachedChain().OwnerOf(fork_snapshot.GetIndex());
+			auto fork_time = metadata_manager.GetSnapshotTime(owner_id, fork_snapshot.GetIndex());
+			fork = StringUtil::Format("%llu %llu %lld", owner_id, fork_snapshot.GetIndex(), fork_time.value);
+		}
+		catalog_token =
+		    StringUtil::Format("%llu %s %s %s %s", AttachedBranchId(), fork, StringUtil::Lower(AttachedBranchName()),
+		                       metadata_manager.GetFirstSchemaUUID(), data_path);
+	}
+	return catalog_token;
 }
 
 void DuckLakeCatalog::VerifyAttachedChain(const vector<DuckLakeBranchInfo> &branches) const {
@@ -1961,7 +2031,7 @@ void DuckLakeCatalog::EvictCacheEntries() {
 	stats_cache_entries.clear();
 }
 
-void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
+void DuckLakeCatalog::RegisterCatalog(ClientContext &context, bool switches_branch) {
 	// these checks run before the metadata database is attached, which replaces any database of the same name
 	auto &name = GetAttached().GetName();
 	bool replace = options.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
@@ -1985,7 +2055,10 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 	}
 	attached_catalogs =
 	    GetObjectCacheInstance().GetOrCreate<DuckLakeAttachedCatalogs>(DuckLakeAttachedCatalogs::ObjectType());
+	// released after the registry lock, a database that loses its last reference unregisters its DuckLake
+	vector<shared_ptr<AttachedDatabase>> lookups;
 	lock_guard<mutex> guard(attached_catalogs->lock);
+	FindMetadataCatalog(lookups, switches_branch);
 	for (auto &entry : attached_catalogs->catalogs) {
 		auto &other = entry.get();
 		auto &other_name = other.GetAttached().GetName();
@@ -1996,10 +2069,13 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 			continue;
 		}
 		// only DuckLakes with the same metadata database share their metadata catalog
-		if (OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
+		if (!switches_branch && OwnsMetadataDatabase() && other.OwnsMetadataDatabase() &&
 		    other.MetadataDatabaseName() == MetadataDatabaseName() &&
-		    (other.MetadataType() != MetadataType() || other.MetadataPath() != MetadataPath())) {
-			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s",
+		    (metadata_database.expired() || other.metadata_database.lock() != metadata_database.lock()) &&
+		    (other.options.takes_metadata_catalog || other.MetadataType() != MetadataType() ||
+		     other.MetadataPath() != MetadataPath())) {
+			throw BinderException("Failed to attach database: metadata catalog %s is already used by database %s - "
+			                      "attach this one with a METADATA_CATALOG of its own",
 			                      MetadataDatabaseName(), other_name);
 		}
 	}
@@ -2009,6 +2085,84 @@ void DuckLakeCatalog::RegisterCatalog(ClientContext &context) {
 		                      MetadataDatabaseName());
 	}
 	attached_catalogs->catalogs.push_back(*this);
+}
+
+//! The device and the id of the file that the path of the database leads to, none if it is gone
+static pair<optional_idx, optional_idx> GetFileIdentity(AttachedDatabase &database) {
+	auto stats = FileSystem::Get(database).GetStatsIfExists(database.GetCatalog().GetDBPath());
+	return stats ? make_pair(stats->device_id, stats->file_id) : pair<optional_idx, optional_idx>();
+}
+
+void DuckLakeCatalog::FindMetadataCatalog(vector<shared_ptr<AttachedDatabase>> &lookups, bool switches_branch) {
+	for (auto &entry : attached_catalogs->catalogs) {
+		auto &other = entry.get();
+		// a DETACH takes the registry lock and a rollback drops the name, each before it closes the database
+		auto database = other.metadata_database.lock();
+		if (!database) {
+			continue;
+		}
+		auto named_database = DatabaseManager::Get(GetDatabase()).GetDatabase(other.MetadataDatabaseName());
+		if (named_database != database) {
+			lookups.push_back(std::move(named_database));
+			continue;
+		}
+		bool same_name = other.MetadataDatabaseName() == MetadataDatabaseName();
+		if (!(same_name || options.hide_metadata_catalog) ||
+		    !(switches_branch || DuckLakeInitializer::IsMetadataDatabase(*this, *database))) {
+			continue;
+		}
+		if (options.hide_metadata_catalog && (!same_name || other.options.takes_metadata_catalog)) {
+			// an ATTACH that does not name it shares it only while the path leads to the file that a DuckLake opened
+			if (!other.metadata_file.second.IsValid() || GetFileIdentity(*database) != other.metadata_file) {
+				continue;
+			}
+			TakeMetadataCatalog(other);
+		}
+		if (options.access_mode == AccessMode::READ_ONLY && !database->IsReadOnly()) {
+			// the metadata database stays writable for the other DuckLake, this one refuses writes itself
+			options.access_mode = AccessMode::READ_WRITE;
+		}
+		metadata_database = database;
+		metadata_file = other.metadata_file;
+		attached_parameters = other.attached_parameters;
+		attaching_transaction = other.attaching_transaction;
+		return;
+	}
+}
+
+void DuckLakeCatalog::TakeMetadataCatalog(DuckLakeCatalog &other) {
+	if (!other.attaching_transaction.expired()) {
+		throw ResourceInUseException("Failed to attach database: database %s has the same metadata database and its "
+		                             "ATTACH is not committed - attach this one after that COMMIT",
+		                             other.GetAttached().GetName());
+	}
+	for (auto &parameter : options.metadata_parameters) {
+		auto entry = other.attached_parameters.find(parameter.first);
+		if (!StringUtil::CIEquals(parameter.first, "type") &&
+		    (entry == other.attached_parameters.end() || !Value::NotDistinctFrom(entry->second, parameter.second))) {
+			throw BinderException("Failed to attach database: database %s has the same metadata database and is "
+			                      "attached without this META_%s - leave the option out",
+			                      other.GetAttached().GetName(), StringUtil::Upper(parameter.first));
+		}
+	}
+	options.metadata_database = other.MetadataDatabaseName();
+	options.takes_metadata_catalog = true;
+}
+
+void DuckLakeCatalog::SetMetadataDatabase(DuckLakeTransaction &transaction, bool opened) {
+	auto &database = transaction.GetMetadataCatalog().GetAttached();
+	lock_guard<mutex> guard(attached_catalogs->lock);
+	auto &metadata_catalog = database.GetCatalog();
+	if (metadata_catalog.IsDuckCatalog() && !metadata_catalog.InMemory() &&
+	    metadata_database.lock().get() != &database) {
+		metadata_database = database.shared_from_this();
+		// a file that is attached READ_ONLY is not shared, DuckDB opens it again for each READ_ONLY ATTACH
+		if (opened && !database.IsReadOnly()) {
+			metadata_file = GetFileIdentity(database);
+		}
+		attached_parameters = options.metadata_parameters;
+		attaching_transaction = transaction.shared_from_this();
+	}
 }
 
 bool DuckLakeCatalog::SharesMetadataCatalog() {

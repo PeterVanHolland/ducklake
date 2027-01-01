@@ -171,7 +171,26 @@ DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const DuckLakeSnapshot &snapsh
 }
 
 DuckLakeSnapshot DuckLakeRESTRequest::GetSnapshot(const RESTSnapshotReference &reference) {
+	if (!reference.catalog_token.empty()) {
+		VerifyCatalogToken(reference.catalog_token);
+	}
 	return GetSnapshot(reference.snapshot, reference.snapshot_id);
+}
+
+void DuckLakeRESTRequest::VerifyCatalogToken(const string &catalog_token) {
+	if (catalog_token != catalog->GetCatalogToken(*transaction)) {
+		throw InvalidInputException("The DuckLake REST server serves another DuckLake or branch under \"%s\" than the "
+		                            "one this client is attached to: detach the catalog and attach it again",
+		                            prefix);
+	}
+}
+
+void DuckLakeRESTRequest::VerifyAttachedBranch() {
+	if (!verified_branch && connection.HasActiveTransaction() && catalog->OnBranch() &&
+	    !transaction->HasLatestSnapshot()) {
+		catalog->VerifyAttachedBranch(GetMetadataManager().LoadBranches());
+		verified_branch = true;
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -397,10 +416,7 @@ void DuckLakeRESTServer::RunRequest(const ServedCatalog &served, const DuckLakeR
 	try {
 		response = endpoint(request);
 		// a request at a branch that read no head checks its branch as the head read does
-		if (request.connection.HasActiveTransaction() && request.catalog->OnBranch() &&
-		    !request.transaction->HasLatestSnapshot()) {
-			request.catalog->VerifyAttachedBranch(request.GetMetadataManager().LoadBranches());
-		}
+		request.VerifyAttachedBranch();
 		content_type = request.content_type;
 		// the endpoint of a commit commits the transaction of the request itself
 		if (request.connection.HasActiveTransaction()) {

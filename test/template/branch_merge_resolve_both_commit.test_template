@@ -360,7 +360,7 @@ INSERT INTO dl.y VALUES (2, 9)
 
 # the rewrite gives the table bounds of its VARIANT column
 statement ok con2
-ALTER TABLE dl.z ADD COLUMN v VARIANT DEFAULT 7
+ALTER TABLE dl.z ADD COLUMN v VARIANT DEFAULT '7'
 
 statement ok con2
 INSERT INTO dl.z VALUES (2, 9::VARIANT), (3, 9::VARIANT)

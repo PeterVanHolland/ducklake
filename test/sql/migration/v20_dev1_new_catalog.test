@@ -1,5 +1,5 @@
 # name: test/sql/migration/v20_dev1_new_catalog.test
-# description: a new catalog is created at 2.0-dev1 with the snapshot tag table and the catalog mutex row
+# description: a new catalog is created at 2.0-dev1 with the snapshot tag table, the catalog mutex row and mapping_id as primary key of ducklake_column_mapping
 # group: [migration]
 
 require ducklake
@@ -31,11 +31,23 @@ snapshot_id	BIGINT
 begin_snapshot	BIGINT
 expires_at	TIMESTAMP WITH TIME ZONE
 branch_id	BIGINT
+snapshot_branch_id	BIGINT
 
 query I
 SELECT COUNT(*) FROM meta.ducklake_snapshot_tag
 ----
 0
+
+# the schema versions carry the branch of their begin snapshot, like a migrated catalog
+query I
+SELECT column_name FROM (SELECT DISTINCT column_index, column_name FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public') AND table_name = 'ducklake_schema_versions')
+ORDER BY column_index
+----
+begin_snapshot
+schema_version
+table_id
+branch_id
 
 # the catalog rows carry their birth branch and end in companion tables, like a migrated catalog
 query I
@@ -233,6 +245,36 @@ row_snapshot	BIGINT
 branch_id	BIGINT
 end_snapshot	BIGINT
 
+# a registration of an inlined data table ends with the snapshot and the branch that wrote it, a new catalog holds none
+query II
+SELECT column_name, data_type FROM (SELECT DISTINCT column_index, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = 'meta' AND schema_name IN ('main', 'public')
+    AND table_name = 'ducklake_inlined_data_tables')
+ORDER BY column_index
+----
+table_id	BIGINT
+table_name	VARCHAR
+schema_version	BIGINT
+begin_snapshot	BIGINT
+branch_id	BIGINT
+
+query I
+SELECT COUNT(*) FROM meta.ducklake_inlined_data_tables
+----
+0
+
+# a registration that names no branch belongs to main, like in a migrated catalog
+statement ok
+INSERT INTO meta.ducklake_inlined_data_tables (table_id, table_name, schema_version) VALUES (0, 'none', 0)
+
+query I
+SELECT branch_id FROM meta.ducklake_inlined_data_tables
+----
+0
+
+statement ok
+DELETE FROM meta.ducklake_inlined_data_tables
+
 statement ok
 CREATE TABLE dl.t AS SELECT 42 AS i
 
@@ -240,6 +282,11 @@ query I
 SELECT * FROM dl.t
 ----
 42
+
+query IIII
+SELECT begin_snapshot, schema_version, table_id, branch_id FROM meta.ducklake_schema_versions
+----
+1	1	1	0
 
 statement ok
 DETACH dl
@@ -270,3 +317,11 @@ query I
 SELECT * FROM dl.t
 ----
 42
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (1000, 0, 'map_by_name')
+
+statement error
+INSERT INTO meta.ducklake_column_mapping VALUES (1000, 0, 'map_by_name')
+----
+<REGEX>:.*(PRIMARY KEY|primary key|UNIQUE|unique|duplicate).*

@@ -75,7 +75,7 @@ WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
 # the newest snapshot is read for the statement and again before each retry
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
-WHERE query LIKE '%ducklake_snapshot%WHERE (branch_id = 0) AND snapshot_id = (SELECT MAX(snapshot_id)%'
+WHERE query LIKE '%ducklake_snapshot%WHERE %snapshot_id = (SELECT MAX(snapshot_id)%'
 ----
 3
 

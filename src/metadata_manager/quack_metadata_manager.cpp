@@ -163,12 +163,6 @@ static bool HasNewInlinedFileDeletes(DuckLakeTransaction &transaction) {
 	return false;
 }
 
-//! Whether the commit loop of the server gave the commit up without publishing it
-static bool CommitLoopGaveUp(const ErrorData &error) {
-	return StringUtil::StartsWith(error.RawMessage(), "Failed to commit DuckLake transaction.") &&
-	       !DuckLakeTransactionState::CommitMayHaveBeenPublished(error);
-}
-
 bool QuackMetadataManager::CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const {
 	if (RequiresClientSideCommit(transaction)) {
 		return false;
@@ -213,6 +207,9 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 	}
 	if (result->HasError()) {
 		auto &error = result->GetErrorObject();
+		// DuckLake 2.0.0 and 2.0.1 report an internal error in these words also when the commit is published
+		const bool internal_error =
+		    StringUtil::StartsWith(error.RawMessage(), "Server-side ducklake_commit failed with an internal error");
 		if (DuckLakeTransactionState::CommitMayHaveBeenPublished(error)) {
 			// the server did not answer, or its checkpoint failed after it committed
 			flush_transaction.ReportCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN);
@@ -223,13 +220,12 @@ void QuackMetadataManager::FlushChangesServerSide(ClientContext &context, DuckLa
 			if (error.Type() != ExceptionType::INTERNAL) {
 				result->SetError(ErrorOfCommitOutcome(DuckLakeCommitOutcome::PUBLICATION_UNKNOWN, error));
 			}
-		}
-	}
-	if (result->HasError() && CommitLoopGaveUp(result->GetErrorObject())) {
-		// the server may not reach the files under the paths of this client
-		try {
-			flush_transaction.CleanupFiles();
-		} catch (std::exception &) { // NOLINT
+		} else if (!internal_error) {
+			// a rejected commit is not published, and the server may not reach the files of this client
+			try {
+				flush_transaction.CleanupFiles();
+			} catch (std::exception &) { // NOLINT
+			}
 		}
 	}
 	result->ThrowIfError("Failed to invoke server-side ducklake_commit: ");

@@ -68,6 +68,48 @@ struct DuckLakeInlinedValueCheck {
 	Identifier column_name;
 };
 
+//! What a page query of an inlined data scan reads
+enum class DuckLakeInlinedPageType : uint8_t {
+	//! The next rows of the scan, after the previous page
+	NEXT_ROWS,
+	//! The row id and begin snapshot of the next rows of the scan, after the previous page
+	NEXT_KEYS,
+	//! The rows of the scan within the bounds of a range of keys
+	KEY_RANGE,
+	//! The rows of the scan with one key, in no order
+	SINGLE_KEY
+};
+
+//! A page of the rows of an inlined data scan
+struct DuckLakeInlinedDataPage {
+	DuckLakeInlinedPageType type = DuckLakeInlinedPageType::NEXT_ROWS;
+	//! The row id of the last row of the previous page
+	optional_idx after_row_id;
+	//! The rows of the previous pages
+	idx_t offset = 0;
+	//! The rows of the page, every row when zero
+	idx_t limit = 0;
+	//! The least and the greatest row id and begin snapshot of a range of keys
+	pair<idx_t, idx_t> min_key;
+	pair<idx_t, idx_t> max_key;
+	//! SQL for the table that the scan reads, the inlined table when empty
+	string source;
+	//! Whether the keys are those of every row, with the rows that the scan drops
+	bool with_dropped_rows = false;
+};
+
+//! How many bytes the rows of an inlined data table take, and how they are read when they do not fit a page
+struct DuckLakeInlinedDataSize {
+	//! Whether all rows are known to fit a page
+	bool fits = false;
+	//! The bytes that a row counts when the bytes of each row are not read, those of a page for a row of its own
+	idx_t max_row_bytes = 0;
+	//! SQL for the keys of the rows with the bytes of each row, empty when they are not read
+	string key_source;
+	//! SQL for the rows of a range of keys that drops rows without memory for them, the inlined table when empty
+	string row_source;
+};
+
 //! Metadata column names inside ducklake_inlined_data_<table_id>_<schema_version> tables.
 struct DuckLakeInlinedColNames {
 	//! Column name prefix reserved for DuckLake internal use
@@ -274,6 +316,23 @@ public:
 	virtual bool SupportsAppender() const {
 		return true;
 	}
+	//! Whether a scan of the catalog applies the filters of a page of inlined rows before reading their values
+	virtual bool ReadsInlinedDataInPages() const;
+	//! Whether pages after the first are read as key ranges
+	virtual bool ReadsInlinedPagesByKeys() const {
+		return false;
+	}
+	//! The size of the rows of an inlined table, of which a page holds the given bytes
+	virtual DuckLakeInlinedDataSize GetInlinedDataSize(const Identifier &inlined_table_name,
+	                                                   const vector<Identifier> &columns,
+	                                                   const vector<LogicalType> &types, idx_t page_bytes);
+	//! Fixed bytes of a row of the types, none when a type has no bound
+	static optional_idx InlinedRowFixedBytes(const vector<LogicalType> &types);
+	//! The size of the rows of an inlined table by a query function that runs at the database of the catalog
+	DuckLakeInlinedDataSize GetRemoteInlinedDataSize(const string &query_function, const Identifier &inlined_table_name,
+	                                                 const vector<Identifier> &columns,
+	                                                 const vector<LogicalType> &types, idx_t page_bytes,
+	                                                 const string &filter = string());
 
 	//! Whether the metadata catalog commits each statement on its own, so a rollback cannot undo them
 	virtual bool CommitsEachStatement() const {
@@ -397,11 +456,11 @@ public:
 
 	virtual string GetColumnTypeInternal(const LogicalType &column_type);
 	string CastColumnToTarget(const string &column, const LogicalType &type);
+	//! SQL that drops the inlined rows that this transaction deleted, empty when it deleted none
+	string InlinedFlushFilter(const Identifier &inlined_table_name, const DuckLakeTableEntry &table);
 	//! The inlined rows of the branch to flush with typed columns, without those this transaction deleted
 	string InlinedFlushSource(const Identifier &inlined_table_name, const DuckLakeTableEntry &table,
-	                          idx_t branch_id = 0);
-	//! The order of the rows in a flushed file
-	string InlinedFlushOrder(const string &sort_order_sql) const;
+	                          idx_t branch_id = 0, const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage());
 
 	virtual unique_ptr<QueryResult> AttachMetadata(const string &attach_query);
 
@@ -484,8 +543,10 @@ public:
 	static string EndRows(const DuckLakeBranchChain &chain, const string &kind, const string &filter);
 	//! The inlined rows to read, from 2.0 on those born on the branch with its end under the end column name
 	static string InlinedRowSource(const Identifier &inlined_table_name, const DuckLakeInlinedColNames &col_names,
-	                               bool row_visibility, idx_t branch_id = 0);
-	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0) const;
+	                               bool row_visibility, idx_t branch_id = 0,
+	                               const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage());
+	string InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id = 0,
+	                        const DuckLakeInlinedDataPage &page = DuckLakeInlinedDataPage()) const;
 	//! The columns of the file tables, with the inline ranges before the events and the row group count from 1.1 on
 	static string DataFileTableColumns(bool with_ranges, bool with_row_group_count);
 	static string DeleteFileTableColumns(bool with_ranges, bool with_row_group_count);
@@ -977,20 +1038,23 @@ public:
 	//! The next free column id of every table, from the column id counter on 2.0 and from its column ids below 2.0
 	unordered_map<idx_t, idx_t> GetNextColumnIds();
 	virtual unique_ptr<QueryResult> ReadInlinedData(DuckLakeSnapshot snapshot, const Identifier &inlined_table_name,
-	                                                const vector<string> &columns_to_read);
+	                                                const vector<string> &columns_to_read,
+	                                                const DuckLakeInlinedDataPage &page);
 	virtual unique_ptr<QueryResult> ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
 	                                                          DuckLakeSnapshot end_snapshot,
 	                                                          const Identifier &inlined_table_name,
-	                                                          const vector<string> &columns_to_read);
+	                                                          const vector<string> &columns_to_read,
+	                                                          const DuckLakeInlinedDataPage &page);
 	virtual unique_ptr<QueryResult> ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
 	                                                         DuckLakeSnapshot end_snapshot,
 	                                                         const Identifier &inlined_table_name,
-	                                                         const vector<string> &columns_to_read);
+	                                                         const vector<string> &columns_to_read,
+	                                                         const DuckLakeInlinedDataPage &page);
 	virtual unique_ptr<QueryResult> ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
 	                                                           const Identifier &inlined_table_name,
 	                                                           const DuckLakeTableEntry &table,
-	                                                           const string &sort_order_sql,
-	                                                           const vector<string> &columns_to_read);
+	                                                           const vector<string> &columns_to_read,
+	                                                           const DuckLakeInlinedDataPage &page);
 	//! The deleted versions of the inlined rows that a flush writes, the ends of other branches on them rehomed
 	virtual DuckLakeDeletedRowVersions GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,
 	                                                                const Identifier &inlined_table_name,
@@ -1690,7 +1754,11 @@ private:
 	unique_ptr<QueryResult> ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot,
 	                                               const Identifier &inlined_table_name,
 	                                               const vector<string> &columns_to_read,
-	                                               const Identifier &snapshot_column);
+	                                               const Identifier &snapshot_column,
+	                                               const DuckLakeInlinedDataPage &page);
+	//! The query of a page of an inlined data scan, whose rows follow the row id
+	string InlinedPageQuery(const vector<string> &columns_to_read, const string &source, const string &condition,
+	                        const DuckLakeInlinedDataPage &page) const;
 
 	unordered_map<idx_t, Identifier> insert_inlined_table_name_cache;
 	//! The scans of one statement look up their inlined deletion tables in parallel

@@ -1,0 +1,248 @@
+# name: test/sql/data_inlining/inlined_data_paged_reads_memory.test
+# description: reads and flushes of large inlined values work below a memory limit that does not hold all of them
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_data_paged_reads_memory', DATA_INLINING_ROW_LIMIT 10)
+
+# 24 single row inserts of 4 MiB values, 96 MiB in total
+statement ok
+CREATE TABLE dl.large (id INTEGER, c VARCHAR);
+
+loop i 0 24
+
+statement ok
+INSERT INTO dl.large SELECT {i}, repeat('A', 4194304);
+
+endloop
+
+# the older versions of a row do not fit a page, a read of the last versions skips them
+statement ok
+CREATE TABLE dl.versions (id INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO dl.versions VALUES (1, 'first'), (2, 'first'), (3, 'first');
+
+loop i 0 40
+
+statement ok
+UPDATE dl.versions SET c = repeat('B', 1900000) WHERE id = 2;
+
+endloop
+
+statement ok
+UPDATE dl.versions SET c = 'last' WHERE id < 3;
+
+# a page holds 9 of these rows, the new versions stand behind the other rows
+statement ok
+CREATE TABLE dl.updated (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.updated SELECT i, repeat(md5(i::VARCHAR), 12800) FROM range(160) t(i);
+
+statement ok
+UPDATE dl.updated SET c = repeat(md5((id + 1000)::VARCHAR), 12800) WHERE id % 10 = 3;
+
+# most of the rows between the rows of a page are deleted
+statement ok
+CREATE TABLE dl.deleted (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 100000);
+
+statement ok
+INSERT INTO dl.deleted SELECT i, repeat(md5(i::VARCHAR), 59) FROM range(30000) t(i);
+
+statement ok
+DELETE FROM dl.deleted WHERE id % 300 > 0;
+
+# rows that are 100 times larger than the rows before them
+statement ok
+CREATE TABLE dl.growing (id INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.growing SELECT i, repeat('A', 40960) FROM range(100) t(i);
+
+loop i 0 4
+
+statement ok
+INSERT INTO dl.growing SELECT 100 + {i} * 4 + i, repeat('A', 4194304) FROM range(4) t(i);
+
+endloop
+
+# a column of this name hides the rowid of the inlined table
+statement ok
+CREATE TABLE dl.named_rowid (rowid INTEGER, c VARCHAR) WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.named_rowid SELECT -i, repeat('A', 40960) FROM range(200) t(i);
+
+# a NULL in these lists takes the bytes of four numbers
+statement ok
+CREATE TABLE dl.nulls (id INTEGER, c STRUCT(a HUGEINT, b HUGEINT, c HUGEINT, d HUGEINT)[])
+WITH (data_inlining_row_limit = 1000);
+
+statement ok
+INSERT INTO dl.nulls SELECT i, list_transform(range(20000), lambda x: NULL) FROM range(80) t(i);
+
+# a reattach checkpoints the inlined rows before the limit is set
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/inlined_data_paged_reads_memory', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET memory_limit = '64MB'
+
+statement ok
+SET threads = 1
+
+query I
+SELECT length(c) FROM dl.large LIMIT 1
+----
+4194304
+
+query III
+SELECT count(*), sum(id), sum(length(c)) FROM dl.growing
+----
+116	6670	71204864
+
+# a flush leaves out the rows that its own transaction deleted
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.growing WHERE id % 2 = 1;
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'growing');
+
+statement ok
+COMMIT
+
+query III
+SELECT count(*), sum(id), sum(length(c)) FROM dl.growing
+----
+58	3306	35602432
+
+query III
+SELECT count(*), sum(rowid), sum(length(c)) FROM dl.named_rowid
+----
+200	-19900	8192000
+
+query III
+SELECT count(*), sum(id), sum(len(c)) FROM dl.nulls
+----
+80	3160	1600000
+
+query III
+SELECT count(*), sum(id), bool_and(c = repeat(md5(id::VARCHAR), 59)) FROM dl.deleted
+----
+100	1485000	true
+
+# every row keeps its values and its place
+query III
+SELECT count(*), list(id) = list_sort(list(id)),
+    bool_and(c = repeat(md5((id + CASE WHEN id % 10 = 3 THEN 1000 ELSE 0 END)::VARCHAR), 12800))
+FROM dl.updated
+----
+160	true	true
+
+statement ok
+DELETE FROM dl.updated WHERE id % 20 = 3;
+
+statement ok
+SET VARIABLE delete_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+query III
+SELECT count(*), sum(id), bool_and(c = repeat(md5((id + 1000)::VARCHAR), 12800))
+FROM ducklake_table_deletions('dl', 'main', 'updated', getvariable('delete_snapshot'), getvariable('delete_snapshot'))
+----
+8	584	true
+
+query III
+SELECT count(*), sum(id), sum(length(c))
+FROM ducklake_table_insertions('dl', 'main', 'updated', 0, getvariable('delete_snapshot'))
+----
+176	13968	72089600
+
+# the statement of a page also reads the deleted rows between its rows
+statement ok
+DELETE FROM dl.updated WHERE id % 40 > 0;
+
+query III
+SELECT count(*), sum(id), bool_and(c = repeat(md5(id::VARCHAR), 12800)) FROM dl.updated
+----
+4	240	true
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'updated');
+
+query II
+SELECT count(*), sum(id) FROM dl.updated
+----
+4	240
+
+query III
+SELECT count(*), sum(id), bool_and(c = repeat(md5((id + CASE WHEN id % 10 = 3 THEN 1000 ELSE 0 END)::VARCHAR), 12800))
+FROM dl.updated AT (VERSION => getvariable('delete_snapshot'))
+----
+152	12136	true
+
+statement ok
+DELETE FROM dl.large WHERE id = 5;
+
+query III
+SELECT count(*), sum(id), min(length(c)) FROM dl.large
+----
+23	271	4194304
+
+# the deleted row is read alone, with the snapshot that ended it
+statement ok
+SET VARIABLE delete_snapshot = (SELECT max(snapshot_id) FROM ducklake_snapshots('dl'))
+
+query III
+SELECT snapshot_id = getvariable('delete_snapshot'), id, length(c)
+FROM ducklake_table_deletions('dl', 'main', 'large', getvariable('delete_snapshot'), getvariable('delete_snapshot'))
+----
+true	5	4194304
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'large');
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'large')
+----
+1
+
+query III
+SELECT count(*), sum(id), min(length(c)) FROM dl.large
+----
+23	271	4194304
+
+loop flushed 0 2
+
+query II
+SELECT id, c FROM dl.versions ORDER BY id
+----
+1	last
+2	last
+3	first
+
+query III
+SELECT count(*), sum(id), sum(length(c))
+FROM ducklake_table_insertions('dl', 'main', 'versions', 0, getvariable('delete_snapshot'))
+----
+45	89	76000023
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'versions');
+
+endloop

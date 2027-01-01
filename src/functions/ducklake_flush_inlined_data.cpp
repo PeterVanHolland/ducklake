@@ -11,6 +11,7 @@
 #include "storage/ducklake_schema_entry.hpp"
 #include "storage/ducklake_table_entry.hpp"
 #include "storage/ducklake_insert.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "storage/ducklake_multi_file_reader.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -37,6 +38,7 @@
 #include "functions/ducklake_compaction_functions.hpp"
 #include "storage/ducklake_sort_data.hpp"
 #include "common/parquet_file_scanner.hpp"
+#include "duckdb/common/bind_helpers.hpp"
 
 namespace duckdb {
 
@@ -272,13 +274,15 @@ public:
 ////===--------------------------------------------------------------------===//
 //// Compaction Command Generator
 ////===--------------------------------------------------------------------===//
-static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &transaction, Binder &binder,
-                                   const DuckLakeTableEntry &table) {
+//! Bind the sort keys to the columns of the inlined table, none without a stable key
+static vector<BoundOrderByNode> BindFlushSortOrders(ClientContext &context, DuckLakeTransaction &transaction,
+                                                    Binder &binder, const DuckLakeTableEntry &table,
+                                                    TableIndex scan_index) {
 	// use the latest sort setting, including one set earlier in this transaction
 	auto &latest_table = DuckLakeCompactor::GetLatestTableEntry(transaction, table);
 	auto sort_data = latest_table.GetSortData();
 	if (!sort_data) {
-		return string();
+		return {};
 	}
 	auto orders = DuckLakeCompactor::ParseSortOrders(*sort_data);
 	// bind in the user context so an invalid sort reports the same error as an insert
@@ -287,10 +291,19 @@ static string GetFlushSortOrderSQL(ClientContext &context, DuckLakeTransaction &
 	for (auto &order : bound_orders) {
 		if (order.expression->IsVolatile()) {
 			// a volatile key has no stable order to sort the flushed rows by
-			return string();
+			return {};
 		}
 	}
-	return DuckLakeSort::BuildSortOrderSQL(context, bound_orders, latest_table, table);
+	auto inlined_orders = DuckLakeSort::MapToInlinedTable(context, bound_orders, latest_table, table);
+	auto &columns = table.GetColumns();
+	try {
+		return BindOrderByNodes(binder, scan_index, Identifier("inlined_data"),
+		                        StringsToIdentifiers(columns.GetColumnNames()), columns.GetColumnTypes(),
+		                        inlined_orders);
+	} catch (BinderException &) {
+		// the inlined columns cannot evaluate the keys
+		return {};
+	}
 }
 
 static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, DuckLakeCatalog &catalog,
@@ -304,7 +317,6 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	}
 	auto &table = *table_entry;
 
-	auto sort_order_sql = GetFlushSortOrderSQL(context, transaction, binder, table);
 	optional_idx partition_id;
 	auto partition_data = table.GetPartitionData();
 	if (partition_data) {
@@ -322,13 +334,21 @@ static unique_ptr<LogicalOperator> GenerateFlushCommand(ClientContext &context, 
 	    context, binder, table, copy_input, true,
 	    [&](DuckLakeFunctionInfo &read_info) {
 		    read_info.scan_type = DuckLakeScanType::SCAN_FOR_FLUSH;
-		    read_info.flush_sort_order_sql = sort_order_sql;
 		    read_info.flush_row_ends = row_ends;
 		    return make_uniq<DuckLakeMultiFileList>(read_info, inlined_table);
 	    },
 	    copy);
 
+	auto orders = BindFlushSortOrders(context, transaction, binder, table, root->GetColumnBindings()[0].table_index);
+	if (!orders.empty()) {
+		root = DuckLakeCompactor::PlanSort(binder, std::move(root), std::move(orders));
+	}
+
 	copy->table_index = binder.GenerateTableIndex();
+	// a row group of large inlined values is held in memory, so it stays within part of the memory limit
+	if (!copy->batch_size_bytes.IsValid()) {
+		copy->batch_size_bytes = BufferManager::GetBufferManager(context).GetMaxMemory() / 8;
+	}
 	copy->children.push_back(std::move(root));
 
 	// followed by the compaction operator (that writes the results back to the

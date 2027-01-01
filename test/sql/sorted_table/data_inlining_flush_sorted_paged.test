@@ -1,0 +1,68 @@
+# name: test/sql/sorted_table/data_inlining_flush_sorted_paged.test
+# description: a flush of a table with a sort key reads the inlined rows in pages and sorts them in its plan
+# group: [sorted_table]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_flush_sorted_paged',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.large (id INTEGER, c VARCHAR);
+
+statement ok
+ALTER TABLE dl.large SET SORTED BY (id DESC);
+
+# 8 MiB of values, two pages at the limit below
+loop i 0 8
+
+statement ok
+INSERT INTO dl.large SELECT {i}, repeat('A', 1048576);
+
+endloop
+
+# a reattach checkpoints the inlined rows before the limit is set
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/data_inlining_flush_sorted_paged',
+    DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+SET memory_limit = '64MB'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'large')
+
+statement ok
+CALL disable_logging()
+
+# the keys of the rows and their pages, no statement reads and sorts every row
+query I
+SELECT count(*) > 2 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
+----
+true
+
+# the rows are written in the order of the sort key
+query III
+SELECT rowid, id, length(c) FROM dl.large
+----
+7	7	1048576
+6	6	1048576
+5	5	1048576
+4	4	1048576
+3	3	1048576
+2	2	1048576
+1	1	1048576
+0	0	1048576

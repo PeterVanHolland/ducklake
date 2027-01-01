@@ -97,6 +97,9 @@ public:
 	static unique_ptr<LogicalOperator> InsertSort(Binder &binder, unique_ptr<LogicalOperator> &plan,
 	                                              DuckLakeTableEntry &table, const DuckLakeTableEntry &latest_table,
 	                                              optional_ptr<DuckLakeSort> sort_data);
+	//! Sort the rows of a plan by orders bound to its columns
+	static unique_ptr<LogicalOperator> PlanSort(Binder &binder, unique_ptr<LogicalOperator> plan,
+	                                            vector<BoundOrderByNode> orders);
 	static vector<OrderByNode> ParseSortOrders(const DuckLakeSort &sort_data);
 	//! Bind ORDER BY expressions against a column list + table name (works before a table entry exists).
 	static vector<BoundOrderByNode> BindSortOrders(Binder &binder, SchemaCatalogEntry &schema,

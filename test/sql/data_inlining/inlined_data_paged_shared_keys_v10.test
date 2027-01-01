@@ -1,0 +1,48 @@
+# name: test/sql/data_inlining/inlined_data_paged_shared_keys_v10.test
+# description: of two large inlined rows that share a row id and a snapshot one has ended, a page holds the other one alone
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 1000, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.pairs AS SELECT i::INTEGER AS i, repeat(md5(i::VARCHAR), 1250) AS c FROM range(120) t(i)
+
+statement ok
+CREATE TABLE dl.later (i INTEGER)
+
+statement ok
+SET VARIABLE last_snapshot = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_1 SET row_id = row_id // 2,
+    end_snapshot = CASE WHEN i % 40 = 7 THEN getvariable('last_snapshot') END
+
+# a reattach checkpoints the rows before the limit is set
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+statement ok
+SET memory_limit = '64MB'
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE c = repeat(md5(i::VARCHAR), 1250)) FROM dl.pairs
+----
+117	6999	117
+
+query III
+SELECT rowid, i, c = repeat(md5(i::VARCHAR), 1250)
+FROM ducklake_table_deletions('dl', 'main', 'pairs', getvariable('last_snapshot'), getvariable('last_snapshot'))
+ORDER BY i
+----
+3	7	true
+23	47	true
+43	87	true

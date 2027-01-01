@@ -532,6 +532,11 @@ unique_ptr<LogicalOperator> DuckLakeCompactor::InsertSort(Binder &binder, unique
 		}
 	}
 
+	return PlanSort(binder, std::move(plan), std::move(orders));
+}
+
+unique_ptr<LogicalOperator> DuckLakeCompactor::PlanSort(Binder &binder, unique_ptr<LogicalOperator> plan,
+                                                        vector<BoundOrderByNode> orders) {
 	// Resolve types for the input plan (could be LogicalGet or LogicalProjection)
 	plan->ResolveOperatorTypes();
 

@@ -255,6 +255,15 @@ PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transactio
     : DuckLakeMetadataManager(transaction) {
 }
 
+bool PostgresMetadataManager::ReadsInlinedDataInPages() const {
+	// without the filter pushdown of the scanner every page would transfer the whole table
+	Value filter_pushdown;
+	auto &context = *transaction.GetConnection().context;
+	return DuckLakeMetadataManager::ReadsInlinedDataInPages() &&
+	       context.TryGetCurrentSetting("pg_enable_filter_pushdown", filter_pushdown) && !filter_pushdown.IsNull() &&
+	       BooleanValue::Get(filter_pushdown);
+}
+
 bool PostgresMetadataManager::ShowsConcurrentCommits() const {
 	auto &catalog = transaction.GetCatalog();
 	if (catalog.OnBranch()) {
@@ -635,6 +644,26 @@ void PostgresMetadataManager::ClearCache() {
 static string PostgresQuery(const string &remote_query) {
 	return StringUtil::Format("SELECT * FROM postgres_query({METADATA_CATALOG_NAME_LITERAL}, %s)",
 	                          SQLString(remote_query));
+}
+
+DuckLakeInlinedDataSize PostgresMetadataManager::GetInlinedDataSize(const Identifier &inlined_table_name,
+                                                                    const vector<Identifier> &columns,
+                                                                    const vector<LogicalType> &types,
+                                                                    idx_t page_bytes) {
+	// a stored row takes 28 bytes or more, and a compressed value at most 255 times its stored size in memory
+	static constexpr idx_t MIN_STORED_ROW_BYTES = 28;
+	static constexpr idx_t MAX_EXPANSION = 255;
+	string filter;
+	auto row_bytes = InlinedRowFixedBytes(types);
+	if (row_bytes.IsValid()) {
+		// the size of the table bounds its rows in constant time
+		auto table = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()) + "." +
+		             SQLQuotedIdentifier::ToString(inlined_table_name);
+		filter = StringUtil::Format(" WHERE (SELECT pg_table_size(%s::regclass)) > %llu", SQLString::ToString(table),
+		                            page_bytes / (MAX_EXPANSION + row_bytes.GetIndex() / MIN_STORED_ROW_BYTES + 1));
+	}
+	// the lengths are read without a value stored out of line
+	return GetRemoteInlinedDataSize("postgres_query", inlined_table_name, columns, types, page_bytes, filter);
 }
 
 bool PostgresMetadataManager::ProbeMetadataColumns() {

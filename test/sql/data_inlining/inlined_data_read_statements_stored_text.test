@@ -1,0 +1,38 @@
+# name: test/sql/data_inlining/inlined_data_read_statements_stored_text.test
+# description: inlined values that a profile stores as text are read in pages, the text does not bound their size
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+CALL ducklake_register_metadata_profile('duckdb', '{"types": {"natively_unsupported": ["LIST", "STRUCT"]}}')
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/inlined_data_read_statements_stored_text.db' AS dl
+(DATA_PATH '{TEST_DIR}/inlined_data_read_statements_stored_text', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, l INTEGER[], s STRUCT(a VARCHAR));
+
+statement ok
+INSERT INTO dl.t VALUES (1, [1, 2, 3], {'a': 'x'}), (2, [4], NULL);
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+SELECT id, l, s FROM dl.t ORDER BY id
+----
+1	[1, 2, 3]	{'a': x}
+2	[4]	NULL
+
+statement ok
+CALL disable_logging()
+
+# the keys of the rows are read ahead of the values
+query I
+SELECT count(*) > 1 FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE regexp_matches(query, 'inlined_data\s+WHERE')
+----
+true

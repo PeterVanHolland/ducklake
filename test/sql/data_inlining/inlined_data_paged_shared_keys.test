@@ -1,0 +1,86 @@
+# name: test/sql/data_inlining/inlined_data_paged_shared_keys.test
+# description: pages of inlined data hold every row of one row id and snapshot, which older versions gave to several rows
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 2000000, DUCKLAKE_VERSION '2.0-dev1')
+
+# six rows share each key
+statement ok
+CREATE TABLE dl.numbers AS SELECT i::INTEGER AS i FROM range(300000) t(i)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_1_1 SET _ducklake_row_id = _ducklake_row_id // 6
+
+# more rows share the first key than a page holds
+statement ok
+CREATE TABLE dl.one_key AS SELECT i::INTEGER AS i FROM range(230000) t(i)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_2_2 SET _ducklake_row_id = 0 WHERE _ducklake_row_id < 220000
+
+# 50, 3 and 2 rows share a key, each too large to be read with many others
+statement ok
+CREATE TABLE dl.large AS SELECT i::INTEGER AS i, repeat(md5(i::VARCHAR), 1250) AS c FROM range(120) t(i)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_3_3 SET _ducklake_row_id = CASE WHEN _ducklake_row_id < 50 THEN 0
+    WHEN _ducklake_row_id < 53 THEN 50 ELSE _ducklake_row_id // 2 + 50 END
+
+# the keys of these rows are read in two parts, the first one ends within six of them
+statement ok
+CREATE TABLE dl.words AS SELECT i::INTEGER AS i, 'w' AS c FROM range(1048600) t(i)
+
+statement ok
+UPDATE meta.ducklake_inlined_data_4_4 SET _ducklake_row_id = _ducklake_row_id // 6
+
+# a reattach checkpoints the rows before the limit is set
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}.db' AS dl (DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}', METADATA_CATALOG 'meta')
+
+statement ok
+SET memory_limit = '64MB'
+
+statement ok
+SET threads = 1
+
+loop flushed 0 2
+
+query III
+SELECT count(*), sum(i), count(DISTINCT i) FROM dl.numbers
+----
+300000	44999850000	300000
+
+query III
+SELECT count(*), sum(i), count(DISTINCT i) FROM dl.one_key
+----
+230000	26449885000	230000
+
+query IIII
+SELECT count(*), sum(i), count(DISTINCT i), count(*) FILTER (WHERE c = repeat(md5(i::VARCHAR), 1250)) FROM dl.large
+----
+120	7140	120	120
+
+query III
+SELECT count(*), sum(i), count(c) FROM dl.words
+----
+1048600	549780455700	1048600
+
+onlyif flushed=0
+query III
+SELECT table_name, rows_flushed, count(*) OVER () FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+large	120	4
+numbers	300000	4
+one_key	230000	4
+words	1048600	4
+
+endloop

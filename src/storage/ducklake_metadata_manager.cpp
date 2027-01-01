@@ -44,6 +44,12 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/storage/statistics/struct_stats.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/database_size.hpp"
+#include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 
 #include <numeric>
 
@@ -148,6 +154,259 @@ string DuckLakeMetadataManager::TimestampTzColumnType() const {
 	}
 	// a catalog without the type stores it as text, like the tag table it creates
 	return profile.natively_unsupported_types.count(LogicalTypeId::TIMESTAMP_TZ) ? "VARCHAR" : "TIMESTAMPTZ";
+}
+
+bool DuckLakeMetadataManager::ReadsInlinedDataInPages() const {
+	// the statements of a scan have to read one state of the catalog
+	return GetMetadataProfile().reads_inlined_data_in_pages && !ShowsConcurrentCommits();
+}
+
+//! The largest size of a value by the statistics of its column, none when they do not bound it
+static optional_idx ValueBytesBound(const LogicalType &type, const BaseStatistics &stats) {
+	if (TypeIsConstantSize(type.InternalType())) {
+		return GetTypeIdSize(type.InternalType());
+	}
+	switch (stats.GetStatsType()) {
+	case StatisticsType::STRING_STATS:
+		if (!StringStats::HasMaxStringLength(stats)) {
+			return optional_idx();
+		}
+		return sizeof(string_t) + StringStats::MaxStringLength(stats);
+	case StatisticsType::STRUCT_STATS: {
+		if (type.id() != LogicalTypeId::STRUCT) {
+			return optional_idx();
+		}
+		idx_t bytes = 0;
+		for (idx_t i = 0; i < StructType::GetChildCount(type); i++) {
+			auto child = ValueBytesBound(StructType::GetChildType(type, i), StructStats::GetChildStats(stats, i));
+			if (!child.IsValid()) {
+				return optional_idx();
+			}
+			bytes += child.GetIndex();
+		}
+		return bytes;
+	}
+	default:
+		// the statistics of a list or a variant do not hold the size of its values
+		return optional_idx();
+	}
+}
+
+optional_idx DuckLakeMetadataManager::InlinedRowFixedBytes(const vector<LogicalType> &types) {
+	// the row id and the begin snapshot order the rows of every read
+	idx_t bytes = 2 * sizeof(int64_t);
+	for (auto &type : types) {
+		if (type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::BLOB) {
+			bytes += sizeof(string_t);
+		} else if (TypeIsConstantSize(type.InternalType())) {
+			bytes += GetTypeIdSize(type.InternalType());
+		} else {
+			// a nested value is stored as a text that can be shorter than the value
+			return optional_idx();
+		}
+	}
+	return bytes;
+}
+
+//! A text of a SQLite database in UTF-16 takes up to half more bytes in memory
+static constexpr idx_t SQLITE_TEXT_EXPANSION = 2;
+
+//! The most bytes that the rows of a table of a SQLite database take in memory, none when the types do not bound them
+static optional_idx SQLiteRowsBytesBound(const DatabaseSize &size, const vector<LogicalType> &types) {
+	// a row takes nine bytes or more of a page
+	static constexpr idx_t MIN_STORED_ROW_BYTES = 9;
+	auto row_bytes = DuckLakeMetadataManager::InlinedRowFixedBytes(types);
+	if (!row_bytes.IsValid()) {
+		return optional_idx();
+	}
+	auto stored_bytes = size.used_blocks * size.block_size;
+	auto bytes_per_stored_byte = row_bytes.GetIndex() / MIN_STORED_ROW_BYTES + 1 + SQLITE_TEXT_EXPANSION;
+	if (stored_bytes > NumericLimits<idx_t>::Maximum() / bytes_per_stored_byte) {
+		return optional_idx();
+	}
+	return stored_bytes * bytes_per_stored_byte;
+}
+
+//! The bytes of a row in the source of the keys
+static constexpr const char *ROW_BYTES_COLUMN = "_ducklake_row_bytes";
+
+//! The bytes that every value of a type takes in memory, with those of its fields
+static idx_t FixedValueBytes(const LogicalType &type) {
+	idx_t bytes = GetTypeIdSize(type.InternalType());
+	if (type.InternalType() == PhysicalType::STRUCT) {
+		for (auto &child : StructType::GetChildTypes(type)) {
+			bytes += FixedValueBytes(child.second);
+		}
+	}
+	return bytes;
+}
+
+//! Estimates the other bytes of a value for each byte of its text, a page has room for four times as many
+static idx_t BytesPerTextByte(const LogicalType &type) {
+	static constexpr idx_t VARIANT_BYTES = 4;
+	static constexpr idx_t ENTRY_TEXT_BYTES = 12;
+	idx_t bytes = TypeIsConstantSize(type.InternalType()) ? 0 : 1;
+	if (type.id() == LogicalTypeId::VARIANT) {
+		bytes = VARIANT_BYTES;
+	} else if (type.InternalType() == PhysicalType::LIST) {
+		auto &entry_type = ListType::GetChildType(type);
+		bytes = (FixedValueBytes(entry_type) + ENTRY_TEXT_BYTES - 1) / ENTRY_TEXT_BYTES + BytesPerTextByte(entry_type);
+	} else if (type.InternalType() == PhysicalType::STRUCT) {
+		for (auto &child : StructType::GetChildTypes(type)) {
+			bytes = MaxValue(bytes, BytesPerTextByte(child.second));
+		}
+	}
+	return bytes;
+}
+
+//! Adds the bytes of a value in memory, those of its type to the fixed ones and SQL for the rest to the lengths
+static void AddValueBytes(const string &value, const LogicalType &type, bool is_duckdb, idx_t &fixed_bytes,
+                          string &lengths) {
+	auto add_length = [&](idx_t bytes, const string &length) {
+		lengths += StringUtil::Format(" + %llu * CAST(COALESCE(%s, 0) AS BIGINT)", bytes, length);
+	};
+	if (is_duckdb && type.id() == LogicalTypeId::STRUCT) {
+		for (auto &child : StructType::GetChildTypes(type)) {
+			auto name = SQLString(child.first.GetIdentifierName());
+			AddValueBytes(StringUtil::Format("struct_extract(%s, %s)", value, name), child.second, is_duckdb,
+			              fixed_bytes, lengths);
+		}
+		return;
+	}
+	fixed_bytes += FixedValueBytes(type);
+	auto bytes_per_text_byte = BytesPerTextByte(type);
+	if (is_duckdb && type.id() == LogicalTypeId::LIST) {
+		auto &entry_type = ListType::GetChildType(type);
+		add_length(FixedValueBytes(entry_type), "len(" + value + ")");
+		bytes_per_text_byte = BytesPerTextByte(entry_type);
+	}
+	if (bytes_per_text_byte > 0) {
+		add_length(bytes_per_text_byte, is_duckdb && type.id() != LogicalTypeId::BLOB
+		                                    ? "strlen(CAST(" + value + " AS VARCHAR))"
+		                                    : "octet_length(" + value + ")");
+	}
+}
+
+//! SQL for the keys of the rows of an inlined table, with the bytes that the values of each row take in memory
+static string InlinedKeysSql(const DuckLakeInlinedColNames &col_names, const string &table,
+                             const vector<string> &values, const vector<LogicalType> &types, bool is_duckdb) {
+	idx_t fixed_bytes = 2 * sizeof(int64_t);
+	string lengths;
+	for (idx_t i = 0; i < values.size(); i++) {
+		AddValueBytes(values[i], types[i], is_duckdb, fixed_bytes, lengths);
+	}
+	return StringUtil::Format("SELECT %s, %s, %s, CAST(%llu AS BIGINT)%s AS %s FROM %s", col_names.row_id,
+	                          col_names.begin_snapshot,
+	                          col_names.has_branch_id ? col_names.branch_id : col_names.end_snapshot, fixed_bytes,
+	                          lengths, ROW_BYTES_COLUMN, table);
+}
+
+//! Whether a read needs the bytes of each row, a few pages of small rows take every row as large as the largest one
+static bool NeedsRowBytes(idx_t row_count, idx_t max_row_bytes, idx_t page_bytes) {
+	static constexpr idx_t MAX_PAGES = 16;
+	return max_row_bytes > page_bytes / STANDARD_VECTOR_SIZE || row_count > MAX_PAGES * (page_bytes / max_row_bytes);
+}
+
+DuckLakeInlinedDataSize DuckLakeMetadataManager::GetRemoteInlinedDataSize(const string &query_function,
+                                                                          const Identifier &inlined_table_name,
+                                                                          const vector<Identifier> &columns,
+                                                                          const vector<LogicalType> &types,
+                                                                          idx_t page_bytes, const string &filter) {
+	auto table = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()) + "." +
+	             SQLQuotedIdentifier::ToString(inlined_table_name);
+	vector<string> values;
+	for (auto &column : columns) {
+		values.push_back(SQLQuotedIdentifier::ToString(column));
+	}
+	auto keys = InlinedKeysSql(InlinedColNames(), table, values, types, false);
+	// sqlite_query returns every column as text
+	auto run_at_database = [&](const string &query) {
+		return StringUtil::Format("SELECT CAST(COLUMNS(*) AS BIGINT) FROM %s({METADATA_CATALOG_NAME_LITERAL}, %s)",
+		                          query_function, SQLString(query));
+	};
+	DuckLakeInlinedDataSize result;
+	result.max_row_bytes = page_bytes;
+	auto sizes = DuckLakeMetadataManager::Query(run_at_database(
+	    StringUtil::Format("SELECT count(*), COALESCE(sum(%s), 0), COALESCE(max(%s), 1) FROM (%s%s) inlined_keys",
+	                       ROW_BYTES_COLUMN, ROW_BYTES_COLUMN, keys, filter)));
+	if (sizes->HasError()) {
+		return result;
+	}
+	for (auto &row : *sizes) {
+		result.fits = row.GetValue<idx_t>(1) <= page_bytes;
+		result.max_row_bytes = row.GetValue<idx_t>(2);
+		if (NeedsRowBytes(row.GetValue<idx_t>(0), result.max_row_bytes, page_bytes)) {
+			keys += StringUtil::Format(" WHERE %s > {AFTER_ROW_ID}", InlinedColNames().row_id);
+			result.key_source = "(" + run_at_database(keys) + ")";
+		}
+	}
+	return result;
+}
+
+DuckLakeInlinedDataSize DuckLakeMetadataManager::GetInlinedDataSize(const Identifier &inlined_table_name,
+                                                                    const vector<Identifier> &columns,
+                                                                    const vector<LogicalType> &types,
+                                                                    idx_t page_bytes) {
+	auto &ducklake_catalog = transaction.GetCatalog();
+	auto &context = *transaction.GetConnection().context;
+	DuckLakeInlinedDataSize result;
+	result.max_row_bytes = page_bytes;
+	bool is_sqlite = false;
+	context.RunFunctionInTransaction([&]() {
+		auto &catalog = Catalog::GetCatalog(context, ducklake_catalog.MetadataDatabaseName());
+		is_sqlite = catalog.GetCatalogType() == "sqlite";
+		if (is_sqlite) {
+			// SQLite does not compress, so the pages in use bound the rows of each of its tables
+			auto bound = SQLiteRowsBytesBound(catalog.GetDatabaseSize(context), types);
+			result.fits = bound.IsValid() && bound.GetIndex() <= page_bytes;
+			return;
+		}
+		auto schema = catalog.GetSchema(context, ducklake_catalog.MetadataSchemaName(), OnEntryNotFound::RETURN_NULL);
+		if (!schema) {
+			return;
+		}
+		auto entry =
+		    schema->GetEntry(CatalogTransaction(catalog, context), CatalogType::TABLE_ENTRY, inlined_table_name);
+		if (!entry || entry->type != CatalogType::TABLE_ENTRY || !entry->Cast<TableCatalogEntry>().IsDuckTable()) {
+			// the storage of a DuckDB table keeps its row count and the largest length of its strings
+			return;
+		}
+		auto &table = entry->Cast<DuckTableEntry>();
+		bool has_bound = true;
+		idx_t row_bytes = DuckLakeInlinedColNames::COLUMN_COUNT * sizeof(int64_t);
+		vector<string> values;
+		for (idx_t i = 0; i < columns.size(); i++) {
+			values.push_back(CastColumnToTarget(SQLQuotedIdentifier::ToString(columns[i]), types[i]));
+			if (!table.ColumnExists(columns[i])) {
+				continue;
+			}
+			auto &column = table.GetColumn(columns[i]);
+			auto stats = table.GetStatistics(context, column.Oid());
+			auto column_bytes = stats ? ValueBytesBound(column.Type(), *stats) : optional_idx();
+			// a value stored as text can be larger once it is cast
+			has_bound = has_bound && column.Type() == types[i] && column_bytes.IsValid();
+			row_bytes += has_bound ? column_bytes.GetIndex() : 0;
+		}
+		// the rows this transaction added are not in the stored count
+		auto &storage = table.GetStorage();
+		auto row_count = storage.GetTotalRows() + LocalStorage::Get(context, catalog).AddedRows(storage);
+		result.fits = has_bound && row_count <= page_bytes / row_bytes;
+		if (has_bound && row_bytes <= page_bytes / STANDARD_VECTOR_SIZE) {
+			// a scan reads whole vectors of rows, those of larger rows do not fit a page
+			result.max_row_bytes = row_bytes;
+		}
+		if (NeedsRowBytes(row_count, result.max_row_bytes, page_bytes) && !table.ColumnExists(Identifier("rowid"))) {
+			// the memory limit counts the values a scan decompresses unless the scan drops a column that it filters
+			auto source = "{METADATA_CATALOG}." + inlined_table_name + " WHERE rowid >= 0";
+			result.key_source = "(" + InlinedKeysSql(InlinedColNames(), source, values, types, true) + ")";
+			result.row_source = "(SELECT * FROM " + source + ")";
+		}
+	});
+	if (is_sqlite && !result.fits) {
+		// SQLite reads the lengths without the overflow pages of large values
+		return GetRemoteInlinedDataSize("sqlite_query", inlined_table_name, columns, types, page_bytes);
+	}
+	return result;
 }
 
 bool DuckLakeMetadataManager::IsRetryableCommitError(const string &message) const {
@@ -7393,8 +7652,23 @@ string DuckLakeMetadataManager::CastColumnToTarget(const string &column, const L
 	return expression;
 }
 
+string DuckLakeMetadataManager::InlinedFlushFilter(const Identifier &inlined_table_name,
+                                                   const DuckLakeTableEntry &table) {
+	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
+	if (!local_deletes || local_deletes->rows.empty()) {
+		return string();
+	}
+	auto col_names = InlinedColNames();
+	// rows deleted by this transaction are not flushed, passing the ids as one string keeps planning cheap
+	return StringUtil::Format("NOT (%s IN (SELECT CAST(unnest(string_split(ids, ',')) AS BIGINT) FROM "
+	                          "(SELECT %s AS ids)) AND (%s IS NULL OR %s > {SNAPSHOT_ID}))",
+	                          col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
+	                          col_names.end_snapshot, col_names.end_snapshot);
+}
+
 string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_table_name,
-                                                   const DuckLakeTableEntry &table, idx_t branch_id) {
+                                                   const DuckLakeTableEntry &table, idx_t branch_id,
+                                                   const DuckLakeInlinedDataPage &page) {
 	auto col_names = InlinedColNames();
 	vector<string> projection {SQLIdentifier::ToString(col_names.row_id),
 	                           SQLIdentifier::ToString(col_names.begin_snapshot),
@@ -7409,26 +7683,13 @@ string DuckLakeMetadataManager::InlinedFlushSource(const Identifier &inlined_tab
 		}
 		projection.push_back(typed_column);
 	}
-	string filter;
-	auto local_deletes = transaction.GetInlinedDeletes(table.GetTableId(), inlined_table_name);
-	if (local_deletes && !local_deletes->rows.empty()) {
-		// rows deleted by this transaction are not flushed, passing the ids as one string keeps planning cheap
-		filter = StringUtil::Format(" WHERE NOT (%s IN (SELECT CAST(unnest(string_split(ids, ',')) AS BIGINT) FROM "
-		                            "(SELECT %s AS ids)) AND (%s IS NULL OR %s > {SNAPSHOT_ID}))",
-		                            col_names.row_id, SQLString(GenerateIDList(local_deletes->rows, ",")),
-		                            col_names.end_snapshot, col_names.end_snapshot);
-	}
-	auto source = InlinedRowSource(inlined_table_name, branch_id);
+	auto filter = InlinedFlushFilter(inlined_table_name, table);
+	auto source = InlinedRowSource(inlined_table_name, branch_id, page);
 	if (!has_casts && filter.empty()) {
 		return source;
 	}
-	return StringUtil::Format("(SELECT %s FROM %s inlined_data%s)", StringUtil::Join(projection, ", "), source, filter);
-}
-
-string DuckLakeMetadataManager::InlinedFlushOrder(const string &sort_order_sql) const {
-	auto col_names = InlinedColNames();
-	auto order = StringUtil::Format("%s ASC NULLS LAST, %s ASC NULLS LAST", col_names.row_id, col_names.begin_snapshot);
-	return sort_order_sql.empty() ? order : sort_order_sql + ", " + order;
+	return StringUtil::Format("(SELECT %s FROM %s inlined_data%s)", StringUtil::Join(projection, ", "), source,
+	                          filter.empty() ? filter : " WHERE " + filter);
 }
 
 string DuckLakeMetadataManager::GetColumnType(const DuckLakeColumnInfo &col) {
@@ -7485,15 +7746,56 @@ optional_idx DuckLakeMetadataManager::ParseInlinedTableName(const string &name, 
 	return table_id;
 }
 
+//! The rows of an inlined data table, those of its key alone for a page of a single key
+static string InlinedTableSource(const string &table, const DuckLakeInlinedColNames &col_names,
+                                 const DuckLakeInlinedDataPage &page) {
+	if (!page.source.empty()) {
+		auto after = page.after_row_id.IsValid() ? to_string(page.after_row_id.GetIndex()) : "-1";
+		return StringUtil::Replace(page.source, "{AFTER_ROW_ID}", after);
+	}
+	if (page.type == DuckLakeInlinedPageType::SINGLE_KEY) {
+		// the memory limit counts the values a scan decompresses unless the scan drops a column that it filters
+		return StringUtil::Format("(SELECT * REPLACE (CAST(%d AS BIGINT) AS %s, CAST(%d AS BIGINT) AS %s) FROM %s "
+		                          "WHERE %s = %d AND %s = %d)",
+		                          page.min_key.first, col_names.row_id, page.min_key.second, col_names.begin_snapshot,
+		                          table, col_names.row_id, page.min_key.first, col_names.begin_snapshot,
+		                          page.min_key.second);
+	}
+	return table;
+}
+
+//! SQL for the end of an inlined row, a join in its place can load the rows that a page drops and not only the ends
+static string InlinedRowEnd(const DuckLakeMetadataManager::RowVisibilityKind &kind,
+                            const DuckLakeInlinedColNames &col_names, const string &view,
+                            const DuckLakeInlinedDataPage &page) {
+	string keys;
+	if (page.type != DuckLakeInlinedPageType::NEXT_KEYS) {
+		keys = StringUtil::Format(" AND inlined_data_end.row_id BETWEEN %d AND %d", page.min_key.first,
+		                          page.max_key.first);
+	}
+	return StringUtil::Format(R"((SELECT inlined_data_end.end_snapshot
+FROM {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
+WHERE %s AND %s AND inlined_data_end.row_branch_id = inlined_data.%s
+      AND inlined_data_end.row_snapshot = inlined_data.%s%s))",
+	                          view, KeyMatches(kind, "inlined_data_end", "inlined_data"), col_names.branch_id,
+	                          col_names.begin_snapshot, keys);
+}
+
 string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name,
                                                  const DuckLakeInlinedColNames &col_names, bool row_visibility,
-                                                 idx_t branch_id) {
-	auto source = "{METADATA_CATALOG}." + inlined_table_name;
+                                                 idx_t branch_id, const DuckLakeInlinedDataPage &page) {
+	auto source = InlinedTableSource("{METADATA_CATALOG}." + inlined_table_name, col_names, page);
 	if (!row_visibility) {
 		return source;
 	}
 	// the versions born on the branch with its end, at most one per version, under the end column name of 1.x
 	auto kind = InlinedRowKind(inlined_table_name, col_names);
+	if (page.type != DuckLakeInlinedPageType::NEXT_ROWS) {
+		auto row_end =
+		    InlinedRowEnd(kind, col_names, StringUtil::Format("inlined_data_end.branch_id = %d", branch_id), page);
+		return StringUtil::Format("(SELECT inlined_data.*, %s AS %s FROM %s inlined_data WHERE inlined_data.%s = %d)",
+		                          row_end, col_names.end_snapshot, source, col_names.branch_id, branch_id);
+	}
 	return StringUtil::Format(R"((SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
 FROM %s inlined_data
 LEFT JOIN {METADATA_CATALOG}.ducklake_inlined_data_visibility inlined_data_end
@@ -7505,9 +7807,10 @@ WHERE inlined_data.%s = %d))",
 	                          col_names.begin_snapshot, col_names.branch_id, branch_id);
 }
 
-string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id) const {
+string DuckLakeMetadataManager::InlinedRowSource(const Identifier &inlined_table_name, idx_t branch_id,
+                                                 const DuckLakeInlinedDataPage &page) const {
 	return InlinedRowSource(inlined_table_name, InlinedColNames(), transaction.GetCatalog().SupportsRowVisibility(),
-	                        branch_id);
+	                        branch_id, page);
 }
 
 DuckLakeInlinedColNames DuckLakeMetadataManager::InlinedColNames() const {
@@ -8774,54 +9077,91 @@ static string GetProjection(const vector<string> &columns_to_read) {
 	return StringUtil::Join(projections, ", ");
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
-                                                                 const Identifier &inlined_table_name,
-                                                                 const vector<string> &columns_to_read) {
-	auto &catalog = transaction.GetCatalog();
-	auto projection = GetProjection(columns_to_read);
+string DuckLakeMetadataManager::InlinedPageQuery(const vector<string> &columns_to_read, const string &source,
+                                                 const string &condition, const DuckLakeInlinedDataPage &page) const {
 	auto col_names = InlinedColNames();
-	if (catalog.OnBranch()) {
-		// the versions born in the view of the chain that no end of the view closes
-		return Query(snapshot,
-		             StringUtil::Format(R"(
-SELECT %s
-FROM {METADATA_CATALOG}.%s inlined_data
-WHERE %s
-ORDER BY %s ASC;)",
-		                                projection, inlined_table_name,
-		                                RowVisibility(catalog.AttachedChain(), "inlined_data",
-		                                              InlinedRowKind(inlined_table_name, col_names), "{SNAPSHOT_ID}"),
-		                                col_names.row_id));
+	auto order = col_names.row_id + " ASC, " + col_names.begin_snapshot + " ASC";
+	auto row_id = "inlined_data." + col_names.row_id;
+	auto begin_snapshot = "inlined_data." + col_names.begin_snapshot;
+	auto projection = GetProjection(columns_to_read);
+	auto filter = page.with_dropped_rows ? "true" : condition;
+	string limit;
+	switch (page.type) {
+	case DuckLakeInlinedPageType::NEXT_KEYS:
+		projection = GetProjection({row_id, begin_snapshot});
+		if (!page.source.empty()) {
+			// the bytes of a row and whether the scan reads it
+			auto is_read = page.with_dropped_rows ? "COALESCE(" + condition + ", false)" : "true";
+			projection = GetProjection({row_id, begin_snapshot, ROW_BYTES_COLUMN, "CAST(" + is_read + " AS BIGINT)"});
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
+	case DuckLakeInlinedPageType::NEXT_ROWS:
+		if (page.limit == 0) {
+			break;
+		}
+		limit = StringUtil::Format("\nLIMIT %d", page.limit);
+		if (page.after_row_id.IsValid()) {
+			filter += StringUtil::Format(" AND %s > %d", row_id, page.after_row_id.GetIndex());
+		}
+		break;
+	case DuckLakeInlinedPageType::KEY_RANGE:
+		// a scan applies the bounds of a column before it returns the values
+		filter += StringUtil::Format(" AND %s >= %d AND %s <= %d AND %s >= %d AND %s <= %d", row_id, page.min_key.first,
+		                             row_id, page.max_key.first, begin_snapshot, page.min_key.second, begin_snapshot,
+		                             page.max_key.second);
+		break;
+	case DuckLakeInlinedPageType::SINGLE_KEY:
+		// the source holds the rows of the page alone, a sort of large values takes more memory than the rows
+		return StringUtil::Format("\nSELECT %s\nFROM %s inlined_data\nWHERE %s;", projection, source, condition);
 	}
-	auto result =
-	    Query(snapshot, StringUtil::Format(R"(
+	return StringUtil::Format(R"(
 SELECT %s
 FROM %s inlined_data
-WHERE {SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)
-ORDER BY %s ASC;)",
-	                                       projection, InlinedRowSource(inlined_table_name), col_names.begin_snapshot,
-	                                       col_names.end_snapshot, col_names.end_snapshot, col_names.row_id));
-	return result;
+WHERE %s
+ORDER BY %s%s;)",
+	                          projection, source, filter, order, limit);
 }
 
-unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(DuckLakeSnapshot start_snapshot,
-                                                                        DuckLakeSnapshot end_snapshot,
-                                                                        const Identifier &inlined_table_name,
-                                                                        const vector<string> &columns_to_read,
-                                                                        const Identifier &snapshot_column) {
-	auto projection = GetProjection(columns_to_read);
-	return Query(end_snapshot, StringUtil::Format(R"(
-SELECT %s
-FROM %s inlined_data
-WHERE inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID};)",
-	                                              projection, InlinedRowSource(inlined_table_name), snapshot_column,
-	                                              start_snapshot.snapshot_id, snapshot_column));
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedData(DuckLakeSnapshot snapshot,
+                                                                 const Identifier &inlined_table_name,
+                                                                 const vector<string> &columns_to_read,
+                                                                 const DuckLakeInlinedDataPage &page) {
+	auto &catalog = transaction.GetCatalog();
+	auto col_names = InlinedColNames();
+	if (catalog.OnBranch()) {
+		// the versions born in the view of the chain that no end of the view closes, one per row id
+		auto &chain = catalog.AttachedChain();
+		auto kind = InlinedRowKind(inlined_table_name, col_names);
+		auto visibility = RowVisibility(chain, "inlined_data", kind, "{SNAPSHOT_ID}");
+		if (page.type != DuckLakeInlinedPageType::NEXT_ROWS) {
+			auto ends = ChainView(chain, "inlined_data_end", "end_snapshot", "{SNAPSHOT_ID}");
+			visibility = StringUtil::Format("%s AND %s IS NULL", InlinedBirthView(chain, col_names),
+			                                InlinedRowEnd(kind, col_names, ends, page));
+		}
+		auto table = StringUtil::Format("{METADATA_CATALOG}.%s", inlined_table_name);
+		return Query(snapshot,
+		             InlinedPageQuery(columns_to_read, InlinedTableSource(table, col_names, page), visibility, page));
+	}
+	auto condition = StringUtil::Format("{SNAPSHOT_ID} >= %s AND ({SNAPSHOT_ID} < %s OR %s IS NULL)",
+	                                    col_names.begin_snapshot, col_names.end_snapshot, col_names.end_snapshot);
+	auto source = InlinedRowSource(inlined_table_name, catalog.AttachedBranchId(), page);
+	return Query(snapshot, InlinedPageQuery(columns_to_read, source, condition, page));
+}
+
+unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataChanges(
+    DuckLakeSnapshot start_snapshot, DuckLakeSnapshot end_snapshot, const Identifier &inlined_table_name,
+    const vector<string> &columns_to_read, const Identifier &snapshot_column, const DuckLakeInlinedDataPage &page) {
+	auto condition = StringUtil::Format("inlined_data.%s >= %d AND inlined_data.%s <= {SNAPSHOT_ID}", snapshot_column,
+	                                    start_snapshot.snapshot_id, snapshot_column);
+	auto source = InlinedRowSource(inlined_table_name, transaction.GetCatalog().AttachedBranchId(), page);
+	return Query(end_snapshot, InlinedPageQuery(columns_to_read, source, condition, page));
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataInsertions(DuckLakeSnapshot start_snapshot,
                                                                            DuckLakeSnapshot end_snapshot,
                                                                            const Identifier &inlined_table_name,
-                                                                           const vector<string> &columns_to_read) {
+                                                                           const vector<string> &columns_to_read,
+                                                                           const DuckLakeInlinedDataPage &page) {
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
@@ -8835,13 +9175,14 @@ WHERE %s AND inlined_data.%s >= %d;)",
 		                                              col_names.begin_snapshot, start_snapshot.snapshot_id));
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
-	                              col_names.begin_snapshot);
+	                              col_names.begin_snapshot, page);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadInlinedDataDeletions(DuckLakeSnapshot start_snapshot,
                                                                           DuckLakeSnapshot end_snapshot,
                                                                           const Identifier &inlined_table_name,
-                                                                          const vector<string> &columns_to_read) {
+                                                                          const vector<string> &columns_to_read,
+                                                                          const DuckLakeInlinedDataPage &page) {
 	auto &catalog = transaction.GetCatalog();
 	auto col_names = InlinedColNames();
 	if (catalog.OnBranch()) {
@@ -8864,30 +9205,26 @@ FROM (SELECT inlined_data.*, inlined_data_end.end_snapshot AS %s
 		                                start_snapshot.snapshot_id));
 	}
 	return ReadInlinedDataChanges(start_snapshot, end_snapshot, inlined_table_name, columns_to_read,
-	                              col_names.end_snapshot);
+	                              col_names.end_snapshot, page);
 }
 
 unique_ptr<QueryResult> DuckLakeMetadataManager::ReadAllInlinedDataForFlush(DuckLakeSnapshot snapshot,
                                                                             const Identifier &inlined_table_name,
                                                                             const DuckLakeTableEntry &table,
-                                                                            const string &sort_order_sql,
-                                                                            const vector<string> &columns_to_read) {
-	auto projection = GetProjection(columns_to_read);
-	auto col_names = InlinedColNames();
-	auto order = InlinedFlushOrder(sort_order_sql);
+                                                                            const vector<string> &columns_to_read,
+                                                                            const DuckLakeInlinedDataPage &page) {
 	// a flush moves the rows of the attached branch
-	auto source = InlinedFlushSource(inlined_table_name, table, transaction.GetCatalog().AttachedBranchId());
-	if (!sort_order_sql.empty()) {
-		// a window ORDER BY binds the source columns, never the projection aliases
-		order = "ROW_NUMBER() OVER (ORDER BY " + order + ") ASC";
+	auto branch_id = transaction.GetCatalog().AttachedBranchId();
+	auto condition = StringUtil::Format("{SNAPSHOT_ID} >= %s", InlinedColNames().begin_snapshot);
+	if (page.type != DuckLakeInlinedPageType::NEXT_KEYS) {
+		auto source = InlinedFlushSource(inlined_table_name, table, branch_id, page);
+		return Query(snapshot, InlinedPageQuery(columns_to_read, source, condition, page));
 	}
-	auto result = Query(snapshot, StringUtil::Format(R"(
-SELECT %s
-FROM %s inlined_data
-WHERE {SNAPSHOT_ID} >= %s
-ORDER BY %s;)",
-	                                                 projection, source, col_names.begin_snapshot, order));
-	return result;
+	// the keys are read without the values
+	auto filter = InlinedFlushFilter(inlined_table_name, table);
+	auto source = InlinedRowSource(inlined_table_name, branch_id, page);
+	return Query(snapshot, InlinedPageQuery(columns_to_read, source,
+	                                        filter.empty() ? condition : condition + " AND " + filter, page));
 }
 
 DuckLakeDeletedRowVersions DuckLakeMetadataManager::GetDeletedInlinedRowVersions(DuckLakeTableEntry &table,

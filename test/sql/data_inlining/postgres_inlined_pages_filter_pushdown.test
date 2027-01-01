@@ -1,0 +1,153 @@
+# name: test/sql/data_inlining/postgres_inlined_pages_filter_pushdown.test
+# description: a Postgres catalog pages inlined rows only with pushed filters and one state for its statements
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_pages_pushdown CASCADE')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_pages_pushdown',
+    METADATA_SCHEMA 'inlined_pages_pushdown', DATA_INLINING_ROW_LIMIT 10)
+
+# 8 MiB of values, two pages at the limit below
+statement ok
+CREATE TABLE dl.large (id INTEGER, c VARCHAR)
+
+loop i 0 8
+
+statement ok
+INSERT INTO dl.large SELECT {i}, repeat('A', 1048576);
+
+endloop
+
+statement ok
+SET memory_limit = '64MB'
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), sum(length(c)) FROM dl.large
+----
+8	8388608
+
+statement ok
+CALL disable_logging()
+
+# the server tells that the rows do not fit a page, their keys and the pages follow
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%pg_table_size%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'inlined_data\s+WHERE')) > 2
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# rows of a fixed size, three pages of them at this limit
+statement ok
+CREATE TABLE dl.fixed (id INTEGER, k BIGINT)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 500000, table_name => 'fixed')
+
+statement ok
+INSERT INTO dl.fixed SELECT i, i * 7 FROM range(400000) r(i);
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query III
+SELECT count(*), sum(id), sum(k) FROM dl.fixed
+----
+400000	79999800000	559998600000
+
+statement ok
+CALL disable_logging()
+
+# a page behind a row would transfer every later row, so the keys behind the first page are read and then their ranges
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%LIMIT 1048576%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'inlined_data\s+WHERE')) > 3
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+1	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# without the pushdown every page would transfer the table, so one statement reads the rows
+statement ok
+SET pg_enable_filter_pushdown = false
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), sum(length(c)) FROM dl.large
+----
+8	8388608
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%pg_table_size%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'inlined_data\s+WHERE'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1
+
+statement ok
+RESET pg_enable_filter_pushdown
+
+statement ok
+DETACH dl
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the statements of a READ COMMITTED attach see the commits of others, pages of one scan would read several states
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/inlined_pages_pushdown',
+    METADATA_SCHEMA 'inlined_pages_pushdown', META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+query II
+SELECT count(*), sum(length(c)) FROM dl.large
+----
+8	8388608
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE query LIKE '%pg_table_size%'),
+       count(*) FILTER (WHERE regexp_matches(query, 'inlined_data\s+WHERE'))
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+0	1
+
+statement ok
+DETACH dl
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS inlined_pages_pushdown CASCADE')

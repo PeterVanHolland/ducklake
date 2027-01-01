@@ -20,6 +20,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/condition_variable.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -44,7 +45,7 @@ class ColumnList;
 class DuckLakeFieldData;
 struct DuckLakeFileListEntry;
 struct DuckLakeConfigOption;
-struct DuckLakeConfigOptionUndo;
+struct DuckLakeConfigOptionChange;
 class DuckLakeTableEntry;
 struct DuckLakeSnapshotCommit;
 struct DeleteFileMap;
@@ -254,16 +255,20 @@ public:
 		return initialized;
 	}
 	//! The inlining limit writers apply, 0 for a REST client at a branch
-	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
+	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope);
+	//! The same for a commit, whose context has no active transaction
+	idx_t DataInliningRowLimit(ClientContext &context, const DuckLakeTransaction &transaction,
+	                           const DuckLakeOptionScope &scope) const;
 	//! Returns the inlining limit (0 if the table is not eligible)
 	idx_t GetInliningLimit(ClientContext &context, DuckLakeTableEntry &table);
 	//! Inlining limit for a table that does not exist yet (CTAS), given its scope and columns
 	idx_t GetInliningLimit(ClientContext &context, const Identifier &table_name, const DuckLakeOptionScope &scope,
 	                       const ColumnList &columns);
 	//! Whether inserts in this scope sort their data according to SORTED BY (the sort_on_insert option)
-	bool SortOnInsert(const DuckLakeOptionScope &scope) const;
+	bool SortOnInsert(const DuckLakeTransaction &transaction, const DuckLakeOptionScope &scope) const;
 	//! Pending table options are not consulted
-	bool AutoCompactEnabled(const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
+	bool AutoCompactEnabled(const DuckLakeTransaction &transaction,
+	                        const DuckLakeOptionScope &scope = DuckLakeOptionScope()) const;
 	//! Throws when the catalog is attached at a snapshot or in read-only mode
 	void VerifyWritable() const;
 	//! Throws when a step of a CHECKPOINT reaches another attach than its own and either of them writes a branch
@@ -272,37 +277,46 @@ public:
 	bool VerifySwitchBranch(ClientContext &context);
 	//! Refuses what an attach at a branch cannot do yet, the hint names the way out
 	[[noreturn]] static void ThrowUnsupportedOnBranch(const string &what, const string &hint = string());
-	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope) const;
+	idx_t GetTargetFileSize(ClientContext &context, const DuckLakeOptionScope &scope);
 	string &Separator() {
 		return separator;
 	}
 	//! The separator of a path without asking its file system, '/' for a URL and otherwise that of the data path
 	string PathSeparator(const string &path) const;
-	//! Sets a config option, returning what it held before so a rollback can put it back
-	DuckLakeConfigOptionUndo SetConfigOption(const DuckLakeConfigOption &option);
-	DuckLakeConfigOptionUndo ResetConfigOption(const DuckLakeConfigOption &option);
-	void UndoConfigOption(const DuckLakeConfigOptionUndo &undo);
+	//! Sets a config option that is committed
+	void SetConfigOption(const DuckLakeConfigOption &option);
 	//! Applies the options that another writer changed, for a statement that reads one before its snapshot
 	void RefreshOptions(ClientContext &context);
 	//! The hash of the metadata rows the options were loaded from, empty when it is not known
 	string StoredOptionsHash() const;
 	//! Whether a view of the metadata catalog found the rows the options were loaded from
 	bool HasStoredOptions(const string &metadata_hash, optional_idx metadata_view);
-	//! Loads the options from the rows of the metadata catalog, unless a later view loaded them
-	void ApplyStoredOptions(const DuckLakeMetadata &metadata, optional_idx metadata_view = optional_idx());
-	//! Tracks the option changes of open transactions
-	void BeginOptionChange(const DuckLakeConfigOption &option);
-	void EndOptionChanges(const vector<DuckLakeConfigOptionUndo> &changes);
-	//! Pending table options take precedence
-	bool TryGetConfigOption(const string &option, string &result, const DuckLakeOptionScope &scope) const;
+	//! Loads the committed options from the rows of the metadata catalog, unless a later view loaded them
+	void ApplyStoredOptions(const DuckLakeMetadata &metadata, optional_idx metadata_view = optional_idx(),
+	                        vector<DuckLakeConfigOptionChange> uncommitted_changes = {});
+	//! Tracks an option change of an open transaction, for the checks of the other transactions
+	void BeginOptionChange(const DuckLakeTransaction &transaction, const DuckLakeConfigOptionChange &change);
+	//! Ends the option changes of a transaction and shows the committed ones to every transaction
+	void EndOptionChanges(const DuckLakeTransaction &transaction, const vector<DuckLakeConfigOptionChange> &committed);
+	//! The values that other open transactions gave an option of the table
+	vector<string> GetPendingTableOptions(const DuckLakeTransaction &transaction, const string &option,
+	                                      TableIndex table_id) const;
+	//! The committed value of a global option
+	string GetCommittedOption(const string &option, const string &default_value) const;
+	//! Look up a config option as the transaction sees it, pending table options take precedence
+	bool TryGetConfigOption(const DuckLakeTransaction &transaction, const string &option, string &result,
+	                        const DuckLakeOptionScope &scope) const;
 	//! Look up a config option in the table scope only, without falling back to schema or global
-	bool TryGetTableConfigOption(const string &option, string &result, TableIndex table_id) const;
+	bool TryGetTableConfigOption(const DuckLakeTransaction &transaction, const string &option, string &result,
+	                             TableIndex table_id) const;
 	//! Check if a config option has a table-level or schema-level override (excluding global scope)
-	bool TryGetScopedConfigOption(const string &option, string &result, const DuckLakeOptionScope &scope) const;
+	bool TryGetScopedConfigOption(const DuckLakeTransaction &transaction, const string &option, string &result,
+	                              const DuckLakeOptionScope &scope) const;
 	template <class T>
-	T GetConfigOption(const string &option, const DuckLakeOptionScope &scope, T default_value) const {
+	T GetConfigOption(const DuckLakeTransaction &transaction, const string &option, const DuckLakeOptionScope &scope,
+	                  T default_value) const {
 		string value_str;
-		if (TryGetConfigOption(option, value_str, scope)) {
+		if (TryGetConfigOption(transaction, option, value_str, scope)) {
 			return Value(value_str).GetValue<T>();
 		}
 		return default_value;
@@ -382,19 +396,21 @@ public:
 	}
 
 	bool IsCommitInfoRequired() const {
-		auto require = GetConfigOption<string>("require_commit_message", {}, "false");
-		return require == "true";
+		return GetCommittedOption("require_commit_message", "false") == "true";
 	}
 
 	void EnsureCommitInfoProvided(const DuckLakeSnapshotCommit &commit_info) const;
 
-	bool UseHiveFilePattern(bool default_value, const DuckLakeOptionScope &scope) const {
-		return GetConfigOption<string>("hive_file_pattern", scope, default_value ? "true" : "false") == "true";
+	bool UseHiveFilePattern(const DuckLakeTransaction &transaction, bool default_value,
+	                        const DuckLakeOptionScope &scope) const {
+		return GetConfigOption<string>(transaction, "hive_file_pattern", scope, default_value ? "true" : "false") ==
+		       "true";
 	}
 
-	bool WriteDeletionVectors(const DuckLakeOptionScope &scope) const {
+	bool WriteDeletionVectors(const DuckLakeTransaction &transaction, const DuckLakeOptionScope &scope) const {
 		// puffin files are not encrypted, so an encrypted catalog writes parquet delete files
-		return !IsEncrypted() && GetConfigOption<string>("write_deletion_vectors", scope, "false") == "true";
+		return !IsEncrypted() &&
+		       GetConfigOption<string>(transaction, "write_deletion_vectors", scope, "false") == "true";
 	}
 
 	void SetEncryption(DuckLakeEncryption encryption);
@@ -592,7 +608,13 @@ public:
 private:
 	void DropSchema(ClientContext &context, DropInfo &info) override;
 	//! The inlining limit of the options and the setting
-	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeOptionScope &scope) const;
+	idx_t ConfiguredInliningRowLimit(ClientContext &context, const DuckLakeTransaction &transaction,
+	                                 const DuckLakeOptionScope &scope) const;
+	bool FindConfigOption(const DuckLakeTransaction &transaction, const string &option, string &result,
+	                      const DuckLakeOptionScope &scope, bool include_global) const;
+	//! Looks for the option in its own scope, the last of the changes hides what is committed, requires config_lock
+	bool FindOptionInScope(const vector<DuckLakeConfigOptionChange> &changes, const DuckLakeConfigOption &option,
+	                       string &result) const;
 	unique_ptr<DuckLakeCatalogSet> LoadSchemaForSnapshot(DuckLakeTransaction &transaction, DuckLakeSnapshot snapshot);
 	//! Look up (or load) the ObjectCache entry for a given snapshot and pin it for the transaction.
 	shared_ptr<DuckLakeSchemaCacheEntry> GetSchemaCacheEntry(DuckLakeTransaction &transaction,
@@ -675,8 +697,8 @@ private:
 	string stored_options_hash;
 	//! The view of the metadata catalog the options were loaded in
 	idx_t stored_options_view = 0;
-	//! The options that open transactions changed
-	vector<DuckLakeConfigOption> pending_options;
+	//! The option changes of the open transactions
+	reference_map_t<const DuckLakeTransaction, vector<DuckLakeConfigOptionChange>> pending_options;
 	//! The path separator
 	string separator = "/";
 	//! A unique tracker for catalog changes in uncommitted transactions.

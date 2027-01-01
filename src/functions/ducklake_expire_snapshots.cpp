@@ -57,7 +57,8 @@ static unique_ptr<FunctionData> DuckLakeExpireSnapshotsBind(ClientContext &conte
 			// a dry run also lists on an attach whose head can no longer be read
 			ducklake_catalog.RefreshOptions(context);
 		}
-		older_than_default = ducklake_catalog.GetConfigOption<string>("expire_older_than", {}, "");
+		auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+		older_than_default = ducklake_catalog.GetConfigOption<string>(transaction, "expire_older_than", {}, "");
 	}
 	// an empty version set, or no criterion and no global default, expires no snapshots
 	if ((has_versions && filter.snapshot_ids.empty()) ||

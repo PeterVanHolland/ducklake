@@ -158,9 +158,10 @@ static bool IsLeafColumnStats(const vector<Value> &col_stats) {
 	return false;
 }
 
-void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, DataChunk &chunk,
+void DuckLakeInsert::AddWrittenFiles(ClientContext &context, DuckLakeInsertGlobalState &global_state, DataChunk &chunk,
                                      const string &encryption_key, optional_idx partition_id, bool set_snapshot_id) {
-	auto skipped_fields = global_state.table.GetSkippedStatsFields();
+	auto &transaction = DuckLakeTransaction::Get(context, global_state.table.catalog);
+	auto skipped_fields = global_state.table.GetSkippedStatsFields(transaction);
 	auto &field_data = global_state.table.GetFieldData();
 	auto snapshot_id_name = InternalColumnName(field_data, SNAPSHOT_ID_COLUMN);
 	auto row_id_name = InternalColumnName(field_data, ROW_ID_COLUMN);
@@ -294,7 +295,7 @@ void DuckLakeInsert::AddWrittenFiles(DuckLakeInsertGlobalState &global_state, Da
 
 SinkResultType DuckLakeInsert::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeInsertGlobalState>();
-	AddWrittenFiles(global_state, chunk, encryption_key, partition_id);
+	AddWrittenFiles(context.client, global_state, chunk, encryption_key, partition_id);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -544,7 +545,7 @@ unique_ptr<CopyInfo> DuckLakeInsert::GetParquetCopyInfo(const string &file_path,
 	return info;
 }
 
-void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
+void DuckLakeInsert::AddParquetOptions(DuckLakeTransaction &transaction, const DuckLakeOptionScope &scope,
                                        CopyInfo &info) {
 	static const pair<const char *, const char *> PARQUET_OPTIONS[] = {
 	    {"parquet_compression", "compression"},
@@ -552,7 +553,7 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const Duc
 	    {"parquet_compression_level", "compression_level"}};
 	for (auto &option : PARQUET_OPTIONS) {
 		string option_value;
-		if (catalog.TryGetConfigOption(option.first, option_value, scope)) {
+		if (transaction.GetCatalog().TryGetConfigOption(transaction, option.first, option_value, scope)) {
 			info.options[option.second].emplace_back(option_value);
 		}
 	}
@@ -565,14 +566,16 @@ void DuckLakeInsert::AddParquetOptions(const DuckLakeCatalog &catalog, const Duc
 	info.options["geoparquet_version"].emplace_back("NONE");
 }
 
-void DuckLakeInsert::GetRowGroupLimits(const DuckLakeCatalog &catalog, const DuckLakeOptionScope &scope,
+void DuckLakeInsert::GetRowGroupLimits(DuckLakeTransaction &transaction, const DuckLakeOptionScope &scope,
                                        idx_t &row_group_size, optional_idx &row_group_size_bytes) {
+	auto &catalog = transaction.GetCatalog();
 	// the batch copy computes with its sizes as BIGINT, and no row group reaches a larger size
 	static constexpr idx_t MAXIMUM_BATCH_SIZE = NumericLimits<int64_t>::Maximum();
 	row_group_size = MinValue<idx_t>(
-	    catalog.GetConfigOption<idx_t>("parquet_row_group_size", scope, DEFAULT_ROW_GROUP_SIZE), MAXIMUM_BATCH_SIZE);
+	    catalog.GetConfigOption<idx_t>(transaction, "parquet_row_group_size", scope, DEFAULT_ROW_GROUP_SIZE),
+	    MAXIMUM_BATCH_SIZE);
 	string size_bytes;
-	if (catalog.TryGetConfigOption("parquet_row_group_size_bytes", size_bytes, scope)) {
+	if (catalog.TryGetConfigOption(transaction, "parquet_row_group_size_bytes", size_bytes, scope)) {
 		row_group_size_bytes = DBConfig::ParseMemoryLimit(size_bytes + " bytes");
 		if (row_group_size_bytes.IsValid()) {
 			row_group_size_bytes = MinValue<idx_t>(row_group_size_bytes.GetIndex(), MAXIMUM_BATCH_SIZE);
@@ -688,7 +691,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	                                        "ducklake-" + transaction.GenerateUUID() + ".parquet");
 	auto info = GetParquetCopyInfo(file_name, Value::STRUCT(std::move(field_ids)), data_file.encryption_key);
 	DuckLakeOptionScope scope(data_file.schema_id, data_file.table_id);
-	AddParquetOptions(transaction.GetCatalog(), scope, *info);
+	AddParquetOptions(transaction, scope, *info);
 
 	auto &copy_fun = DuckLakeFunctions::GetCopyFunction(context, "parquet");
 	CopyFunctionBindInput bind_input(*info);
@@ -700,7 +703,7 @@ DuckLakeDataFile DuckLakeInsert::MoveSnapshots(ClientContext &context, DuckLakeT
 	// a row group is written when it holds the rows or the bytes its table sets
 	idx_t row_group_size;
 	optional_idx row_group_size_bytes;
-	GetRowGroupLimits(transaction.GetCatalog(), scope, row_group_size, row_group_size_bytes);
+	GetRowGroupLimits(transaction, scope, row_group_size, row_group_size_bytes);
 	auto row_group = make_uniq<ColumnDataCollection>(context, written_types);
 	CopyBatchSlicer row_group_slicer(written_types, row_group_size_bytes);
 	auto write_row_group = [&]() {
@@ -819,10 +822,11 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	    GetParquetCopyInfo(copy_input.data_path, WrittenFieldIds(*copy_input.field_data, copy_input.virtual_columns),
 	                       copy_input.encryption_key);
 	DuckLakeOptionScope scope(copy_input.schema_id, copy_input.table_id, &copy_input.table_options);
-	AddParquetOptions(catalog, scope, *info);
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
+	AddParquetOptions(transaction, scope, *info);
 	string per_thread_output_str;
 	bool per_thread_output = false;
-	if (catalog.TryGetConfigOption("per_thread_output", per_thread_output_str, scope)) {
+	if (catalog.TryGetConfigOption(transaction, "per_thread_output", per_thread_output_str, scope)) {
 		per_thread_output = per_thread_output_str == "true";
 	}
 	idx_t target_file_size = catalog.GetTargetFileSize(context, scope);
@@ -855,7 +859,7 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	copy.file_size_bytes = MaxValue<idx_t>(target_file_size, MINIMUM_WRITE_FILE_SIZE);
 	copy.rotate = true;
 	idx_t batch_size;
-	GetRowGroupLimits(catalog, scope, batch_size, copy.batch_size_bytes);
+	GetRowGroupLimits(transaction, scope, batch_size, copy.batch_size_bytes);
 	copy.batch_size = batch_size;
 	if (GetPartitionId(copy_input.partition_data).IsValid()) {
 		copy.partition_output = true;
@@ -870,7 +874,7 @@ DuckLakeCopyOptions DuckLakeInsert::GetCopyOptions(ClientContext &context, DuckL
 	copy.per_thread_output = per_thread_output;
 	copy.write_partition_columns = true;
 	copy.return_type = CopyFunctionReturnType::WRITTEN_FILE_STATISTICS;
-	copy.hive_file_pattern = catalog.UseHiveFilePattern(copy_input.encryption_key.empty(), scope);
+	copy.hive_file_pattern = catalog.UseHiveFilePattern(transaction, copy_input.encryption_key.empty(), scope);
 	copy.names = names_to_write;
 	copy.expected_types = types_to_write;
 
@@ -1106,9 +1110,11 @@ PhysicalOperator &DuckLakeCatalog::PlanInsert(ClientContext &context, PhysicalPl
 	}
 	auto &ducklake_table = op.table.Cast<DuckLakeTableEntry>();
 	auto &verified_plan = DuckLakeVerifyNotNull::Plan(planner, ducklake_table, *plan);
+	auto &transaction = DuckLakeTransaction::Get(context, *this);
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(
 	    context, planner, verified_plan, ducklake_table.schema, ducklake_table.GetColumns(), ducklake_table.name,
-	    ducklake_table.GetSortData(), SortOnInsert(ducklake_table), GetInliningLimit(context, ducklake_table));
+	    ducklake_table.GetSortData(), SortOnInsert(transaction, ducklake_table),
+	    GetInliningLimit(context, ducklake_table));
 
 	DuckLakeCopyInput copy_input(context, ducklake_table);
 	copy_input.ordered_input = pipeline.sorted;
@@ -1142,8 +1148,8 @@ PhysicalOperator &DuckLakeCatalog::PlanCreateTableAs(ClientContext &context, Phy
 	// No table id yet, so the WITH options stand in for the table scope
 	DuckLakeOptionScope scope(duck_schema.GetSchemaId(), TableIndex(), &table_options);
 	auto pipeline = DuckLakeInsert::PlanInsertPipeline(
-	    context, planner, plan, op.schema, columns, create_info.GetTableName(), sort_data.get(), SortOnInsert(scope),
-	    GetInliningLimit(context, create_info.GetTableName(), scope, columns));
+	    context, planner, plan, op.schema, columns, create_info.GetTableName(), sort_data.get(),
+	    SortOnInsert(duck_transaction, scope), GetInliningLimit(context, create_info.GetTableName(), scope, columns));
 
 	DuckLakeTypes::CheckSupportedTypes(columns, GetDuckLakeVersion());
 	auto table_uuid = duck_transaction.GenerateUUID();

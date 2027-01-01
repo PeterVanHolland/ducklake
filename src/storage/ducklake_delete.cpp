@@ -515,7 +515,7 @@ static DuckLakeDeleteFile WriteTableDeleteFile(const DuckLakeDelete &op, ClientC
 		tasks.AddFile(path);
 	};
 	auto &catalog = op.table.catalog.Cast<DuckLakeCatalog>();
-	auto written_file = DuckLakeDeleteFileWriter::Write(input, catalog.WriteDeletionVectors(op.table));
+	auto written_file = DuckLakeDeleteFileWriter::Write(input, catalog.WriteDeletionVectors(transaction, op.table));
 	written_file.data_file_id = delete_file.data_file_id;
 	written_file.overwrites_existing_delete = delete_file.overwrites_existing_delete;
 	return written_file;

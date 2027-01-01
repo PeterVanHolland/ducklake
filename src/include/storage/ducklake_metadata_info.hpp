@@ -1042,14 +1042,14 @@ struct DuckLakeConfigOption {
 	bool IsSameOption(const DuckLakeConfigOption &other) const {
 		return option.key == other.option.key && schema_id == other.schema_id && table_id == other.table_id;
 	}
+	bool IsGlobal() const {
+		return !schema_id.IsValid() && !table_id.IsValid();
+	}
 };
 
-//! What a config option held before a transaction set it, so a rollback can put it back
-struct DuckLakeConfigOptionUndo {
-	//! the option as written, whose value the undo compares against
+//! A config option that a transaction set or reset
+struct DuckLakeConfigOptionChange {
 	DuckLakeConfigOption option;
-	string previous_value;
-	bool was_set = false;
 	bool reset = false;
 	//! the rows the option is expected to have in the metadata after this change
 	idx_t metadata_rows = 0;

@@ -12,8 +12,9 @@ static void ValidateCanEnableInlining(const DuckLakeCatalog &catalog, DuckLakeTa
 	DuckLakeUtil::ValidateCanEnableInlining(table.GetColumns(), catalog, table.name);
 }
 
-static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
+static void ValidateTablesWithoutOverride(ClientContext &context, DuckLakeCatalog &catalog,
                                           const vector<reference<DuckLakeTableEntry>> &tables, bool global_scope) {
+	auto &transaction = DuckLakeTransaction::Get(context, catalog);
 	for (auto &table_ref : tables) {
 		auto &table = table_ref.get();
 		SchemaIndex override_scope_id;
@@ -22,7 +23,7 @@ static void ValidateTablesWithoutOverride(const DuckLakeCatalog &catalog,
 		}
 		string override_val;
 		DuckLakeOptionScope scope(override_scope_id, table.GetTableId(), &table.GetTableOptions());
-		if (catalog.TryGetScopedConfigOption("data_inlining_row_limit", override_val, scope) &&
+		if (catalog.TryGetScopedConfigOption(transaction, "data_inlining_row_limit", override_val, scope) &&
 		    std::stoull(override_val) == 0) {
 			continue;
 		}
@@ -36,11 +37,11 @@ static void ValidateNoReservedInliningColumns(ClientContext &context, DuckLakeCa
 	if (table) {
 		ValidateCanEnableInlining(catalog, *table);
 	} else if (schema) {
-		ValidateTablesWithoutOverride(catalog, DuckLakeBaseMetadataFunction::GetTablesInSchema(context, *schema),
-		                              false);
+		ValidateTablesWithoutOverride(context, catalog,
+		                              DuckLakeBaseMetadataFunction::GetTablesInSchema(context, *schema), false);
 	} else {
-		ValidateTablesWithoutOverride(catalog, DuckLakeBaseMetadataFunction::GetTablesInScope(context, catalog, "", ""),
-		                              true);
+		ValidateTablesWithoutOverride(context, catalog,
+		                              DuckLakeBaseMetadataFunction::GetTablesInScope(context, catalog, "", ""), true);
 	}
 }
 

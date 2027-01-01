@@ -85,7 +85,7 @@ unique_ptr<GlobalSinkState> DuckLakeFlushData::GetGlobalSinkState(ClientContext 
 
 SinkResultType DuckLakeFlushData::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &global_state = input.global_state.Cast<DuckLakeInsertGlobalState>();
-	DuckLakeInsert::AddWrittenFiles(global_state, chunk, encryption_key, partition_id, true);
+	DuckLakeInsert::AddWrittenFiles(context.client, global_state, chunk, encryption_key, partition_id, true);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -167,7 +167,7 @@ SinkFinalizeType DuckLakeFlushData::Finalize(Pipeline &pipeline, Event &event, C
 		if (!ends.deleted_rows.empty() || !ends.rehomed_rows.empty()) {
 			auto &fs = FileSystem::GetFileSystem(context);
 			auto &catalog = table.catalog.Cast<DuckLakeCatalog>();
-			bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+			bool use_deletion_vectors = catalog.WriteDeletionVectors(transaction, table);
 			vector<vector<DuckLakeRehomedEnd>> file_rehomed_ends(global_state.written_files.size());
 			DeleteFileTasks tasks(context, transaction);
 			idx_t file_idx = 0;
@@ -368,7 +368,7 @@ static void FlushBranchInlinedFileDeletions(ClientContext &context, DuckLakeCata
 	if (catalog.IsEncrypted()) {
 		encryption_key = catalog.GenerateEncryptionKey(context);
 	}
-	bool use_deletion_vectors = catalog.WriteDeletionVectors(table);
+	bool use_deletion_vectors = catalog.WriteDeletionVectors(transaction, table);
 	vector<DuckLakeDeleteFile> delete_files;
 	set<DataFileIndex> flushed_files;
 	// removes the written files when a later one fails
@@ -484,7 +484,7 @@ static unique_ptr<TableDeleteInfo> GetTableDeletes(ClientContext &context, DuckL
 	if (catalog.IsEncrypted()) {
 		result->encryption_key = catalog.GenerateEncryptionKey(context);
 	}
-	result->use_deletion_vectors = catalog.WriteDeletionVectors(table);
+	result->use_deletion_vectors = catalog.WriteDeletionVectors(transaction, table);
 	result->delete_files.resize(files_to_flush.size());
 	return result;
 }
@@ -663,7 +663,7 @@ static unique_ptr<LogicalOperator> FlushInlinedDataBind(ClientContext &context, 
 	vector<reference<DuckLakeTableEntry>> tables;
 	for (auto &table_ref : tables_in_scope) {
 		auto &table_entry = table_ref.get();
-		if (!ducklake_catalog.AutoCompactEnabled(table_entry)) {
+		if (!ducklake_catalog.AutoCompactEnabled(transaction, table_entry)) {
 			continue;
 		}
 		// the listing of a branch leaves out the local changes, a flush beside others is refused where it is planned

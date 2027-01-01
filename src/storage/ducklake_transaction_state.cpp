@@ -4633,9 +4633,10 @@ string DuckLakeTransactionState::WriteAddedFieldStats(const vector<DuckLakeAdded
 			// older rows of unknown count leave the fields without statistics
 			continue;
 		}
+		auto &table = entry.table.get();
 		DuckLakeNewGlobalStats new_globals;
-		new_globals.stats.column_stats =
-		    entry.table.get().GetAddedFieldStats(entry.fields, current_stats->record_count);
+		new_globals.stats.column_stats = table.GetAddedFieldStats(entry.fields, context.get_skipped_stats_fields(table),
+		                                                          current_stats->record_count);
 		result += DuckLakeMetadataManager::InsertTableColumnStatsSql(
 		    DuckLakeTransaction::ConvertNewGlobalStats(entry.table_id, new_globals), context.SupportsV1_1Metadata());
 		added_field_stats[entry.table_id] = std::move(new_globals.stats.column_stats);

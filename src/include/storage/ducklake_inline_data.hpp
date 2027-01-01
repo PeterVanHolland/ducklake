@@ -17,6 +17,7 @@
 namespace duckdb {
 class DuckLakeInsert;
 class DuckLakeTableEntry;
+class DuckLakeTransaction;
 class PhysicalPlanGenerator;
 struct DuckLakeInlinedData;
 
@@ -60,7 +61,8 @@ public:
 	}
 	string GetName() const override;
 
-	static void RecomputeColumnStats(DuckLakeTableEntry &table, DuckLakeInlinedData &inlined_data);
+	static void RecomputeColumnStats(const DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
+	                                 DuckLakeInlinedData &inlined_data);
 };
 
 } // namespace duckdb

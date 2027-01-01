@@ -52,7 +52,8 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			// a dry run also lists on an attach whose head can no longer be read
 			ducklake_catalog.RefreshOptions(context);
 		}
-		older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
+		auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+		older_than_default = ducklake_catalog.GetConfigOption<string>(transaction, "delete_older_than", {}, "2 days");
 	}
 	if ((cleanup_all == has_timestamp && cleanup_all == true) ||
 	    (cleanup_all == has_timestamp && cleanup_all == false && older_than_default.empty())) {
@@ -76,7 +77,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 		if (!result->dry_run) {
 			ducklake_catalog.RefreshOptions(context);
 		}
-		skip_cleanup = !ducklake_catalog.AutoCompactEnabled();
+		skip_cleanup = !ducklake_catalog.AutoCompactEnabled(DuckLakeTransaction::Get(context, ducklake_catalog));
 	}
 	if (!skip_cleanup) {
 		auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);

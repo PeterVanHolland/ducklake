@@ -7697,7 +7697,8 @@ string DuckLakeMetadataManager::WriteNewInlinedTables(ClientContext &context, Du
 	string inlined_table_queries;
 	string drop_queries;
 	for (auto &table : new_tables) {
-		if (catalog.DataInliningRowLimit(context, {table.schema_id, table.id}) == 0 || IsTransactionLocal(table.id)) {
+		if (catalog.DataInliningRowLimit(context, transaction, {table.schema_id, table.id}) == 0 ||
+		    IsTransactionLocal(table.id)) {
 			// not inlining for this table or inlining is for a table on this transaction, hence handled there - skip it
 			continue;
 		}
@@ -10286,7 +10287,7 @@ static bool CreatedByOldRelease(const DuckLakeCatalog &catalog, bool only_1_3 = 
 	static const unordered_set<string> SOURCES_1_3 {"DuckDB 71c5c07cdd", "DuckDB 2063dda3e6", "DuckDB 0b83e5d2f6"};
 	static const unordered_set<string> SOURCES_1_4 {"DuckDB b8a06e4a22", "DuckDB b390a7c376", "DuckDB 68d7555f68",
 	                                                "DuckDB d1dc88f950", "DuckDB 6ddac802ff", "DuckDB f31be57c18"};
-	auto created_by = catalog.GetConfigOption<string>("created_by", {}, "");
+	auto created_by = catalog.GetCommittedOption("created_by", "");
 	return SOURCES_1_3.count(created_by) > 0 || (!only_1_3 && SOURCES_1_4.count(created_by) > 0);
 }
 
@@ -10390,7 +10391,8 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 	if (!snapshot) {
 		throw InvalidInputException("No snapshot found in DuckLake");
 	}
-	if (catalog.HasStoredOptions(metadata_hash, metadata_view)) {
+	auto uncommitted_changes = transaction.GetUncommittedOptionChanges();
+	if (uncommitted_changes.empty() && catalog.HasStoredOptions(metadata_hash, metadata_view)) {
 		return snapshot;
 	}
 	// the catalog version or an option changed since this catalog last loaded them
@@ -10403,7 +10405,7 @@ unique_ptr<DuckLakeSnapshot> DuckLakeMetadataManager::GetSnapshot() {
 			                            attached_version, tag.value);
 		}
 	}
-	catalog.ApplyStoredOptions(metadata, metadata_view);
+	catalog.ApplyStoredOptions(metadata, metadata_view, std::move(uncommitted_changes));
 	return snapshot;
 }
 

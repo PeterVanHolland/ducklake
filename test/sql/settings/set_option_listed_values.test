@@ -1,0 +1,105 @@
+# name: test/sql/settings/set_option_listed_values.test
+# description: set_option takes the values that options() lists for the Parquet version and the byte sizes
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/set_option_listed_values.db' AS lake (DATA_PATH '{TEST_DIR}/set_option_listed_values')
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+CALL lake.set_option('parquet_version', '2')
+
+statement ok
+CALL lake.set_option('target_file_size', '10MB')
+
+statement ok
+CALL lake.set_option('parquet_row_group_size_bytes', '64MB')
+
+query TT
+SELECT option_name, value FROM lake.options()
+WHERE option_name IN ('parquet_version', 'target_file_size', 'parquet_row_group_size_bytes') ORDER BY option_name
+----
+parquet_row_group_size_bytes	64000000
+parquet_version	V2
+target_file_size	10000000
+
+# each listed value is set again
+statement ok
+CALL lake.set_option('parquet_version', 'V2')
+
+statement ok
+CALL lake.set_option('target_file_size', '10000000')
+
+statement ok
+CALL lake.set_option('parquet_row_group_size_bytes', '64000000')
+
+query TT
+SELECT option_name, value FROM lake.options()
+WHERE option_name IN ('parquet_version', 'target_file_size', 'parquet_row_group_size_bytes') ORDER BY option_name
+----
+parquet_row_group_size_bytes	64000000
+parquet_version	V2
+target_file_size	10000000
+
+# also for a table
+statement ok
+ALTER TABLE lake.t SET (target_file_size = '20000000')
+
+statement ok
+CREATE TABLE lake.u (i INTEGER) WITH (parquet_version = 'v1', parquet_row_group_size_bytes = 32000000)
+
+query TTT
+SELECT option_name, value, scope_entry FROM lake.options() WHERE scope = 'TABLE' ORDER BY option_name
+----
+parquet_row_group_size_bytes	32000000	main.u
+parquet_version	V1	main.u
+target_file_size	20000000	main.t
+
+# the tables write files of their version
+statement ok
+INSERT INTO lake.u SELECT range FROM range(1000)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(1000)
+
+query I
+SELECT DISTINCT format_version FROM parquet_file_metadata('{TEST_DIR}/set_option_listed_values/main/u/*.parquet')
+----
+1
+
+query I
+SELECT DISTINCT format_version FROM parquet_file_metadata('{TEST_DIR}/set_option_listed_values/main/t/*.parquet')
+----
+2
+
+# other forms are refused
+statement error
+CALL lake.set_option('parquet_version', 'V3')
+----
+<REGEX>:.*(Could not convert|Only Parquet version 1 and 2 are supported).*
+
+statement error
+CALL lake.set_option('parquet_version', '3')
+----
+Only Parquet version 1 and 2 are supported
+
+statement error
+CALL lake.set_option('target_file_size', '10XB')
+----
+Unknown unit for memory
+
+statement error
+CALL lake.set_option('parquet_row_group_size_bytes', '0')
+----
+Row group size bytes cannot be 0
+
+statement error
+CALL lake.set_option('target_file_size', '')
+----
+Memory must have a number

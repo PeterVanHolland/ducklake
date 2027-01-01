@@ -296,3 +296,43 @@ SELECT max(snapshot_id) - getvariable('newest'), (SELECT count(delete_file) FROM
 FROM ducklake_snapshots('lake')
 ----
 1	1
+
+# a connection that joined a transaction flushes the table that an earlier statement of it has read
+statement ok
+DELETE FROM lake.w WHERE i = 1
+
+statement ok
+SET VARIABLE newest = (SELECT max(snapshot_id) FROM ducklake_snapshots('lake'))
+
+statement ok
+BEGIN
+
+statement ok
+SELECT count(*) FROM lake.t
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+query I con2
+SELECT count(*) FROM lake.w
+----
+18
+
+statement ok con2
+CALL ducklake_flush_inlined_data('lake')
+
+statement ok
+COMMIT
+
+statement ok con2
+COMMIT
+
+query II
+SELECT max(snapshot_id) - getvariable('newest'), (SELECT count(*) FROM lake.w) FROM ducklake_snapshots('lake')
+----
+1	18

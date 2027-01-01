@@ -1,0 +1,128 @@
+# name: test/sql/types/null_key_map.test
+# description: A MAP whose key has the type NULL, the type of an empty MAP literal, is read and changed
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/ducklake_null_key_map.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_null_key_map')
+
+statement ok
+USE ducklake
+
+foreach inline_limit 0 10
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', '{inline_limit}');
+
+# the map at the root of a column, in a list, in a struct, as the value of another map and with a struct as its value
+statement ok
+CREATE OR REPLACE TABLE n AS
+SELECT 1 AS i, MAP {} AS m, map([], []) AS e, [MAP {}] AS l, {'a': MAP {}} AS s, NULL::MAP("NULL", "NULL") AS z,
+       MAP {'k': MAP {}} AS v, map([], [{'a': 1}][2:]) AS t
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE n)
+----
+i	INTEGER
+m	MAP("NULL", "NULL")
+e	MAP("NULL", "NULL")
+l	MAP("NULL", "NULL")[]
+s	STRUCT(a MAP("NULL", "NULL"))
+z	MAP("NULL", "NULL")
+v	MAP(VARCHAR, MAP("NULL", "NULL"))
+t	MAP("NULL", STRUCT(a INTEGER))
+
+statement ok
+INSERT INTO n VALUES (2, MAP {}, NULL, [], {'a': NULL}, MAP {}, MAP {}, MAP {})
+
+statement ok
+INSERT INTO n VALUES (3, NULL, MAP {}, [MAP {}, NULL], NULL, NULL, MAP {'x': NULL}, NULL)
+
+query IIIIIIII
+SELECT * FROM n ORDER BY i
+----
+1	{}	{}	[{}]	{'a': {}}	NULL	{k={}}	{}
+2	{}	NULL	[]	{'a': NULL}	{}	{}	{}
+3	NULL	{}	[{}, NULL]	NULL	NULL	{x=NULL}	NULL
+
+query IIIII
+SELECT i, cardinality(m), len(l), s.a, v['k'] FROM n ORDER BY i
+----
+1	0	1	{}	{}
+2	0	0	NULL	NULL
+3	NULL	2	NULL	NULL
+
+query I
+SELECT i FROM n WHERE m IS NULL
+----
+3
+
+query I
+SELECT i FROM n WHERE cardinality(m) = 0 ORDER BY i
+----
+1
+2
+
+# rows of the transaction are read with the same mapping
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO n VALUES (4, MAP {}, MAP {}, [MAP {}], {'a': MAP {}}, MAP {}, MAP {'t': MAP {}}, MAP {})
+
+query III
+SELECT i, m, v FROM n WHERE i = 4
+----
+4	{}	{t={}}
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE n SET i = i + 10 WHERE i = 2
+
+statement ok
+DELETE FROM n WHERE i = 3
+
+query IIIIIIII
+SELECT * FROM n ORDER BY i
+----
+1	{}	{}	[{}]	{'a': {}}	NULL	{k={}}	{}
+12	{}	NULL	[]	{'a': NULL}	{}	{}	{}
+
+# a type for the map and a field for its value read the rows written before them
+statement ok
+ALTER TABLE n ALTER COLUMN m TYPE MAP(INTEGER, VARCHAR)
+
+statement ok
+ALTER TABLE n ADD COLUMN t.value.c INTEGER
+
+statement ok
+INSERT INTO n VALUES (5, MAP {1: 'a'}, MAP {}, [], NULL, NULL, NULL, MAP {})
+
+query IIII
+SELECT i, m, typeof(m), t FROM n ORDER BY i
+----
+1	{}	MAP(INTEGER, VARCHAR)	{}
+5	{1=a}	MAP(INTEGER, VARCHAR)	{}
+12	{}	MAP(INTEGER, VARCHAR)	{}
+
+# the rows keep a dropped column of this type
+statement ok
+ALTER TABLE n DROP COLUMN e
+
+query IIIIIII
+SELECT * FROM n ORDER BY i
+----
+1	{}	[{}]	{'a': {}}	NULL	{k={}}	{}
+5	{1=a}	[]	NULL	NULL	NULL	{}
+12	{}	[]	{'a': NULL}	{}	{}	{}
+
+endloop

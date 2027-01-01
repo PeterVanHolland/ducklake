@@ -1,0 +1,223 @@
+# name: test/sql/types/null_type_nested_list.test
+# description: A list of the type NULL below the root of a column that a MAP, a type change or a struct change remaps
+# group: [types]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/ducklake_null_type_nested_list.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_null_type_nested_list')
+
+statement ok
+USE ducklake
+
+foreach inline_limit 0 10
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', '{inline_limit}');
+
+# a MAP anywhere in the column makes the reader remap it
+statement ok
+CREATE OR REPLACE TABLE m AS SELECT 1 AS i, MAP {'a': []} AS v, MAP {[]: 1} AS k, MAP {'a': {'x': []}} AS s, {'a': [], 'm': MAP {1: 2}} AS n, MAP {'a': [[], NULL]} AS l
+
+statement ok
+ALTER TABLE m ADD COLUMN a MAP(VARCHAR, "NULL"[])
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE m)
+----
+i	INTEGER
+v	MAP(VARCHAR, "NULL"[])
+k	MAP("NULL"[], INTEGER)
+s	MAP(VARCHAR, STRUCT(x "NULL"[]))
+n	STRUCT(a "NULL"[], m MAP(INTEGER, INTEGER))
+l	MAP(VARCHAR, "NULL"[][])
+a	MAP(VARCHAR, "NULL"[])
+
+statement ok
+INSERT INTO m VALUES (2, MAP {'b': [NULL, NULL], 'c': NULL}, MAP {[NULL]: 2}, MAP {'b': {'x': NULL}, 'c': NULL}, {'a': NULL, 'm': MAP {}}, MAP {}, MAP {'d': []}), (3, NULL, NULL, NULL, NULL, NULL, NULL)
+
+query IIIIIII
+SELECT * FROM m ORDER BY i
+----
+1	{a=[]}	{[]=1}	{a={'x': []}}	{'a': [], 'm': {1=2}}	{a=[[], NULL]}	NULL
+2	{b=[NULL, NULL], c=NULL}	{[NULL]=2}	{b={'x': NULL}, c=NULL}	{'a': NULL, 'm': {}}	{}	{d=[]}
+3	NULL	NULL	NULL	NULL	NULL	NULL
+
+query IIII
+SELECT v['a'], s['a'].x, n.a, n.m FROM m ORDER BY i
+----
+[]	[]	[]	{1=2}
+NULL	NULL	NULL	{}
+NULL	NULL	NULL	NULL
+
+query I
+SELECT i FROM m WHERE len(n.a) = 0
+----
+1
+
+# a projection of the MAP next to the list, and predicates on the list and on its parent
+query I
+SELECT n.m FROM m ORDER BY i
+----
+{1=2}
+{}
+NULL
+
+query III
+SELECT i, n.a IS NULL, n IS NULL FROM m ORDER BY i
+----
+1	false	false
+2	true	false
+3	true	true
+
+query I
+SELECT i FROM m WHERE n.a IS NULL ORDER BY i
+----
+2
+3
+
+query I
+SELECT i FROM m WHERE n IS NULL
+----
+3
+
+query II
+SELECT rowid, v['a'] FROM m ORDER BY i
+----
+0	[]
+1	NULL
+2	NULL
+
+# rows of the transaction are read with the same mapping
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO m VALUES (4, MAP {'t': []}, NULL, NULL, {'a': [], 'm': MAP {3: 4}}, NULL, NULL)
+
+query III
+SELECT i, v, n FROM m WHERE i = 4
+----
+4	{t=[]}	{'a': [], 'm': {3=4}}
+
+statement ok
+ROLLBACK
+
+statement ok
+UPDATE m SET i = i + 10 WHERE i = 2
+
+statement ok
+DELETE FROM m WHERE i = 3
+
+query III
+SELECT i, v, a FROM m ORDER BY i
+----
+1	{a=[]}	NULL
+12	{b=[NULL, NULL], c=NULL}	{d=[]}
+
+# the scans of changed and deleted rows map the columns the same way
+statement ok
+SET VARIABLE snap = (SELECT MAX(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+query III
+SELECT i, v, change_type FROM ducklake_table_changes('ducklake', 'main', 'm', getvariable('snap') - 1, getvariable('snap')) ORDER BY ALL
+----
+2	{b=[NULL, NULL], c=NULL}	update_preimage
+3	NULL	delete
+12	{b=[NULL, NULL], c=NULL}	update_postimage
+
+query II
+SELECT i, s FROM ducklake_table_deletions('ducklake', 'main', 'm', getvariable('snap') - 1, getvariable('snap')) ORDER BY i
+----
+2	{b={'x': NULL}, c=NULL}
+3	NULL
+
+# the list becomes a typed list inside a struct, a list and a MAP
+statement ok
+CREATE OR REPLACE TABLE p AS SELECT 1 AS i, {'a': [], 'b': 5} AS s, [[], [NULL]] AS l, MAP {'a': []} AS m
+
+query II
+SELECT s, l FROM p
+----
+{'a': [], 'b': 5}	[[], [NULL]]
+
+statement ok
+ALTER TABLE p ALTER s TYPE STRUCT(a INTEGER[], b BIGINT)
+
+statement ok
+ALTER TABLE p ALTER l TYPE VARCHAR[][]
+
+statement ok
+ALTER TABLE p ALTER m TYPE MAP(VARCHAR, DOUBLE[])
+
+statement ok
+INSERT INTO p VALUES (2, {'a': [1, 2], 'b': 6}, [['x'], []], MAP {'a': [1.5]})
+
+query IIII
+SELECT * FROM p ORDER BY i
+----
+1	{'a': [], 'b': 5}	[[], [NULL]]	{a=[]}
+2	{'a': [1, 2], 'b': 6}	[[x], []]	{a=[1.5]}
+
+query III
+SELECT s.a, typeof(s.a), m['a'] FROM p ORDER BY i
+----
+[]	INTEGER[]	[]
+[1, 2]	INTEGER[]	[1.5]
+
+query I
+SELECT i FROM p WHERE len(s.a) = 0 AND s.b = 5
+----
+1
+
+# a field is added, renamed and dropped next to the list
+statement ok
+CREATE OR REPLACE TABLE e AS SELECT 1 AS i, {'a': [], 'b': 1} AS s
+
+statement ok
+ALTER TABLE e ADD COLUMN s.c INTEGER
+
+query II
+SELECT * FROM e
+----
+1	{'a': [], 'b': 1, 'c': NULL}
+
+statement ok
+ALTER TABLE e RENAME COLUMN s.a TO z
+
+statement ok
+ALTER TABLE e DROP COLUMN s.b
+
+query II
+SELECT * FROM e
+----
+1	{'z': [], 'c': NULL}
+
+endloop
+
+statement ok
+USE memory
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/ducklake_null_type_nested_list')
+
+query III
+SELECT v, s, n FROM ducklake.m ORDER BY i
+----
+{a=[]}	{a={'x': []}}	{'a': [], 'm': {1=2}}
+{b=[NULL, NULL], c=NULL}	{b={'x': NULL}, c=NULL}	{'a': NULL, 'm': {}}
+
+query III
+SELECT s, l, m FROM ducklake.p ORDER BY i
+----
+{'a': [], 'b': 5}	[[], [NULL]]	{a=[]}
+{'a': [1, 2], 'b': 6}	[[x], []]	{a=[1.5]}

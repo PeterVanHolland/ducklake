@@ -10947,7 +10947,7 @@ string DuckLakeMetadataManager::UpdateGlobalTableStatsSql(const DuckLakeGlobalSt
 		                                  "file_size_bytes=%d%s WHERE table_id=%d;",
 		                                  record_count, stats.table_size_bytes, next_row_id, stats.table_id.index);
 	}
-	if (!stats.initialized) {
+	if (!stats.initialized || stats.column_stats_missing) {
 		batch_query += InsertTableColumnStatsSql(stats, write_stats_exactness);
 	} else {
 		// One UPDATE for all columns, which only changes existing rows: a column without a stats row, such as a struct

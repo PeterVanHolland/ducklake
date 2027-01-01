@@ -149,6 +149,8 @@ struct DuckLakeTableStats {
 	idx_t table_size_bytes = 0;
 	idx_t next_row_id = 0;
 	map<FieldIndex, DuckLakeColumnStats> column_stats;
+	//! Whether the catalog holds the stats row of the table without any column row
+	bool column_rows_missing = false;
 
 	void MergeStats(FieldIndex col_id, const DuckLakeColumnStats &file_stats);
 

@@ -315,6 +315,8 @@ struct DuckLakeGlobalStatsInfo {
 	bool stats_row_exists = true;
 	//! The row counter the commit read, set when it numbers rows
 	optional_idx row_id_base;
+	//! Whether the commit inserts the missing column stats rows of the table
+	bool column_stats_missing = false;
 	vector<DuckLakeGlobalColumnStatsInfo> column_stats;
 
 	bool MayHaveRows() const {

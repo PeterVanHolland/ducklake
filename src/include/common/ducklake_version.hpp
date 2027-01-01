@@ -48,6 +48,10 @@ inline bool SupportsRowVisibility(DuckLakeVersion version) {
 inline bool SupportsColumnMappingKey(DuckLakeVersion version) {
 	return version >= DuckLakeVersion::V2_0_DEV1;
 }
+//! Whether every reader of the version reads a table whose stats row has no column rows
+inline bool ReadersAcceptMissingColumnStats(DuckLakeVersion version) {
+	return version >= DuckLakeVersion::V1_1;
+}
 
 DuckLakeVersion DuckLakeVersionFromString(const string &version_str);
 //! The versions this build attaches without a migration, the releases and the version it writes

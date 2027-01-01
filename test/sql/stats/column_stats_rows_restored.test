@@ -1,0 +1,327 @@
+# name: test/sql/stats/column_stats_rows_restored.test
+# description: a write of main gives a table of a 1.0 catalog its column statistics rows back when none is left
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/column_stats_rows_restored.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
+
+# the tables t, n and a are created in this order, so their ids are 1, 2 and 3
+statement ok
+CREATE MACRO column_rows(of_table) AS TABLE
+SELECT column_id, contains_null::BOOLEAN, min_value, max_value FROM meta.ducklake_table_column_stats
+WHERE table_id = of_table ORDER BY column_id
+
+statement ok
+CREATE TABLE lake.t (id BIGINT, v VARCHAR)
+
+statement ok
+INSERT INTO lake.t SELECT i, 'a' || i FROM range(100) r(i)
+
+statement ok
+INSERT INTO lake.t VALUES (1000, 'b')
+
+query IIII
+FROM column_rows(1)
+----
+1	false	0	1000
+2	false	a0	b
+
+# the state an older writer leaves behind a dropped data file
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+# an insert writes the rows again, without bounds as the readers of a 1.0 catalog prune every snapshot with them
+statement ok
+INSERT INTO lake.t VALUES (2000, 'c')
+
+query IIII
+FROM column_rows(1)
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.t
+----
+102	0	2000
+
+query III
+SELECT (SELECT count(*) FROM lake.t WHERE id < 50), (SELECT count(*) FROM lake.t WHERE id > 1500),
+    (SELECT count(*) FROM lake.t WHERE v IS NULL)
+----
+50	1	0
+
+# a later insert keeps the bounds unknown
+statement ok
+INSERT INTO lake.t VALUES (2001, NULL)
+
+query IIII
+FROM column_rows(1)
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query II
+SELECT (SELECT count(*) FROM lake.t WHERE v IS NULL), (SELECT count(*) FROM lake.t WHERE id = 2001)
+----
+1	1
+
+# a commit that drops a whole file and adds rows writes no bounds either
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 1000
+
+statement ok
+INSERT INTO lake.t VALUES (3000, 'd')
+
+statement ok
+COMMIT
+
+query IIII
+FROM column_rows(1)
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.t
+----
+103	0	3000
+
+# the same beside deleted rows in a file that stays, whose statistics cannot be recomputed
+statement ok
+DELETE FROM lake.t WHERE id < 10
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM lake.t WHERE id = 2000
+
+statement ok
+INSERT INTO lake.t VALUES (3001, 'e')
+
+statement ok
+COMMIT
+
+query IIII
+FROM column_rows(1)
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query III
+SELECT count(*), min(id), max(id) FROM lake.t
+----
+93	10	3001
+
+# a file added without one of the columns holds no statistics of it, every field of the table gets its row
+statement ok
+COPY (SELECT 4000::BIGINT AS id) TO '{TEST_DIR}/column_stats_rows_restored_extra.parquet'
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/column_stats_rows_restored_extra.parquet',
+    allow_missing => true)
+
+query IIII
+FROM column_rows(1)
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query III
+SELECT count(*), max(id), count(v) FROM lake.t
+----
+94	4000	92
+
+# so does the first insert into an emptied table, whose older snapshots hold other values
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+DELETE FROM lake.t
+
+query I
+SELECT count(*) FROM column_rows(1)
+----
+0
+
+statement ok
+INSERT INTO lake.t VALUES (5, 'x'), (7, NULL)
+
+query IIII
+FROM column_rows(1)
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query II
+SELECT (SELECT count(*) FROM lake.t), (SELECT count(*) FROM lake.t AT (VERSION => 3) WHERE id = 1000)
+----
+2	1
+
+# a table with nested columns gets the rows of the fields that its first insert wrote them for
+statement ok
+CREATE TABLE lake.n (id INTEGER, s STRUCT(a INTEGER, b VARCHAR), l INTEGER[])
+
+statement ok
+INSERT INTO lake.n VALUES (1, {'a': 1, 'b': 'x'}, [1, 2])
+
+statement ok
+SET VARIABLE fields = (SELECT list(column_id) FROM column_rows(2))
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO lake.n VALUES (2, {'a': 2, 'b': 'y'}, [3])
+
+query II
+SELECT len(getvariable('fields')) > 1, list(column_id) = getvariable('fields') FROM column_rows(2)
+----
+true	true
+
+query I
+SELECT count(*) FROM column_rows(1)
+----
+0
+
+# a commit that adds a column writes the row of the new column alone
+statement ok
+CREATE TABLE lake.a (id BIGINT)
+
+statement ok
+INSERT INTO lake.a VALUES (1)
+
+statement ok
+DELETE FROM meta.ducklake_table_column_stats
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE lake.a ADD COLUMN w INTEGER
+
+statement ok
+INSERT INTO lake.a VALUES (2, 3)
+
+statement ok
+COMMIT
+
+query IIII
+FROM column_rows(3)
+----
+2	true	3	3
+
+statement ok
+DETACH lake
+
+# every reader of the later formats reads a table without the rows, which stays as it is there
+foreach version 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/column_stats_rows_restored_{version}.db' AS later (
+    DATA_PATH '{TEST_DIR}/column_stats_rows_restored_{version}', METADATA_CATALOG 'later_meta',
+    DUCKLAKE_VERSION '{version}', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE later.t (id BIGINT)
+
+statement ok
+INSERT INTO later.t VALUES (1)
+
+statement ok
+INSERT INTO later.t VALUES (2)
+
+statement ok
+DELETE FROM later_meta.ducklake_table_column_stats
+
+statement ok
+DETACH later
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/column_stats_rows_restored_{version}.db' AS later (
+    DATA_PATH '{TEST_DIR}/column_stats_rows_restored_{version}', METADATA_CATALOG 'later_meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+INSERT INTO later.t VALUES (3)
+
+query II
+SELECT (SELECT count(*) FROM later_meta.ducklake_table_column_stats), (SELECT count(*) FROM later.t)
+----
+0	3
+
+statement ok
+DETACH later
+
+endloop

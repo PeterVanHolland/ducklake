@@ -1543,6 +1543,7 @@ DuckLakeGlobalStatsInfo DuckLakeTransaction::ConvertNewGlobalStats(TableIndex ta
 	stats.initialized = new_global_stats.initialized;
 	stats.stats_row_exists = new_global_stats.stats_row_exists;
 	stats.row_id_base = new_global_stats.row_id_base;
+	stats.column_stats_missing = new_global_stats.column_stats_missing;
 	auto &new_stats = new_global_stats.stats;
 	for (auto &entry : new_stats.column_stats) {
 		DuckLakeGlobalColumnStatsInfo col_stats;

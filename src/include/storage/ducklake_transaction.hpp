@@ -307,6 +307,10 @@ public:
 	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
+	//! A scan reads its metadata in steps, which must all come from one metadata transaction
+	void MarkTableScan() {
+		has_table_scans = true;
+	}
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
 	void DropEntry(ClientContext &context, CatalogEntry &entry);
@@ -598,6 +602,12 @@ private:
 	//! Runs a cleanup in a fresh transaction after the commit, a failure is logged and the commit stays
 	void RunPostCommitCleanup(const std::function<void()> &cleanup);
 	void ClearMaintenanceChanges();
+	bool MetadataWritten();
+	bool CanRestartMetadataTransaction(ClientContext &client_context);
+	//! Fails when the schema changed since the statement was bound
+	void VerifySchemaAfterRestart();
+	//! Runs the metadata write of a statement again after a retryable error of the catalog
+	void RunStatementWrite(const std::function<void()> &write);
 	static DuckLakePartitionInfo GetNewPartitionKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeSortInfo GetNewSortKey(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
 	static DuckLakeTableInfo GetNewTable(DuckLakeCommitState &commit_state, DuckLakeTableEntry &table);
@@ -698,6 +708,8 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
+	//! Whether that connection was in autocommit, it is again once it has left a shared transaction
+	bool started_in_autocommit = false;
 	//! The base client of the starting connection, if it has one
 	weak_ptr<ClientContext> base_context;
 	//! The query the starting connection is running, else the one of its base client, if any
@@ -708,6 +720,9 @@ private:
 	//! Whether the metadata transaction was ever released, as later reads can show newer commits
 	bool metadata_transaction_ever_released = false;
 	unique_ptr<Connection> connection;
+	mutex statement_write_lock;
+	//! Whether the transaction has bound a scan of a table
+	atomic<bool> has_table_scans {false};
 	//! Reads at the head of the catalog, it holds no transaction between two statements
 	unique_ptr<Connection> head_connection;
 	//! Flushes of several tables finalize in parallel while scans check the flushed tables

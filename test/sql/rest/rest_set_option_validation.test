@@ -31,15 +31,28 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"set_option": {"option": {"key": "data_path", "value": "/nowhere/"}}}]}')
-----
-501	Unsupported option data_path
-
-query II
-SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"set_option": {"option": {"key": "encrypted", "value": "true"}}}]}')
 ----
 501	Unsupported option encrypted
+
+# the data path is changed on the DuckLake that the server serves
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "data_path", "value": "/nowhere/"}}}]}')
+----
+501	DuckLake REST catalogs do not support changing the data path: change it on the DuckLake that the server serves
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "DATA_PATH", "value": "/nowhere/"}}}]}')
+----
+501	DuckLake REST catalogs do not support changing the data path: change it on the DuckLake that the server serves
+
+query II
+SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"set_option": {"option": {"key": "data_path"}, "reset": true}}]}')
+----
+501	DuckLake REST catalogs do not support changing the data path: change it on the DuckLake that the server serves
 
 # a value the option cannot take
 query II
@@ -80,10 +93,11 @@ SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_se
 ----
 501	Unsupported option nonsense_option
 
-# the refused requests left no metadata behind
+# the refused requests left the stored data path and no other metadata
 query II rest_db:rest_server_con
-SELECT key, value FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE key NOT IN ('created_by', 'data_path', 'encrypted', 'version') ORDER BY key
+SELECT key, ends_with(value, '{BASE_TEST_NAME}_rest_files/') FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE key NOT IN ('created_by', 'encrypted', 'version') ORDER BY key
 ----
+data_path	true
 
 query I
 SELECT count(*) FROM dl.t
@@ -121,7 +135,7 @@ SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_metadata WHERE key =
 ----
 0
 
-# the options of an ALTER TABLE, SQL expressions, went through the same checks before
+# the options of an ALTER TABLE request are SQL expressions and are checked as well
 query II
 SELECT status, response->>'$.error.message' FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
 '{"requests": [{"alter": {"entry_id": 1, "alter": {"set_options": {"options": {"data_inlining_row_limit": "''abc''"}}}}}]}')

@@ -1390,11 +1390,14 @@ void DuckLakeRESTCommit::RemapPartition(DuckLakeTableEntry &table, DuckLakeDataF
 void DuckLakeRESTCommit::SetOption(RESTSetOptionRequest &parameters) {
 	auto &option_in = parameters.option;
 	DuckLakeConfigOption option;
-	// the checks of the SQL set_option: a known option, a value of its type and a scope it allows
+	// the name, the value and the scope are checked as in the SQL function set_option
 	option.option.key = StringUtil::Lower(option_in.key);
 	DuckLakeUtil::ValidateConfigOptionName(option.option.key);
 	DuckLakeUtil::ValidateConfigOptionScope(option.option.key, option_in.schema_id.IsValid(),
 	                                        option_in.table_id.has_value);
+	if (option.option.key == "data_path") {
+		DuckLakeUtil::ThrowDataPathChangeOverREST();
+	}
 	option.option.value = parameters.reset
 	                          ? option_in.value
 	                          : DuckLakeUtil::ParseSentConfigOptionValue(context, option.option.key, option_in.value);

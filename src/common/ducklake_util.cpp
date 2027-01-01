@@ -867,6 +867,11 @@ void DuckLakeUtil::ValidateConfigOptionName(const string &option) {
 	}
 }
 
+void DuckLakeUtil::ThrowDataPathChangeOverREST() {
+	throw NotImplementedException("DuckLake REST catalogs do not support changing the data path: change it on the "
+	                              "DuckLake that the server serves");
+}
+
 string DuckLakeUtil::ParseConfigOptionValue(ClientContext &context, const string &option, const Value &val) {
 	ValidateConfigOptionName(option);
 	// a NULL list of columns clears skip_stats_columns
@@ -882,13 +887,13 @@ string DuckLakeUtil::ParseSentConfigOptionValue(ClientContext &context, const st
 	if (option == "skip_stats_columns") {
 		return value;
 	}
-	// the stored forms that the parsers do not read back: a Parquet version and byte counts
+	// the parsers do not read back a stored Parquet version or a stored byte count
 	if (option == "parquet_version" && (value == "V1" || value == "V2")) {
 		return value;
 	}
 	if (option == "target_file_size" || option == "parquet_row_group_size_bytes") {
 		idx_t bytes;
-		// the stored form is the plain decimal count, other spellings of a number go to the parser like any value
+		// only a plain decimal count is a stored form, other spellings of a number go to the parser
 		if (TryCast::Operation<string_t, idx_t>(string_t(value), bytes, true) && to_string(bytes) == value) {
 			if (option == "parquet_row_group_size_bytes") {
 				if (bytes == 0) {

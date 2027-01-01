@@ -397,6 +397,7 @@
         "test/sql/compaction/merge_adjacent_newer_than.test",
         "test/sql/compaction/merge_adjacent_options.test",
         "test/sql/compaction/merge_adjacent_partial_file_info.test",
+        "test/sql/compaction/merge_adjacent_migrated_old_schema_versions.test",
         "test/sql/compaction/merge_adjacent_partial_max.test",
         "test/sql/compaction/merge_adjacent_rotation_mode.test",
         "test/sql/compaction/merge_adjacent_tiered.test_slow",

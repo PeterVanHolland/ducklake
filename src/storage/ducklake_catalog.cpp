@@ -685,7 +685,11 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLak
 		}
 	}
 	if (!loads) {
-		return GetSchemaCacheEntry(transaction, snapshot);
+		cached = GetSchemaCacheEntry(transaction, snapshot);
+		// a migrated version can be cached as of a snapshot before the table, which then loads alone for this query
+		if (IsREST() || cached->catalog_set.GetEntryById(table_id)) {
+			return cached;
+		}
 	}
 	auto tables = load_tables;
 	tables.insert(table_id);
@@ -710,15 +714,15 @@ shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::GetTableCacheEntry(DuckLak
 shared_ptr<DuckLakeSchemaCacheEntry> DuckLakeCatalog::FindTableCacheEntry(DuckLakeTransaction &transaction,
                                                                           idx_t schema_version, TableIndex table_id) {
 	auto entry = transaction.GetQuerySchemaCacheEntry(schema_version, table_id);
-	if (!entry) {
-		entry = transaction.GetQuerySchemaCacheEntry(schema_version);
-	}
 	if (entry) {
 		return entry;
 	}
 	auto &cache = GetObjectCacheInstance();
-	entry = cache.Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(schema_version));
-	if (entry) {
+	entry = transaction.GetQuerySchemaCacheEntry(schema_version);
+	if (!entry) {
+		entry = cache.Get<DuckLakeSchemaCacheEntry>(SchemaCacheKey(schema_version));
+	}
+	if (entry && entry->catalog_set.GetEntryById(table_id)) {
 		return transaction.PinSchemaCacheEntry(schema_version, std::move(entry));
 	}
 	set<TableIndex> loads;

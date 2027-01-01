@@ -172,12 +172,13 @@ static string PostgresSafeTemporalStatsCast(const string &stats, const LogicalTy
 	auto fraction = IsNanosecondTemporalType(type) ? "9" : "6";
 	auto value = stats;
 	if (IsNanosecondTemporalType(type)) {
-		value = StringUtil::Format("regexp_replace(%s, '(\\.[0-9]{6})[0-9]+', '\\1')", stats);
+		value = StringUtil::Format("pg_catalog.regexp_replace(%s, '(\\.[0-9]{6})[0-9]+', '\\1')", stats);
 	}
 	if (IsTimeOfDayType(type)) {
 		regex = StringUtil::Format("'^(([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,%s})?|24:00:00(\\.0+)?)$'",
 		                           fraction);
-		return StringUtil::Format("(CASE WHEN %s ~ %s THEN DATE '1970-01-01' + %s::TIME END)", stats, regex, value);
+		return StringUtil::Format("(CASE WHEN %s OPERATOR(pg_catalog.~) %s THEN DATE '1970-01-01' + %s::TIME END)",
+		                          stats, regex, value);
 	}
 	if (type.id() == LogicalTypeId::DATE) {
 		regex = "'^[0-9]{4}-(0[1-9]|1[0-2])-([0][1-9]|[12][0-9]|3[01])$'";
@@ -200,9 +201,10 @@ static string PostgresSafeTemporalStatsCast(const string &stats, const LogicalTy
 	    "THEN 29 ELSE 28 END WHEN %s IN (4, 6, 9, 11) THEN 30 ELSE 31 END)",
 	    month, year, year, year, month);
 	auto valid_date = StringUtil::Format("%s > 0 AND %s <= %s", year, day, max_day);
-	return StringUtil::Format(
-	    "(CASE WHEN %s ~ %s THEN CASE WHEN %s THEN %s::%s END WHEN %s IN ('infinity', '-infinity') THEN %s::%s END)",
-	    stats, regex, valid_date, value, GetPostgresStatsType(type), stats, stats, GetPostgresStatsType(type));
+	return StringUtil::Format("(CASE WHEN %s OPERATOR(pg_catalog.~) %s THEN CASE WHEN %s THEN %s::%s END "
+	                          "WHEN %s OPERATOR(pg_catalog.~) '^-?infinity$' THEN %s::%s END)",
+	                          stats, regex, valid_date, value, GetPostgresStatsType(type), stats, stats,
+	                          GetPostgresStatsType(type));
 }
 
 string PostgresMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type,
@@ -242,13 +244,16 @@ string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values,
 	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
 	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
 	// a subquery without references to the file is evaluated once
-	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
+	auto sorted_list = StringUtil::Format("ARRAY(SELECT pg_catalog.UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
 	                                      StringUtil::Join(constants, ", "), list_type);
 	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
-	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	auto position =
+	    StringUtil::Format("pg_catalog.WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	auto at_most = BoundsOperator("<=");
+	auto at_least = BoundsOperator(">=");
 	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
-	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
-	                          position, min_value);
+	return StringUtil::Format("%s %s %s AND %s %s %s OR (%s)[%s] %s %s", min_value, at_most, constants[0], max_value,
+	                          at_least, constants[0], sorted_list, position, at_least, min_value);
 }
 
 PostgresMetadataManager::PostgresMetadataManager(DuckLakeTransaction &transaction)
@@ -529,7 +534,8 @@ string PostgresMetadataManager::RowCompanionRenameSql(const string &kind) const 
 
 string PostgresMetadataManager::ConfigOptionLockSql() const {
 	// every such commit updates the version row, so of two concurrent ones the later fails or waits for the other
-	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key = 'version' AND scope IS NULL;\n";
+	return "UPDATE {METADATA_CATALOG}.ducklake_metadata SET value = value WHERE key " + BoundsOperator("=") +
+	       " 'version' AND scope IS NULL;\n";
 }
 
 string PostgresMetadataManager::BoundedLockWaitSql(const string &statements) const {
@@ -676,7 +682,8 @@ ROLLBACK TO SAVEPOINT before_insert)",
 			return SQLString::ToString(StringUtil::GetFileName(path));
 		});
 		// Postgres before version 14 hashes the rows of VALUES, but compares every value of an IN list
-		is_created_file = "regexp_replace(path, '^.*[/\\\\]', '') IN (VALUES (" + names + "))";
+		is_created_file = "pg_catalog.regexp_replace(path, '^.*[/\\\\]', '') " + BoundsOperator("=") +
+		                  " ANY (VALUES (" + names + "))";
 	}
 	// the changes of the newest snapshot of a branch are never deleted, a file that another writer adds has a name map
 	auto read_commit = StringUtil::Format(R"(
@@ -715,6 +722,10 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
 	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
+	// the catalog version as TEXT, since Postgres prefers what a user defined for VARCHAR
+	remote_query = StringUtil::Replace(remote_query, "{METADATA_CATALOG}.ducklake_metadata",
+	                                   "(SELECT key::TEXT AS key, value::TEXT AS value "
+	                                   "FROM {METADATA_CATALOG}.ducklake_metadata) AS ducklake_metadata");
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);
@@ -724,9 +735,9 @@ string PostgresMetadataManager::GetSnapshotAndStatsAndChangesQuery(DuckLakeSnaps
                                                                    bool include_exactness) const {
 	// one statement reads the latest snapshot and the table stats from the same state at any isolation level
 	auto &catalog = transaction.GetCatalog();
-	auto remote_query =
-	    SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
-	                                    catalog.AttachedChain().Predicate(""), catalog.AttachedBranchId());
+	auto remote_query = SnapshotAndStatsAndChangesQuery(include_exactness, catalog.SupportsBranching(),
+	                                                    catalog.AttachedChain().Predicate(""),
+	                                                    catalog.AttachedBranchId(), "changes_made::TEXT");
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	SubstituteSnapshotPlaceholders(snapshot, remote_query);
@@ -757,7 +768,7 @@ bool PostgresMetadataManager::SelectPartitionFiles(TableIndex table_id, idx_t pa
 		auto values = StringUtil::Join(key.partition_values, key.partition_values.size(), ", ", SQLString::ToString);
 		matching_files +=
 		    StringUtil::Format("%sSELECT data_file_id FROM %s.ducklake_file_partition_value "
-		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value IN (%s)",
+		                       "WHERE table_id = %d AND partition_key_index = %d AND partition_value::TEXT IN (%s)",
 		                       matching_files.empty() ? "" : "\nINTERSECT\n", metadata_table_prefix, table_id.index,
 		                       key.partition_key_index, values);
 	}

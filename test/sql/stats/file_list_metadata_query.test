@@ -99,11 +99,11 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
        AND query LIKE '%wheredata.table_id=1and%>=data.begin_snapshotand(%<data.end_snapshotordata.end_snapshotisnull)%'
        AND query LIKE '%wheretable_id=1and%>=begin_snapshotand(%<end_snapshotorend_snapshotisnull)%'
        AND query LIKE '%wherecolumn_id=1andtable_id=1%'
-       AND query LIKE '%wheretable_id=1andpartition_key_index=0andpartition_valuein(%'
+       AND query LIKE '%wheretable_id=1andpartition_key_index=0andpartition_value::textin(%'
        AND query LIKE '%del.data_file_id=data.data_file_id%'
        AND query LIKE '%data.data_file_idin(selectdata_file_idfrom%ducklake_file_partition_value%'
        AND query LIKE '%2026-01-02%'
-       AND query LIKE '%orderby(casewhencol_1_stats.max_value~%descnullslast%'
+       AND query LIKE '%orderby(casewhencol_1_stats.max_valueoperator(pg_catalog.~)%descnullslast%'
        AND length(query) - length(replace(query, '2026-01-02', '')) = length('2026-01-02')
        AND length(query) - length(replace(query, 'ducklake_file_column_stats', '')) =
            2 * length('ducklake_file_column_stats')
@@ -182,7 +182,7 @@ SELECT CASE WHEN (SELECT catalog_type FROM settings()) = 'postgres' THEN
      WHERE query LIKE 'select*frompostgres_query(%'
        AND query LIKE '%wherecolumn_id=1andtable_id=3%'
        AND query LIKE '%col_1_statsas(%'
-       AND query LIKE '%max_value::real>%'
+       AND query LIKE '%max_value::realoperator(pg_catalog.>)%'
        AND query LIKE '%orderbycol_1_stats.max_value::realdescnullslast%')
     ELSE true END
 ----

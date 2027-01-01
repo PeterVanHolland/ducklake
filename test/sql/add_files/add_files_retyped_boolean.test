@@ -16,6 +16,9 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/add_
 statement ok
 COPY (SELECT true AS v, 1 AS p) TO '{DATA_PATH}/retyped_boolean' (FORMAT parquet, PARTITION_BY (p))
 
+# a list of more than 20 values is looked up
+set variable more 10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29
+
 foreach type FLOAT DOUBLE
 
 statement ok
@@ -36,11 +39,21 @@ SELECT count(*) FROM ducklake.t_{type} WHERE {column} = 1
 ----
 1
 
+query I
+SELECT count(*) FROM ducklake.t_{type} WHERE {column} IN (1, {more})
+----
+1
+
 statement ok
 ALTER TABLE ducklake.t_{type} ALTER COLUMN {column} TYPE {type}
 
 query I
 SELECT count(*) FROM ducklake.t_{type} WHERE {column} = 1
+----
+1
+
+query I
+SELECT count(*) FROM ducklake.t_{type} WHERE {column} IN (1, {more})
 ----
 1
 

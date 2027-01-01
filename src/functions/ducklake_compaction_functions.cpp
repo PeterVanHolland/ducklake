@@ -86,9 +86,6 @@ PhysicalOperator &DuckLakeLogicalCompaction::CreatePlan(ClientContext &context, 
 		}
 		transaction.ReleaseMetadataTransaction();
 	}
-	if (ordered_input) {
-		DuckLakeInsert::PreserveSortedOrder(child.Cast<PhysicalCopyToFile>());
-	}
 	return planner.Make<DuckLakeCompaction>(types, table, std::move(source_files), std::move(encryption_key),
 	                                        partition_id, std::move(partition_values), row_id_start, child, type);
 }
@@ -321,6 +318,10 @@ void DuckLakeCompactor::GenerateCompactions(DuckLakeTableEntry &table,
 		return entry->second;
 	};
 	auto can_merge_into_latest = [&](idx_t schema_version) -> bool {
+		if (catalog.OnBranch()) {
+			// a branch changes no schema and compacts only files it wrote, so each of them has the latest table
+			return true;
+		}
 		if (type != CompactionType::MERGE_ADJACENT_TABLES) {
 			// REWRITE_DELETES assumes the source and target schemas match - never merge across schemas
 			return false;
@@ -562,15 +563,14 @@ DuckLakeCompactor::ResolvePartitionSpecTable(DuckLakeTableEntry &table, const Du
 	return partition_table;
 }
 
-DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeCatalog &catalog, DuckLakeTransaction &transaction,
+DuckLakeTableEntry &DuckLakeCompactor::GetLatestTableEntry(DuckLakeTransaction &transaction,
                                                            const DuckLakeTableEntry &table) {
 	// by id, since the table can have been renamed and its old name taken by another table
-	auto latest_entry = transaction.GetLocalEntryById(table.GetTableId());
+	auto latest_entry = transaction.GetLatestEntryById(table.GetTableId());
 	if (!latest_entry) {
-		latest_entry = catalog.GetEntryById(transaction, transaction.GetSnapshot(), table.GetTableId());
-		if (!latest_entry) {
-			throw InternalException("DuckLakeCompactor: failed to find latest table entry");
-		}
+		// LCOV_EXCL_START
+		throw InternalException("DuckLakeCompactor: failed to find latest table entry");
+		// LCOV_EXCL_STOP
 	}
 	return latest_entry->Cast<DuckLakeTableEntry>();
 }
@@ -696,24 +696,24 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 		// LCOV_EXCL_STOP
 	}
 
-	auto &latest_table = GetLatestTableEntry(catalog, transaction, table);
+	auto &latest_table = GetLatestTableEntry(transaction, table);
 
 	string data_path;
 	if (partition_id.IsValid() && catalog.UseHiveFilePattern(!catalog.IsEncrypted(), latest_table)) {
+		auto &table_path = table.DataPath();
+		auto separator = catalog.PathSeparator(table_path);
 		auto partition_table = ResolvePartitionSpecTable(table, source_files[0], partition_id.GetIndex());
 		if (partition_table) {
-			data_path =
-			    DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, catalog.Separator());
+			data_path = DuckLakePartitionUtils::BuildHivePartitionPath(*partition_table, partition_values, separator);
 		} else {
 			// no schema version has the spec, as when it was set and reset in one transaction
 			auto &file_path = source_files[0].file.data.path;
-			auto &table_path = table.DataPath();
 			if (StringUtil::StartsWith(file_path, table_path)) {
 				// keep the directory of the source files, which is the table directory without hive_file_pattern
 				auto relative_path = file_path.substr(table_path.size());
-				auto separator_pos = relative_path.rfind(catalog.Separator());
+				auto separator_pos = relative_path.rfind(separator);
 				if (separator_pos != string::npos) {
-					data_path = relative_path.substr(0, separator_pos + catalog.Separator().size());
+					data_path = relative_path.substr(0, separator_pos + separator.size());
 				}
 			}
 			// files outside the table directory, as added files can be, are written to the table directory
@@ -745,7 +745,9 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	bool merge_in_order = type == CompactionType::MERGE_ADJACENT_TABLES && files_are_adjacent;
 	copy->table_index = binder.GenerateTableIndex();
 	if (!merge_in_order) {
-		copy->preserve_order = PreserveOrderType::DONT_PRESERVE_ORDER;
+		// a sorted rewrite keeps its order across the files it rotates
+		copy->preserve_order =
+		    sort_applied ? PreserveOrderType::PRESERVE_ORDER : PreserveOrderType::DONT_PRESERVE_ORDER;
 	} else {
 		auto &fs = FileSystem::GetFileSystem(context);
 		copy->file_path = copy->filename_pattern.CreateFilename(fs, copy->file_path, "parquet", 0);
@@ -765,7 +767,6 @@ DuckLakeCompactor::GenerateCompactionCommand(vector<DuckLakeCompactionFileEntry>
 	auto compaction = make_uniq<DuckLakeLogicalCompaction>(
 	    binder.GenerateTableIndex(), table, std::move(actionable_source_files), std::move(copy_input.encryption_key),
 	    partition_id, std::move(partition_values), target_row_id_start, type);
-	compaction->ordered_input = sort_applied && !merge_in_order;
 	compaction->children.push_back(std::move(copy));
 	return std::move(compaction);
 }
@@ -836,6 +837,7 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 	auto &data = data_p.bind_data->Cast<RESTCompactionBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	if (state.executed) {
+		DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 		return;
 	}
 	state.executed = true;
@@ -844,27 +846,26 @@ static void RESTCompactionExecute(ClientContext &context, TableFunctionInput &da
 		                            "open transaction: commit the changes first");
 	}
 	auto response = data.catalog.get().GetRESTClient().Compact(data.request);
-	idx_t count = 0;
 	for (auto &result : response.results) {
-		if (count >= STANDARD_VECTOR_SIZE) {
-			break;
-		}
-		output.SetValue(0, count, Value(result.schema_name));
-		output.SetValue(1, count, Value(result.table_name));
+		vector<Value> row {Value(result.schema_name), Value(result.table_name)};
 		if (data.flush) {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.rows_flushed.GetIndex())));
 		} else {
-			output.SetValue(2, count, Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
-			output.SetValue(3, count, Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_processed.GetIndex())));
+			row.push_back(Value::BIGINT(NumericCast<int64_t>(result.files_created.GetIndex())));
 		}
-		count++;
+		state.rows.push_back(std::move(row));
 	}
-	output.SetCardinality(count);
+	DuckLakeBaseMetadataFunction::ScanRows(state.rows, state.offset, output);
 }
 
 unique_ptr<LogicalOperator> BindRESTCompaction(TableFunctionBindInput &input, TableIndex bind_index,
                                                DuckLakeCatalog &ducklake_catalog, RESTCompactionKind kind,
                                                const vector<Identifier> &names, vector<LogicalType> types) {
+	if (ducklake_catalog.OnBranch()) {
+		// the request carries no catalog_token, a prefix that serves main by now would compact main
+		throw NotImplementedException("Maintaining a branch through a DuckLake REST server is not supported yet");
+	}
 	RESTCompactRequest request;
 	bool flush = kind == RESTCompactionKind::FLUSH_INLINED_DATA;
 	switch (kind) {
@@ -924,8 +925,11 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 	return_names.push_back("files_created");
 
 	auto &ducklake_catalog = DuckLakeBaseMetadataFunction::GetCatalog(context, input);
-	ducklake_catalog.VerifyWritable();
+	DuckLakeTableFunctionUtil::VerifyMaintenanceWrite(context, ducklake_catalog);
 	auto &transaction = DuckLakeTransaction::Get(context, ducklake_catalog);
+	// a compaction shares no statement with a planned cherry pick or revert, also where the compaction finds no file
+	transaction.BindWithoutPick(context, type == CompactionType::MERGE_ADJACENT_TABLES ? "ducklake_merge_adjacent_files"
+	                                                                                   : "ducklake_rewrite_data_files");
 	if (ducklake_catalog.IsREST()) {
 		auto kind = type == CompactionType::MERGE_ADJACENT_TABLES ? RESTCompactionKind::MERGE_ADJACENT
 		                                                          : RESTCompactionKind::REWRITE_DELETES;
@@ -987,6 +991,7 @@ static unique_ptr<LogicalOperator> BindCompaction(ClientContext &context, TableF
 		                            max_files, merge_options, delete_threshold);
 		compactor.GenerateCompactions(cur_table, compactions);
 	}
+	transaction.VerifyAttachedBranchRow();
 	return GenerateCompactionOperator(input, bind_index, compactions);
 }
 

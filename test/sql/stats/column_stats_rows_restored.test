@@ -14,10 +14,11 @@ statement ok
 ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/column_stats_rows_restored',
     METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0', DATA_INLINING_ROW_LIMIT 0)
 
+# the tables t, n and a are created in this order, so their ids are 1, 2 and 3
 statement ok
-CREATE MACRO column_rows(name) AS TABLE
+CREATE MACRO column_rows(of_table) AS TABLE
 SELECT column_id, contains_null::BOOLEAN, min_value, max_value FROM meta.ducklake_table_column_stats
-WHERE table_id = (SELECT table_id FROM meta.ducklake_table WHERE table_name = name) ORDER BY column_id
+WHERE table_id = of_table ORDER BY column_id
 
 statement ok
 CREATE TABLE lake.t (id BIGINT, v VARCHAR)
@@ -29,7 +30,7 @@ statement ok
 INSERT INTO lake.t VALUES (1000, 'b')
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	false	0	1000
 2	false	a0	b
@@ -50,7 +51,7 @@ statement ok
 INSERT INTO lake.t VALUES (2000, 'c')
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	NULL	NULL	NULL
 2	NULL	NULL	NULL
@@ -71,7 +72,7 @@ statement ok
 INSERT INTO lake.t VALUES (2001, NULL)
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	NULL	NULL	NULL
 2	NULL	NULL	NULL
@@ -105,7 +106,7 @@ statement ok
 COMMIT
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	NULL	NULL	NULL
 2	NULL	NULL	NULL
@@ -142,7 +143,7 @@ statement ok
 COMMIT
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	NULL	NULL	NULL
 2	NULL	NULL	NULL
@@ -171,7 +172,7 @@ CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/column_stats_rows_restored
     allow_missing => true)
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	NULL	NULL	NULL
 2	NULL	NULL	NULL
@@ -196,7 +197,7 @@ statement ok
 DELETE FROM lake.t
 
 query I
-SELECT count(*) FROM column_rows('t')
+SELECT count(*) FROM column_rows(1)
 ----
 0
 
@@ -204,7 +205,7 @@ statement ok
 INSERT INTO lake.t VALUES (5, 'x'), (7, NULL)
 
 query IIII
-FROM column_rows('t')
+FROM column_rows(1)
 ----
 1	NULL	NULL	NULL
 2	NULL	NULL	NULL
@@ -222,7 +223,7 @@ statement ok
 INSERT INTO lake.n VALUES (1, {'a': 1, 'b': 'x'}, [1, 2])
 
 statement ok
-SET VARIABLE fields = (SELECT list(column_id) FROM column_rows('n'))
+SET VARIABLE fields = (SELECT list(column_id) FROM column_rows(2))
 
 statement ok
 DELETE FROM meta.ducklake_table_column_stats
@@ -238,12 +239,12 @@ statement ok
 INSERT INTO lake.n VALUES (2, {'a': 2, 'b': 'y'}, [3])
 
 query II
-SELECT len(getvariable('fields')) > 1, list(column_id) = getvariable('fields') FROM column_rows('n')
+SELECT len(getvariable('fields')) > 1, list(column_id) = getvariable('fields') FROM column_rows(2)
 ----
 true	true
 
 query I
-SELECT count(*) FROM column_rows('t')
+SELECT count(*) FROM column_rows(1)
 ----
 0
 
@@ -277,7 +278,7 @@ statement ok
 COMMIT
 
 query IIII
-FROM column_rows('a')
+FROM column_rows(3)
 ----
 2	true	3	3
 

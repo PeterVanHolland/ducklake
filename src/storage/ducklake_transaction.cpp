@@ -927,6 +927,35 @@ void DuckLakeTransaction::UndoConfigOptions() {
 	config_option_undo.clear();
 }
 
+void DuckLakeTransaction::CommitWithoutChanges() {
+	if (ducklake_catalog.OnBranch() && !IsReadOnly()) {
+		// a write statement that staged nothing sends no batch, so no commit attempt checks its branch
+		VerifyBranchWrites();
+		if (metadata_manager->CommitsEachStatement()) {
+			VerifyAttachedChain();
+		}
+	}
+	ErrorData error_after_commit;
+	try {
+		GetConnection().Commit();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (!DuckLakeTransactionState::IsDurableCommitError(error)) {
+			error.Throw(GetMetadataManager().CommitErrorHint(error.Message()));
+		}
+		// the commit is published, its error is reported at the end
+		error_after_commit = std::move(error);
+	}
+	ReportCommitOutcome(DuckLakeCommitOutcome::PUBLISHED);
+	if (!state->flushed_inlined_tables.empty() && !ducklake_catalog.OnBranch()) {
+		// flushes of only empty inlined tables drop the superseded tables, which a branch leaves to main
+		DropEmptySupersededInlinedTablesClientSide();
+	}
+	if (error_after_commit.HasError()) {
+		error_after_commit.Throw();
+	}
+}
+
 void DuckLakeTransaction::Commit(ClientContext &context) {
 	for (auto &entry : state->picks_in_flight) {
 		if (entry.second > 0) {
@@ -955,24 +984,8 @@ void DuckLakeTransaction::Commit(ClientContext &context) {
 	try {
 		if (ChangesMade() || !ConfigOptionLockSql().empty()) {
 			FlushChanges(context);
-		} else if (!state->flushed_inlined_tables.empty() && !ducklake_catalog.OnBranch()) {
-			// flushes of only empty inlined tables drop the superseded tables, which a branch leaves to main
-			GetConnection().Commit();
-			DropEmptySupersededInlinedTablesClientSide();
-		} else if (connection) {
-			if (ducklake_catalog.OnBranch() && !IsReadOnly()) {
-				// a write statement that staged nothing sends no batch, so no commit attempt checks its branch
-				VerifyBranchWrites();
-				if (metadata_manager->CommitsEachStatement()) {
-					VerifyAttachedChain();
-				}
-			}
-			try {
-				connection->Commit();
-			} catch (std::exception &ex) {
-				ErrorData error(ex);
-				error.Throw(GetMetadataManager().CommitErrorHint(error.Message()));
-			}
+		} else if (connection || !state->flushed_inlined_tables.empty()) {
+			CommitWithoutChanges();
 		}
 	} catch (...) {
 		// a failed commit never reaches Rollback - the transaction manager only reports the error

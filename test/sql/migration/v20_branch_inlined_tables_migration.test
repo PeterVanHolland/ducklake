@@ -213,14 +213,14 @@ onlyif catalog=postgres
 query III
 SELECT getvariable('refused_statements'), getvariable('migrating_statements'), getvariable('plain_statements')
 ----
-6	10	4
+6	11	5
 
 # so does Quack, which starts its transaction over behind the probe that fails
 onlyif catalog=quack
 query III
 SELECT getvariable('refused_statements'), getvariable('migrating_statements'), getvariable('plain_statements')
 ----
-6	11	4
+6	12	5
 
 endloop
 

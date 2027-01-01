@@ -33,6 +33,10 @@ public:
 	bool ProbeMetadataColumns() override;
 	bool IsRetryableCommitError(const string &message) const override;
 	void CheckInlinedDataReadError(QueryResult &result, const Identifier &inlined_table_name) override;
+	//! the server is a DuckDB, which keeps the types as created
+	bool KnowsStoredMetadataTypes() const override {
+		return true;
+	}
 	bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const override;
 	void FlushChangesServerSide(ClientContext &context, DuckLakeTransaction &transaction,
 	                            DuckLakeSnapshot transaction_snapshot,

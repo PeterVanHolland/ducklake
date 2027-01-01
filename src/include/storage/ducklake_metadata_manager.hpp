@@ -330,6 +330,10 @@ public:
 	bool ExecuteRetrialsServerSide() const;
 	//! Whether the client can skip the snapshot fetch and let the server read it.
 	virtual bool CanSkipSnapshotFetch(const TransactionChangeInformation &changes) const;
+	//! Whether the error says that the catalog ended the session of the metadata transaction
+	virtual bool IsEndedSession(const string &message) const {
+		return false;
+	}
 	virtual bool IsRetryableCommitError(const string &message) const;
 	//! Locks out the commits of other processes until the transaction ends, null for a catalog without such a lock
 	virtual unique_ptr<QueryResult> LockSnapshots(bool short_wait) {

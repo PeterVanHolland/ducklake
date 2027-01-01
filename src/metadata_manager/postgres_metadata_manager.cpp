@@ -554,7 +554,14 @@ unique_ptr<QueryResult> PostgresMetadataManager::Query(string &query) {
 	return DuckLakeMetadataManager::Query(query);
 }
 
+bool PostgresMetadataManager::IsEndedSession(const string &message) const {
+	// the line of the statement that DuckDB appends to an error can hold any text
+	return DuckLakeTransaction::ConnectionClosed(message.substr(0, message.rfind("\n\nLINE ")));
+}
+
 unique_ptr<QueryResult> PostgresMetadataManager::Execute(DuckLakeSnapshot snapshot, string &query) {
+	// DuckDB plans no statement that the server runs for postgres_execute, so it registers no write
+	transaction.MarkUnregisteredWrite();
 	SubstituteTransactionPlaceholders(snapshot, query);
 	auto &ducklake_catalog = transaction.GetCatalog();
 	SubstituteCatalogPlaceholders(query, SQLQuotedIdentifier::ToString(ducklake_catalog.MetadataSchemaName()));

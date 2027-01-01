@@ -6444,6 +6444,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 	optional_ptr<vector<DuckLakeGlobalStatsInfo>> stats;
 	bool flushed_inlined = false;
 	bool wrote_snapshot = true;
+	bool reconnected = false;
 	if (context.SupportsBranching()) {
 		// the entries of the transaction do not change between the attempts
 		numbered_tables = GetNumberedTables();
@@ -6639,6 +6640,12 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				if (!counter_conflict.empty()) {
 					error = ErrorData(ExceptionType::TRANSACTION, counter_conflict);
 				}
+			}
+			if (!commit_sent && !reconnected && !merge_refused &&
+			    DuckLakeTransaction::ConnectionClosed(error.RawMessage())) {
+				// the catalog ended the session before the commit was sent, a new one repeats the attempt once
+				reconnected = true;
+				retryable = true;
 			}
 			// an internal error is a bug that a retry cannot fix
 			// a retryable metadata error in the conflict check is retried, a conflict that it finds is not

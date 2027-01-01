@@ -43,6 +43,27 @@ ALTER TABLE dl.orders ADD COLUMN unique_id INTEGER
 ----
 <REGEX>:.*DuckLake transaction\.\nFailed to flush changes into DuckLake[\s\S]*read-only transaction[\s\S]*
 
+# a commit message that mentions a connection that the server closed does not get the commit tried once more
+statement ok
+SET ducklake_max_retry_count = 0
+
+statement ok
+BEGIN
+
+statement ok
+CALL dl.set_commit_message('me', 'the server closed the connection')
+
+statement ok
+INSERT INTO dl.orders VALUES (2)
+
+statement error
+COMMIT
+----
+<REGEX>:.*DuckLake transaction\.\nFailed to flush changes into DuckLake[\s\S]*read-only transaction[\s\S]*
+
+statement ok
+SET ducklake_max_retry_count = 2
+
 statement ok
 BEGIN
 

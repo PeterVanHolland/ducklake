@@ -36,6 +36,25 @@ SELECT i FROM dl.t ORDER BY i
 42
 43
 
+# the columns of a schema whose name differs in an accent belong to another DuckLake
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (DATA_PATH '{DATA_PATH}/quack_metadata_table_validation_other', METADATA_SCHEMA 'máin')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'SET GLOBAL default_collation = ''noaccent''')
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl', 'RESET GLOBAL default_collation')
+
+statement ok
+DETACH other
+
 statement ok
 CALL quack_query_by_name('__ducklake_metadata_dl', 'ALTER TABLE ducklake_snapshot ADD COLUMN extra BIGINT')
 

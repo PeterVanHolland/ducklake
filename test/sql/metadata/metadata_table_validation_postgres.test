@@ -40,6 +40,26 @@ SELECT i FROM dl.t
 statement ok
 DETACH dl
 
+# a session of the server that prints the type names in quotes
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c quote_all_identifiers=on''' AS dl (METADATA_SCHEMA 'metadata_validation')
+
+statement ok
+DETACH dl
+
+# a table beside the metadata tables whose type has the name of a DuckDB type
+statement ok
+CALL postgres_execute('pg', 'CREATE TYPE metadata_validation.enum AS ENUM (''a'')')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TABLE metadata_validation.other(e metadata_validation.enum)')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION} options=''-c search_path=metadata_validation''' AS dl (METADATA_SCHEMA 'metadata_validation')
+
+statement ok
+DETACH dl
+
 statement ok
 CALL postgres_execute('pg', 'ALTER TABLE metadata_validation.ducklake_snapshot ALTER COLUMN next_file_id TYPE INTEGER')
 

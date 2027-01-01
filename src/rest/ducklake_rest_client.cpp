@@ -68,6 +68,8 @@ unique_ptr<duckdb_httplib::Client> DuckLakeRESTClient::GetConnection(bool &reuse
 	}
 	connection->set_keep_alive(true);
 	connection->set_tcp_nodelay(true);
+	// all inlined rows of a table come in one response, whatever their size
+	connection->set_payload_max_length(NumericLimits<size_t>::Maximum());
 	connection->set_read_timeout(300, 0);
 	connection->set_write_timeout(300, 0);
 	return connection;
@@ -81,6 +83,9 @@ void DuckLakeRESTClient::ReturnConnection(unique_ptr<duckdb_httplib::Client> con
 int32_t DuckLakeRESTClient::Send(const string &method, const string &target, const string &body, bool idempotent,
                                  string &response, string &content_type, const string &accept,
                                  const string &request_content_type) {
+	if (method != "GET" && method != "POST") {
+		throw InvalidInputException("Unsupported DuckLake REST request method \"%s\": expected GET or POST", method);
+	}
 	duckdb_httplib::Headers headers;
 	if (!accept.empty()) {
 		headers.emplace("Accept", accept);
@@ -141,7 +146,19 @@ void DuckLakeRESTClient::Discover(const string &catalog_name, const string &bran
 		                            branch_name.empty() ? string("main") : branch_name, prefix);
 	}
 	at_branch = !branch_name.empty();
+	catalog_token = std::move(response.catalog_token);
+	if (at_branch && catalog_token.empty()) {
+		ThrowOlderServer(branch_name); // LCOV_EXCL_LINE
+	}
 }
+
+// LCOV_EXCL_START
+void DuckLakeRESTClient::ThrowOlderServer(const string &branch_name) {
+	throw NotImplementedException("The DuckLake REST server is too old to serve branch \"%s\" to this client: "
+	                              "update the server, then attach the catalog again",
+	                              branch_name);
+}
+// LCOV_EXCL_STOP
 
 string DuckLakeRESTClient::GetProperty(const string &name, const string &client_value) const {
 	auto override_entry = overrides.find(name);

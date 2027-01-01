@@ -20,6 +20,8 @@ public:
 	explicit StoredArrowExpression(vector<unique_ptr<ParsedExpression>> operands);
 
 	static ScalarFunction GetFunction();
+	//! The arrow of the stored text for operands in the order of the constructor
+	static unique_ptr<ParsedExpression> GetArrow(vector<unique_ptr<ParsedExpression>> operands);
 
 	//! The text and the serialized form are those of the stored arrow
 	string ToString() const override;

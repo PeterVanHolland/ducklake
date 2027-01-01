@@ -461,6 +461,52 @@ static bool IsArrow(const ParsedExpression &expr) {
 	       expr.Cast<LambdaExpression>().GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD;
 }
 
+//! Keeps the stored text of an arrow chain, the name of a column without an alias
+class StoredArrowChainExpression : public FunctionExpression {
+public:
+	StoredArrowChainExpression(unique_ptr<ParsedExpression> document, unique_ptr<ParsedExpression> path)
+	    : FunctionExpression("->>", GetChildren(std::move(document), std::move(path)), nullptr, nullptr, false, true) {
+	}
+
+	string ToString() const override {
+		vector<reference<const ParsedExpression>> paths;
+		reference<const ParsedExpression> document = *this;
+		while (IsDoubleArrow(document)) {
+			auto &arguments = document.get().Cast<FunctionExpression>().GetArguments();
+			paths.push_back(arguments[1].GetExpression());
+			document = arguments[0].GetExpression();
+		}
+		if (!IsArrow(document)) {
+			return FunctionExpression::ToString();
+		}
+		auto &arrow = document.get().Cast<LambdaExpression>();
+		vector<unique_ptr<ParsedExpression>> operands;
+		operands.push_back(arrow.Left().Copy());
+		operands.push_back(arrow.Right().Copy());
+		for (auto path = paths.rbegin(); path != paths.rend(); ++path) {
+			operands.push_back(path->get().Copy());
+		}
+		return StoredArrowExpression::GetArrow(std::move(operands))->ToString();
+	}
+
+	unique_ptr<ParsedExpression> Copy() const override {
+		auto &arguments = GetArguments();
+		auto copy = make_uniq<StoredArrowChainExpression>(arguments[0].GetExpression().Copy(),
+		                                                  arguments[1].GetExpression().Copy());
+		copy->CopyBase(*this);
+		return std::move(copy);
+	}
+
+private:
+	static vector<unique_ptr<ParsedExpression>> GetChildren(unique_ptr<ParsedExpression> left,
+	                                                        unique_ptr<ParsedExpression> right) {
+		vector<unique_ptr<ParsedExpression>> children;
+		children.push_back(std::move(left));
+		children.push_back(std::move(right));
+		return children;
+	}
+};
+
 struct StoredExpression {
 	StoredExpression(unique_ptr<ParsedExpression> &expr, optional_ptr<const ParsedExpression> parent, bool starts_right)
 	    : expr(expr), parent(parent), starts_right(starts_right) {
@@ -508,10 +554,14 @@ static void RestoreArrowChain(const StoredExpression &stored) {
 		return;
 	}
 	auto chain = std::move(arrow.RightMutable());
-	chain->SetAlias(expr->GetAlias());
+	auto alias = expr->GetAlias();
 	arrow.RightMutable() = std::move(operand.get());
 	operand.get() = std::move(expr);
-	expr = std::move(chain);
+	auto &arguments = chain->Cast<FunctionExpression>().GetArgumentsMutable();
+	expr = make_uniq<StoredArrowChainExpression>(std::move(arguments[0].GetExpressionMutable()),
+	                                             std::move(arguments[1].GetExpressionMutable()));
+	expr->SetAlias(alias);
+	expr->SetQueryLocation(chain->GetQueryLocation());
 }
 
 void DuckLakeUtil::RestoreArrowChains(unique_ptr<ParsedExpression> &expr) {

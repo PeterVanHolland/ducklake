@@ -32,18 +32,25 @@ StoredArrowExpression::StoredArrowExpression(vector<unique_ptr<ParsedExpression>
 	}
 }
 
-unique_ptr<ParsedExpression> StoredArrowExpression::GetArrow() const {
-	auto &arguments = GetArguments();
-	auto right = arguments[1].GetExpression().Copy();
-	for (idx_t i = 2; i < arguments.size(); i++) {
+unique_ptr<ParsedExpression> StoredArrowExpression::GetArrow(vector<unique_ptr<ParsedExpression>> operands) {
+	auto right = std::move(operands[1]);
+	for (idx_t i = 2; i < operands.size(); i++) {
 		vector<unique_ptr<ParsedExpression>> children;
 		children.push_back(std::move(right));
-		children.push_back(arguments[i].GetExpression().Copy());
+		children.push_back(std::move(operands[i]));
 		right = make_uniq<FunctionExpression>("->>", std::move(children), nullptr, nullptr, false, true);
 	}
-	auto arrow = make_uniq<LambdaExpression>(arguments[0].GetExpression().Copy(), std::move(right));
+	return make_uniq<LambdaExpression>(std::move(operands[0]), std::move(right));
+}
+
+unique_ptr<ParsedExpression> StoredArrowExpression::GetArrow() const {
+	vector<unique_ptr<ParsedExpression>> operands;
+	for (auto &argument : GetArguments()) {
+		operands.push_back(argument.GetExpression().Copy());
+	}
+	auto arrow = GetArrow(std::move(operands));
 	arrow->SetAlias(GetAlias());
-	return std::move(arrow);
+	return arrow;
 }
 
 string StoredArrowExpression::ToString() const {

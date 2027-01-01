@@ -5079,7 +5079,14 @@ string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values,
 		lists.push_back(std::move(list));
 	}
 	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), lookups.type, StatsCastType::MIN);
-	return StringUtil::Format("%s >= %s", StatsColumn(stats_alias, ListLookupName(index)), min_value);
+	auto found_value = StatsColumn(stats_alias, ListLookupName(index));
+	auto condition = StringUtil::Format("%s >= %s", found_value, min_value);
+	if (!RequiresValueComparison(lookups.type)) {
+		return condition;
+	}
+	// unknown bounds keep their file, a known maximum below all values of the list still rules it out
+	return StringUtil::Format("COALESCE(%s, %s IS NULL OR %s IS NOT NULL)", condition,
+	                          StatsColumn(stats_alias, "bound"), found_value);
 }
 
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,

@@ -1,0 +1,501 @@
+# name: test/sql/rest/rest_main_wire.test
+# description: What a REST server at main answers and what it issues to its metadata catalog, for a lake of each version
+# group: [rest]
+
+# the answers hold paths of the lake, which have other separators on Windows
+require notwindows
+
+require json
+
+include test/template/rest_setup.test_template
+
+# a text without what a run decides, the directory of the lake, uuids, times, the build and the sizes of files
+statement ok rest_db:rest_server_con
+CREATE MACRO fixed(wire_text, lake) AS regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+    replace(wire_text, lake, 'LAKE'),
+    '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', 'UUID', 'g'),
+    '\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?([+-]\d\d(:\d\d)?)?', 'TIME', 'g'),
+    'DuckDB \w+', 'DuckDB BUILD', 'g'),
+    '((file_size_bytes|footer_size)"?[:=])\d+', '\1SIZE', 'g'),
+    '(''parquet'', \d+, )\d+, \d+', '\1SIZE, SIZE', 'g')
+
+# a list of an answer with its members in the order of their texts
+statement ok rest_db:rest_server_con
+CREATE MACRO sorted_list(members) AS '[' || array_to_string(list_sort(from_json(members, '["JSON"]')), ',') || ']'
+
+# an answer with the lists sorted that no statement of the server orders
+statement ok rest_db:rest_server_con
+CREATE MACRO ordered(answer) AS list_reduce(flatten([json_extract(answer, '$..schemas'),
+    json_extract(answer, '$..views'), json_extract(answer, '$..macros'), json_extract(answer, '$..files'),
+    json_extract(answer, '$..extended_files'), json_extract(answer, '$..insertions'),
+    json_extract(answer, '$..deletions'), json_extract(answer, '$..column_stats'),
+    json_extract(answer, '$..column_min_max'), json_extract(answer, '$..inlined_file_deletions'),
+    json_extract(answer, '$..schema_settings'), json_extract(answer, '$..table_settings'),
+    json_extract(answer, '$..tags')]),
+    lambda text, members: replace(text, members, sorted_list(members)), answer::VARCHAR)
+
+# the queries the server sent to its metadata catalog since the log was emptied, their number and a digest of them
+statement ok rest_db:rest_server_con
+CREATE MACRO issued(lake) AS TABLE
+SELECT count(*) AS queries, md5(coalesce(string_agg(fixed(query, lake), chr(10) ORDER BY timestamp), '')) AS digest
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the same with the queries sorted, DuckDB decides which scan of a statement goes first
+statement ok rest_db:rest_server_con
+CREATE MACRO issued_sorted(lake) AS TABLE
+SELECT count(*) AS queries, md5(string_agg(fixed(query, lake), chr(10) ORDER BY fixed(query, lake))) AS digest
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+# the members a client sends with a file it wrote
+statement ok rest_db:rest_server_con
+CREATE MACRO written(file) AS (SELECT json_object('path', file_name, 'file_size_bytes', file_size_bytes,
+    'footer_size', footer_size, 'row_group_count', num_row_groups) FROM parquet_file_metadata(file))
+
+# the aggregates of the scans that ask for them
+statement ok rest_db:rest_server_con
+SET VARIABLE aggregates = '{"aggregates": [{"function": "count_star"}, {"function": "min", "column_id": 1},
+    {"function": "max", "column_id": 1}, {"function": "count", "column_id": 2}]}'
+
+# each request is sent from the database of the server, which keeps its answer beside what the server issued for it
+statement ok rest_db:rest_server_con
+CREATE TABLE wire (version VARCHAR, position INTEGER, step VARCHAR, answer VARCHAR, queries BIGINT, digest VARCHAR)
+
+# the client sends its requests one after another, so that the server issues their queries in one order
+statement ok
+SET threads = 1
+
+foreach version 2.0-dev1 1.1 1.0
+
+# the server serves a lake of the version under the name of the template, its table holds three inlined rows
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_{version}.db' AS rest_lake (
+    DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_{version}_files', DUCKLAKE_VERSION '{version}')
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER, s VARCHAR)
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok rest_db:rest_server_con
+SET VARIABLE lake = '{TEST_DIR}/{BASE_TEST_NAME}_{version}'
+
+# two data files and two delete files of the first, the second delete file dates its rows at the two deletes
+statement ok rest_db:rest_server_con
+COPY (SELECT i::INTEGER AS i, s::VARCHAR AS s FROM (VALUES (10, 'x'), (11, 'y'), (12, 'z'), (13, 'w')) v(i, s))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{version}_data_1.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1, s: 2})
+
+statement ok rest_db:rest_server_con
+COPY (SELECT i::INTEGER AS i, s::VARCHAR AS s FROM (VALUES (20, 'p'), (21, NULL)) v(i, s))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{version}_data_2.parquet' (FORMAT PARQUET, FIELD_IDS {i: 1, s: 2})
+
+statement ok rest_db:rest_server_con
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_{version}_data_1.parquet' AS file_path, 0::BIGINT AS pos)
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{version}_delete_1.parquet' (FORMAT PARQUET)
+
+statement ok rest_db:rest_server_con
+COPY (SELECT '{TEST_DIR}/{BASE_TEST_NAME}_{version}_data_1.parquet' AS file_path, p::BIGINT AS pos,
+        d::BIGINT AS _ducklake_internal_snapshot_id FROM (VALUES (0, 5), (1, 6)) v(p, d))
+    TO '{TEST_DIR}/{BASE_TEST_NAME}_{version}_delete_2.parquet' (FORMAT PARQUET)
+
+# the requests in their order, the last eight are read as Arrow tables
+statement ok rest_db:rest_server_con
+CREATE OR REPLACE TABLE requests AS FROM (VALUES
+    (0, 'config', 'GET', '/v1/config?catalog=rest_lake', '', NULL),
+    (1, 'config for a branch', 'GET', '/v1/config?catalog=rest_lake&branch=dev', '', NULL),
+    (2, 'config without a catalog', 'GET', '/v1/config', '', NULL),
+    (3, 'create a table', 'POST', '/v1/transactions/commit', '{"requests": [{"create_table": {"placeholder_id": -1,
+        "schema_id": 0, "table_name": "u", "table_uuid": "00000000-0000-0000-0000-000000000001",
+        "columns": [{"column_name": "k", "column_type": {"id": "int64"}}],
+        "options": {"data_inlining_row_limit": "0"}}}]}', NULL),
+    (4, 'compact', 'POST', '/v1/compactions', '{"type": "merge_adjacent", "table_name": "u"}', NULL),
+    (5, 'metadata', 'GET', '/v1/metadata', '', NULL),
+    (6, 'insert a file', 'POST', '/v1/transactions/commit',
+        '{"requests": [{"insert_files": {"table_id": 1, "files": [' ||
+        json_merge_patch(written(getvariable('lake') || '_data_1.parquet'), '{"record_count": 4, "column_stats": [
+            {"column_id": 1, "type": {"id": "int32"}, "min_value": "10", "max_value": "13", "null_count": 0,
+                "value_count": 4, "min_is_exact": true, "max_is_exact": true},
+            {"column_id": 2, "type": {"id": "varchar"}, "min_value": "w", "max_value": "z", "null_count": 0,
+                "value_count": 4, "min_is_exact": true, "max_is_exact": true}]}') || ']}}]}', NULL),
+    (7, 'aggregates from statistics', 'POST', '/v1/tables/1/scan', getvariable('aggregates'), NULL),
+    (8, 'delete a row of the file', 'POST', '/v1/transactions/commit',
+        '{"requests": [{"delete_data": {"table_id": 1, "delete_attempted": true, "delete_files": [' ||
+        json_merge_patch(written(getvariable('lake') || '_delete_1.parquet'), json_object('data_file_id', 1,
+            'data_file_path', getvariable('lake') || '_data_1.parquet', 'delete_count', 1)) || ']}}]}', NULL),
+    (9, 'delete a second row of the file', 'POST', '/v1/transactions/commit',
+        '{"requests": [{"delete_data": {"table_id": 1, "delete_attempted": true, "delete_files": [' ||
+        json_merge_patch(written(getvariable('lake') || '_delete_2.parquet'), json_object('data_file_id', 1,
+            'data_file_path', getvariable('lake') || '_data_1.parquet', 'delete_count', 2, 'begin_snapshot', 5,
+            'max_snapshot', 6)) || ']}}]}', NULL),
+    (10, 'insert a file by a group commit', 'POST', '/v1/transactions/group-commit',
+        '{"requests": [{"insert_files": {"table_id": 1, "files": [' ||
+        json_merge_patch(written(getvariable('lake') || '_data_2.parquet'), '{"record_count": 2, "column_stats": [
+            {"column_id": 1, "type": {"id": "int32"}, "min_value": "20", "max_value": "21", "null_count": 0,
+                "value_count": 2, "min_is_exact": true, "max_is_exact": true},
+            {"column_id": 2, "type": {"id": "varchar"}, "min_value": "p", "max_value": "p", "null_count": 1,
+                "value_count": 2, "min_is_exact": true, "max_is_exact": true}]}') || ']}}]}', NULL),
+    (11, 'delete an inlined row', 'POST', '/v1/transactions/commit',
+        '{"requests": [{"delete_data": {"table_id": 1, "delete_attempted": true, "inlined_row_ids": [1]}}]}', NULL),
+    (12, 'head with catalog and statistics', 'GET', '/v1/snapshots/latest?include_catalog=true&include_stats=true',
+        '', NULL),
+    (13, 'head beside its versions', 'GET', '/v1/snapshots/latest?cached_metadata_version=2&cached_data_version=5',
+        '', NULL),
+    (14, 'head beside an older data version', 'GET',
+        '/v1/snapshots/latest?cached_metadata_version=2&cached_data_version=4', '', NULL),
+    (15, 'snapshot of a version', 'GET', '/v1/snapshots/at?unit=version&value=4&include_stats=true', '', NULL),
+    (16, 'snapshots', 'GET', '/v1/snapshots', '', NULL),
+    (17, 'branches', 'GET', '/v1/branches', '', NULL),
+    (18, 'scan', 'POST', '/v1/tables/1/scan', '{}', NULL),
+    (19, 'extended scan', 'POST', '/v1/tables/1/scan', '{"extended": true}', NULL),
+    (20, 'aggregates', 'POST', '/v1/tables/1/scan', getvariable('aggregates'), NULL),
+    (21, 'insertions', 'POST', '/v1/tables/1/changes', '{"start_snapshot_id": 0, "changes": "insertions"}', NULL),
+    (22, 'deletions', 'POST', '/v1/tables/1/changes', '{"start_snapshot_id": 0, "changes": "deletions"}', NULL),
+    (23, 'files of the scan', 'POST', '/v1/tables/1/scan', '{}', 'files'),
+    (24, 'inlined rows of the scan', 'POST', '/v1/tables/1/scan', '{}', 'inlined_data'),
+    (25, 'files of the extended scan', 'POST', '/v1/tables/1/scan', '{"extended": true}', 'extended_files'),
+    (26, 'files of the aggregates', 'POST', '/v1/tables/1/scan', getvariable('aggregates'), 'files'),
+    (27, 'files of the insertions', 'POST', '/v1/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "insertions"}', 'insertions'),
+    (28, 'inlined rows of the insertions', 'POST', '/v1/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "insertions"}', 'inlined_data'),
+    (29, 'files of the deletions', 'POST', '/v1/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}', 'deletions'),
+    (30, 'inlined rows of the deletions', 'POST', '/v1/tables/1/changes',
+        '{"start_snapshot_id": 0, "changes": "deletions"}', 'inlined_data')
+) v(position, step, method, path, body, part)
+
+statement ok rest_db:rest_server_con
+CALL enable_logging('DuckLakeMetadata', storage => 'memory')
+
+# each request with its answer and with the queries the server issued for it
+loop position 0 31
+
+statement ok rest_db:rest_server_con
+SET VARIABLE request = (SELECT r FROM requests r WHERE position = {position})
+
+# an answer in JSON behind its status
+onlyif position<23
+statement ok rest_db:rest_server_con
+SET VARIABLE answer = (SELECT status || ' ' || ordered(response) FROM ducklake_rest_request('{rest_server}',
+    getvariable('request').method, getvariable('request').path, getvariable('request').body))
+
+# the rows of a table of the answer as the reader of Arrow gets them
+onlyif position>=23
+statement ok rest_db:rest_server_con
+SET VARIABLE answer = (SELECT to_json(list(a ORDER BY fixed(to_json(a), getvariable('lake'))))
+    FROM ducklake_rest_rows('{rest_server}', getvariable('request').method, getvariable('request').path,
+        getvariable('request').body, part := getvariable('request').part) a)
+
+statement ok rest_db:rest_server_con
+INSERT INTO wire SELECT '{version}', {position}, getvariable('request').step,
+    fixed(getvariable('answer'), getvariable('lake')), queries, digest
+FROM issued(getvariable('lake'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+endloop
+
+# the files of a scan and of the insertions are tables of 14 columns
+query II rest_db:rest_server_con
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/tables/1/scan', '{}', part := 'files'))
+----
+data_file_id	UBIGINT
+file_id	UBIGINT
+file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+row_id_start	UBIGINT
+snapshot_id	UBIGINT
+snapshot_filter_max	UBIGINT
+snapshot_filter_min	UBIGINT
+mapping_id	UBIGINT
+inlined_file_deletions	UBIGINT[]
+column_min_max	STRUCT(column_id UBIGINT, min VARCHAR, max VARCHAR, contains_nan BOOLEAN)[]
+partition_id	UBIGINT
+partition_values	STRUCT(partition_key_index UBIGINT, partition_value VARCHAR)[]
+snapshot_filter_excluded	UBIGINT[]
+
+query II rest_db:rest_server_con
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/tables/1/changes', '{"start_snapshot_id": 0, "changes": "insertions"}', part := 'insertions'))
+----
+data_file_id	UBIGINT
+file_id	UBIGINT
+file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+row_id_start	UBIGINT
+snapshot_id	UBIGINT
+snapshot_filter_max	UBIGINT
+snapshot_filter_min	UBIGINT
+mapping_id	UBIGINT
+inlined_file_deletions	UBIGINT[]
+column_min_max	STRUCT(column_id UBIGINT, min VARCHAR, max VARCHAR, contains_nan BOOLEAN)[]
+partition_id	UBIGINT
+partition_values	STRUCT(partition_key_index UBIGINT, partition_value VARCHAR)[]
+snapshot_filter_excluded	UBIGINT[]
+
+# the files of the deletions are a table of 13 columns
+query II rest_db:rest_server_con
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/tables/1/changes', '{"start_snapshot_id": 0, "changes": "deletions"}', part := 'deletions'))
+----
+file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+previous_delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+row_count	UBIGINT
+row_id_start	UBIGINT
+mapping_id	UBIGINT
+snapshot_id	UBIGINT
+insert_snapshot	UBIGINT
+file_deleted	BOOLEAN
+start_snapshot	UBIGINT
+end_snapshot	UBIGINT
+file_id	UBIGINT
+inlined_file_deletions	STRUCT(row_id UBIGINT, snapshot_id UBIGINT)[]
+
+# the files of an extended scan are a table of 9 columns
+query II rest_db:rest_server_con
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/tables/1/scan', '{"extended": true}', part := 'extended_files'))
+----
+file_id	UBIGINT
+delete_file_id	UBIGINT
+file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+delete_file	STRUCT(path VARCHAR, encryption_key BLOB, file_size_bytes UBIGINT, footer_size UBIGINT, format VARCHAR, row_count UBIGINT, row_group_count UBIGINT)
+row_id_start	UBIGINT
+snapshot_id	UBIGINT
+delete_file_begin_snapshot	UBIGINT
+row_count	UBIGINT
+mapping_id	UBIGINT
+
+# the inlined rows have their row id, their begin and their end ahead of the columns of the table
+skipif version=1.0
+query II rest_db:rest_server_con
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/tables/1/scan', '{}'))
+----
+_ducklake_row_id	BIGINT
+_ducklake_begin_snapshot	BIGINT
+_ducklake_end_snapshot	BIGINT
+i	INTEGER
+s	VARCHAR
+
+onlyif version=1.0
+query II rest_db:rest_server_con
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM ducklake_rest_rows('{rest_server}', 'POST',
+    '/v1/tables/1/scan', '{}'))
+----
+row_id	BIGINT
+begin_snapshot	BIGINT
+end_snapshot	BIGINT
+i	INTEGER
+s	VARCHAR
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+# a client of the lake, each of its statements with the queries the server issued for the requests it sent
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS c
+
+statement ok rest_db:rest_server_con
+INSERT INTO wire SELECT '{version}', 31, 'a client attaches', NULL, queries, digest FROM issued(getvariable('lake'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query II
+SELECT i, s FROM c.t ORDER BY i
+----
+1	a
+3	c
+12	z
+13	w
+20	p
+21	NULL
+
+statement ok rest_db:rest_server_con
+INSERT INTO wire SELECT '{version}', 32, 'a client reads the table', NULL, queries, digest
+FROM issued(getvariable('lake'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query I
+SELECT count(*) FROM c.t
+----
+6
+
+statement ok rest_db:rest_server_con
+INSERT INTO wire SELECT '{version}', 33, 'a client counts the rows', NULL, queries, digest
+FROM issued(getvariable('lake'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+query IIIII
+SELECT snapshot_id, rowid, change_type, i, s FROM ducklake_table_changes('c', 'main', 't', 0, 8) ORDER BY ALL
+----
+2	0	insert	1	a
+2	1	insert	2	b
+2	2	insert	3	c
+4	3	insert	10	x
+4	4	insert	11	y
+4	5	insert	12	z
+4	6	insert	13	w
+5	3	delete	10	x
+6	4	delete	11	y
+7	7	insert	20	p
+7	8	insert	21	NULL
+8	1	delete	2	b
+
+statement ok rest_db:rest_server_con
+INSERT INTO wire SELECT '{version}', 34, 'a client reads the changes', NULL, queries, digest
+FROM issued_sorted(getvariable('lake'))
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+statement ok
+INSERT INTO c.t VALUES (30, 'q')
+
+statement ok rest_db:rest_server_con
+INSERT INTO wire SELECT '{version}', 35, 'a client inserts', NULL, queries, digest FROM issued(getvariable('lake'))
+
+statement ok rest_db:rest_server_con
+CALL disable_logging()
+
+statement ok rest_db:rest_server_con
+CALL truncate_duckdb_logs()
+
+statement ok
+DETACH c
+
+# the server holds the row of the client beside the rows the commits by hand left
+query II rest_db:rest_server_con
+SELECT rowid, i FROM rest_lake.t ORDER BY rowid
+----
+0	1
+2	3
+5	12
+6	13
+7	20
+8	21
+9	30
+
+endloop
+
+# a config that names a branch or no catalog is answered as one that names the catalog
+query II rest_db:rest_server_con
+SELECT count(*), count(DISTINCT answer) FROM wire WHERE step LIKE 'config%'
+----
+9	1
+
+# the answers, each with the versions of the lakes that gave it
+query III rest_db:rest_server_con
+SELECT step, list(version ORDER BY version DESC) AS versions, answer FROM wire WHERE answer IS NOT NULL
+GROUP BY step, answer ORDER BY min(position), versions DESC
+----
+config	[2.0-dev1, 1.1, 1.0]	200 {"defaults":{},"overrides":{"prefix":"rest_lake"},"endpoints":["GET /v1/config","GET /v1/snapshots/latest","GET /v1/metadata","GET /v1/snapshots/at","GET /v1/branches","GET /v1/snapshots","POST /v1/tables/{table_id}/scan","POST /v1/tables/{table_id}/changes","POST /v1/compactions","POST /v1/transactions/commit","POST /v1/transactions/group-commit"]}
+config for a branch	[2.0-dev1, 1.1, 1.0]	200 {"defaults":{},"overrides":{"prefix":"rest_lake"},"endpoints":["GET /v1/config","GET /v1/snapshots/latest","GET /v1/metadata","GET /v1/snapshots/at","GET /v1/branches","GET /v1/snapshots","POST /v1/tables/{table_id}/scan","POST /v1/tables/{table_id}/changes","POST /v1/compactions","POST /v1/transactions/commit","POST /v1/transactions/group-commit"]}
+config without a catalog	[2.0-dev1, 1.1, 1.0]	200 {"defaults":{},"overrides":{"prefix":"rest_lake"},"endpoints":["GET /v1/config","GET /v1/snapshots/latest","GET /v1/metadata","GET /v1/snapshots/at","GET /v1/branches","GET /v1/snapshots","POST /v1/tables/{table_id}/scan","POST /v1/tables/{table_id}/changes","POST /v1/compactions","POST /v1/transactions/commit","POST /v1/transactions/group-commit"]}
+create a table	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":3,"schema_version":2,"next_catalog_id":3,"next_file_id":1},"entry_ids":[{"placeholder_id":-1,"type":"TABLE_ENTRY","id":2}],"table_options":[{"key":"data_inlining_row_limit","value":"0","table_id":2}]}
+compact	[2.0-dev1, 1.1, 1.0]	200 {"results":[]}
+metadata	[2.0-dev1]	200 {"tags":[{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_inlining_row_limit","value":"10"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"version","value":"2.0-dev1"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
+metadata	[1.1]	200 {"tags":[{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_inlining_row_limit","value":"10"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"version","value":"1.1"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
+metadata	[1.0]	200 {"tags":[{"key":"created_by","value":"DuckDB BUILD"},{"key":"data_inlining_row_limit","value":"10"},{"key":"data_path","value":"LAKE_files/"},{"key":"encrypted","value":"false"},{"key":"version","value":"1.0"}],"schema_settings":[],"table_settings":[{"table_id":2,"key":"data_inlining_row_limit","value":"0"}]}
+insert a file	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"entry_ids":[],"table_options":[]}
+aggregates from statistics	[2.0-dev1, 1.1, 1.0]	200 {"files":[],"page_tokens":[],"aggregate_results":[{"answered":true,"value":"7"},{"answered":true,"value":"1"},{"answered":true,"value":"13"},{"answered":true,"value":"7"}],"column_mappings":[]}
+delete a row of the file	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":5,"schema_version":2,"next_catalog_id":3,"next_file_id":3},"entry_ids":[],"table_options":[]}
+delete a second row of the file	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":6,"schema_version":2,"next_catalog_id":3,"next_file_id":4},"entry_ids":[],"table_options":[]}
+insert a file by a group commit	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":7,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"entry_ids":[],"table_options":[]}
+delete an inlined row	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"entry_ids":[],"table_options":[]}
+head with catalog and statistics	[2.0-dev1, 1.1]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"catalog":{"schemas":[{"schema_id":0,"schema_uuid":"UUID","schema_name":"main","path":"LAKE_files/main/","tags":[]}],"tables":[{"table_id":1,"schema_id":0,"table_uuid":"UUID","table_name":"t","path":"LAKE_files/main/t/","columns":[{"column_id":1,"column_name":"i","column_type":"int32","default_value_type":"literal","nulls_allowed":true,"tags":[],"children":[]},{"column_id":2,"column_name":"s","column_type":"varchar","default_value_type":"literal","nulls_allowed":true,"tags":[],"children":[]}],"tags":[],"next_column_id":3},{"table_id":2,"schema_id":0,"table_uuid":"UUID","table_name":"u","path":"LAKE_files/main/u/","columns":[{"column_id":1,"column_name":"k","column_type":"int64","default_value_type":"literal","nulls_allowed":true,"tags":[],"children":[]}],"tags":[],"next_column_id":2}],"views":[],"macros":[],"partitions":[],"sorts":[]},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":true,"max_is_exact":true},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":true,"max_is_exact":true}]}]}
+head with catalog and statistics	[1.0]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"catalog":{"schemas":[{"schema_id":0,"schema_uuid":"UUID","schema_name":"main","path":"LAKE_files/main/","tags":[]}],"tables":[{"table_id":1,"schema_id":0,"table_uuid":"UUID","table_name":"t","path":"LAKE_files/main/t/","columns":[{"column_id":1,"column_name":"i","column_type":"int32","default_value_type":"literal","nulls_allowed":true,"tags":[],"children":[]},{"column_id":2,"column_name":"s","column_type":"varchar","default_value_type":"literal","nulls_allowed":true,"tags":[],"children":[]}],"tags":[],"next_column_id":3},{"table_id":2,"schema_id":0,"table_uuid":"UUID","table_name":"u","path":"LAKE_files/main/u/","columns":[{"column_id":1,"column_name":"k","column_type":"int64","default_value_type":"literal","nulls_allowed":true,"tags":[],"children":[]}],"tags":[],"next_column_id":2}],"views":[],"macros":[],"partitions":[],"sorts":[]},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":false,"max_is_exact":false},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":false,"max_is_exact":false}]}]}
+head beside its versions	[2.0-dev1, 1.1, 1.0]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5}}
+head beside an older data version	[2.0-dev1, 1.1]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":true,"max_is_exact":true},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":true,"max_is_exact":true}]}]}
+head beside an older data version	[1.0]	200 {"snapshot":{"snapshot_id":8,"schema_version":2,"next_catalog_id":3,"next_file_id":5},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":false,"max_is_exact":false},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":false,"max_is_exact":false}]}]}
+snapshot of a version	[2.0-dev1, 1.1]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":true,"max_is_exact":true},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":true,"max_is_exact":true}]}]}
+snapshot of a version	[1.0]	200 {"snapshot":{"snapshot_id":4,"schema_version":2,"next_catalog_id":3,"next_file_id":2},"stats":[{"table_id":1,"initialized":true,"record_count":9,"next_row_id":9,"file_size_bytes":SIZE,"column_stats":[{"column_id":1,"contains_null":false,"min_value":"1","max_value":"21","min_is_exact":false,"max_is_exact":false},{"column_id":2,"contains_null":true,"min_value":"a","max_value":"z","min_is_exact":false,"max_is_exact":false}]}]}
+snapshots	[2.0-dev1, 1.1, 1.0]	200 {"snapshots":[{"snapshot_id":0,"snapshot_time":"TIME","schema_version":0,"next_file_id":0,"changes_made":"created_schema:\"main\""},{"snapshot_id":1,"snapshot_time":"TIME","schema_version":1,"next_file_id":0,"changes_made":"created_table:\"main\".\"t\""},{"snapshot_id":2,"snapshot_time":"TIME","schema_version":1,"next_file_id":1,"changes_made":"inlined_insert:1"},{"snapshot_id":3,"snapshot_time":"TIME","schema_version":2,"next_file_id":1,"changes_made":"created_table:\"main\".\"u\""},{"snapshot_id":4,"snapshot_time":"TIME","schema_version":2,"next_file_id":2,"changes_made":"inserted_into_table:1"},{"snapshot_id":5,"snapshot_time":"TIME","schema_version":2,"next_file_id":3,"changes_made":"deleted_from_table:1"},{"snapshot_id":6,"snapshot_time":"TIME","schema_version":2,"next_file_id":4,"changes_made":"deleted_from_table:1"},{"snapshot_id":7,"snapshot_time":"TIME","schema_version":2,"next_file_id":5,"changes_made":"inserted_into_table:1"},{"snapshot_id":8,"snapshot_time":"TIME","schema_version":2,"next_file_id":5,"changes_made":"inlined_delete:1"}]}
+branches	[2.0-dev1]	200 {"branches":[{"branch_id":0,"branch_name":"main"}]}
+branches	[1.1, 1.0]	200 {"branches":[]}
+scan	[2.0-dev1, 1.1]	200 {"files":[{"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":3,"snapshot_id":4,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]},{"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":7,"snapshot_id":7,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]}],"page_tokens":[],"aggregate_results":[],"column_mappings":[]}
+scan	[1.0]	200 {"files":[{"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":3,"snapshot_id":4,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]},{"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":7,"snapshot_id":7,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]}],"page_tokens":[],"aggregate_results":[],"column_mappings":[]}
+extended scan	[2.0-dev1, 1.1]	200 {"files":[],"extended_files":[{"file_id":1,"delete_file_id":3,"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":3,"delete_file_begin_snapshot":5,"record_count":4},{"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":7,"record_count":2}],"page_tokens":[],"aggregate_results":[],"column_mappings":[]}
+extended scan	[1.0]	200 {"files":[],"extended_files":[{"file_id":1,"delete_file_id":3,"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":3,"delete_file_begin_snapshot":5,"record_count":4},{"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":7,"record_count":2}],"page_tokens":[],"aggregate_results":[],"column_mappings":[]}
+aggregates	[2.0-dev1, 1.1]	200 {"files":[{"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":3,"snapshot_id":4,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]},{"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":7,"snapshot_id":7,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]}],"page_tokens":[],"aggregate_results":[{"answered":true,"value":"6"},{"answered":false},{"answered":false},{"answered":false}],"column_mappings":[]}
+aggregates	[1.0]	200 {"files":[{"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":3,"snapshot_id":4,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]},{"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":7,"snapshot_id":7,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]}],"page_tokens":[],"aggregate_results":[{"answered":true,"value":"6"},{"answered":false},{"answered":false},{"answered":false}],"column_mappings":[]}
+insertions	[2.0-dev1, 1.1]	200 {"insertions":[{"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4,"row_group_count":1},"row_id_start":3,"snapshot_id":4,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]},{"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"row_id_start":7,"snapshot_id":7,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]}],"deletions":[],"page_tokens":[],"column_mappings":[]}
+insertions	[1.0]	200 {"insertions":[{"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4},"row_id_start":3,"snapshot_id":4,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]},{"file":{"path":"LAKE_data_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"row_id_start":7,"snapshot_id":7,"snapshot_filter_excluded":[],"partition_values":[],"inlined_file_deletions":[],"column_min_max":[]}],"deletions":[],"page_tokens":[],"column_mappings":[]}
+deletions	[2.0-dev1, 1.1]	200 {"insertions":[],"deletions":[{"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2,"row_group_count":1},"record_count":4,"row_id_start":3,"snapshot_id":5,"insert_snapshot":4,"file_deleted":false,"start_snapshot":0,"end_snapshot":8,"file_id":1,"inlined_file_deletions":[]}],"page_tokens":[],"column_mappings":[]}
+deletions	[1.0]	200 {"insertions":[],"deletions":[{"file":{"path":"LAKE_data_1.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":4},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":"","file_size_bytes":SIZE,"footer_size":SIZE,"format":"parquet","row_count":2},"record_count":4,"row_id_start":3,"snapshot_id":5,"insert_snapshot":4,"file_deleted":false,"start_snapshot":0,"end_snapshot":8,"file_id":1,"inlined_file_deletions":[]}],"page_tokens":[],"column_mappings":[]}
+files of the scan	[2.0-dev1, 1.1]	[{"data_file_id":null,"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"row_id_start":3,"snapshot_id":4,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]},{"data_file_id":null,"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"delete_file":null,"row_id_start":7,"snapshot_id":7,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]}]
+files of the scan	[1.0]	[{"data_file_id":null,"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":null},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"row_id_start":3,"snapshot_id":4,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]},{"data_file_id":null,"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"delete_file":null,"row_id_start":7,"snapshot_id":7,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]}]
+inlined rows of the scan	[2.0-dev1, 1.1]	[{"_ducklake_row_id":0,"_ducklake_begin_snapshot":2,"_ducklake_end_snapshot":null,"i":1,"s":"a"},{"_ducklake_row_id":2,"_ducklake_begin_snapshot":2,"_ducklake_end_snapshot":null,"i":3,"s":"c"}]
+inlined rows of the scan	[1.0]	[{"row_id":0,"begin_snapshot":2,"end_snapshot":null,"i":1,"s":"a"},{"row_id":2,"begin_snapshot":2,"end_snapshot":null,"i":3,"s":"c"}]
+files of the extended scan	[2.0-dev1, 1.1]	[{"file_id":1,"delete_file_id":3,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"row_id_start":3,"snapshot_id":null,"delete_file_begin_snapshot":5,"row_count":4,"mapping_id":null},{"file_id":4,"delete_file_id":null,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"delete_file":null,"row_id_start":7,"snapshot_id":null,"delete_file_begin_snapshot":null,"row_count":2,"mapping_id":null}]
+files of the extended scan	[1.0]	[{"file_id":1,"delete_file_id":3,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":null},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"row_id_start":3,"snapshot_id":null,"delete_file_begin_snapshot":5,"row_count":4,"mapping_id":null},{"file_id":4,"delete_file_id":null,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"delete_file":null,"row_id_start":7,"snapshot_id":null,"delete_file_begin_snapshot":null,"row_count":2,"mapping_id":null}]
+files of the aggregates	[2.0-dev1, 1.1]	[{"data_file_id":null,"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"row_id_start":3,"snapshot_id":4,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]},{"data_file_id":null,"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"delete_file":null,"row_id_start":7,"snapshot_id":7,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]}]
+files of the aggregates	[1.0]	[{"data_file_id":null,"file_id":1,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":null},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"row_id_start":3,"snapshot_id":4,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]},{"data_file_id":null,"file_id":4,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"delete_file":null,"row_id_start":7,"snapshot_id":7,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]}]
+files of the insertions	[2.0-dev1, 1.1]	[{"data_file_id":null,"file_id":null,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":1},"delete_file":null,"row_id_start":3,"snapshot_id":4,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]},{"data_file_id":null,"file_id":null,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"delete_file":null,"row_id_start":7,"snapshot_id":7,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]}]
+files of the insertions	[1.0]	[{"data_file_id":null,"file_id":null,"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":null},"delete_file":null,"row_id_start":3,"snapshot_id":4,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]},{"data_file_id":null,"file_id":null,"file":{"path":"LAKE_data_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"delete_file":null,"row_id_start":7,"snapshot_id":7,"snapshot_filter_max":null,"snapshot_filter_min":null,"mapping_id":null,"inlined_file_deletions":null,"column_min_max":null,"partition_id":null,"partition_values":null,"snapshot_filter_excluded":[]}]
+inlined rows of the insertions	[2.0-dev1, 1.1]	[{"_ducklake_row_id":0,"_ducklake_begin_snapshot":2,"_ducklake_end_snapshot":null,"i":1,"s":"a"},{"_ducklake_row_id":1,"_ducklake_begin_snapshot":2,"_ducklake_end_snapshot":8,"i":2,"s":"b"},{"_ducklake_row_id":2,"_ducklake_begin_snapshot":2,"_ducklake_end_snapshot":null,"i":3,"s":"c"}]
+inlined rows of the insertions	[1.0]	[{"row_id":0,"begin_snapshot":2,"end_snapshot":null,"i":1,"s":"a"},{"row_id":1,"begin_snapshot":2,"end_snapshot":8,"i":2,"s":"b"},{"row_id":2,"begin_snapshot":2,"end_snapshot":null,"i":3,"s":"c"}]
+files of the deletions	[2.0-dev1, 1.1]	[{"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":1},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":1},"previous_delete_file":null,"row_count":4,"row_id_start":3,"mapping_id":null,"snapshot_id":5,"insert_snapshot":4,"file_deleted":false,"start_snapshot":0,"end_snapshot":8,"file_id":1,"inlined_file_deletions":null}]
+files of the deletions	[1.0]	[{"file":{"path":"LAKE_data_1.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":4,"row_group_count":null},"delete_file":{"path":"LAKE_delete_2.parquet","encryption_key":null,"file_size_bytes":SIZE,"footer_size":SIZE,"format":null,"row_count":2,"row_group_count":null},"previous_delete_file":null,"row_count":4,"row_id_start":3,"mapping_id":null,"snapshot_id":5,"insert_snapshot":4,"file_deleted":false,"start_snapshot":0,"end_snapshot":8,"file_id":1,"inlined_file_deletions":null}]
+inlined rows of the deletions	[2.0-dev1, 1.1]	[{"_ducklake_row_id":1,"_ducklake_begin_snapshot":2,"_ducklake_end_snapshot":8,"i":2,"s":"b"}]
+inlined rows of the deletions	[1.0]	[{"row_id":1,"begin_snapshot":2,"end_snapshot":8,"i":2,"s":"b"}]
+
+# the queries of each request and of each statement of the client, their number and digest on 2.0-dev1, 1.1 and 1.0
+query IIIIIII rest_db:rest_server_con
+SELECT step, max(queries) FILTER (version = '2.0-dev1'), max(digest) FILTER (version = '2.0-dev1'),
+    max(queries) FILTER (version = '1.1'), max(digest) FILTER (version = '1.1'),
+    max(queries) FILTER (version = '1.0'), max(digest) FILTER (version = '1.0')
+FROM wire GROUP BY step ORDER BY min(position)
+----
+config	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e
+config for a branch	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e
+config without a catalog	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e
+create a table	5	e0fe0d099d5c8a92b1dcf9c582c2c190	4	0b55293601b942a75c3445b631df2c62	4	91b7423c9ca4b6c4cee40b1b1c09356b
+compact	10	94f7cc5fa5d9f1bd00231460e3ac1f8d	9	2aea8d465004a88d7a1b28605f74bc39	9	df862bfc22ef78a5518cc80f27645c72
+metadata	1	6ada927cd6be20159b473bcb63821ba4	1	6ada927cd6be20159b473bcb63821ba4	1	6ada927cd6be20159b473bcb63821ba4
+insert a file	5	21c83fc70b2b0e80283d2a4349501651	3	8256979c29d7ec0bf71b77dc38eb6378	3	437327f10d78371126bf7a79a2b2abd7
+aggregates from statistics	4	50652159171e9865f9a28cccd7e1ad59	4	e6f2ff137646c123f796ff81844e817b	4	2906f14e8c05419f5dacc2eeb30c32f9
+delete a row of the file	5	7530afd770094b9cc0760317f550ec25	4	e7a6956124936bdff26b40fc6c6e3feb	4	47628026777c9c717da6a2e30c0244f1
+delete a second row of the file	5	7056663cd92e915be099c68ea461f249	4	c67b7208fcece8b29ba6efd8510234c0	4	32f3b481f36749bd1dfbf18e56f6aaab
+insert a file by a group commit	5	7a89757c136b6a2e6be8651cfb88c770	3	e3fcae8495261d318f785a826d3d2d24	3	a428bea45f458a61e1ec2913c7024259
+delete an inlined row	4	5d626c3fe42873729068a83db7716c28	4	7170afb63df1e260665f5ded23d83cd1	4	4efcdddcbb13d2fd8e628bc619cfe5d0
+head with catalog and statistics	9	d09cb93ab54a61087757c3910a55b120	9	d825910d98b845a8daf779b315bc5197	9	03b54d4b89d0e5a303049db5b2851b6f
+head beside its versions	1	7a97d9a8550a4a8e24e636a675852b5d	1	ad99bd454c71baba43314294b7903432	1	ad99bd454c71baba43314294b7903432
+head beside an older data version	2	ad1d8a9fee4618c36397e6a0f98787a8	2	f78176f062cb771c6fa6e5b2dc3f9587	2	d37c22b7d68ee3080df76314134b745e
+snapshot of a version	2	59b865733b379d8cbc38faf46cc0f7a3	2	284e26c1c8985bd14dc34a7e1c1e82bc	2	f6c620e3349e99a62160f944eb4ca6bb
+snapshots	1	c8ea5680446d6ec4646da3b5029dbcaa	1	7ad86770a9b6d9cb43df5a0dd6db59b2	1	7ad86770a9b6d9cb43df5a0dd6db59b2
+branches	1	f52f18263eb7ad86d2787b027264767f	0	d41d8cd98f00b204e9800998ecf8427e	0	d41d8cd98f00b204e9800998ecf8427e
+scan	5	f666f21f5ab71fa309bfb76e8ef3fc35	5	5b00b268c534d0d543d4be4fa2e8f186	5	1461d3013f03631aa83935660ccbbb16
+extended scan	3	9b09752bca9929612d26fdaefd1d414b	3	99e7dd0955c14d10d750b829b8526766	3	568888e52f2cc49fdb51776e16daf9a9
+aggregates	7	16c28ec86b446a840cce492381377785	7	8e51c7e06abf24159fcd6a0a6580e99d	7	0e1d6794fa94843edd8acc0020784661
+insertions	5	6a018705cdfa17564a96db0a6c70ee4b	5	fc4f5d4b668ba754b449e015290dcf08	5	c46e12ca09c16dffa76e12a5c3fdeee3
+deletions	5	00a40127916edd5615a5a7fb74c07737	5	37bd5f050f9e386a39be2acf8a05e118	5	1b426f03c50cd3c8f2f281fac14dacb0
+files of the scan	4	453d76fc25e9eed91d67412f1e6596c6	4	2ac2bd178ac6f5db090143590f18c564	4	e8aaa218ca6e497b81e9cdde1c682718
+inlined rows of the scan	4	453d76fc25e9eed91d67412f1e6596c6	4	2ac2bd178ac6f5db090143590f18c564	4	e8aaa218ca6e497b81e9cdde1c682718
+files of the extended scan	3	9b09752bca9929612d26fdaefd1d414b	3	99e7dd0955c14d10d750b829b8526766	3	568888e52f2cc49fdb51776e16daf9a9
+files of the aggregates	6	25f77db373d8a0dd4278132384e944be	6	d403765d156774db11ba060420d08402	6	4195660b5b888b43b747860236f4daa0
+files of the insertions	5	6a018705cdfa17564a96db0a6c70ee4b	5	fc4f5d4b668ba754b449e015290dcf08	5	c46e12ca09c16dffa76e12a5c3fdeee3
+inlined rows of the insertions	5	6a018705cdfa17564a96db0a6c70ee4b	5	fc4f5d4b668ba754b449e015290dcf08	5	c46e12ca09c16dffa76e12a5c3fdeee3
+files of the deletions	5	00a40127916edd5615a5a7fb74c07737	5	37bd5f050f9e386a39be2acf8a05e118	5	1b426f03c50cd3c8f2f281fac14dacb0
+inlined rows of the deletions	5	00a40127916edd5615a5a7fb74c07737	5	37bd5f050f9e386a39be2acf8a05e118	5	1b426f03c50cd3c8f2f281fac14dacb0
+a client attaches	1	6ada927cd6be20159b473bcb63821ba4	1	6ada927cd6be20159b473bcb63821ba4	1	6ada927cd6be20159b473bcb63821ba4
+a client reads the table	14	0084e1f6b0c9fc2af2d7255d65f967b6	14	700390ad41b975c3c87ec68487c11962	14	fdc31d6be7719dba3615fb298631708f
+a client counts the rows	4	09f92a1c35daf38e65df6836e5e05eb0	4	9a0c7228b1ea255964c4cb98f57f844b	4	3e6edc6cc1cfff7302de10c68bf22a31
+a client reads the changes	19	169e3ea2f8bf8ed3a691c38b3b7b6761	19	224081122dce3edc16e2dd8344525b21	19	028b54f869319401286fdf6dfd652b8e
+a client inserts	7	7cf84594d197a9cca96c408e15f1fbaf	5	544def6efade5bfb59c7c08dc776ec94	5	886b11547155452e9fa514f368bf1c91
+
+include test/template/rest_teardown.test_template

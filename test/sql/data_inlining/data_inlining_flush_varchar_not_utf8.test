@@ -1,0 +1,438 @@
+# name: test/sql/data_inlining/data_inlining_flush_varchar_not_utf8.test
+# description: A flush refuses inlined rows that hold a VARCHAR that is not valid UTF-8 and writes no file
+# group: [data_inlining]
+
+require ducklake
+
+require parquet
+
+# the database file of the strings has this vector size, and a verification of every vector stops at its scan
+require exact_vector_size 2048
+
+require no_vector_verification
+
+statement ok
+SET debug_verification_mode = 'none'
+
+# a DuckDB database whose tables hold the bytes 6D FF as a VARCHAR, a scan returns them as they are stored
+unzip data/varchar_not_utf8.db.gz {TEST_DIR}/flush_varchar_not_utf8_fx.db
+
+statement ok
+ATTACH '{TEST_DIR}/flush_varchar_not_utf8_fx.db' AS fx (READ_ONLY)
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/flush_varchar_not_utf8.db' AS lake (DATA_PATH '{TEST_DIR}/flush_varchar_not_utf8_files/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE lake.t (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.t VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+# a write through the lake refuses such a value, so the stored rows of the catalog get the strings of the database file
+statement ok
+CREATE TEMPORARY TABLE stored_t AS SELECT * FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_1_1 SELECT stored_t.* REPLACE (src.s AS s) FROM stored_t JOIN fx.src ON stored_t.k = src.k ORDER BY stored_t.k
+
+query IT
+SELECT k, hex(s) FROM lake.t ORDER BY k
+----
+0	C3A9
+1	6161
+2	6DFF
+3	7A7A
+
+# the message names the value, the table and the column
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+statement error
+CALL ducklake_flush_inlined_data('lake', table_name => 't')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+# a CHECKPOINT flushes as well
+statement error
+CHECKPOINT lake
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+# no file is written, the rows stay where they are and can be read
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/flush_varchar_not_utf8_files/**')
+----
+0
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+----
+4
+
+query IT
+SELECT k, hex(s) FROM lake.t ORDER BY k
+----
+0	C3A9
+1	6161
+2	6DFF
+3	7A7A
+
+# another table of the lake is flushed on its own
+statement ok
+CREATE TABLE lake.valid (k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO lake.valid VALUES (0, 'é'), (1, 'aa')
+
+query III
+CALL ducklake_flush_inlined_data('lake', table_name => 'valid')
+----
+main	valid	2
+
+query IT
+SELECT k, s FROM lake.valid ORDER BY k
+----
+0	é
+1	aa
+
+# a string inside a list
+statement ok
+CREATE TABLE lake.tl (k INTEGER, l VARCHAR[])
+
+statement ok
+INSERT INTO lake.tl VALUES (0, ['é']), (1, ['aa']), (2, ['aa', 'mm']), (3, ['zz'])
+
+statement ok
+CREATE TEMPORARY TABLE stored_tl AS SELECT * FROM __ducklake_metadata_lake.ducklake_inlined_data_3_3
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_3_3
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_3_3 SELECT stored_tl.* REPLACE (src.l AS l) FROM stored_tl JOIN fx.src ON stored_tl.k = src.k ORDER BY stored_tl.k
+
+statement error
+CALL ducklake_flush_inlined_data('lake', table_name => 'tl')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of tl.l
+
+# a table that is partitioned by one of its columns
+statement ok
+CREATE TABLE lake.tp (k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE lake.tp SET PARTITIONED BY (k)
+
+statement ok
+INSERT INTO lake.tp VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+statement ok
+CREATE TEMPORARY TABLE stored_tp AS SELECT * FROM __ducklake_metadata_lake.ducklake_inlined_data_4_5
+
+statement ok
+DELETE FROM __ducklake_metadata_lake.ducklake_inlined_data_4_5
+
+statement ok
+INSERT INTO __ducklake_metadata_lake.ducklake_inlined_data_4_5 SELECT stored_tp.* REPLACE (src.s AS s) FROM stored_tp JOIN fx.src ON stored_tp.k = src.k ORDER BY stored_tp.k
+
+statement error
+CALL ducklake_flush_inlined_data('lake', table_name => 'tp')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of tp.s
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/flush_varchar_not_utf8_files/main/tl/**') UNION ALL SELECT count(*) FROM glob('{TEST_DIR}/flush_varchar_not_utf8_files/main/tp/**')
+----
+0
+0
+
+statement ok
+DROP TABLE lake.tl
+
+statement ok
+DROP TABLE lake.tp
+
+# a deleted row is kept for the older snapshots, so the flush refuses it until they are expired
+statement ok
+DELETE FROM lake.t WHERE k = 2
+
+query IT
+SELECT k, upper(s) FROM lake.t ORDER BY k
+----
+0	É
+1	AA
+3	ZZ
+
+statement error
+CALL ducklake_flush_inlined_data('lake')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of t.s
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+query III
+CALL ducklake_flush_inlined_data('lake')
+----
+main	t	3
+
+query IT
+SELECT k, upper(s) FROM lake.t ORDER BY k
+----
+0	É
+1	AA
+3	ZZ
+
+query I
+SELECT count(*) FROM __ducklake_metadata_lake.ducklake_inlined_data_1_1
+----
+0
+
+# a second lake for the place of the text column, the columns of an older schema version, a sort order, a partition key
+# that is computed, a VARIANT column beside the text, a table without text
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/flush_varchar_not_utf8_more.db' AS more (DATA_PATH '{TEST_DIR}/flush_varchar_not_utf8_more_files/', DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE more.c0 (s VARCHAR, k INTEGER)
+
+statement ok
+CREATE TABLE more.c2 (k INTEGER, a VARCHAR, s VARCHAR)
+
+statement ok
+CREATE TABLE more.past (k INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE more.tv (k INTEGER, v VARIANT, s VARCHAR)
+
+statement ok
+CREATE TABLE more.valid2 (k INTEGER, s VARCHAR)
+
+statement ok
+CREATE TABLE more.ints (k INTEGER, b BLOB)
+
+statement ok
+CREATE TABLE more.ts (k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE more.ts SET SORTED BY (k DESC)
+
+# a schema version that already has the sort order
+statement ok
+ALTER TABLE more.ts ADD COLUMN z INTEGER
+
+statement ok
+CREATE TABLE more.tb (k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE more.tb SET PARTITIONED BY (bucket(2, k))
+
+statement ok
+CREATE TABLE more.tbv (k INTEGER, s VARCHAR)
+
+statement ok
+ALTER TABLE more.tbv SET PARTITIONED BY (bucket(2, k))
+
+statement ok
+INSERT INTO more.c0 VALUES ('é', 0), ('aa', 1), ('mm', 2), ('zz', 3)
+
+statement ok
+INSERT INTO more.c2 VALUES (0, 'é', 'é'), (1, 'b', 'aa'), (2, 'c', 'mm'), (3, 'd', 'zz')
+
+statement ok
+INSERT INTO more.past VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+statement ok
+INSERT INTO more.tv VALUES (0, 'é'::VARIANT, 'é'), (1, 42::VARIANT, 'aa'), (2, {'a': 1}::VARIANT, 'mm'), (3, NULL, 'zz')
+
+statement ok
+INSERT INTO more.valid2 VALUES (0, 'é'), (1, 'aa')
+
+statement ok
+INSERT INTO more.ints VALUES (1, 'ab'::BLOB)
+
+statement ok
+INSERT INTO more.ts VALUES (0, 'é', 0), (1, 'aa', 1), (2, 'mm', 2), (3, 'zz', 3)
+
+statement ok
+INSERT INTO more.tb VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+statement ok
+INSERT INTO more.tbv VALUES (0, 'é'), (1, 'aa'), (2, 'mm'), (3, 'zz')
+
+# the tables of the catalog that hold the inlined rows
+query TT
+SELECT t.table_name, i.table_name FROM __ducklake_metadata_more.ducklake_inlined_data_tables i JOIN __ducklake_metadata_more.ducklake_table t USING (table_id) ORDER BY table_id
+----
+c0	ducklake_inlined_data_1_1
+c2	ducklake_inlined_data_2_2
+past	ducklake_inlined_data_3_3
+tv	ducklake_inlined_data_4_4
+valid2	ducklake_inlined_data_5_5
+ints	ducklake_inlined_data_6_6
+ts	ducklake_inlined_data_7_9
+tb	ducklake_inlined_data_9_11
+tbv	ducklake_inlined_data_11_13
+
+statement ok
+CREATE TEMPORARY TABLE stored_c0 AS SELECT * FROM __ducklake_metadata_more.ducklake_inlined_data_1_1
+
+statement ok
+DELETE FROM __ducklake_metadata_more.ducklake_inlined_data_1_1
+
+statement ok
+INSERT INTO __ducklake_metadata_more.ducklake_inlined_data_1_1 SELECT stored_c0.* REPLACE (src.s AS s) FROM stored_c0 JOIN fx.src ON stored_c0.k = src.k ORDER BY stored_c0.k
+
+statement ok
+CREATE TEMPORARY TABLE stored_c2 AS SELECT * FROM __ducklake_metadata_more.ducklake_inlined_data_2_2
+
+statement ok
+DELETE FROM __ducklake_metadata_more.ducklake_inlined_data_2_2
+
+statement ok
+INSERT INTO __ducklake_metadata_more.ducklake_inlined_data_2_2 SELECT stored_c2.* REPLACE (src.s AS s) FROM stored_c2 JOIN fx.src ON stored_c2.k = src.k ORDER BY stored_c2.k
+
+statement ok
+CREATE TEMPORARY TABLE stored_past AS SELECT * FROM __ducklake_metadata_more.ducklake_inlined_data_3_3
+
+statement ok
+DELETE FROM __ducklake_metadata_more.ducklake_inlined_data_3_3
+
+statement ok
+INSERT INTO __ducklake_metadata_more.ducklake_inlined_data_3_3 SELECT stored_past.* REPLACE (src.s AS s) FROM stored_past JOIN fx.src ON stored_past.k = src.k ORDER BY stored_past.k
+
+statement ok
+CREATE TEMPORARY TABLE stored_tv AS SELECT * FROM __ducklake_metadata_more.ducklake_inlined_data_4_4
+
+statement ok
+DELETE FROM __ducklake_metadata_more.ducklake_inlined_data_4_4
+
+statement ok
+INSERT INTO __ducklake_metadata_more.ducklake_inlined_data_4_4 SELECT stored_tv.* REPLACE (src.s AS s) FROM stored_tv JOIN fx.src ON stored_tv.k = src.k ORDER BY stored_tv.k
+
+statement ok
+CREATE TEMPORARY TABLE stored_ts AS SELECT * FROM __ducklake_metadata_more.ducklake_inlined_data_7_9
+
+statement ok
+DELETE FROM __ducklake_metadata_more.ducklake_inlined_data_7_9
+
+statement ok
+INSERT INTO __ducklake_metadata_more.ducklake_inlined_data_7_9 SELECT stored_ts.* REPLACE (src.s AS s) FROM stored_ts JOIN fx.src ON stored_ts.k = src.k ORDER BY stored_ts.k
+
+statement ok
+CREATE TEMPORARY TABLE stored_tb AS SELECT * FROM __ducklake_metadata_more.ducklake_inlined_data_9_11
+
+statement ok
+DELETE FROM __ducklake_metadata_more.ducklake_inlined_data_9_11
+
+statement ok
+INSERT INTO __ducklake_metadata_more.ducklake_inlined_data_9_11 SELECT stored_tb.* REPLACE (src.s AS s) FROM stored_tb JOIN fx.src ON stored_tb.k = src.k ORDER BY stored_tb.k
+
+# the text as the first column, and behind another text column
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'c0')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of c0.s
+
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'c2')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of c2.s
+
+# the rows of an older schema version are checked with the columns of that version
+statement ok
+ALTER TABLE more.past DROP COLUMN k
+
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'past')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of past.s
+
+# beside a VARIANT column, with a sort order, and with a partition key that the copy computes
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'tv')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of tv.s
+
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'ts')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of ts.s
+
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'tb')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of tb.s
+
+# a table with such a partition key is flushed and read as before
+query III
+CALL ducklake_flush_inlined_data('more', table_name => 'tbv')
+----
+main	tbv	4
+
+query IT
+SELECT k, s FROM more.tbv ORDER BY k
+----
+0	é
+1	aa
+2	mm
+3	zz
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/flush_varchar_not_utf8_more_files/main/tbv/**/*.parquet')
+----
+2
+
+# the check is planned under the copy, and only for a table that has a text column
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_flush_inlined_data('more', table_name => 'c0')
+----
+physical_plan	<REGEX>:(?s).*COPY_TO_FILE.*DUCKLAKE_VERIFY_STRINGS.*DUCKLAKE_SCAN.*
+
+query II
+EXPLAIN (FORMAT JSON) CALL ducklake_flush_inlined_data('more', table_name => 'ints')
+----
+physical_plan	<!REGEX>:(?s).*DUCKLAKE_VERIFY_STRINGS.*
+
+# inside a transaction the refusal ends the transaction and the flush of another table before it is rolled back
+statement ok
+BEGIN
+
+query III
+CALL ducklake_flush_inlined_data('more', table_name => 'valid2')
+----
+main	valid2	2
+
+statement error
+CALL ducklake_flush_inlined_data('more', table_name => 'c0')
+----
+Invalid unicode (byte sequence mismatch) detected in the value "m\xFF" of c0.s
+
+statement error
+SELECT count(*) FROM more.valid2
+----
+Current transaction is aborted
+
+statement ok
+ROLLBACK
+
+query II
+SELECT (SELECT count(*) FROM __ducklake_metadata_more.ducklake_inlined_data_5_5), (SELECT count(*) FROM glob('{TEST_DIR}/flush_varchar_not_utf8_more_files/main/valid2/**'))
+----
+2	0
+
+# no file of a refused table was written
+foreach name c0 c2 past tv ts tb
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/flush_varchar_not_utf8_more_files/main/{name}/**')
+----
+0
+
+endloop

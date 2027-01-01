@@ -1,5 +1,6 @@
 #include "metadata_manager/postgres_metadata_manager.hpp"
 #include "common/ducklake_util.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -407,7 +408,7 @@ bool PostgresMetadataManager::IsRetryableCommitError(const string &message) cons
 //! The DuckDB name of a Postgres type
 static string MetadataColumnType(const string &postgres_type) {
 	auto type_id = TransformStringToLogicalTypeId(postgres_type == "character varying" ? "varchar" : postgres_type);
-	return type_id == LogicalTypeId::UNBOUND ? postgres_type : LogicalType(type_id).ToString();
+	return type_id == LogicalTypeId::UNBOUND ? postgres_type : EnumUtil::ToString(type_id);
 }
 
 string PostgresMetadataManager::CommitErrorHint(const string &message) const {
@@ -646,8 +647,10 @@ static string PostgresQuery(const string &remote_query) {
 bool PostgresMetadataManager::ProbeMetadataColumns() {
 	// the scanner lists the tables it cached, so the server is asked for the ones a commit created since
 	auto schema = SQLString::ToString(transaction.GetCatalog().MetadataSchemaName().GetIdentifierName());
+	// format_type quotes or qualifies the name of uuid under some settings of the session
 	auto remote_query = StringUtil::Format(R"(
-SELECT c.relname, a.attname, pg_catalog.format_type(a.atttypid, NULL)
+SELECT c.relname, a.attname, CASE WHEN a.atttypid = 'pg_catalog.uuid'::pg_catalog.regtype THEN 'uuid'
+                                  ELSE pg_catalog.format_type(a.atttypid, NULL) END
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -36,7 +37,7 @@ public:
 	static bool TryGetNonNullOption(const TableFunctionBindInput &input, const string &name, const string &type_name,
 	                                Value &result);
 	//! The dry_run option, false by default. A run that is not dry needs a writable catalog
-	static bool GetDryRunOption(const TableFunctionBindInput &input, DuckLakeCatalog &catalog);
+	static bool GetDryRunOption(ClientContext &context, const TableFunctionBindInput &input, DuckLakeCatalog &catalog);
 	static bool TryGetTimestampOption(const TableFunctionBindInput &input, const string &name, Value &result);
 	//! Fails unless the timestamp is finite and in the year 1 or later
 	static void CheckTimestampOption(const string &name, const Value &value);
@@ -49,9 +50,15 @@ public:
 	static BoundAtClause AtClauseFromValue(const Value &input);
 	//! A string is the name of a snapshot tag or a branch, any other value a snapshot id
 	static BoundAtClause VersionAtClauseFromValue(const Value &input);
+	static void VerifyTransactionWritable(ClientContext &context, DuckLakeCatalog &catalog);
+	//! Maintenance may share a transaction with writes on another attach
+	static void VerifyMaintenanceWrite(ClientContext &context, DuckLakeCatalog &catalog);
 	//! Refuses a read only catalog and registers the modification of the statement
 	static void RegisterCatalogWrite(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 DatabaseModificationType modification);
+	//! The catalog a function writes, refuses a REST client and a catalog before 2.0 by the feature, a read only attach
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+	                                         DatabaseModificationType modification, const string &feature = "branches");
 	//! The name of a tag or a branch, the kind names it in the error
 	static string NameFromInput(const Value &input, const char *kind);
 	//! Refuses a name that reads as a snapshot id
@@ -64,13 +71,22 @@ public:
 	//! The snapshot of the version or timestamp option, or else the snapshot the transaction reads
 	static idx_t SnapshotFromOptions(ClientContext &context, TableFunctionBindInput &input, DuckLakeCatalog &catalog,
 	                                 const string &function_name);
-	//! Refuses a REST client, where branches are managed on the server
-	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog);
-	//! The catalog of a branch function, no REST client and no catalog before 2.0
-	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input);
-	//! The side of the attached branch against the branch the value names
+	//! Refuses a REST client for a function that its requests do not carry, the feature names it in the error
+	static void RefuseRemoteCatalog(ClientContext &context, DuckLakeCatalog &catalog,
+	                                const string &feature = "branches");
+	//! The catalog of a function, no REST client and no catalog before 2.0, the feature names it in both errors
+	static DuckLakeCatalog &GetBranchCatalog(ClientContext &context, TableFunctionBindInput &input,
+	                                         const string &feature = "branches");
+	//! Refuses a branch function on an attach of a branch, by default with the words of a creation and a drop
+	static void RefuseBranchAttach(const DuckLakeCatalog &catalog,
+	                               const string &action = "creating or dropping branches",
+	                               const string &hint = "create and drop branches on an attach of main");
+	//! The side of the branch the branch option names against the base branch, by default the attached branch
 	static DuckLakeBranchSide BranchSideFromInput(ClientContext &context, DuckLakeCatalog &catalog,
-	                                              const Value &base_branch);
+	                                              const Value &base_branch, const TableFunctionBindInput &input);
+	//! Refuses a side whose branch went while it was read, a described branch also when its base went
+	static void VerifyBranchSide(ClientContext &context, DuckLakeCatalog &catalog, const DuckLakeBranchSide &side,
+	                             const TableFunctionBindInput &input);
 };
 
 struct MetadataBindData : public TableFunctionData {
@@ -92,7 +108,8 @@ struct DuckLakeRunOnceState : public GlobalTableFunctionState {
 //! The table and the paths that ducklake_add_data_files and ducklake_remove_data_files are called with
 struct DuckLakeDataFilesBindData : public TableFunctionData {
 	//! Binds the table, whose catalog has to be writable
-	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input);
+	DuckLakeDataFilesBindData(ClientContext &context, TableFunctionBindInput &input,
+	                          DatabaseModificationType modification);
 	//! Reads a path or a list of paths
 	void BindPaths(const Value &input);
 	//! The overloads of a function for a path and for a list of paths
@@ -127,11 +144,18 @@ public:
 	static vector<Value> GetSnapshotValues(const DuckLakeSnapshotInfo &snapshot);
 	//! The change list of a snapshot as the snapshots function shows it
 	static Value ChangesMadeToValue(const string &changes_made);
+	//! The tables of a merged snapshot that an answer of the merge resolved, by answer
+	static Value ResolvedTablesToValue(const set<TableIndex> &main_tables, const set<TableIndex> &both_tables);
 };
 
 class DuckLakeSnapshotsSinceFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeSnapshotsSinceFunction();
+};
+
+class DuckLakeTablesChangedSinceFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeTablesChangedSinceFunction();
 };
 
 class DuckLakeTableInfoFunction : public DuckLakeBaseMetadataFunction {
@@ -145,6 +169,7 @@ public:
 	static TableFunction GetSinceFunction();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChanges();
 	static unique_ptr<CreateMacroInfo> GetDuckLakeTableChangesSince();
+	static unique_ptr<CreateMacroInfo> GetDuckLakeTableNetChangesSince();
 };
 
 class DuckLakeTableDeletionsFunction {
@@ -243,14 +268,44 @@ public:
 	DuckLakeMergeBranchFunction();
 };
 
+class DuckLakeMergeConflictsFunction : public TableFunction {
+public:
+	DuckLakeMergeConflictsFunction();
+};
+
+class DuckLakeRebaseBranchFunction : public TableFunction {
+public:
+	DuckLakeRebaseBranchFunction();
+};
+
+class DuckLakeSwitchBranchFunction : public TableFunction {
+public:
+	DuckLakeSwitchBranchFunction();
+};
+
 class DuckLakeBranchesFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeBranchesFunction();
 };
 
+class DuckLakeCherryPickFunction : public TableFunction {
+public:
+	DuckLakeCherryPickFunction();
+};
+
+class DuckLakeRevertFunction : public TableFunction {
+public:
+	DuckLakeRevertFunction();
+};
+
 class DuckLakeSharedSnapshotFunction : public DuckLakeBaseMetadataFunction {
 public:
 	DuckLakeSharedSnapshotFunction();
+};
+
+class DuckLakeCurrentBranchFunction : public DuckLakeBaseMetadataFunction {
+public:
+	DuckLakeCurrentBranchFunction();
 };
 
 class DuckLakeOptionsFunction : public DuckLakeBaseMetadataFunction {

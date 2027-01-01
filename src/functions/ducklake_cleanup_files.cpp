@@ -41,7 +41,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 
 	const auto older_than_default = ducklake_catalog.GetConfigOption<string>("delete_older_than", {}, "2 days");
 
-	result->dry_run = DuckLakeTableFunctionUtil::GetDryRunOption(input, ducklake_catalog);
+	result->dry_run = DuckLakeTableFunctionUtil::GetDryRunOption(context, input, ducklake_catalog);
 	bool cleanup_all = DuckLakeTableFunctionUtil::GetBooleanOption(input, "cleanup_all", false);
 	Value older_than;
 	bool has_timestamp = DuckLakeTableFunctionUtil::TryGetTimestampOption(input, "older_than", older_than);
@@ -77,7 +77,7 @@ static unique_ptr<FunctionData> CleanupBind(ClientContext &context, TableFunctio
 			                            result->GetFunctionName());
 		}
 		auto &metadata_manager = transaction.GetMetadataManager();
-		result->files = metadata_manager.GetFilesForCleanup(result->timestamp_filter, type);
+		result->files = metadata_manager.GetFilesForCleanup(context, result->timestamp_filter, type);
 		for (auto &file : result->files) {
 			result->rows.push_back({Value(file.path)});
 		}

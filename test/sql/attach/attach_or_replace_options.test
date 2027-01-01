@@ -51,7 +51,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 2]
 
-# the same statement again keeps the attached DuckLake: it is the same database
+# the same statement again keeps the attached DuckLake, it is the same database
 statement ok
 SET VARIABLE lake_oid = (SELECT database_oid FROM duckdb_databases() WHERE database_name = 'lake')
 
@@ -72,7 +72,7 @@ SELECT database_oid = getvariable('lake_oid') FROM duckdb_databases() WHERE data
 ----
 true
 
-# an option that the DuckLake was not attached with is read: one that does not exist is refused
+# an option that the DuckLake was not attached with is read, so one that does not exist is refused
 statement error
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_meta.db' AS lake (METADATA_SCHEMA 'la', NO_SUCH_OPTION 1)
 ----
@@ -87,7 +87,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok
 DETACH lake
 
-# a snapshot: the statement with SNAPSHOT_VERSION attaches the snapshot, read only
+# the statement with SNAPSHOT_VERSION attaches the snapshot, read only
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/replace_options_snapshot.db' AS lake (DATA_PATH '{TEST_DIR}/replace_options_snapshot')
 
@@ -122,7 +122,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 statement ok
 INSERT INTO lake.t VALUES (3)
 
-# an inlining limit takes effect: with a limit of 0 the row of the next INSERT is written to a file
+# an inlining limit takes effect, with a limit of 0 the row of the next INSERT is written to a file
 statement ok
 SET VARIABLE files_before = (SELECT count(*) FROM ducklake_list_files('lake', 't'))
 
@@ -137,7 +137,7 @@ SELECT count(*) - getvariable('files_before'), (SELECT list(i ORDER BY i) FROM l
 ----
 1	[1, 2, 3, 4]
 
-# the same value written in another way is another statement: the DuckLake is attached again
+# the same value written in another way is another statement, the DuckLake is attached again
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_snapshot.db' AS lake (SNAPSHOT_VERSION 1)
 
@@ -152,7 +152,7 @@ SELECT database_oid = getvariable('lake_oid'), (SELECT list(i ORDER BY i) FROM l
 ----
 false	[1]
 
-# also inside a VARIANT: 2.5 as a DOUBLE is snapshot 2, as a DECIMAL it is snapshot 3
+# also inside a VARIANT, where 2.5 as a DOUBLE is snapshot 2 and as a DECIMAL snapshot 3
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_snapshot.db' AS lake (SNAPSHOT_VERSION CAST(2.5::DOUBLE AS VARIANT))
 
@@ -169,7 +169,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 2, 3]
 
-# and without one: the two values are written the same and have different types
+# and without one, the two values are written the same and have different types
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_snapshot.db' AS lake (SNAPSHOT_VERSION 2.5::DOUBLE)
 
@@ -186,7 +186,7 @@ SELECT list(i ORDER BY i) FROM lake.t
 ----
 [1, 2, 3]
 
-# a time is always read again: the time zone of the session decides what a time without an offset means
+# a time is always read again, the time zone of the session decides what a time without an offset means
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_snapshot.db' AS lake
 
@@ -250,7 +250,7 @@ SELECT i FROM lake.t
 statement ok
 DETACH lake
 
-# also inside a VARIANT: a key that is empty and a list with the fields key and value are written differently
+# also inside a VARIANT, an empty key and a list with the fields key and value are written differently
 statement ok
 SET VARIABLE schema_a = CAST('{"x":{"":1}}'::JSON AS VARIANT)
 
@@ -289,7 +289,7 @@ SELECT i FROM lake.t
 statement ok
 DETACH lake
 
-# the options of a secret are not in the statement: a DuckLake that was attached through a secret is always replaced
+# a DuckLake that was attached through a secret is always replaced, without the secret in the schema that the secret gave
 statement ok
 ATTACH 'ducklake:{TEST_DIR}/replace_options_secret.db' AS lake (DATA_PATH '{TEST_DIR}/replace_options_secret_main')
 
@@ -310,6 +310,15 @@ CREATE TABLE lake.t AS SELECT 1 AS i
 
 statement ok
 ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_secret.db' AS lake
+
+query I
+SELECT i FROM lake.t
+----
+1
+
+# METADATA_SCHEMA leads to the DuckLake in the default schema of the same file
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_options_secret.db' AS lake (METADATA_SCHEMA 'main')
 
 query I
 SELECT i FROM lake.t
@@ -415,10 +424,18 @@ DETACH lake
 
 # metadata databases in memory have one path, the name of the metadata catalog says which one is meant
 statement ok
-ATTACH 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/replace_options_memory', METADATA_CATALOG 'replace_options_ma')
+ATTACH 'ducklake::memory:' AS lake (DATA_PATH '{TEST_DIR}/replace_options_memory', METADATA_CATALOG 'replace_options_ma', METADATA_SCHEMA 's1')
 
 statement ok
 CREATE TABLE lake.t AS SELECT 1 AS i
+
+statement ok
+ATTACH OR REPLACE 'ducklake::memory:' AS lake (DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM lake.t
+----
+1
 
 statement ok
 ATTACH 'ducklake::memory:' AS lake_b (DATA_PATH '{TEST_DIR}/replace_options_memory', METADATA_CATALOG 'replace_options_mb')

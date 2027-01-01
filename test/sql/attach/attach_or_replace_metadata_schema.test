@@ -79,7 +79,7 @@ ATTACH OR REPLACE 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_INLINING_ROW_LI
 statement ok
 COMMIT
 
-# the option of the statement holds: the row is in a file
+# the option of the statement holds, the row is in a file
 query II
 SELECT list(i ORDER BY i), (SELECT count(*) > 0 FROM ducklake_list_files('lake', 't')) FROM lake.t
 ----
@@ -112,3 +112,78 @@ NULL is not supported as a valid option for ATTACH option "meta_block_size"
 
 statement ok
 CREATE TABLE other.t (i INTEGER)
+
+statement ok
+INSERT INTO other.t VALUES (1)
+
+# a schema that is left out is kept whatever parameters of the DuckDB file the statement names or leaves out
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT i FROM other.t
+----
+1
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (METADATA_SCHEMA 's1')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (META_BLOCK_SIZE 16384)
+
+query I
+SELECT i FROM other.t
+----
+1
+
+# a DuckDB file has no parameter for its schema, so the statement is refused and the attached DuckLake stays
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (META_SCHEMA 's2')
+----
+database "other" has the same metadata database and is attached without this META_SCHEMA - leave the option out
+
+statement error
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (METADATA_PARAMETERS MAP {'Schema': 's2'})
+----
+database "other" has the same metadata database and is attached without this META_SCHEMA - leave the option out
+
+statement ok
+INSERT INTO other.t VALUES (2)
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other
+
+query I
+SELECT list(i ORDER BY i) FROM other.t
+----
+[1, 2]
+
+# also over an attach that METADATA_PATH led to the file
+statement ok
+DETACH other
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/replace_schema_unused.db' AS other (METADATA_PATH '{TEST_DIR}/replace_schema_parameter.db', METADATA_SCHEMA 's1')
+
+statement ok
+ATTACH OR REPLACE 'ducklake:{TEST_DIR}/replace_schema_parameter.db' AS other (DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT list(i ORDER BY i) FROM other.t
+----
+[1, 2]
+
+# none of the statements made a second DuckLake in the file
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/replace_schema_parameter.db' AS metadata_file (TYPE duckdb, READ_ONLY)
+
+query I
+SELECT DISTINCT schema_name FROM duckdb_tables() WHERE database_name = 'metadata_file'
+----
+s1

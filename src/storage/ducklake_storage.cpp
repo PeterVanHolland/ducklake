@@ -2,11 +2,13 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/database_path_and_type.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 
 #include "storage/ducklake_storage.hpp"
 #include "functions/ducklake_table_functions.hpp"
 #include "storage/ducklake_catalog.hpp"
+#include "storage/ducklake_metadata_manager.hpp"
 #include "storage/ducklake_transaction_manager.hpp"
 #include "storage/ducklake_secret.hpp"
 
@@ -113,6 +115,46 @@ static void CheckRESTPath(const DuckLakeOptions &options) {
 	}
 }
 
+//! An ATTACH OR REPLACE over the same metadata database keeps the metadata schema that it leaves out
+static void KeepMetadataSchema(const DuckLakeCatalog &attached, DuckLakeOptions &options) {
+	auto &attached_parameters = attached.MetadataParameters();
+	if (attached.MetadataPath() != options.metadata_path) {
+		return;
+	}
+	auto path = options.metadata_path;
+	string prefix;
+	DBPathAndType::ExtractExtensionPrefix(path, prefix);
+	if (path == IN_MEMORY_PATH) {
+		// the metadata databases in memory have one path, their names tell them apart
+		if (options.metadata_database.empty()) {
+			options.metadata_database = attached.MetadataDatabaseName();
+		}
+		if (options.metadata_database != attached.MetadataDatabaseName()) {
+			return;
+		}
+	} else if (path.empty() || !DuckLakeMetadataManager::IsDuckDBMetadataType(attached.MetadataType())) {
+		// other than that of a DuckDB file or a Quack server the path can leave the database to these parameters
+		if (options.metadata_parameters.count("schema")) {
+			return;
+		}
+		for (const string name : {"secret", "token"}) {
+			auto attached_value = attached_parameters.find(name);
+			auto value = options.metadata_parameters.find(name);
+			bool is_attached = attached_value != attached_parameters.end();
+			bool is_named = value != options.metadata_parameters.end();
+			if (is_attached != is_named || (is_named && attached_value->second != value->second)) {
+				return;
+			}
+		}
+	}
+	auto &named_options = options.attach_info->options;
+	if (!named_options.count("metadata_schema") &&
+	    (attached.NamesMetadataSchema() || attached_parameters.count("schema"))) {
+		options.metadata_schema = attached.MetadataSchemaName();
+		named_options["metadata_schema"] = Value(options.metadata_schema.GetIdentifierName());
+	}
+}
+
 static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> storage_info, ClientContext &context,
                                           AttachedDatabase &db, const string &name, AttachInfo &info,
                                           AttachOptions &attach_options) {
@@ -169,25 +211,16 @@ static unique_ptr<Catalog> DuckLakeAttach(optional_ptr<StorageExtensionInfo> sto
 		}
 		HandleDuckLakeOption(context, options, entry.first, entry.second);
 	}
-	auto attached = DatabaseManager::Get(context).GetDatabase(db.GetName());
-	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT && !secret && attached &&
-	    attached->GetCatalog().GetCatalogType() == "ducklake" &&
-	    !options.attach_info->options.count("metadata_schema")) {
-		auto &catalog = attached->GetCatalog().Cast<DuckLakeCatalog>();
-		auto parameters = catalog.MetadataParameters();
-		bool has_schema = parameters.erase("schema") || catalog.GetAttachInfo().options.count("metadata_schema");
-		// over the same metadata database a schema that is left out is the one that the attached DuckLake was given
-		if (has_schema && catalog.GetAttachInfo().path == info.path &&
-		    catalog.MetadataPath() == options.metadata_path && parameters == options.metadata_parameters &&
-		    !parameters.count("secret")) {
-			options.metadata_schema = catalog.MetadataSchemaName();
-			options.attach_info->options["metadata_schema"] = Value(options.metadata_schema.GetIdentifierName());
-		}
-	}
 	if (options.access_mode == AccessMode::READ_ONLY && !is_create_if_not_exists_set) {
 		options.create_if_not_exists = false;
 	}
 	options.hide_metadata_catalog = options.metadata_database.empty();
+	auto attached = DatabaseManager::Get(context).GetDatabase(db.GetName());
+	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT && !secret && attached &&
+	    attached->GetCatalog().GetCatalogType() == "ducklake") {
+		KeepMetadataSchema(attached->GetCatalog().Cast<DuckLakeCatalog>(), options);
+	}
+	options.names_metadata_schema = !options.metadata_schema.empty();
 	if (options.metadata_database.empty()) {
 		options.metadata_database = Identifier("__ducklake_metadata_" + name);
 	}

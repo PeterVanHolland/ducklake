@@ -1,0 +1,189 @@
+# name: test/sql/remove_orphans/postgres_orphan_cleanup_lock_wait.test
+# description: The orphan cleanup on a Postgres catalog gives up when its read of the catalog waits for a lock
+# group: [remove_orphans]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+statement ok
+CREATE TABLE removed (path VARCHAR)
+
+# waits up to about 30 seconds for a message in the log
+statement ok
+CREATE MACRO wait_for(msg) AS TABLE
+WITH RECURSIVE gate(done, i, z) AS (
+	SELECT false, 0, sleep_ms(0)
+	UNION ALL
+	SELECT EXISTS (SELECT 1 FROM duckdb_logs() WHERE message = msg), i + 1, sleep_ms(10)
+	FROM gate
+	WHERE NOT done AND i < 3000
+)
+SELECT count(*) FILTER (WHERE done) AS seen FROM gate
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{TEST_DIR}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (k BIGINT)
+
+statement ok
+INSERT INTO lake.t VALUES (-1)
+
+# two files of the user below the data path, orphans until they are added
+statement ok
+COPY (SELECT range AS k FROM range(100)) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/planned.parquet'
+
+statement ok
+COPY (SELECT 1 AS k) TO '{TEST_DIR}/{BASE_TEST_NAME}_files/stray.parquet'
+
+statement ok
+CALL enable_logging('', storage = 'memory', storage_config = {'buffer_size': 1})
+
+# connection 1 locks a table of the catalog and adds a file, meanwhile the cleanup of connection 0 meets the lock.
+# Postgres ends the session of the lock once it is idle for 40 seconds, so that no wait is endless
+concurrentloop threadid 0 2
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'SET LOCAL idle_in_transaction_session_timeout = 40000')
+
+onlyif threadid=1
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake',
+    'LOCK TABLE public.ducklake_files_scheduled_for_deletion IN ACCESS EXCLUSIVE MODE')
+
+onlyif threadid=1
+statement ok
+SELECT write_log('locked')
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleaning')
+
+# gives the cleanup time to reach its read of the catalog
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(2000)
+
+onlyif threadid=1
+statement ok
+CALL ducklake_add_data_files('lake', 't', '{TEST_DIR}/{BASE_TEST_NAME}_files/planned.parquet')
+
+onlyif threadid=1
+statement ok
+SELECT seen FROM wait_for('cleaned')
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+onlyif threadid=0
+statement ok
+SELECT seen FROM wait_for('locked')
+
+onlyif threadid=0
+statement ok
+SELECT write_log('cleaning')
+
+# the read of the catalog gives up after five seconds
+onlyif threadid=0
+statement error
+INSERT INTO removed SELECT path FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+lock timeout
+
+onlyif threadid=0
+statement ok
+SELECT write_log('cleaned')
+
+endloop
+
+statement ok
+CALL disable_logging()
+
+# the cleanup removed nothing, and the file is in the table
+query II
+SELECT (SELECT count(*) FROM removed), (SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_files/*.parquet'))
+----
+0	2
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+101	4949
+
+# the next cleanup removes the file that no table names
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true)
+----
+1
+
+query II
+SELECT count(*), sum(k) FROM lake.t
+----
+101	4949
+
+# a table of the catalog with so many pages that the scanner would read it on several connections
+statement ok
+CREATE TABLE lake.u AS SELECT 1 AS k
+
+statement ok
+DROP TABLE lake.u
+
+statement ok
+CALL ducklake_expire_snapshots('lake', older_than => now())
+
+statement ok
+CREATE TEMP TABLE more_files AS
+SELECT f.* REPLACE (data_file_id + range AS data_file_id, path || range AS path)
+FROM __ducklake_metadata_lake.public.ducklake_files_scheduled_for_deletion f, range(1, 20001)
+
+query I
+INSERT INTO __ducklake_metadata_lake.public.ducklake_files_scheduled_for_deletion FROM more_files
+----
+20000
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_lake', 'ANALYZE public.ducklake_files_scheduled_for_deletion')
+
+statement ok
+CALL postgres_clear_cache()
+
+statement ok
+SET pg_pages_per_task = 1
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL postgres_execute('__ducklake_metadata_lake', 'SET LOCAL idle_in_transaction_session_timeout = 40000')
+
+statement ok con2
+CALL postgres_execute('__ducklake_metadata_lake',
+    'LOCK TABLE public.ducklake_files_scheduled_for_deletion IN ACCESS EXCLUSIVE MODE')
+
+# the read of that table gives up as well
+statement error
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+lock timeout
+
+statement ok con2
+ROLLBACK
+
+query I
+SELECT count(*) FROM ducklake_delete_orphaned_files('lake', cleanup_all => true, dry_run => true)
+----
+0

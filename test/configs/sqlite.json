@@ -146,6 +146,8 @@
         "test/sql/branches/branch_merge_resolve_altered_read_committed_postgres.test",
         "test/sql/metadata/ducklake_settings_postgres.test",
         "test/sql/metadata/postgres_long_metadata_schema.test",
+        "test/sql/remove_orphans/postgres_orphan_cleanup_lake_name_reused.test",
+        "test/sql/remove_orphans/postgres_orphan_cleanup_lock_wait.test",
         "test/sql/retry/postgres_rollback_connection_loss.test",
         "test/sql/metadata/metadata_schema_scoped_attach.test",
         "test/sql/migration/postgres_concurrent_migration.test",
@@ -393,6 +395,12 @@
       "paths": [
         "test/sql/concurrent/expire_snapshots_beside_insert.test",
         "test/sql/issues/issue_2025_expire_beside_prepared_insert.test"
+      ]
+    },
+    {
+      "reason": "A DELETE or an orphan cleanup beside it can fail with \"database is locked\", which skip_error_messages turns into a silent skip",
+      "paths": [
+        "test/sql/remove_orphans/orphan_cleanup_during_delete.test"
       ]
     },
     {

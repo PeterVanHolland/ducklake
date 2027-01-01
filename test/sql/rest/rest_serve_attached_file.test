@@ -105,6 +105,21 @@ SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('memory_uri'), '^(.*
 ----
 true
 
+# DuckDB reads an existing CSV file into a database in memory, two servers can have it as their metadata path
+statement ok
+COPY (SELECT 1 AS i) TO '{TEST_DIR}/{BASE_TEST_NAME}_metadata.csv'
+
+statement ok
+SET VARIABLE csv_uri = (SELECT listen_uri FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_metadata.csv', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_csv_files'''))
+
+statement ok
+SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_metadata.csv', port := regexp_extract(getvariable('csv_uri'), ':([0-9]+)/', 1)::UBIGINT, prefix := 'second', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_csv_files''')
+
+query I
+SELECT * FROM ducklake_rest_stop(regexp_extract(getvariable('csv_uri'), '^(.*://[^/]+)', 1))
+----
+true
+
 # a server that fails to start after it opened the file does not keep it
 statement error
 SELECT * FROM ducklake_rest_serve('ducklake:{TEST_DIR}/{BASE_TEST_NAME}_lake.db', attach_options := 'DATA_PATH ''{TEST_DIR}/{BASE_TEST_NAME}_other_files''')

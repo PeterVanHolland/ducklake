@@ -605,7 +605,7 @@ static unique_ptr<GlobalTableFunctionState> FlushFileDeletionsInit(ClientContext
 	vector<reference<DuckLakeTableEntry>> tables;
 	for (auto &table : data.tables) {
 		// a scan of the statement can have listed the files before the flush, the deletions then stay inlined
-		if (!transaction.StatementScans(table.get().GetTableId())) {
+		if (!transaction.StatementScans(context, table.get().GetTableId())) {
 			tables.push_back(table);
 		}
 	}

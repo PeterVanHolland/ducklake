@@ -3683,20 +3683,34 @@ bool DuckLakeTransaction::InlinedTableFlushed(const Identifier &table_name) {
 	return state->InlinedTableFlushed(table_name);
 }
 
-void DuckLakeTransaction::RegisterStatementScan(TableIndex table_id) {
-	auto query = GetActiveQuery();
+void DuckLakeTransaction::RegisterStatementScan(ClientContext &context, TableIndex table_id) {
+	DuckLakeClientQuery query(context);
 	lock_guard<mutex> guard(statement_scans_lock);
-	if (statement_scans_query != query) {
-		statement_scans.clear();
-		statement_scans_query = query;
+	auto &scans = state->statement_scans;
+	for (auto &noted : scans) {
+		if (noted.query.query == query.query) {
+			noted.tables.insert(table_id);
+			return;
+		}
 	}
-	statement_scans.insert(table_id.index);
+	// a client holds one note, a client that is gone holds none
+	auto is_replaced = [&](const DuckLakeStatementScans &noted) {
+		auto client = noted.query.client.lock();
+		return !client || client.get() == &context;
+	};
+	scans.erase(std::remove_if(scans.begin(), scans.end(), is_replaced), scans.end());
+	scans.push_back({std::move(query), {table_id}});
 }
 
-bool DuckLakeTransaction::StatementScans(TableIndex table_id) {
-	auto query = GetActiveQuery();
+bool DuckLakeTransaction::StatementScans(ClientContext &context, TableIndex table_id) {
+	auto query = context.transaction.GetActiveQuery();
 	lock_guard<mutex> guard(statement_scans_lock);
-	return statement_scans_query == query && statement_scans.count(table_id.index) > 0;
+	for (auto &noted : state->statement_scans) {
+		if (noted.query.query == query) {
+			return noted.tables.count(table_id) > 0;
+		}
+	}
+	return false;
 }
 
 void DuckLakeTransaction::MarkInlinedFileDeletionsFlushed(TableIndex table_id, idx_t flush_snapshot_id,

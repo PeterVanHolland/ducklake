@@ -388,6 +388,8 @@ public:
 	//! Whether this transaction migrated the DuckLake and has not committed every step
 	bool MigratedCatalog() const;
 	void MarkCatalogMigrated();
+	//! Claims the flush of an inlined table with this number, returns false if this transaction claimed it before
+	bool TryClaimInlinedTableFlush(const Identifier &table_name, idx_t flush_number);
 	//! Marks the inlined data flushed up to the snapshot, the commit deletes its rows and the rehomed ends
 	void MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id, bool wrote_files,
 	                                vector<DuckLakeRehomedEnd> rehomed_ends);

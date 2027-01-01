@@ -3676,6 +3676,11 @@ void DuckLakeTransaction::MarkCatalogMigrated() {
 	catalog_migrated = !GetMetadataManager().CommitsEachStatement();
 }
 
+bool DuckLakeTransaction::TryClaimInlinedTableFlush(const Identifier &table_name, idx_t flush_number) {
+	lock_guard<mutex> guard(flushed_inlined_lock);
+	return state->claimed_inlined_flushes[table_name].insert(flush_number).second;
+}
+
 void DuckLakeTransaction::MarkInlinedDataForDeletion(DuckLakeInlinedTableInfo inlined_table, idx_t flush_snapshot_id,
                                                      bool wrote_files, vector<DuckLakeRehomedEnd> rehomed_ends) {
 	lock_guard<mutex> guard(flushed_inlined_lock);

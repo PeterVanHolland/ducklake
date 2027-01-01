@@ -205,6 +205,7 @@ SELECT count(*) FROM dev.t
 query TTI
 CALL ducklake_flush_inlined_data('dev')
 ----
+main	t	0
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_delete_1

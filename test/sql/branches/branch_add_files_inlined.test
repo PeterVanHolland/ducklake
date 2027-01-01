@@ -244,10 +244,11 @@ SELECT (SELECT count(*) FROM dl.t AT (VERSION => 6)), (SELECT count(*) FROM dl.t
 20	23	22
 
 # a flush of main moves the deletion row into a delete file and main reads the same
-query TTI
+query TTI rowsort
 CALL ducklake_flush_inlined_data('dl')
 ----
 main	o	1
+main	t	0
 
 query I
 SELECT count(*) FROM meta.ducklake_inlined_delete_1

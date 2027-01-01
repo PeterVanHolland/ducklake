@@ -1078,7 +1078,7 @@ The compaction of a table.
 | `table_name` | `string` | The name of the table. |
 | `files_processed` | `uint64` (optional) | For `merge_adjacent` and `rewrite_delete`: the number of files that were compacted. |
 | `files_created` | `uint64` (optional) | For `merge_adjacent` and `rewrite_delete`: the number of files that were written. |
-| `rows_flushed` | `uint64` (optional) | For `flush_inlined_data`: the number of rows that were written to files. |
+| `rows_flushed` | `uint64` (optional) | For `flush_inlined_data`: the number of inlined rows written to data files, 0 when only deletions were flushed. |
 
 ### `CompactionType`
 

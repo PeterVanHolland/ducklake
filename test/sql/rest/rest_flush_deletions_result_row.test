@@ -1,0 +1,44 @@
+# name: test/sql/rest/rest_flush_deletions_result_row.test
+# description: A flush through a REST server lists a table whose inlined file deletions it writes to delete files
+# group: [rest]
+
+include test/template/rest_setup.test_template
+
+statement ok
+ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_INLINING_ROW_LIMIT 10)
+
+statement ok
+CREATE TABLE dl.del_only (i INTEGER)
+
+statement ok
+CREATE TABLE dl.rows_only (i INTEGER)
+
+statement ok
+INSERT INTO dl.del_only SELECT * FROM range(100)
+
+statement ok
+DELETE FROM dl.del_only WHERE i < 3
+
+statement ok
+INSERT INTO dl.rows_only VALUES (1), (2)
+
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('dl') ORDER BY ALL
+----
+main	del_only	0
+main	rows_only	2
+
+query I
+SELECT count(delete_file) FROM ducklake_list_files('dl', 'del_only')
+----
+1
+
+query I
+SELECT count(*) FROM dl.del_only
+----
+97
+
+statement ok
+DETACH dl
+
+include test/template/rest_teardown.test_template

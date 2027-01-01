@@ -45,6 +45,7 @@ DELETE FROM dev.t WHERE i = 102
 query TTI
 CALL ducklake_flush_inlined_data('dev')
 ----
+main	t	0
 
 query IIII
 SELECT f.delete_count, f.partial_max, e.snapshot_id, e.branch_id

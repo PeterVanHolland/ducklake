@@ -1,0 +1,123 @@
+# name: test/sql/deletion_inlining/flush_deletions_result_row.test
+# description: ducklake_flush_inlined_data lists a table whose inlined file deletions it writes to delete files
+# group: [deletion_inlining]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/flush_deletions_result_row')
+
+# a table that is created without inlining has no inlined data table
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 0)
+
+statement ok
+CREATE TABLE lake.plain (i INTEGER)
+
+statement ok
+INSERT INTO lake.plain SELECT * FROM range(100)
+
+statement ok
+CALL lake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE lake.del_only (i INTEGER)
+
+statement ok
+CREATE TABLE lake.rows_only (i INTEGER)
+
+statement ok
+CREATE TABLE lake.both (i INTEGER)
+
+statement ok
+CREATE TABLE lake.untouched (i INTEGER)
+
+statement ok
+INSERT INTO lake.del_only SELECT * FROM range(100)
+
+statement ok
+INSERT INTO lake.both SELECT * FROM range(100)
+
+statement ok
+INSERT INTO lake.untouched SELECT * FROM range(100)
+
+statement ok
+DELETE FROM lake.del_only WHERE i < 3
+
+statement ok
+DELETE FROM lake.both WHERE i < 4
+
+statement ok
+INSERT INTO lake.both VALUES (1000), (1001)
+
+statement ok
+INSERT INTO lake.rows_only VALUES (1), (2), (3)
+
+# a table whose deletions alone are flushed is listed with no flushed rows
+query TTI rowsort
+SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+main	both	2
+main	del_only	0
+main	rows_only	3
+
+query I
+SELECT count(delete_file) FROM ducklake_list_files('lake', 'del_only')
+----
+1
+
+# nothing is left to flush
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+
+statement ok
+DELETE FROM lake.del_only WHERE i = 50
+
+statement ok
+DELETE FROM lake.both WHERE i = 50
+
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('lake', table_name => 'del_only')
+----
+main	del_only	0
+
+query TTI
+CALL ducklake_flush_inlined_data('lake')
+----
+main	both	0
+
+# the row has the name of the table at the flush
+statement ok
+ALTER TABLE lake.del_only RENAME TO renamed
+
+statement ok
+DELETE FROM lake.renamed WHERE i = 60
+
+query TTI
+SELECT * FROM ducklake_flush_inlined_data('lake')
+----
+main	renamed	0
+
+statement ok
+DELETE FROM lake.plain WHERE i < 3
+
+# a common table expression that is read twice computes the flush once
+query TTTI rowsort
+WITH f AS NOT MATERIALIZED (SELECT * FROM ducklake_flush_inlined_data('lake', table_name => 'plain'))
+SELECT 'first', * FROM f UNION ALL SELECT 'second', * FROM f
+----
+first	main	plain	0
+second	main	plain	0
+
+query IIII
+SELECT (SELECT count(*) FROM lake.renamed), (SELECT count(*) FROM lake.both), (SELECT count(*) FROM lake.rows_only),
+       (SELECT count(*) FROM lake.plain)
+----
+95	97	3	97

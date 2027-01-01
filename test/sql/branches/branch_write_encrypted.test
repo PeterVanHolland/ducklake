@@ -163,6 +163,7 @@ DELETE FROM dev10.t WHERE i = 5
 query TTI
 CALL ducklake_flush_inlined_data('dev10')
 ----
+main	t	0
 
 query II
 SELECT (SELECT count(*) FROM meta.ducklake_delete_file WHERE encryption_key IS NULL),

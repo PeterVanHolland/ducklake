@@ -163,6 +163,11 @@ struct DuckLakeCommitContext {
 	};
 	//! Returns the current global table stats for a single table id (first-attempt path).
 	std::function<shared_ptr<DuckLakeTableStats>(TableIndex)> get_table_stats;
+	//! The fields of a table whose bounds the transaction skips.
+	std::function<unordered_set<idx_t>(const DuckLakeTableEntry &)> get_skipped_stats_fields =
+	    [](const DuckLakeTableEntry &) {
+		    return unordered_set<idx_t> {};
+	    };
 	//! Top-level columns of a table at the commit snapshot — needed by stats-refresh to iterate
 	//! columns and look up types when merging per-file stats.
 	std::function<vector<DuckLakeColumnSchemaEntry>(TableIndex)> get_table_column_schema = [](TableIndex) {

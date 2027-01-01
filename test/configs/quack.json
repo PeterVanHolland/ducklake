@@ -360,7 +360,9 @@
       "paths": [
         "test/sql/stats/skip_stats_columns_transaction.test",
         "test/sql/compaction/compaction_failed_statement_rollback.test",
-        "test/sql/settings/set_option_data_path_rollback.test"
+        "test/sql/settings/set_option_data_path_rollback.test",
+        "test/sql/settings/set_option_open_transaction.test",
+        "test/sql/settings/set_option_own_transaction.test"
       ]
     },
     {

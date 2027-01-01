@@ -1,0 +1,67 @@
+# name: test/sql/quack/set_option_open_transaction.test
+# description: The metadata server commits an option with its statement, so it applies to every connection at once
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/quack_set_option_open_transaction')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok con2
+INSERT INTO dl.t VALUES (1)
+
+# the server keeps the option when the transaction is rolled back
+statement ok con1
+ROLLBACK
+
+statement ok con2
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2
+
+# an option that another connection sets later applies to the transaction, and stays behind its commit
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok con2
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2

@@ -1,0 +1,155 @@
+# name: test/sql/settings/options_set_by_other_catalog_open_transaction.test
+# description: Options of another catalog are applied beside a transaction that holds an option change of its own
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/options_set_by_other_catalog_open_transaction.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+    (DATA_PATH '{DATA_PATH}/options_set_by_other_catalog_open_transaction')
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE ducklake.t (i INTEGER);
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS other (METADATA_CATALOG '__ducklake_metadata_ducklake')
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL ducklake.set_option('data_inlining_row_limit', 2)
+
+# the other catalog commits an option while the transaction is open, a transaction that begins now writes with it
+statement ok
+CALL other.set_option('parquet_compression', 'zstd')
+
+statement ok con2
+INSERT INTO ducklake.t SELECT i FROM range(200) r(i)
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't'))
+
+query II
+SELECT compression, count(DISTINCT file_name) FROM parquet_metadata(getvariable('files')) GROUP BY ALL ORDER BY ALL
+----
+ZSTD	1
+
+# the open transaction keeps the limit it set
+statement ok con1
+INSERT INTO ducklake.t VALUES (1000), (1001), (1002)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+2
+
+# the other catalog applies that limit once it is committed
+statement ok
+INSERT INTO other.t VALUES (2000), (2001), (2002)
+
+query I
+SELECT count(*) FROM ducklake_list_files('ducklake', 't')
+----
+3
+
+# a transaction that began before a change reads the head again, the options that a later one loaded stay in use
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake.t
+----
+206
+
+statement ok
+CALL other.set_option('parquet_compression', 'gzip')
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM ducklake.t
+----
+206
+
+statement ok con1
+CALL ducklake_expire_snapshots('ducklake', versions => [1])
+
+statement ok con2
+INSERT INTO ducklake.t SELECT i FROM range(3000, 3200) r(i)
+
+statement ok con2
+COMMIT
+
+statement ok con1
+ROLLBACK
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't'))
+
+query II
+SELECT compression, count(DISTINCT file_name) FROM parquet_metadata(getvariable('files')) GROUP BY ALL ORDER BY ALL
+----
+GZIP	1
+ZSTD	3
+
+# nor do its older options replace one that a transaction of this catalog commits, which began before it
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake.set_option('parquet_compression', 'snappy')
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM ducklake.t
+----
+406
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM ducklake.t
+----
+406
+
+statement ok
+COMMIT
+
+statement ok con1
+CALL ducklake_expire_snapshots('ducklake', versions => [1])
+
+statement ok con2
+INSERT INTO ducklake.t SELECT i FROM range(4000, 4200) r(i)
+
+statement ok con2
+COMMIT
+
+statement ok con1
+ROLLBACK
+
+statement ok
+SET VARIABLE files = (SELECT list(data_file) FROM ducklake_list_files('ducklake', 't'))
+
+query II
+SELECT compression, count(DISTINCT file_name) FROM parquet_metadata(getvariable('files')) GROUP BY ALL ORDER BY ALL
+----
+GZIP	1
+SNAPPY	1
+ZSTD	3

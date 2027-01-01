@@ -648,7 +648,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		return nullptr;
 	}
 	// partitioning relies on the column's bounds to prune files
-	auto skipped_fields = GetSkippedStatsFields();
+	auto skipped_fields = GetPossiblySkippedStatsFields(transaction);
 	for (auto &field : partition_data->fields) {
 		if (skipped_fields.count(field.field_id.index)) {
 			auto field_id = field_data->GetByFieldIndex(field.field_id);
@@ -1215,7 +1215,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 		next_id = GetNextColumnId(transaction);
 	}
 	auto new_field_id = TypePromotion(field_id, info.target_type, *change_info, optional_idx(), next_id);
-	ValidateAddedFieldsCanSkipStats(field_id, *new_field_id);
+	ValidateAddedFieldsCanSkipStats(transaction, field_id, *new_field_id);
 	CheckSupportedType(new_field_id->Type());
 	auto new_default = new_field_id->GetDefault();
 	if (new_default) {
@@ -1299,7 +1299,7 @@ unique_ptr<CatalogEntry> DuckLakeTableEntry::AlterTable(ClientContext &context, 
 	auto child_field_id = DuckLakeFieldId::FieldIdFromColumn(info.new_field, next_field_id, &context, false,
 	                                                         transaction.TakeInitialDefault());
 
-	ValidateAddedFieldsCanSkipStats(parent_id, *child_field_id);
+	ValidateAddedFieldsCanSkipStats(transaction, parent_id, *child_field_id);
 
 	// generate the new to-be-inserted columns
 	AddNewColumns(*child_field_id, change_info->new_fields, parent_id.GetFieldIndex());
@@ -1716,10 +1716,11 @@ static void AddFieldAndChildren(const DuckLakeFieldId &field_id, unordered_set<i
 	}
 }
 
-void DuckLakeTableEntry::ValidateAddedFieldsCanSkipStats(const DuckLakeFieldId &parent_id,
+void DuckLakeTableEntry::ValidateAddedFieldsCanSkipStats(const DuckLakeTransaction &transaction,
+                                                         const DuckLakeFieldId &parent_id,
                                                          const DuckLakeFieldId &new_field_id) const {
 	auto unsupported = FindStatsUnsupportedField(new_field_id);
-	if (!unsupported || !GetSkippedStatsFields().count(parent_id.GetFieldIndex().index)) {
+	if (!unsupported || !GetPossiblySkippedStatsFields(transaction).count(parent_id.GetFieldIndex().index)) {
 		return;
 	}
 	// a field below a skipped column inherits the skip, which set_option refuses for these types
@@ -1774,12 +1775,12 @@ static void CollectAddedFieldStats(const DuckLakeFieldId &field_id, bool top_lev
 }
 
 map<FieldIndex, DuckLakeColumnStats> DuckLakeTableEntry::GetAddedFieldStats(const duckdb::set<FieldIndex> &added_fields,
+                                                                            const unordered_set<idx_t> &skipped_fields,
                                                                             idx_t count) const {
 	map<FieldIndex, DuckLakeColumnStats> result;
 	for (auto &field_id : field_data->GetFieldIds()) {
 		CollectAddedFieldStats(*field_id, true, false, added_fields, count, result);
 	}
-	auto skipped_fields = GetSkippedStatsFields();
 	for (auto &entry : result) {
 		if (skipped_fields.count(entry.first.index)) {
 			entry.second.ClearBounds();
@@ -1788,7 +1789,25 @@ map<FieldIndex, DuckLakeColumnStats> DuckLakeTableEntry::GetAddedFieldStats(cons
 	return result;
 }
 
-unordered_set<idx_t> DuckLakeTableEntry::GetSkippedStatsFields() const {
+static void AddSkippedStatsFields(const DuckLakeFieldData &field_data, const string &option_value,
+                                  unordered_set<idx_t> &result) {
+	// re-read on every write to this table - unusable entries are ignored, never raised
+	auto entries = StringUtil::Split(option_value, ',');
+	for (auto &entry : entries) {
+		idx_t field_index;
+		if (!TryCast::Operation<string_t, idx_t>(string_t(entry), field_index)) {
+			continue;
+		}
+		auto field_id = field_data.GetByFieldIndex(FieldIndex(field_index));
+		if (!field_id) {
+			continue;
+		}
+		// skipping a field skips everything underneath it
+		AddFieldAndChildren(*field_id, result);
+	}
+}
+
+unordered_set<idx_t> DuckLakeTableEntry::GetSkippedStatsFields(const DuckLakeTransaction &transaction) const {
 	unordered_set<idx_t> result;
 	auto &catalog = ParentCatalog().Cast<DuckLakeCatalog>();
 	string option_value;
@@ -1796,23 +1815,18 @@ unordered_set<idx_t> DuckLakeTableEntry::GetSkippedStatsFields() const {
 	auto pending = table_options.find("skip_stats_columns");
 	if (pending != table_options.end()) {
 		option_value = pending->second;
-	} else if (!catalog.TryGetTableConfigOption("skip_stats_columns", option_value, GetTableId())) {
+	} else if (!catalog.TryGetTableConfigOption(transaction, "skip_stats_columns", option_value, GetTableId())) {
 		return result;
 	}
-	// re-read on every write to this table - unusable entries are ignored, never raised
-	auto entries = StringUtil::Split(option_value, ',');
-	result.reserve(entries.size());
-	for (auto &entry : entries) {
-		idx_t field_index;
-		if (!TryCast::Operation<string_t, idx_t>(string_t(entry), field_index)) {
-			continue;
-		}
-		auto field_id = field_data->GetByFieldIndex(FieldIndex(field_index));
-		if (!field_id) {
-			continue;
-		}
-		// skipping a field skips everything underneath it
-		AddFieldAndChildren(*field_id, result);
+	AddSkippedStatsFields(*field_data, option_value, result);
+	return result;
+}
+
+unordered_set<idx_t> DuckLakeTableEntry::GetPossiblySkippedStatsFields(const DuckLakeTransaction &transaction) const {
+	auto result = GetSkippedStatsFields(transaction);
+	auto &catalog = ParentCatalog().Cast<DuckLakeCatalog>();
+	for (auto &option_value : catalog.GetPendingTableOptions(transaction, "skip_stats_columns", GetTableId())) {
+		AddSkippedStatsFields(*field_data, option_value, result);
 	}
 	return result;
 }

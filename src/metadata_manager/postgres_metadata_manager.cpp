@@ -712,9 +712,29 @@ SELECT EXISTS (SELECT 1 FROM {METADATA_CATALOG}.ducklake_snapshot_changes WHERE 
 	return DuckLakeCommitOutcome::PUBLICATION_UNKNOWN;
 }
 
-string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain) const {
+string PostgresMetadataManager::GetLatestSnapshotQuery(const DuckLakeBranchChain &chain, bool hash_metadata) const {
 	// one statement of the server reads the head of the chain from one state at any isolation level
-	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain);
+	auto remote_query = DuckLakeMetadataManager::GetLatestSnapshotQuery(chain, hash_metadata);
+	SubstituteCatalogPlaceholders(remote_query,
+	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
+	return PostgresQuery(remote_query);
+}
+
+string PostgresMetadataManager::MetadataHashQuery() const {
+	// control characters keep the fields and the rows apart, concat skips the scope that a global option lacks
+	// an update moves its row in the table, so the rows are ordered, by scope_id first as it tells most of them apart
+	string rows = "string_agg(concat(key, chr(31), value, chr(31), scope, chr(31), scope_id), chr(30) "
+	              "ORDER BY scope_id, scope, key, value)";
+	return "(SELECT encode(sha256(convert_to(" + rows + ", 'UTF8')), 'hex') FROM {METADATA_CATALOG}.ducklake_metadata)";
+}
+
+string PostgresMetadataManager::GetLoadMetadataQuery() const {
+	if (!transaction.GetCatalog().IsInitialized()) {
+		// a statement of the server that fails on a catalog without scopes would end the transaction of the attach
+		return "SELECT key, value, scope, scope_id FROM {METADATA_CATALOG}.ducklake_metadata";
+	}
+	// one statement of the server reads the rows and their hash from one state at any isolation level
+	auto remote_query = DuckLakeMetadataManager::GetLoadMetadataQuery();
 	SubstituteCatalogPlaceholders(remote_query,
 	                              SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName()));
 	return PostgresQuery(remote_query);

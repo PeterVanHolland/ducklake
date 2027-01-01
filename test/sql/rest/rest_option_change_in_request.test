@@ -1,0 +1,168 @@
+# name: test/sql/rest/rest_option_change_in_request.test
+# description: A request that changes an option follows other catalogs and shows the change at its commit only
+# group: [rest]
+
+require json
+
+include test/template/rest_setup.test_template
+
+statement ok rest_db:rest_server_con
+SET GLOBAL ducklake_default_data_inlining_row_limit = 10
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS other (METADATA_CATALOG '__ducklake_metadata_rest_lake')
+
+statement ok rest_db:rest_server_con
+CREATE TABLE rest_lake.t (i INTEGER)
+
+statement ok rest_db:reader
+BEGIN
+
+query I rest_db:reader
+SELECT count(*) FROM rest_lake.t
+----
+0
+
+# another catalog and a request set the same option, the request fails on the name of its table
+statement ok rest_db:rest_server_con
+CALL other.set_option('data_inlining_row_limit', 5)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests":[
+    {"set_option":{"option":{"key":"data_inlining_row_limit","value":"0"}}},
+    {"create_table":{"placeholder_id":-1,"schema_id":0,"table_name":"t","columns":[
+        {"column_name":"i","column_type":{"id":"int32"}}]}}]}')
+----
+404	Table with name "t" already exists!
+
+# behind the failed request the open transaction still has the limit 10, the next one has the limit 5
+statement ok rest_db:reader
+INSERT INTO rest_lake.t VALUES (1)
+
+statement ok rest_db:reader
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+0
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range FROM range(6)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+1
+
+# the commit of the request shows its limit
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests":[
+    {"set_option":{"option":{"key":"data_inlining_row_limit","value":"0"}}},
+    {"create_table":{"placeholder_id":-1,"schema_id":0,"table_name":"t2","columns":[
+        {"column_name":"i","column_type":{"id":"int32"}}]}}]}')
+----
+200
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+2
+
+# a request that sets another option creates its table with the limit 0 of the other catalog
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:rest_server_con
+CALL other.set_option('data_inlining_row_limit', 0)
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests":[
+    {"set_option":{"option":{"key":"parquet_compression","value":"gzip"}}},
+    {"create_table":{"placeholder_id":-1,"schema_id":0,"table_name":"t3","columns":[
+        {"column_name":"i","column_type":{"id":"int32"}}]}}]}')
+----
+200
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_tables
+JOIN __ducklake_metadata_rest_lake.ducklake_table USING (table_id) WHERE ducklake_table.table_name = 't3'
+----
+0
+
+# a request that resets the option does the same, its commit gives back the limit 0 of the ATTACH
+statement ok rest_db:rest_server_con
+DETACH rest_lake
+
+statement ok rest_db:rest_server_con
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_rest_server.db' AS rest_lake (DATA_INLINING_ROW_LIMIT 0)
+
+statement ok rest_db:rest_server_con
+CALL rest_lake.set_option('data_inlining_row_limit', 10)
+
+statement ok rest_db:reader
+BEGIN
+
+query I rest_db:reader
+SELECT count(*) FROM rest_lake.t
+----
+8
+
+statement ok rest_db:rest_server_con
+CALL other.set_option('data_inlining_row_limit', 5)
+
+query II
+SELECT status, response->>'$.error.message'
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests":[
+    {"set_option":{"option":{"key":"data_inlining_row_limit","value":""},"reset":true}},
+    {"create_table":{"placeholder_id":-1,"schema_id":0,"table_name":"t","columns":[
+        {"column_name":"i","column_type":{"id":"int32"}}]}}]}')
+----
+404	Table with name "t" already exists!
+
+statement ok rest_db:reader
+INSERT INTO rest_lake.t VALUES (1)
+
+statement ok rest_db:reader
+COMMIT
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+2
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t SELECT range FROM range(6)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+3
+
+query I
+SELECT status FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit', '{"requests":[
+    {"set_option":{"option":{"key":"data_inlining_row_limit","value":""},"reset":true}},
+    {"create_table":{"placeholder_id":-1,"schema_id":0,"table_name":"t4","columns":[
+        {"column_name":"i","column_type":{"id":"int32"}}]}}]}')
+----
+200
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_inlined_data_tables
+JOIN __ducklake_metadata_rest_lake.ducklake_table USING (table_id) WHERE ducklake_table.table_name = 't4'
+----
+0
+
+statement ok rest_db:rest_server_con
+INSERT INTO rest_lake.t VALUES (1)
+
+query I rest_db:rest_server_con
+SELECT count(*) FROM ducklake_list_files('rest_lake', 't')
+----
+4
+
+include test/template/rest_teardown.test_template

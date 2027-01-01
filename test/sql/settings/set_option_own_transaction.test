@@ -1,0 +1,312 @@
+# name: test/sql/settings/set_option_own_transaction.test
+# description: A transaction reads the options that it changed itself, beside other transactions that changed them too
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/set_option_own_transaction')
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+# a transaction reads the option that it set before, which applies to no other connection
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+query I con1
+SELECT count(*) FROM dl.t
+----
+0
+
+statement ok con2
+INSERT INTO dl.t VALUES (1)
+
+statement ok con1
+INSERT INTO dl.t VALUES (2)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+1
+
+# the last change of an option counts, and after a reset the next scope that sets it
+statement ok
+CREATE TABLE dl.scopes (i INTEGER)
+
+statement ok
+ALTER TABLE dl.scopes SET (data_inlining_row_limit = 1)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 3, schema => 'main')
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 2, schema => 'main')
+
+statement ok con1
+INSERT INTO dl.scopes VALUES (1)
+
+statement ok con1
+ALTER TABLE dl.scopes SET (data_inlining_row_limit = 5)
+
+statement ok con1
+ALTER TABLE dl.scopes RESET (data_inlining_row_limit)
+
+statement ok con1
+INSERT INTO dl.scopes VALUES (2), (3)
+
+# these rows are above the limit 2 of the schema
+statement ok con1
+INSERT INTO dl.scopes VALUES (4), (5), (6)
+
+# the table still has the limit 1 for another connection
+statement ok con2
+INSERT INTO dl.scopes VALUES (7), (8)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'scopes')
+----
+2
+
+statement ok con2
+INSERT INTO dl.scopes VALUES (9), (10)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'scopes')
+----
+2
+
+# a transaction that is rolled back takes the same value away from no other transaction
+statement ok
+CREATE TABLE dl.same_value (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'same_value')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'same_value')
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+INSERT INTO dl.same_value VALUES (1)
+
+statement ok con2
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'same_value')
+----
+1
+
+# nor does it leave its value to a transaction that was open before
+statement ok
+CREATE TABLE dl.both_rolled_back (i INTEGER)
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM dl.both_rolled_back
+----
+0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'both_rolled_back')
+
+statement ok con2
+BEGIN
+
+statement ok con2
+CALL dl.set_option('data_inlining_row_limit', 1, table_name => 'both_rolled_back')
+
+statement ok con1
+ROLLBACK
+
+statement ok con2
+ROLLBACK
+
+# these rows are above both values and within the limit of the schema
+statement ok con3
+INSERT INTO dl.both_rolled_back VALUES (1), (2)
+
+statement ok con3
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'both_rolled_back')
+----
+0
+
+# a commit that fails shows its option to no transaction
+statement ok
+CREATE TABLE dl.failed (i INTEGER)
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM dl.failed
+----
+0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'failed')
+
+statement ok con1
+CREATE TABLE dl.same_name (i INTEGER)
+
+statement ok con2
+CREATE TABLE dl.same_name (i INTEGER)
+
+statement error con1
+COMMIT
+----
+conflict
+
+statement ok con3
+INSERT INTO dl.failed VALUES (1)
+
+statement ok con3
+COMMIT
+
+statement ok con1
+INSERT INTO dl.failed VALUES (2)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'failed')
+----
+0
+
+# an option that is committed applies to a transaction that was open before
+statement ok
+CREATE TABLE dl.committed (i INTEGER)
+
+statement ok con3
+BEGIN
+
+query I con3
+SELECT count(*) FROM dl.committed
+----
+0
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'committed')
+
+statement ok con3
+INSERT INTO dl.committed VALUES (1)
+
+statement ok con3
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'committed')
+----
+1
+
+# connections that share a transaction share its options
+statement ok
+CREATE TABLE dl.shared (i INTEGER)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:con1:txid>
+
+statement ok con2
+JOIN TRANSACTION '{txid}'
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0, table_name => 'shared')
+
+statement ok con2
+INSERT INTO dl.shared VALUES (1)
+
+statement ok con3
+INSERT INTO dl.shared VALUES (2)
+
+statement ok con2
+COMMIT
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'shared')
+----
+1
+
+statement ok con3
+INSERT INTO dl.shared VALUES (3)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'shared')
+----
+2
+
+# an option that they set at the same time is stored once
+statement ok con1
+BEGIN
+
+statement ok con1
+SET VARIABLE parallel_txid = share_transaction()
+
+set variable parallel_txid <variable:con1:parallel_txid>
+
+concurrentloop i 0 8
+
+statement ok
+JOIN TRANSACTION '{parallel_txid}'
+
+statement ok
+CALL dl.set_option('parquet_compression_level', {i})
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_options('dl') WHERE option_name = 'parquet_compression_level'
+----
+1

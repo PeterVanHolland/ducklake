@@ -475,11 +475,11 @@ static void SetFinalStats(DuckLakeBaseColumnStats &stats, DuckLakeInlinedData &r
 	}
 }
 
-static vector<DuckLakeBaseColumnStats> GetColumnStats(DuckLakeTableEntry &table, ColumnDataCollection &data,
-                                                      idx_t column_count) {
+static vector<DuckLakeBaseColumnStats> GetColumnStats(const DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
+                                                      ColumnDataCollection &data, idx_t column_count) {
 	vector<DuckLakeBaseColumnStats> result;
 	auto &field_data = table.GetFieldData();
-	auto skipped_fields = table.GetSkippedStatsFields();
+	auto skipped_fields = table.GetSkippedStatsFields(transaction);
 	for (auto &chunk : data.Chunks()) {
 		for (idx_t c = 0; c < column_count; c++) {
 			UpdateStats(result, c, chunk.data[c], chunk.size(), field_data.GetByRootIndex(PhysicalIndex(c)),
@@ -489,10 +489,11 @@ static vector<DuckLakeBaseColumnStats> GetColumnStats(DuckLakeTableEntry &table,
 	return result;
 }
 
-void DuckLakeInlineData::RecomputeColumnStats(DuckLakeTableEntry &table, DuckLakeInlinedData &inlined_data) {
+void DuckLakeInlineData::RecomputeColumnStats(const DuckLakeTransaction &transaction, DuckLakeTableEntry &table,
+                                              DuckLakeInlinedData &inlined_data) {
 	auto &data = *inlined_data.data;
 	inlined_data.column_stats.clear();
-	for (auto &column_stats : GetColumnStats(table, data, data.ColumnCount())) {
+	for (auto &column_stats : GetColumnStats(transaction, table, data, data.ColumnCount())) {
 		SetFinalStats(column_stats, inlined_data);
 	}
 	inlined_data.outdated_stats_table = nullptr;
@@ -569,7 +570,8 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	auto physical_col_count = table.GetColumns().PhysicalColumnCount();
 
 	// compute the column stats for the data
-	auto new_stats = GetColumnStats(table, inlined_data, physical_col_count);
+	auto &transaction = DuckLakeTransaction::Get(context, table.ParentCatalog());
+	auto new_stats = GetColumnStats(transaction, table, inlined_data, physical_col_count);
 	// set the final stats and verify NOT NULL constraints
 	auto not_null_fields = table.GetNotNullFields();
 	for (idx_t c = 0; c < new_stats.size(); c++) {
@@ -609,7 +611,6 @@ OperatorFinalResultType DuckLakeInlineData::OperatorFinalize(Pipeline &pipeline,
 	}
 
 	// push the inlined data into the transaction
-	auto &transaction = DuckLakeTransaction::Get(context, table.ParentCatalog());
 	// other catalogs store VARIANT in the Parquet encoding, which refuses such values at commit
 	if (transaction.GetMetadataManager().TypeIsNativelySupported(LogicalType::VARIANT())) {
 		VerifyParquetVariants(*result->data);

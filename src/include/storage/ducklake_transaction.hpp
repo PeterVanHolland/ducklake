@@ -173,13 +173,14 @@ public:
 	void DeleteFromLocalInlinedData(ClientContext &context, DuckLakeTableEntry &table, set<idx_t> new_deletes);
 	void SetOutdatedStatsTable(TableIndex table_id, DuckLakeTableEntry &table);
 	//! Recompute the inlined column stats that deletes left outdated
-	void RecomputeOutdatedStats(ClientContext &context);
+	void RecomputeOutdatedStats(ClientContext &context, const DuckLakeTransaction &transaction);
 	void AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id, const LogicalType &new_column_type,
 	                                 FieldIndex new_field_index, const Value &default_value);
 	void RemoveColumnFromLocalInlinedData(ClientContext &context, TableIndex table_id,
 	                                      LogicalIndex removed_column_index, const DuckLakeFieldId &field_id);
 	//! Records what the files written before the fields were added read for them
-	void AddFieldsToLocalFiles(TableIndex table_id, const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
+	void AddFieldsToLocalFiles(const DuckLakeTransaction &transaction, TableIndex table_id,
+	                           const DuckLakeTableEntry &table, const set<FieldIndex> &fields);
 	optional_ptr<DuckLakeInlinedDataDeletes> GetInlinedDeletes(TableIndex table_id, const Identifier &table_name) const;
 	void AddNewInlinedFileDeletes(TableIndex table_id, idx_t file_id, set<idx_t> new_deletes);
 	//! Returns false without adding it when one of its source files is already compacted
@@ -286,6 +287,8 @@ public:
 	shared_ptr<DuckLakeSchemaCacheEntry> GetQuerySchemaCacheEntry(idx_t schema_version);
 
 	DuckLakeSnapshot GetSnapshot();
+	//! Orders the reads of the metadata catalog, so that an older one does not replace the options of a later one
+	optional_idx MetadataView();
 	//! Pins the snapshot that the transaction operates on
 	void SetSnapshot(DuckLakeSnapshot new_snapshot);
 	//! The snapshot written by the commit of this transaction, invalid if it did not write one
@@ -441,6 +444,10 @@ public:
 	}
 	void SetConfigOption(const DuckLakeConfigOption &option);
 	void ResetConfigOption(const DuckLakeConfigOption &option);
+	//! The option changes that only this transaction sees until it commits
+	vector<DuckLakeConfigOptionChange> GetUncommittedOptionChanges() const;
+	//! While the lock is held, every option row that the transaction wrote belongs to one of its changes
+	unique_lock<mutex> LockOptionWrites();
 
 	void SetCommitMessage(const DuckLakeSnapshotCommit &option);
 	//! The initial default of the column that the next ADD COLUMN or ADD FIELD adds, set by the REST server
@@ -583,8 +590,12 @@ private:
 	void BeginMetadataTransaction();
 	void ReportMetadataQuery(const string &query, std::chrono::steady_clock::duration elapsed);
 	void FlushNameMapCacheInvalidations();
-	//! Puts back the config options this transaction replaced in the catalog
-	void UndoConfigOptions();
+	//! Whether the option changes of this transaction are committed with their statements
+	bool CommitsConfigOptions() const;
+	void AddConfigOptionChange(const DuckLakeConfigOption &option, bool reset, idx_t written_rows);
+	bool HasConfigOptionChanges() const;
+	//! Ends the option changes of this transaction, a commit shows them to the other transactions
+	void EndConfigOptionChanges(bool committed);
 	//! The SQL that the commit runs for the options this transaction changed
 	string ConfigOptionLockSql() const;
 	//! The last change of the option before the change at the index
@@ -767,10 +778,12 @@ private:
 	DuckLakeNameMapSet new_name_maps;
 	//! Name maps deleted by direct metadata operations, applied to the catalog cache on commit
 	vector<MappingIndex> pending_name_map_cache_invalidations;
-	//! Previous values of config options set by this transaction, for rollback
-	vector<DuckLakeConfigOptionUndo> config_option_undo;
-	//! Whether a retried commit attempt wrote the options again
-	bool rewrote_config_options = false;
+	//! Held while an option is written to the metadata and added to the changes
+	mutex option_write_lock;
+	//! Connections that share the transaction can set and read options in parallel, its commit runs alone
+	mutable mutex config_option_changes_lock;
+	//! The config options set and reset by this transaction, in their order
+	vector<DuckLakeConfigOptionChange> config_option_changes;
 	//! Expiries and cleanups of the transaction can run in parallel statements
 	mutex maintenance_lock;
 	//! Whether the metadata transaction expired snapshots

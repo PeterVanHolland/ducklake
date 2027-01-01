@@ -514,11 +514,12 @@ moved, merge	1
 moved, scan 1	1
 
 # the statements of each step by catalog, on Postgres and through Quack with its listings of the deletion tables
+# on Postgres the first head read of a fresh attach loads the options, through Quack the ATTACH has their hash
 query I
 SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'duckdb' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
            WHEN 'sqlite' THEN totals = [4, 4, 3, 12, 4, 4, 3, 3, 5, 4, 4] AND list_sum(listings) = 0
-           WHEN 'postgres' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
+           WHEN 'postgres' THEN totals = [5, 5, 3, 14, 4, 5, 3, 3, 6, 5, 4]
                                 AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0]
            WHEN 'quack' THEN totals = [5, 5, 3, 13, 4, 5, 3, 3, 6, 5, 4]
                              AND listings = [1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0] END

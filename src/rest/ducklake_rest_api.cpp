@@ -1601,6 +1601,10 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTSna
 	                                                        !RESTIsNull(value.catalog));
 	RESTWriteOptional<RESTListCodec<RESTObjectCodec<DuckLakeGlobalStatsInfo>>>(writer, result, "stats", value.stats,
 	                                                                           !RESTIsNull(value.stats));
+	RESTWriteOptional<RESTObjectCodec<DuckLakeMetadata>>(writer, result, "options", value.options,
+	                                                     !RESTIsNull(value.options));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "options_hash", value.options_hash,
+	                                   !RESTIsNull(value.options_hash));
 	return result;
 }
 
@@ -1612,6 +1616,8 @@ RESTSnapshotData DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
 	RESTReadOptional<RESTObjectCodec<DuckLakeCatalogInfo>>(in, "catalog", result.catalog);
 	RESTReadOptional<RESTListCodec<RESTObjectCodec<DuckLakeGlobalStatsInfo>>>(in, "stats", result.stats);
+	RESTReadOptional<RESTObjectCodec<DuckLakeMetadata>>(in, "options", result.options);
+	RESTReadOptional<RESTStringCodec>(in, "options_hash", result.options_hash);
 	return result;
 }
 
@@ -1849,6 +1855,8 @@ JSONMutableValue DuckLakeRESTSerializer::Write(JSONWriter &writer, const RESTGet
 	                                   !RESTIsNull(value.cached_data_version));
 	RESTWriteOptional<RESTStringCodec>(writer, result, "catalog_token", value.catalog_token,
 	                                   !RESTIsNull(value.catalog_token));
+	RESTWriteOptional<RESTStringCodec>(writer, result, "cached_options_hash", value.cached_options_hash,
+	                                   !RESTIsNull(value.cached_options_hash));
 	return result;
 }
 
@@ -1861,6 +1869,7 @@ RESTGetLatestSnapshotRequest DuckLakeRESTSerializer::Read(RESTJsonIn in) {
 	RESTReadOptional<RESTUInt64Codec>(in, "cached_metadata_version", result.cached_metadata_version);
 	RESTReadOptional<RESTUInt64Codec>(in, "cached_data_version", result.cached_data_version);
 	RESTReadOptional<RESTStringCodec>(in, "catalog_token", result.catalog_token);
+	RESTReadOptional<RESTStringCodec>(in, "cached_options_hash", result.cached_options_hash);
 	return result;
 }
 
@@ -2889,7 +2898,8 @@ const vector<RESTRoute> &DuckLakeRESTAPI::GetRoutes() {
 	      {"include_stats", RESTParameterType::BOOL, "include_stats"},
 	      {"cached_metadata_version", RESTParameterType::UINT, "cached_metadata_version"},
 	      {"cached_data_version", RESTParameterType::UINT, "cached_data_version"},
-	      {"catalog_token", RESTParameterType::STRING, "catalog_token"}}},
+	      {"catalog_token", RESTParameterType::STRING, "catalog_token"},
+	      {"cached_options_hash", RESTParameterType::STRING, "cached_options_hash"}}},
 	    {"get_metadata", "GET", "/v1/metadata", {}},
 	    {"get_snapshot_at",
 	     "GET",

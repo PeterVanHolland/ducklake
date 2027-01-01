@@ -1,0 +1,123 @@
+# name: test/sql/settings/set_option_open_transaction.test
+# description: An option that an open transaction set applies to the other connections from its commit
+# group: [settings]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/set_option_open_transaction')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER)
+
+statement ok
+CALL dl.set_option('data_inlining_row_limit', 10)
+
+# a limit that is rolled back never applied to another connection
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok con2
+INSERT INTO dl.t VALUES (1)
+
+statement ok con1
+ROLLBACK
+
+statement ok
+INSERT INTO dl.t VALUES (2)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+0
+
+# the transaction that set the limit writes with it, another connection only after the commit
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('data_inlining_row_limit', 0)
+
+statement ok con1
+INSERT INTO dl.t VALUES (3)
+
+statement ok con2
+INSERT INTO dl.t VALUES (4)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+1
+
+statement ok con2
+INSERT INTO dl.t VALUES (5)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+2
+
+# the same for an option of a table that an open transaction resets
+statement ok
+ALTER TABLE dl.t SET (data_inlining_row_limit = 10)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER TABLE dl.t RESET (data_inlining_row_limit)
+
+statement ok con2
+INSERT INTO dl.t VALUES (6)
+
+statement ok con1
+INSERT INTO dl.t VALUES (7)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+3
+
+statement ok con2
+INSERT INTO dl.t VALUES (8)
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 't')
+----
+4
+
+# a commit message that an open transaction asks for is not asked of another connection
+statement ok con1
+BEGIN
+
+statement ok con1
+CALL dl.set_option('require_commit_message', true)
+
+statement ok con2
+INSERT INTO dl.t VALUES (9)
+
+statement ok con1
+ROLLBACK
+
+statement ok
+INSERT INTO dl.t VALUES (10)
+
+query I
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]

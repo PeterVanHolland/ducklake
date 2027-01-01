@@ -397,7 +397,7 @@ void DuckLakeBaseMetadataFunction::ScanRows(const vector<vector<Value>> &rows, i
 	output.SetChildCardinality(count);
 }
 
-static void MetadataFunctionExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+void DuckLakeBaseMetadataFunction::Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<MetadataBindData>();
 	auto &state = data_p.global_state->Cast<DuckLakeRunOnceState>();
 	DuckLakeBaseMetadataFunction::ScanRows(data.rows, state.offset, output);
@@ -461,8 +461,8 @@ TableFunctionSet DuckLakeDataFilesBindData::GetFunctions(const char *name, table
 }
 
 DuckLakeBaseMetadataFunction::DuckLakeBaseMetadataFunction(Identifier name_p, table_function_bind_t bind)
-    : TableFunction(std::move(name_p), FunctionSignature().AddPositionalOnly("catalog", LogicalType::VARCHAR),
-                    MetadataFunctionExecute, bind, DuckLakeRunOnceState::Init) {
+    : TableFunction(std::move(name_p), FunctionSignature().AddPositionalOnly("catalog", LogicalType::VARCHAR), Execute,
+                    bind, DuckLakeRunOnceState::Init) {
 }
 
 } // namespace duckdb

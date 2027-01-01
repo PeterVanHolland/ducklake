@@ -280,11 +280,11 @@ SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('dl11',
 statement ok
 CALL disable_logging()
 
-# two schema changes cannot add, retype and drop a column, so nothing is asked
+# a column without a default can have a second type as well, its types are asked once
 query I
 SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DISTINCT column_type%'
 ----
-0
+1
 
 statement ok
 CALL truncate_duckdb_logs()

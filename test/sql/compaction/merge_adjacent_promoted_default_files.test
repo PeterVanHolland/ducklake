@@ -18,7 +18,7 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/prom
 statement ok
 SET TimeZone = 'America/Los_Angeles'
 
-# a default that reads the same in both types, all files merge into the latest schema
+# a default that reads the same in both types, the files written before the column merge without it
 statement ok
 CREATE TABLE ducklake.i (id INTEGER)
 
@@ -40,7 +40,7 @@ INSERT INTO ducklake.i VALUES (3, 8)
 query II
 SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'i')
 ----
-3	1
+2	1
 
 query II
 SELECT id, c FROM ducklake.i ORDER BY id
@@ -117,6 +117,52 @@ SELECT count(*) FROM ducklake_merge_adjacent_files('ducklake', 'h')
 ----
 0
 
+# the default of a field in an added STRUCT, which the files written before the STRUCT read as NULL
+statement ok
+CREATE TABLE ducklake.f (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.f VALUES (1)
+
+statement ok
+INSERT INTO ducklake.f VALUES (2)
+
+statement ok
+INSERT INTO ducklake.marker VALUES (1)
+
+statement ok
+SET VARIABLE boundary = (SELECT snapshot_time FROM ducklake_snapshots('ducklake') ORDER BY snapshot_id DESC LIMIT 1)
+
+statement ok
+INSERT INTO ducklake.f VALUES (3)
+
+statement ok
+ALTER TABLE ducklake.f ADD COLUMN s STRUCT(x INTEGER)
+
+statement ok
+ALTER TABLE ducklake.f ADD COLUMN s.c DATE DEFAULT DATE '2024-01-01'
+
+query II
+SELECT files_processed, files_created
+FROM ducklake_merge_adjacent_files('ducklake', 'f', older_than => getvariable('boundary'))
+----
+2	1
+
+statement ok
+ALTER TABLE ducklake.f ALTER COLUMN s TYPE STRUCT(x INTEGER, c TIMESTAMPTZ)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'f')
+----
+2	1
+
+query II
+SELECT id, s FROM ducklake.f ORDER BY id
+----
+1	NULL
+2	NULL
+3	NULL
+
 # a rewrite leaves a file with a stored default of the earlier type alone until the column is dropped
 statement ok
 CREATE TABLE ducklake.g (id INTEGER)
@@ -160,3 +206,35 @@ SELECT id FROM ducklake.g ORDER BY id
 ----
 1
 2
+
+# a rewrite takes a file whose stored default reads the same in the latest type, though not in an earlier one
+statement ok
+CREATE TABLE ducklake.e (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.e VALUES (1)
+
+statement ok
+INSERT INTO ducklake.e VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.e ADD COLUMN c INTEGER DEFAULT 16777217
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake', 'e')
+
+statement ok
+ALTER TABLE ducklake.e ALTER COLUMN c TYPE FLOAT
+
+statement ok
+DELETE FROM ducklake.e WHERE id = 2
+
+query II
+SELECT files_processed, files_created FROM ducklake_rewrite_data_files('ducklake', 'e', delete_threshold => 0)
+----
+1	1
+
+query II
+SELECT id, c FROM ducklake.e
+----
+1	16777216.0

@@ -1,0 +1,209 @@
+# name: test/sql/compaction/merge_adjacent_retyped_added_column.test
+# description: a merge keeps files from before an added column apart from files with a later type of that column
+# group: [compaction]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+# a column with a default, and values that its first type cannot hold
+statement ok
+CREATE TABLE ducklake.d (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.d VALUES (1)
+
+statement ok
+INSERT INTO ducklake.d VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.d ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+SET VARIABLE v = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.d ALTER COLUMN c TYPE BIGINT
+
+statement ok
+INSERT INTO ducklake.d VALUES (3, 5000000000)
+
+statement ok
+INSERT INTO ducklake.d VALUES (4, 5000000000)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'd')
+----
+2	1
+2	1
+
+query I
+SELECT id FROM ducklake.d AT (VERSION => getvariable('v')) WHERE c = 7 ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM ducklake.d AT (VERSION => getvariable('v')) WHERE c < 9 ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM ducklake.d AT (VERSION => getvariable('v')) ORDER BY c, id LIMIT 1
+----
+1
+
+# the same without a default
+statement ok
+CREATE TABLE ducklake.n (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.n VALUES (1)
+
+statement ok
+INSERT INTO ducklake.n VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.n ADD COLUMN c INTEGER
+
+statement ok
+SET VARIABLE v = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.n ALTER COLUMN c TYPE BIGINT
+
+statement ok
+INSERT INTO ducklake.n VALUES (3, 5000000000)
+
+statement ok
+INSERT INTO ducklake.n VALUES (4, 5000000000)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'n')
+----
+2	1
+2	1
+
+query I
+SELECT count(*) FROM ducklake.n AT (VERSION => getvariable('v')) WHERE c < 9
+----
+0
+
+query I
+SELECT id FROM ducklake.n AT (VERSION => getvariable('v')) ORDER BY c, id LIMIT 1
+----
+1
+
+# the same with a field of an added STRUCT
+statement ok
+CREATE TABLE ducklake.s (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.s VALUES (1)
+
+statement ok
+INSERT INTO ducklake.s VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.s ADD COLUMN s STRUCT(x INTEGER)
+
+statement ok
+SET VARIABLE v = (SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake'))
+
+statement ok
+ALTER TABLE ducklake.s ALTER COLUMN s TYPE STRUCT(x BIGINT)
+
+statement ok
+INSERT INTO ducklake.s VALUES (3, {'x': 5000000000})
+
+statement ok
+INSERT INTO ducklake.s VALUES (4, {'x': 5000000000})
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 's')
+----
+2	1
+2	1
+
+query I
+SELECT id FROM ducklake.s AT (VERSION => getvariable('v')) ORDER BY s.x, id LIMIT 1
+----
+1
+
+# a column that is added and retyped in one transaction has one type, so all files merge
+statement ok
+CREATE TABLE ducklake.o (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.o VALUES (1)
+
+statement ok
+INSERT INTO ducklake.o VALUES (2)
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE ducklake.o ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.o ALTER COLUMN c TYPE BIGINT
+
+statement ok
+COMMIT
+
+statement ok
+ALTER TABLE ducklake.o ADD COLUMN e INTEGER
+
+statement ok
+INSERT INTO ducklake.o VALUES (3, 5000000000, 1)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'o')
+----
+3	1
+
+query III
+SELECT id, c, e FROM ducklake.o ORDER BY id
+----
+1	7	NULL
+2	7	NULL
+3	5000000000	1
+
+# a retyped column that was dropped since keeps no files apart
+statement ok
+CREATE TABLE ducklake.r (id INTEGER)
+
+statement ok
+INSERT INTO ducklake.r VALUES (1)
+
+statement ok
+INSERT INTO ducklake.r VALUES (2)
+
+statement ok
+ALTER TABLE ducklake.r ADD COLUMN c INTEGER DEFAULT 7
+
+statement ok
+ALTER TABLE ducklake.r ALTER COLUMN c TYPE BIGINT
+
+statement ok
+ALTER TABLE ducklake.r DROP COLUMN c
+
+statement ok
+ALTER TABLE ducklake.r ADD COLUMN e INTEGER
+
+statement ok
+INSERT INTO ducklake.r VALUES (3, 1)
+
+query II
+SELECT files_processed, files_created FROM ducklake_merge_adjacent_files('ducklake', 'r')
+----
+3	1

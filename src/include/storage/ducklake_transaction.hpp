@@ -237,6 +237,8 @@ struct DuckLakeRetryConfig {
 	double retry_backoff = 1.5;
 
 	static DuckLakeRetryConfig FromContext(ClientContext &context);
+	//! Sleeps for the wait of an attempt times a random factor, a context makes the sleep interruptible
+	void WaitBeforeRetry(idx_t attempt, optional_ptr<Context> context = nullptr) const;
 	//! The wait of an attempt, never longer than the milliseconds left
 	idx_t WaitMs(idx_t attempt, idx_t remaining_ms, double multiplier = 1.0) const;
 };
@@ -307,6 +309,10 @@ public:
 	void VerifyAttachedBranchRowIn(optional_ptr<const vector<DuckLakeBranchInfo>> listed, bool allow_missing = false);
 
 	static DuckLakeTransaction &Get(ClientContext &context, Catalog &catalog);
+	//! The connection that started the transaction, null once it is gone
+	shared_ptr<ClientContext> GetStartingContext() const {
+		return starting_context.lock();
+	}
 
 	void CreateEntry(unique_ptr<CatalogEntry> entry);
 	void DropEntry(ClientContext &context, CatalogEntry &entry);

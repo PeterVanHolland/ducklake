@@ -6689,13 +6689,7 @@ void DuckLakeTransactionState::Commit(const TransactionChangeInformation &transa
 				error.Throw(error_message);
 			}
 
-#ifndef DUCKDB_NO_THREADS
-			RandomEngine random;
-			// random multiplier between 0.5 - 1.0
-			double random_multiplier = (random.NextRandom() + 1.0) / 2.0;
-			auto sleep_amount = retry_config.WaitMs(retries, NumericLimits<idx_t>::Maximum(), random_multiplier);
-			std::this_thread::sleep_for(std::chrono::milliseconds(sleep_amount));
-#endif
+			retry_config.WaitBeforeRetry(retries);
 
 			retries++;
 			// retry the transaction (with a new snapshot id)

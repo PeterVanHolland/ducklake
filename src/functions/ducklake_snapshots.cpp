@@ -340,6 +340,7 @@ DuckLakeSnapshotsSinceFunction::DuckLakeSnapshotsSinceFunction()
 	                               [&](TypedKwargs &options) { options.Add("branch", LogicalType::VARCHAR); });
 	function = DuckLakeSnapshotsExecute;
 	init_global = DuckLakeSnapshotsInit;
+	table_scan_progress = DuckLakeSnapshotsProgress;
 	projection_pushdown = true;
 }
 

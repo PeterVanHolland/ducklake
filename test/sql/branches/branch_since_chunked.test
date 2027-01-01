@@ -1,0 +1,51 @@
+# name: test/sql/branches/branch_since_chunked.test
+# description: The listed snapshots of a branch report their progress across output chunks
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta')
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev', version => 0)
+
+# enough snapshots of dev to span several output chunks without thousands of commits
+statement ok
+INSERT INTO meta.ducklake_snapshot (snapshot_id, snapshot_time, schema_version, next_catalog_id, next_file_id,
+    branch_id)
+SELECT i, to_timestamp(i), schema_version, next_catalog_id, next_file_id, 1
+FROM range(1, 4098) r(i), meta.ducklake_snapshot
+WHERE branch_id = 0 AND snapshot_id = 0
+
+statement ok
+INSERT INTO meta.ducklake_snapshot_changes (snapshot_id, changes_made, author, commit_message, commit_extra_info,
+    branch_id)
+SELECT i, 'inserted_into_table:' || i, 'author ' || i, NULL, NULL, 1 FROM range(1, 4098) r(i)
+
+query IIII
+SELECT count(*), count(DISTINCT snapshot_id), min(snapshot_id), max(snapshot_id)
+FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+4097	4097	1	4097
+
+# the function reports its progress, which DuckDB verifies for a result of several chunks
+statement ok
+SET debug_verify_progress = 'error'
+
+query IIII
+SELECT count(*), count(DISTINCT snapshot_id), min(snapshot_id), max(snapshot_id)
+FROM ducklake_snapshots_since('dl', 'main', branch => 'dev')
+----
+4097	4097	1	4097
+
+query III
+SELECT snapshot_id, author, changes::VARCHAR FROM ducklake_snapshots_since('dl', 'main', branch => 'dev') WHERE snapshot_id > 4096
+----
+4097	author 4097	{tables_inserted_into=[4097]}

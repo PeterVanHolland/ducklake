@@ -1,0 +1,50 @@
+//===----------------------------------------------------------------------===//
+//                         DuckDB
+//
+// storage/ducklake_pending_files.hpp
+//
+//
+//===----------------------------------------------------------------------===//
+
+#pragma once
+
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/function/copy_function.hpp"
+#include "duckdb/main/client_context_state.hpp"
+
+namespace duckdb {
+class DatabaseInstance;
+
+//! The files that the statements of a context created and that their transaction has not taken
+class DuckLakePendingFiles : public ClientContextState {
+public:
+	static constexpr const char *KEY = "ducklake_pending_files";
+
+	//! Makes a copy register every file that it creates
+	static void Track(CopyFunction &function);
+	//! Stops tracking files that a transaction holds
+	static void Release(ClientContext &context, const vector<string> &file_names);
+	//! Adds the files that the statements of the database are writing
+	static void GetPendingFiles(DatabaseInstance &db, vector<string> &result);
+
+	//! A rollback removes the files, a commit forgets them
+	void TransactionRollback(MetaTransaction &transaction, ClientContext &context,
+	                         optional_ptr<ErrorData> error) override;
+	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override;
+
+private:
+	//! The state of the context, which the database lists for the orphan cleanup
+	static shared_ptr<DuckLakePendingFiles> GetState(ClientContext &context);
+	static unique_ptr<GlobalFunctionData> InitializeFile(ClientContext &context, const FunctionData &bind_data,
+	                                                     const string &file_path);
+
+private:
+	mutex lock;
+	//! The files of copies, which a rollback removes
+	unordered_set<string> files;
+	//! Whether the database lists the state
+	bool listed = false;
+};
+
+} // namespace duckdb

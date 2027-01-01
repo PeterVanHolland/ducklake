@@ -17,6 +17,8 @@ using FileRow = VectorStructType<string_t, string_t, uint64_t, uint64_t, string_
 using MinMaxRow = VectorStructType<uint64_t, string_t, string_t, bool>;
 using InlinedDeletionRow = VectorStructType<uint64_t, uint64_t>;
 using PartitionValueRow = VectorStructType<uint64_t, string_t>;
+using EarlierDeleteFileRow =
+    VectorStructType<string_t, string_t, uint64_t, uint64_t, string_t, uint64_t, uint64_t, uint64_t, uint64_t>;
 //! The value of a row of a vector of the type T
 template <class T>
 using RowValue = typename VectorIterator<T>::ValueEntry;
@@ -53,6 +55,13 @@ LogicalType InlinedDeletionType() {
 	child_list_t<LogicalType> children;
 	children.emplace_back("row_id", LogicalType::UBIGINT);
 	children.emplace_back("snapshot_id", LogicalType::UBIGINT);
+	return LogicalType::STRUCT(std::move(children));
+}
+
+LogicalType EarlierDeleteFileType() {
+	auto children = StructType::GetChildTypes(FileType());
+	children.emplace_back("begin_snapshot", LogicalType::UBIGINT);
+	children.emplace_back("snapshot_max", LogicalType::UBIGINT);
 	return LogicalType::STRUCT(std::move(children));
 }
 
@@ -210,6 +219,30 @@ ArrowColumn<ENTRY> NumberListColumn(const char *name, CONTAINER ENTRY::*member, 
 	    });
 }
 
+//! A column of the rows of a file that were deleted inline with the snapshots that deleted them, NULL if it has none
+template <class ENTRY>
+ArrowColumn<ENTRY> InlinedDeletionsColumn(const char *name, unordered_map<idx_t, idx_t> ENTRY::*member) {
+	return Column<VectorListType<InlinedDeletionRow>, ENTRY>(
+	    name, LogicalType::LIST(InlinedDeletionType()),
+	    [member](VectorWriter<VectorListType<InlinedDeletionRow>> &writer, const ENTRY &entry) {
+		    WriteList(writer, entry.*member, true, [](VectorWriter<InlinedDeletionRow> &element, const auto &deletion) {
+			    element.WriteValue([&](auto &row_id, auto &deleted_in) {
+				    row_id.WriteValue(deletion.first);
+				    deleted_in.WriteValue(deletion.second);
+			    });
+		    });
+	    },
+	    [member](const RowValue<VectorListType<InlinedDeletionRow>> &value, ENTRY &entry) {
+		    if (!value.IsValid()) {
+			    return;
+		    }
+		    auto &deletions = entry.*member;
+		    for (auto child : value.GetChildValues()) {
+			    deletions.emplace(child.GetChildValue<0>().GetValue(), child.GetChildValue<1>().GetValue());
+		    }
+	    });
+}
+
 //===--------------------------------------------------------------------===//
 // Files
 //===--------------------------------------------------------------------===//
@@ -217,48 +250,64 @@ string_t Str(const string &value) {
 	return string_t(value.c_str(), NumericCast<uint32_t>(value.size()));
 }
 
+void WriteFileMembers(const DuckLakeFileData &file, VectorWriter<string_t> &path, VectorWriter<string_t> &key,
+                      VectorWriter<uint64_t> &size, VectorWriter<uint64_t> &footer, VectorWriter<string_t> &format,
+                      VectorWriter<uint64_t> &row_count, VectorWriter<uint64_t> &row_group_count) {
+	path.WriteValue(Str(file.path));
+	if (file.encryption_key.empty()) {
+		key.WriteNull();
+	} else {
+		key.WriteValue(Str(file.encryption_key));
+	}
+	size.WriteValue(file.file_size_bytes);
+	WriteNumber(footer, file.footer_size);
+	if (file.format == DeleteFileFormat::PARQUET) {
+		format.WriteNull();
+	} else {
+		format.WriteValue(Str(RESTFileFormatCodec::ToString(file.format)));
+	}
+	WriteNumber(row_count, file.row_count);
+	WriteNumber(row_group_count, file.row_group_count);
+}
+
 void WriteFile(VectorWriter<FileRow> &writer, const DuckLakeFileData &file) {
 	writer.WriteValue(
 	    [&](auto &path, auto &key, auto &size, auto &footer, auto &format, auto &row_count, auto &row_group_count) {
-		    path.WriteValue(Str(file.path));
-		    if (file.encryption_key.empty()) {
-			    key.WriteNull();
-		    } else {
-			    key.WriteValue(Str(file.encryption_key));
-		    }
-		    size.WriteValue(file.file_size_bytes);
-		    WriteNumber(footer, file.footer_size);
-		    if (file.format == DeleteFileFormat::PARQUET) {
-			    format.WriteNull();
-		    } else {
-			    format.WriteValue(Str(RESTFileFormatCodec::ToString(file.format)));
-		    }
-		    WriteNumber(row_count, file.row_count);
-		    WriteNumber(row_group_count, file.row_group_count);
+		    WriteFileMembers(file, path, key, size, footer, format, row_count, row_group_count);
 	    });
 }
 
+void WriteEarlierDeleteFile(VectorWriter<EarlierDeleteFileRow> &writer, const DuckLakeEarlierDeleteFile &earlier) {
+	writer.WriteValue([&](auto &path, auto &key, auto &size, auto &footer, auto &format, auto &row_count,
+	                      auto &row_group_count, auto &begin_snapshot, auto &snapshot_max) {
+		WriteFileMembers(earlier.file, path, key, size, footer, format, row_count, row_group_count);
+		begin_snapshot.WriteValue(earlier.begin_snapshot);
+		snapshot_max.WriteValue(earlier.snapshot_max);
+	});
+}
+
 //! A file, which is empty if the value is NULL
-DuckLakeFileData ReadFile(const RowValue<FileRow> &entry) {
+template <class ROW>
+DuckLakeFileData ReadFile(const ROW &entry) {
 	DuckLakeFileData result;
 	if (!entry.IsValid()) {
 		return result;
 	}
 	auto mapper = RESTPathScope::Current();
-	auto path = entry.GetChildValue<0>().GetValue().GetString();
+	auto path = entry.template GetChildValue<0>().GetValue().GetString();
 	result.path = mapper ? mapper->ToClient(path) : path;
-	auto key = entry.GetChildValue<1>();
+	auto key = entry.template GetChildValue<1>();
 	if (key.IsValid()) {
 		result.encryption_key = key.GetValue().GetString();
 	}
-	result.file_size_bytes = entry.GetChildValue<2>().GetValue();
-	ReadNumber(entry.GetChildValue<3>(), result.footer_size);
-	auto format = entry.GetChildValue<4>();
+	result.file_size_bytes = entry.template GetChildValue<2>().GetValue();
+	ReadNumber(entry.template GetChildValue<3>(), result.footer_size);
+	auto format = entry.template GetChildValue<4>();
 	if (format.IsValid()) {
 		result.format = RESTFileFormatCodec::FromString(format.GetValue().GetString());
 	}
-	ReadNumber(entry.GetChildValue<5>(), result.row_count);
-	ReadNumber(entry.GetChildValue<6>(), result.row_group_count);
+	ReadNumber(entry.template GetChildValue<5>(), result.row_count);
+	ReadNumber(entry.template GetChildValue<6>(), result.row_group_count);
 	return result;
 }
 
@@ -364,8 +413,16 @@ ArrowColumn<DuckLakeFileListEntry> PartitionValuesColumn() {
 	    });
 }
 
-vector<ArrowColumn<DuckLakeFileListEntry>> FileListColumns() {
+vector<ArrowColumn<DuckLakeFileListEntry>> FileListColumns(bool branch_columns) {
 	using ENTRY = DuckLakeFileListEntry;
+	if (branch_columns) {
+		auto columns = FileListColumns(false);
+		columns.push_back(NumberColumn("delete_snapshot_filter_max", &ENTRY::delete_snapshot_filter_max));
+		columns.push_back(NumberColumn("delete_file_id", &ENTRY::delete_file_id));
+		columns.push_back(NumberColumn("delete_file_begin_snapshot", &ENTRY::delete_file_begin_snapshot));
+		columns.push_back(InlinedDeletionsColumn("inherited_inlined_deletions", &ENTRY::inherited_inlined_deletions));
+		return columns;
+	}
 	return {NumberColumn("data_file_id", &ENTRY::data_file_id),
 	        NumberColumn("file_id", &ENTRY::file_id),
 	        FileColumn("file", &ENTRY::file, false),
@@ -401,31 +458,36 @@ vector<ArrowColumn<DuckLakeFileListExtendedEntry>> ExtendedColumns() {
 //===--------------------------------------------------------------------===//
 // DeleteScanEntry
 //===--------------------------------------------------------------------===//
-ArrowColumn<DuckLakeDeleteScanEntry> InlinedDeletionsColumn() {
-	return Column<VectorListType<InlinedDeletionRow>, DuckLakeDeleteScanEntry>(
-	    "inlined_file_deletions", LogicalType::LIST(InlinedDeletionType()),
-	    [](VectorWriter<VectorListType<InlinedDeletionRow>> &writer, const DuckLakeDeleteScanEntry &entry) {
-		    WriteList(writer, entry.inlined_file_deletions, true,
-		              [](VectorWriter<InlinedDeletionRow> &element, const auto &deletion) {
-			              element.WriteValue([&](auto &row_id, auto &deleted_in) {
-				              row_id.WriteValue(deletion.first);
-				              deleted_in.WriteValue(deletion.second);
-			              });
-		              });
+//! The earlier delete files of a deletion, NULL if it has none
+ArrowColumn<DuckLakeDeleteScanEntry> EarlierDeleteFilesColumn() {
+	return Column<VectorListType<EarlierDeleteFileRow>, DuckLakeDeleteScanEntry>(
+	    "earlier_delete_files", LogicalType::LIST(EarlierDeleteFileType()),
+	    [](VectorWriter<VectorListType<EarlierDeleteFileRow>> &writer, const DuckLakeDeleteScanEntry &entry) {
+		    WriteList(writer, entry.earlier_delete_files, true, WriteEarlierDeleteFile);
 	    },
-	    [](const RowValue<VectorListType<InlinedDeletionRow>> &value, DuckLakeDeleteScanEntry &entry) {
+	    [](const RowValue<VectorListType<EarlierDeleteFileRow>> &value, DuckLakeDeleteScanEntry &entry) {
 		    if (!value.IsValid()) {
 			    return;
 		    }
-		    for (auto child : value.GetChildValues()) {
-			    entry.inlined_file_deletions.emplace(child.GetChildValue<0>().GetValue(),
-			                                         child.GetChildValue<1>().GetValue());
+		    for (auto row : value.GetChildValues()) {
+			    DuckLakeEarlierDeleteFile earlier_file;
+			    earlier_file.file = ReadFile(row);
+			    earlier_file.begin_snapshot = row.GetChildValue<7>().GetValue();
+			    earlier_file.snapshot_max = row.GetChildValue<8>().GetValue();
+			    entry.earlier_delete_files.push_back(std::move(earlier_file));
 		    }
 	    });
 }
 
-vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns() {
+vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns(bool branch_columns) {
 	using ENTRY = DuckLakeDeleteScanEntry;
+	if (branch_columns) {
+		auto columns = DeleteScanColumns(false);
+		columns.push_back(NumberColumn("previous_delete_snapshot_max", &ENTRY::previous_delete_snapshot_max));
+		columns.push_back(NumberColumn("row_snapshot_max", &ENTRY::row_snapshot_max));
+		columns.push_back(EarlierDeleteFilesColumn());
+		return columns;
+	}
 	return {FileColumn("file", &ENTRY::file, false),
 	        FileColumn("delete_file", &ENTRY::delete_file, true),
 	        FileColumn("previous_delete_file", &ENTRY::previous_delete_file, true),
@@ -441,18 +503,18 @@ vector<ArrowColumn<DuckLakeDeleteScanEntry>> DeleteScanColumns() {
 	        NumberColumn("start_snapshot", &ENTRY::start_snapshot),
 	        NumberColumn("end_snapshot", &ENTRY::end_snapshot),
 	        NumberColumn("file_id", &ENTRY::file_id),
-	        InlinedDeletionsColumn()};
+	        InlinedDeletionsColumn("inlined_file_deletions", &ENTRY::inlined_file_deletions)};
 }
 
 } // namespace
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files) {
-	return WriteEntries(context, FileListColumns(), files);
+string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListEntry> &files, bool branch_columns) {
+	return WriteEntries(context, FileListColumns(branch_columns), files);
 }
 
 void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-                          vector<DuckLakeFileListEntry> &result) {
-	ReadEntries(context, std::move(data), offset, size, FileListColumns(), result);
+                          vector<DuckLakeFileListEntry> &result, bool branch_columns) {
+	ReadEntries(context, std::move(data), offset, size, FileListColumns(branch_columns), result);
 }
 
 string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeFileListExtendedEntry> &files) {
@@ -464,13 +526,14 @@ void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data,
 	ReadEntries(context, std::move(data), offset, size, ExtendedColumns(), result);
 }
 
-string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files) {
-	return WriteEntries(context, DeleteScanColumns(), files);
+string RESTArrowFiles::Write(ClientContext &context, const vector<DuckLakeDeleteScanEntry> &files,
+                             bool branch_columns) {
+	return WriteEntries(context, DeleteScanColumns(branch_columns), files);
 }
 
 void RESTArrowFiles::Read(ClientContext &context, shared_ptr<const string> data, idx_t offset, idx_t size,
-                          vector<DuckLakeDeleteScanEntry> &result) {
-	ReadEntries(context, std::move(data), offset, size, DeleteScanColumns(), result);
+                          vector<DuckLakeDeleteScanEntry> &result, bool branch_columns) {
+	ReadEntries(context, std::move(data), offset, size, DeleteScanColumns(branch_columns), result);
 }
 
 } // namespace duckdb

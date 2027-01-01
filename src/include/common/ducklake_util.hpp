@@ -20,6 +20,7 @@
 
 namespace duckdb {
 class ClientContext;
+class Context;
 class ColumnDataCollection;
 class DataChunk;
 class ColumnList;
@@ -65,8 +66,14 @@ public:
 
 	static ParsedCatalogEntry ParseCatalogEntry(const string &input);
 	static string JoinPath(FileSystem &fs, const string &a, const string &b);
+	//! Whether the path has any scheme but file, in any case of letters
+	static bool IsRemotePath(const string &path);
+	//! Whether the path has a scheme, in any case of letters
+	static bool IsURL(const string &path);
 	//! The separator of a path, always '/' for a remote path, also before its file system is loaded
 	static string PathSeparator(FileSystem &fs, const string &path);
+	//! The data path as DuckLake keeps it, which ends in one separator
+	static string NormalizeDataPath(string data_path, const string &separator);
 
 	//! Combine two filter expressions - both must hold, so AND their conjuncts and drop duplicates
 	static unique_ptr<Expression> MergeFilterExpressions(unique_ptr<Expression> left, unique_ptr<Expression> right);
@@ -78,6 +85,8 @@ public:
 
 	//! Create the data path directory if it does not yet exist
 	static void EnsureDirectoryExists(FileSystem &fs, const string &data_path);
+	//! Removes files that nothing refers to, when one cannot be removed the rest is left to an orphan cleanup
+	static void TryRemoveFiles(FileSystem &fs, const vector<string> &paths);
 
 	//! Replace occurrences of `from` with `to`, skipping content inside
 	//! single-quoted string literals and double-quoted identifiers.
@@ -114,6 +123,9 @@ public:
 
 	//! Copy extension-registered settings from one context onto another. Core engine settings
 	//! are not copied, and settings that change the types read are turned off.
+	//! The extension settings that are set on the connection
+	static vector<pair<idx_t, Value>> GetExtensionSettings(Context &from);
+	static void ApplyExtensionSettings(const vector<pair<idx_t, Value>> &settings, ClientContext &to);
 	static void CopyExtensionSettings(ClientContext &from, ClientContext &to);
 	//! Reset the given extension settings of a context to their defaults, skipping those that are not registered
 	static void ResetExtensionSettings(ClientContext &context, const vector<string> &names);
@@ -128,7 +140,7 @@ public:
 	//! The value of an option of an ATTACH, found by its name in any case
 	static optional_ptr<const Value> FindAttachOption(const unordered_map<string, Value> &options, const string &name);
 
-	//! Storage type of an inlined column, VARIANT becomes a Parquet Variant BLOB where VARIANT is not native
+	//! Storage type of an inlined column, VARIANT becomes a BLOB where VARIANT is not native
 	static LogicalType GetInlinedStorageType(DuckLakeMetadataManager &metadata_manager, const LogicalType &type);
 	//! SQL expression encoding or decoding VARIANT leaves in an inlined column
 	static string InlinedVariantExpression(const string &expression, const LogicalType &type, bool encode,
@@ -137,7 +149,8 @@ public:
 	static string InlinedStorageExpression(DuckLakeMetadataManager &metadata_manager, string expression,
 	                                       const LogicalType &type);
 	//! Formats inlined rows as comma separated cell literals in storage types
-	static vector<string> InlinedDataToSQL(DuckLakeTransaction &transaction, ColumnDataCollection &data);
+	static vector<string> InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
+	                                       ColumnDataCollection &data);
 };
 
 } // namespace duckdb

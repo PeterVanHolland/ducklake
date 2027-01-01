@@ -1647,6 +1647,8 @@ protected:
 	static string BoundOrInfinity(const string &bound, const string &type_name, StatsCastType cast_type);
 	virtual string CastStatsToTarget(const string &stats, const LogicalType &type,
 	                                 StatsCastType cast_type = StatsCastType::ORDERING);
+	//! The condition for a stored bound to cast to the type, empty when the cast cannot fail
+	virtual string StatsCastCondition(const string &stats, const LogicalType &type) const;
 
 private:
 	virtual string GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,

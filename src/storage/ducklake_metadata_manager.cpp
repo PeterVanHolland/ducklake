@@ -4946,6 +4946,11 @@ string DuckLakeMetadataManager::CastStatsToTarget(const string &stats, const Log
 	return BoundOrInfinity(bound, type.ToString(), cast_type);
 }
 
+string DuckLakeMetadataManager::StatsCastCondition(const string &stats, const LogicalType &type) const {
+	// TRY_CAST gives NULL for the other bounds
+	return string();
+}
+
 string DuckLakeMetadataManager::BoundOrInfinity(const string &bound, const string &type_name, StatsCastType cast_type) {
 	return StringUtil::Format("COALESCE(%s, CAST('%s' AS %s))", bound,
 	                          cast_type == StatsCastType::MIN ? "-infinity" : "infinity", type_name);
@@ -4966,43 +4971,55 @@ string DuckLakeMetadataManager::GenerateConstantFilter(ExpressionType comparison
 	if (constant_str.empty() || min_value.empty() || max_value.empty() || constant_str.find('\0') != string::npos) {
 		return string();
 	}
+	string filter;
 	switch (comparison_type) {
 	case ExpressionType::COMPARE_EQUAL:
 		// x = constant
 		// this can only be true if "constant BETWEEN min AND max"
 		referenced_stats.insert("min_value");
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s BETWEEN %s AND %s", constant_str, min_value, max_value);
+		filter = StringUtil::Format("%s BETWEEN %s AND %s", constant_str, min_value, max_value);
+		break;
 	case ExpressionType::COMPARE_NOTEQUAL:
 		// x <> constant
 		// this can only be false if "constant = min AND constant = max" (i.e. min = max = constant)
 		referenced_stats.insert("min_value");
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("NOT (%s = %s AND %s = %s)", min_value, constant_str, max_value, constant_str);
+		filter = StringUtil::Format("NOT (%s = %s AND %s = %s)", min_value, constant_str, max_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// x >= constant
 		// this can only be true if "max >= C"
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s >= %s", max_value, constant_str);
+		filter = StringUtil::Format("%s >= %s", max_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_GREATERTHAN:
 		// x > constant
 		// this can only be true if "max > C"
 		referenced_stats.insert("max_value");
-		return StringUtil::Format("%s > %s", max_value, constant_str);
+		filter = StringUtil::Format("%s > %s", max_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		// x <= constant
 		// this can only be true if "min <= C"
 		referenced_stats.insert("min_value");
-		return StringUtil::Format("%s <= %s", min_value, constant_str);
+		filter = StringUtil::Format("%s <= %s", min_value, constant_str);
+		break;
 	case ExpressionType::COMPARE_LESSTHAN:
 		// x < constant
 		// this can only be true if "min < C"
 		referenced_stats.insert("min_value");
-		return StringUtil::Format("%s < %s", min_value, constant_str);
+		filter = StringUtil::Format("%s < %s", min_value, constant_str);
+		break;
 	default:
 		// unsupported
 		return string();
 	}
+	if (!RequiresValueComparison(type)) {
+		return filter;
+	}
+	// a stored bound that does not cast to the type is unknown, so its file is kept
+	return "COALESCE(" + filter + ", true)";
 }
 
 string DuckLakeMetadataManager::GenerateConstantFilterDouble(ExpressionType comparison_type, const Value &constant,
@@ -5067,7 +5084,14 @@ string DuckLakeMetadataManager::ListLookupCondition(const vector<Value> &values,
 		lists.push_back(std::move(list));
 	}
 	auto min_value = CastStatsToTarget(StatsColumn(stats_alias, "min_value"), lookups.type, StatsCastType::MIN);
-	return StringUtil::Format("%s >= %s", StatsColumn(stats_alias, ListLookupName(index)), min_value);
+	auto found_value = StatsColumn(stats_alias, ListLookupName(index));
+	auto condition = StringUtil::Format("%s >= %s", found_value, min_value);
+	if (!RequiresValueComparison(lookups.type)) {
+		return condition;
+	}
+	// unknown bounds keep their file, a known maximum below all values of the list still rules it out
+	return StringUtil::Format("COALESCE(%s, %s IS NULL OR %s IS NOT NULL)", condition,
+	                          StatsColumn(stats_alias, "bound"), found_value);
 }
 
 string DuckLakeMetadataManager::GenerateFilterFromExpression(const Expression &expr, const LogicalType *type,
@@ -5252,8 +5276,8 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 			referenced_stats.insert("min_value");
 		}
 	}
-	if (!DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type) &&
-	    (referenced_stats.count("min_value") > 0 || referenced_stats.count("max_value") > 0)) {
+	const bool uses_bounds = referenced_stats.count("min_value") > 0 || referenced_stats.count("max_value") > 0;
+	if (uses_bounds && !DuckLakeColumnStats::BoundsAreTrusted(column_filter.column_type)) {
 		return string();
 	}
 
@@ -5268,13 +5292,31 @@ string DuckLakeMetadataManager::GenerateColumnFilterCondition(const ColumnFilter
 		nan_check = " OR " + contains_nan + " IS NULL OR " + contains_nan;
 		referenced_stats.insert("contains_nan");
 	}
+	vector<string> bound_checks;
+	for (auto stat : {"min_value", "max_value"}) {
+		if (referenced_stats.count(stat) == 0) {
+			continue;
+		}
+		auto check = StatsCastCondition(StatsColumn(cte_name, stat), column_filter.column_type);
+		if (!check.empty()) {
+			bound_checks.push_back(std::move(check));
+		}
+	}
+	if (uses_bounds && column_filter.column_type.IsNumeric() && !column_filter.column_type.IsFloating()) {
+		// a file with a NaN flag was written as FLOAT or DOUBLE, whose bounds are rounded for this type
+		bound_checks.push_back(StatsColumn(cte_name, "contains_nan") + " IS NULL");
+		referenced_stats.insert("contains_nan");
+	}
+	if (!bound_checks.empty()) {
+		filter_condition = StringUtil::Format("CASE WHEN %s THEN %s ELSE true END",
+		                                      StringUtil::Join(bound_checks, " AND "), filter_condition);
+	}
 
 	// a filter that a NULL row can satisfy must not prune files that only hold NULLs, even though their
 	// min/max are absent - only a purely value-based filter may use the guard
 	const bool matches_null_rows = referenced_stats.count("null_count") > 0;
 	const bool needs_value_count_guard =
-	    !matches_null_rows && (referenced_stats.count("min_value") > 0 || referenced_stats.count("max_value") > 0 ||
-	                           referenced_stats.count("contains_nan") > 0);
+	    !matches_null_rows && (uses_bounds || referenced_stats.count("contains_nan") > 0);
 	if (needs_value_count_guard) {
 		referenced_stats.insert("value_count");
 	}

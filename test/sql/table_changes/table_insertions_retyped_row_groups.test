@@ -1,0 +1,50 @@
+# name: test/sql/table_changes/table_insertions_retyped_row_groups.test
+# description: table_insertions skips row groups of a merged file by the bounds of a retyped column
+# group: [table_changes]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{UUID}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake (
+	DATA_PATH '{DATA_PATH}/insertions_retyped_row_groups', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1'
+)
+
+statement ok
+CALL ducklake.set_option('parquet_row_group_size', 2048)
+
+statement ok
+CREATE TABLE ducklake.t (c INTEGER)
+
+foreach start 0 2048 4096
+
+statement ok
+INSERT INTO ducklake.t SELECT {start} + range FROM range(2048)
+
+endloop
+
+statement ok
+CALL ducklake_merge_adjacent_files('ducklake')
+
+statement ok
+ALTER TABLE ducklake.t ALTER COLUMN c TYPE BIGINT
+
+statement ok
+CALL enable_logging('PhysicalOperator', level => 'debug', storage => 'memory')
+
+query I
+SELECT count(*) FROM ducklake.table_insertions('t', 3, 6) WHERE c < 2050
+----
+2
+
+query II
+SELECT event, count(*) FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event LIKE '%RowGroup' GROUP BY event ORDER BY event
+----
+ReadRowGroup	1
+SkipRowGroup	2

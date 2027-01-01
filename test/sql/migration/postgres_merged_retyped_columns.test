@@ -1,0 +1,120 @@
+# name: test/sql/migration/postgres_merged_retyped_columns.test
+# description: a Postgres catalog compares the bounds of a file that DuckDB 2.0.1 merged across type changes
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+require postgres_scanner
+
+require-env DUCKLAKE_CI
+
+require-env DUCKLAKE_CONNECTION
+
+unzip data/old_ducklake/merged_retyped_columns.db.gz {TEST_DIR}/postgres_merged_retyped_columns.db
+
+statement ok
+ATTACH '{TEST_DIR}/postgres_merged_retyped_columns.db' AS old_metadata (TYPE duckdb, READ_ONLY)
+
+statement ok
+ATTACH '{DUCKLAKE_CONNECTION}' AS pg
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA IF EXISTS merged_retyped_columns CASCADE')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE SCHEMA merged_retyped_columns')
+
+foreach table column column_mapping column_tag data_file delete_file file_column_stats file_partition_value file_variant_stats files_scheduled_for_deletion inlined_data_tables macro macro_impl macro_parameters metadata name_mapping partition_column partition_info schema schema_versions snapshot snapshot_changes sort_expression sort_info table table_column_stats table_stats tag view view_column_tag
+
+statement ok
+CREATE TABLE pg.merged_retyped_columns.ducklake_{table} AS FROM old_metadata.ducklake_{table}
+
+endloop
+
+statement ok
+DETACH old_metadata
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (
+	METADATA_SCHEMA 'merged_retyped_columns', DATA_PATH 'data/old_ducklake/merged_retyped_columns/',
+	OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION TRUE
+)
+
+# each column has a bound that its first type cannot hold
+foreach filter i=7 i<9 d=7 f=0.5 f<1 f>0.1
+
+query I
+SELECT count(*) FROM lake.t AT (VERSION => 7) WHERE {filter}
+----
+2
+
+endloop
+
+query I
+SELECT count(*) FROM lake.t AT (VERSION => 7) WHERE b = true
+----
+0
+
+foreach filter i=123456792 b=4611686018427387904 n=123456792 coalesce(i,0)=123456792
+
+query I
+SELECT count(*) FROM lake.rounded AT (VERSION => 7) WHERE {filter}
+----
+2
+
+endloop
+
+# lists of more than 20 values
+set variable more 10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29
+
+foreach version 7 14
+
+foreach column i d
+
+query I
+SELECT count(*) FROM lake.t AT (VERSION => {version}) WHERE {column} < 0 OR {column} IN (7, {more})
+----
+2
+
+endloop
+
+query I
+SELECT count(*) FROM lake.t AT (VERSION => {version}) WHERE f IN (0.5, {more})
+----
+2
+
+foreach column i n
+
+query I
+SELECT count(*) FROM lake.rounded AT (VERSION => {version}) WHERE {column} IN (123456792, {more})
+----
+2
+
+endloop
+
+endloop
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.rounded WHERE i IN (1, {more})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 0.*
+
+foreach column i d f b s.x
+
+query I
+SELECT id FROM lake.t AT (VERSION => 7) ORDER BY {column}, id LIMIT 1
+----
+1
+
+endloop
+
+statement ok
+DETACH lake
+
+statement ok
+CALL postgres_execute('pg', 'DROP SCHEMA merged_retyped_columns CASCADE')
+
+statement ok
+DETACH pg

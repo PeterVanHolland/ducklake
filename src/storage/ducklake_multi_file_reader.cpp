@@ -16,6 +16,10 @@
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -55,13 +59,44 @@ static optional_idx FindColumnByFieldId(const vector<MultiFileColumnDefinition> 
 	return optional_idx();
 }
 
+//! The rows of a file that a scan reads, by the snapshot that inserted them
+static unique_ptr<Expression> SnapshotCondition(const DuckLakeFileListEntry &file_entry, const LogicalType &col_type,
+                                                idx_t col_idx) {
+	vector<unique_ptr<Expression>> conditions;
+	auto add_condition = [&](ExpressionType comparison_type, idx_t snapshot_id) {
+		auto constant = Value::UBIGINT(snapshot_id).DefaultCastAs(col_type);
+		conditions.push_back(
+		    BoundComparisonExpression::Create(comparison_type, make_uniq<BoundReferenceExpression>(col_type, col_idx),
+		                                      make_uniq<BoundConstantExpression>(std::move(constant))));
+	};
+	if (file_entry.snapshot_filter_max.IsValid()) {
+		add_condition(ExpressionType::COMPARE_LESSTHANOREQUALTO, file_entry.snapshot_filter_max.GetIndex());
+	}
+	if (file_entry.snapshot_filter_min.IsValid()) {
+		add_condition(ExpressionType::COMPARE_GREATERTHANOREQUALTO, file_entry.snapshot_filter_min.GetIndex());
+	}
+	for (auto snapshot_id : file_entry.snapshot_filter_excluded) {
+		add_condition(ExpressionType::COMPARE_NOTEQUAL, snapshot_id);
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(conditions));
+}
+
+//! The conversion of a column for a row that the scan does not read, NULL where it would fail
+static unique_ptr<Expression> ConvertHiddenValue(ClientContext &context, const Expression &conversion) {
+	auto &type = conversion.GetReturnType();
+	if (BoundCastExpression::IsCast(conversion)) {
+		auto &child = BoundCastExpression::Child(conversion.Cast<BoundFunctionExpression>());
+		if (child.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+			// a cast has the statistics that rule out row groups, a constant NULL has none
+			return BoundCastExpression::AddCastToType(context, child.Copy(), type, true);
+		}
+	}
+	return make_uniq<BoundConstantExpression>(Value(type));
+}
+
 //! Add a snapshot filter to the reader's filter set
-static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx, const LogicalType &col_type,
-                              idx_t snapshot_value, ExpressionType comparison_type,
+static void AddSnapshotFilter(BaseFileReader &reader, ProjectionIndex filter_idx, unique_ptr<Expression> condition,
                               MultiFileGlobalIndex filter_identity) {
-	auto constant = Value::UBIGINT(snapshot_value).DefaultCastAs(col_type);
-	auto filter = ExpressionFilter::CreateComparisonFilter(comparison_type, std::move(constant));
-	ProjectionIndex filter_idx(col_idx.GetPrimaryIndex());
 	if (!reader.filters->HasFilter(filter_idx)) {
 		// the adaptive filter cache expects one global index per filter, in column order
 		idx_t filter_pos = 0;
@@ -72,7 +107,7 @@ static void AddSnapshotFilter(BaseFileReader &reader, const ColumnIndex &col_idx
 		}
 		reader.filter_global_indices.insert(reader.filter_global_indices.begin() + filter_pos, filter_identity);
 	}
-	reader.filters->PushFilter(filter_idx, std::move(filter));
+	reader.filters->PushFilter(filter_idx, make_uniq<ExpressionFilter>(std::move(condition)));
 }
 
 // recursively normalize LIST child names from legacy formats blame legacy Avro/Parquet formats
@@ -184,6 +219,10 @@ static bool CanSkipFileByRuntimeFilter(const DuckLakeFileListEntry &file_entry, 
 			continue;
 		}
 		const auto &column_stats = stats_entry->second;
+		if (column_stats.has_contains_nan && !column_filter.column_type.IsFloating()) {
+			// the file was written as FLOAT or DOUBLE, whose bounds are rounded for this type
+			continue;
+		}
 		if (CanSkipFileByTopNDynamicFilter(column_stats, column_filter) ||
 		    CanSkipFileByStatistics(column_stats, column_filter, context)) {
 			return true;
@@ -511,25 +550,19 @@ ReaderInitializeType DuckLakeMultiFileReader::InitializeReader(MultiFileReaderDa
 		if (!reader.filters) {
 			reader.filters = make_uniq<TableFilterSet>();
 		}
-		ColumnIndex snapshot_col_idx(snapshot_local_id.GetIndex());
 		// no global column has this index
 		MultiFileGlobalIndex snapshot_filter_identity(global_column_ids.size());
+		AddSnapshotFilter(reader, ProjectionIndex(snapshot_local_id.GetIndex()),
+		                  SnapshotCondition(file_entry, snapshot_col_type, 0), snapshot_filter_identity);
 
-		// Add _ducklake_internal_snapshot_id <= snapshot_filter_max
-		if (file_entry.snapshot_filter_max.IsValid()) {
-			AddSnapshotFilter(reader, snapshot_col_idx, snapshot_col_type, file_entry.snapshot_filter_max.GetIndex(),
-			                  ExpressionType::COMPARE_LESSTHANOREQUALTO, snapshot_filter_identity);
-		}
-
-		// Add _ducklake_internal_snapshot_id >= snapshot_filter_min
-		if (file_entry.snapshot_filter_min.IsValid()) {
-			AddSnapshotFilter(reader, snapshot_col_idx, snapshot_col_type, file_entry.snapshot_filter_min.GetIndex(),
-			                  ExpressionType::COMPARE_GREATERTHANOREQUALTO, snapshot_filter_identity);
-		}
-
-		for (auto snapshot_id : file_entry.snapshot_filter_excluded) {
-			AddSnapshotFilter(reader, snapshot_col_idx, snapshot_col_type, snapshot_id,
-			                  ExpressionType::COMPARE_NOTEQUAL, snapshot_filter_identity);
+		// filters run in any order and the value of a later snapshot may not fit the type
+		for (auto &entry : reader.expression_map) {
+			auto &conversion = entry.second;
+			auto condition = SnapshotCondition(file_entry, snapshot_col_type, conversion.column_indexes.size());
+			conversion.column_indexes.emplace_back(snapshot_col_id);
+			auto hidden_value = ConvertHiddenValue(context, *conversion.expression);
+			conversion.expression = make_uniq<BoundCaseExpression>(
+			    std::move(condition), std::move(conversion.expression), std::move(hidden_value));
 		}
 	}
 	return result;

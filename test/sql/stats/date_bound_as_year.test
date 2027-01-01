@@ -1,0 +1,116 @@
+# name: test/sql/stats/date_bound_as_year.test
+# description: DuckDB 1.4.4 to 1.5.6 stored a year as the bounds of a DATE column, which rules no file out
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE lake.visits (id INTEGER, day DATE)
+
+foreach visit (1,'2024-07-09') (2,'2025-03-01') (3,'2025-11-30') (4,'2026-02-01') (5,'2026-08-01')
+
+statement ok
+INSERT INTO lake.visits VALUES {visit}
+
+endloop
+
+# as in the files of a table partitioned by (year(day), day), with one bound of the last two files left as it was
+statement ok
+UPDATE meta.ducklake_file_column_stats SET min_value = left(min_value, 4)
+WHERE column_id = 2 AND min_value < '2026-08-01'
+
+statement ok
+UPDATE meta.ducklake_file_column_stats SET max_value = left(max_value, 4)
+WHERE column_id = 2 AND max_value <> '2026-02-01'
+
+query II
+SELECT min_value, max_value FROM meta.ducklake_file_column_stats WHERE column_id = 2 ORDER BY ALL
+----
+2024	2024
+2025	2025
+2025	2025
+2026	2026-02-01
+2026-08-01	2026
+
+statement ok
+DETACH lake
+
+# a list of more than 20 values is looked up
+statement ok
+SET VARIABLE more = (SELECT string_agg(format('''2027-01-{:02d}''', i), ', ') FROM range(1, 19) r(i))
+
+set variable more <variable:more>
+
+# a migration keeps these bounds
+foreach version 1.0 1.1 2.0-dev1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    METADATA_CATALOG 'meta', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE day = '2025-03-01'
+----
+[2]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE day >= '2025-01-01'
+----
+[2, 3, 4, 5]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE year(day) = 2026
+----
+[4, 5]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE day <> '2024-07-09'
+----
+[2, 3, 4, 5]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE day IN ('2025-03-01', '2026-02-01')
+----
+[2, 4]
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits WHERE day IN ('2025-03-01', '2026-02-01', '2026-08-01', {more})
+----
+[2, 4, 5]
+
+# only the fourth file has a maximum, which lies below this list
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.visits WHERE day IN ('2026-02-02', '2026-02-03', '2026-08-01', {more})
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4.*
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM lake.visits WHERE id NOT IN (SELECT id FROM lake.visits WHERE day >= '2025-01-01')
+----
+1
+
+query I
+SELECT list(id ORDER BY id) FROM lake.visits
+----
+[2, 3, 4, 5]
+
+statement ok
+ROLLBACK
+
+statement ok
+DETACH lake
+
+endloop

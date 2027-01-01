@@ -57,17 +57,16 @@ static string GetPostgresStatsType(const LogicalType &type) {
 		return "BOOLEAN";
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::SMALLINT:
-		return "SMALLINT";
 	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::USMALLINT:
-		return "INTEGER";
-	case LogicalTypeId::BIGINT:
 	case LogicalTypeId::UINTEGER:
-		return "BIGINT";
 	case LogicalTypeId::UBIGINT:
 	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::DECIMAL:
+		// a bound can exceed the range or the precision of the column
 		return "NUMERIC";
 	case LogicalTypeId::FLOAT:
 		return "REAL";
@@ -85,8 +84,6 @@ static string GetPostgresStatsType(const LogicalType &type) {
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return "TIMESTAMPTZ";
-	case LogicalTypeId::DECIMAL:
-		return type.ToString();
 	default:
 		// LCOV_EXCL_START
 		return string();
@@ -205,6 +202,22 @@ static string PostgresSafeTemporalStatsCast(const string &stats, const LogicalTy
 	    stats, regex, valid_date, value, GetPostgresStatsType(type), stats, stats, GetPostgresStatsType(type));
 }
 
+string PostgresMetadataManager::StatsCastCondition(const string &stats, const LogicalType &type) const {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+		return stats + " IN ('true', 'false', '1', '0')";
+	case LogicalTypeId::FLOAT:
+		return StringUtil::Format("CASE WHEN %s IN ('true', 'false') THEN false ELSE abs(%s::DOUBLE PRECISION) "
+		                          "BETWEEN 1e-45 AND 3.4028235e38 OR %s::DOUBLE PRECISION IN (0, 'inf', '-inf') END",
+		                          stats, stats, stats);
+	case LogicalTypeId::DOUBLE:
+		return stats + " NOT IN ('true', 'false')";
+	default:
+		// NUMERIC has no infinity before Postgres 14
+		return type.IsNumeric() ? stats + " NOT IN ('true', 'false', 'inf', '-inf')" : string();
+	}
+}
+
 string PostgresMetadataManager::CastStatsToTarget(const string &stats, const LogicalType &type,
                                                   StatsCastType cast_type) {
 	if (IsPostgresTemporalStatsType(type)) {
@@ -220,7 +233,12 @@ string PostgresMetadataManager::CastStatsToTarget(const string &stats, const Log
 		return BoundOrInfinity(cast, GetPostgresStatsType(type), cast_type);
 	}
 	if (CanCastPostgresStatsForValueComparison(type)) {
-		return stats + "::" + GetPostgresStatsType(type);
+		auto cast = stats + "::" + GetPostgresStatsType(type);
+		if (cast_type != StatsCastType::ORDERING) {
+			// the filter of a column checks its bounds once for all of its comparisons
+			return cast;
+		}
+		return StringUtil::Format("(CASE WHEN %s THEN %s END)", StatsCastCondition(stats, type), cast);
 	}
 	if (type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::UUID) {
 		return DuckLakeUtil::WithBinaryCollation(stats);
@@ -241,11 +259,18 @@ string PostgresMetadataManager::ListLookupCondition(const vector<Value> &values,
 	auto min_value = CastStatsToTarget(stats_alias + ".min_value", type, StatsCastType::MIN);
 	auto max_value = CastStatsToTarget(stats_alias + ".max_value", type, StatsCastType::MAX);
 	auto list_type = RequiresValueComparison(type) ? GetPostgresStatsType(type) : "VARCHAR";
+	auto searched_value = max_value;
+	if (type.IsIntegral() && TypeIsNativelySupported(type)) {
+		// a search in a BIGINT array reads few of its elements, a bound can exceed the range of its type
+		list_type = "BIGINT";
+		searched_value = StringUtil::Format("GREATEST(LEAST(%s, %d), %d)", max_value, NumericLimits<int64_t>::Maximum(),
+		                                    NumericLimits<int64_t>::Minimum());
+	}
 	// a subquery without references to the file is evaluated once
 	auto sorted_list = StringUtil::Format("ARRAY(SELECT UNNEST(ARRAY[%s]::%s[]) ORDER BY 1)",
 	                                      StringUtil::Join(constants, ", "), list_type);
 	// another writer may keep the bounds as TEXT, which Postgres before 14 does not look up in a VARCHAR array
-	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", max_value, list_type, sorted_list);
+	auto position = StringUtil::Format("WIDTH_BUCKET(CAST(%s AS %s), %s)", searched_value, list_type, sorted_list);
 	// a file that covers the first value skips the search, which walks through the elements of a text or NUMERIC array
 	return StringUtil::Format("%s BETWEEN %s AND %s OR (%s)[%s] >= %s", constants[0], min_value, max_value, sorted_list,
 	                          position, min_value);

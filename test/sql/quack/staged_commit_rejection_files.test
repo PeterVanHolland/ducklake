@@ -1,5 +1,5 @@
 # name: test/sql/quack/staged_commit_rejection_files.test
-# description: A staged commit that the commit function rejects in front of its commit loop leaves no file
+# description: A staged commit that the commit function rejects in front of its commit loop leaves no file, an internal error keeps it
 # group: [quack]
 
 require ducklake
@@ -70,3 +70,31 @@ query T
 SELECT list(i ORDER BY i) FROM dl.t
 ----
 [1, 2]
+
+# a server of DuckLake 2.0 reports an internal error behind a published commit in the words of a rejection
+statement ok
+CALL quack_query_by_name('meta', 'CREATE TEMP MACRO ducklake_commit(metadata_schema, schema_version,
+    max_retry_count := 10, retry_wait_ms := 100, retry_backoff := 1.5, files_owned_by_client := false) AS TABLE
+SELECT committed_snapshot_id, committed_schema_version, CASE WHEN committed_snapshot_id >= 0 THEN
+    error(''Server-side ducklake_commit failed with an internal error: lost '' || committed_snapshot_id)
+    END::BOOLEAN AS had_flushes
+FROM system.main.ducklake_commit(metadata_schema, schema_version, max_retry_count => max_retry_count,
+    retry_wait_ms => retry_wait_ms, retry_backoff => retry_backoff, files_owned_by_client => files_owned_by_client)')
+
+statement error
+INSERT INTO dl.t VALUES (4)
+----
+Failed to invoke server-side ducklake_commit: Server-side ducklake_commit failed with an internal error: lost
+
+query I
+SELECT count(*) - getvariable('files') FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**')
+----
+1
+
+query T
+SELECT list(i ORDER BY i) FROM dl.t
+----
+[1, 2, 4]
+
+statement ok
+CALL quack_query_by_name('meta', 'DROP MACRO TABLE ducklake_commit')

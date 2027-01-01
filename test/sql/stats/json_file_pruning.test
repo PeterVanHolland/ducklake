@@ -1,0 +1,134 @@
+# name: test/sql/stats/json_file_pruning.test
+# description: a filter prunes files by the bounds of a JSON column when the files were written for that type
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+# with autoloading, require does not load the extension
+statement ok
+LOAD json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/json_file_pruning.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/json_file_pruning',
+	DATA_INLINING_ROW_LIMIT 0)
+
+# a column created as JSON and three files written behind its creation
+statement ok
+CREATE TABLE lake.created (id INTEGER, c JSON)
+
+loop i 0 3
+
+statement ok
+INSERT INTO lake.created SELECT r, to_json(printf('k%03d', r)) FROM range({i} * 100, {i} * 100 + 100) t(r)
+
+endloop
+
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.created WHERE c = '"k150"'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query I
+SELECT id FROM lake.created WHERE c = '"k150"'
+----
+150
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM lake.created WHERE c >= '"k250"'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+query I
+SELECT count(*) FROM lake.created WHERE c >= '"k250"'
+----
+50
+
+# a renamed column keeps the pruning of the files written before the rename
+statement ok
+ALTER TABLE lake.created RENAME COLUMN c TO d
+
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.created WHERE d = '"k150"'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1.*
+
+# the files of the transaction that created the column keep out of the pruning
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE lake.same_transaction (id INTEGER, c JSON)
+
+statement ok
+INSERT INTO lake.same_transaction SELECT r, to_json(printf('k%03d', r)) FROM range(100) t(r)
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO lake.same_transaction SELECT r, to_json(printf('k%03d', r)) FROM range(100, 200) t(r)
+
+statement ok
+INSERT INTO lake.same_transaction SELECT r, to_json(printf('k%03d', r)) FROM range(200, 300) t(r)
+
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.same_transaction WHERE c = '"k250"'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+query I
+SELECT id FROM lake.same_transaction WHERE c = '"k250"'
+----
+250
+
+# a column that was changed to JSON keeps every file, also the file written behind the change
+statement ok
+CREATE TABLE lake.changed (id INTEGER, c VARCHAR)
+
+statement ok
+INSERT INTO lake.changed SELECT r, to_json(printf('k%03d', r))::VARCHAR FROM range(100) t(r)
+
+statement ok
+ALTER TABLE lake.changed ALTER c SET DATA TYPE JSON
+
+statement ok
+INSERT INTO lake.changed SELECT r, to_json(printf('k%03d', r)) FROM range(100, 200) t(r)
+
+statement ok
+INSERT INTO lake.changed SELECT r, to_json(printf('k%03d', r)) FROM range(200, 300) t(r)
+
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.changed WHERE c = '"k250"'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 3.*
+
+query I
+SELECT id FROM lake.changed WHERE c = '"k250"'
+----
+250
+
+# a registered file came with the bounds of its own types and is read
+statement ok
+COPY (SELECT 900 AS id, to_json('k900') AS d) TO '{TEST_DIR}/json_file_pruning_registered.parquet'
+
+statement ok
+CALL ducklake_add_data_files('lake', 'created', '{TEST_DIR}/json_file_pruning_registered.parquet')
+
+query II
+EXPLAIN ANALYZE SELECT id FROM lake.created WHERE d = '"k150"'
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2.*
+
+query I
+SELECT id FROM lake.created WHERE d = '"k150"' OR d = '"k900"' ORDER BY id
+----
+150
+900

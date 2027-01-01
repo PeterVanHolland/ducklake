@@ -1058,8 +1058,10 @@ public:
 	                                 const string &branch_id = "{BRANCH_ID}");
 	//! Deletes the snapshots once the caller checked the catalog version
 	virtual void DeleteSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
-	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version
-	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false);
+	//! Deletes the metadata that only the deleted snapshots referenced, once the caller checked the catalog version.
+	//! The kept data files stay, a later expiry removes them
+	virtual void CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots, bool keep_inlined_rows = false,
+	                                     const set<DataFileIndex> &kept_data_files = set<DataFileIndex>());
 	//! Deletes the versions of inlined rows that no snapshot reads any more, and their ends
 	void DeleteUnreachableInlinedRows();
 	//! Deletes the inlined deletions of unlisted files in the tables an expiry took files from, on a branch its own

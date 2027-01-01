@@ -11886,7 +11886,8 @@ void DuckLakeMetadataManager::DeleteSnapshots(const vector<DuckLakeSnapshotInfo>
 	auto result =
 	    Execute(DeleteSnapshotsSql(snapshots, catalog.SupportsBranching(), to_string(catalog.AttachedBranchId())));
 	result->ThrowIfError("Failed to delete snapshots in DuckLake: ");
-	CleanupExpiredSnapshots(snapshots, keep_inlined_rows);
+	// the transaction registers its delete files at its commit, their data files stay until then
+	CleanupExpiredSnapshots(snapshots, keep_inlined_rows, transaction.GetLocalChanges().GetFilesWithLocalDeletes());
 }
 
 //! The version rows of the branch ended on it with no snapshot of the branch left between birth and end
@@ -12120,7 +12121,8 @@ WHERE changes.changes_made LIKE '%rewrite_delete:%')" +
 }
 
 void DuckLakeMetadataManager::CleanupExpiredSnapshots(const vector<DuckLakeSnapshotInfo> &snapshots,
-                                                      bool keep_inlined_rows) {
+                                                      bool keep_inlined_rows,
+                                                      const set<DataFileIndex> &kept_data_files) {
 	unique_ptr<QueryResult> result;
 	bool row_visibility = transaction.GetCatalog().SupportsRowVisibility();
 	auto branch_id = transaction.GetCatalog().AttachedBranchId();
@@ -12206,7 +12208,12 @@ AND NOT EXISTS (
 	auto rewritten_files_filter = RewrittenFilesFilter();
 
 	auto file_events = WritesFileVisibilityEvents();
-	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter, rewritten_files_filter,
+	auto kept_files_filter = rewritten_files_filter;
+	if (!kept_data_files.empty()) {
+		// a kept file only goes with its table
+		kept_files_filter += StringUtil::Format("\nAND f.data_file_id NOT IN (%s)", GenerateIDList(kept_data_files));
+	}
+	result = Query(UnusedFilesQuery(DataFiles(), "data_file_id", table_id_filter, kept_files_filter,
 	                                FileVisibilityGuard("ducklake_file_visibility", "data_file_id"), snapshot_filter));
 	vector<TableIndex> data_file_tables;
 	auto cleanup_files = read_cleanup_files(*result, data_file_tables);

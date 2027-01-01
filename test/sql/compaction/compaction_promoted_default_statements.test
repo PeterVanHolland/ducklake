@@ -49,15 +49,15 @@ CALL disable_logging()
 
 # the rewrite of one file loads the schema version of that file alone
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
 ----
 1
 
-# no column has an initial default, so the columns are read with that schema version alone
+# neither file was written by a merge, so the rewrite asks for no types of their columns
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DISTINCT column_type%'
 ----
-1
+0
 
 # a 1.0 catalog, where a merge leaves a file in the group of its schema version
 statement ok
@@ -111,7 +111,7 @@ CALL disable_logging()
 
 # the older file stays alone, its schema version is not loaded
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
 ----
 0
 
@@ -131,7 +131,7 @@ CALL disable_logging()
 
 # neither is the schema version of a single file
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_macro%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_table tbl%'
 ----
 0
 
@@ -242,9 +242,9 @@ CALL disable_logging()
 
 # one schema change cannot give the column a second type, so nothing is asked
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DISTINCT column_type%'
 ----
-1
+0
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -262,9 +262,9 @@ CALL disable_logging()
 
 # two schema versions behind the files the column can have a second type: its types are asked once
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DISTINCT column_type%'
 ----
-2
+1
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -282,9 +282,9 @@ CALL disable_logging()
 
 # a column without a default can have a second type as well, its types are asked once
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DISTINCT column_type%'
 ----
-2
+1
 
 statement ok
 CALL truncate_duckdb_logs()
@@ -302,6 +302,6 @@ CALL disable_logging()
 
 # three can, and the merged file can hold that column: its types are asked once
 query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%ducklake_column%'
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%DISTINCT column_type%'
 ----
-2
+1

@@ -1,52 +1,10 @@
 # name: test/sql/rest/rest_macro_parameter_names.test
-# description: A create_macro request with a parameter name that CREATE MACRO refuses is answered with 400
+# description: A create_macro request that gives a parameter name twice is answered with 400, as CREATE MACRO refuses it
 # group: [rest]
 
 require json
 
 include test/template/rest_setup.test_template
-
-# a parameter without a name, in a scalar and in a table macro
-query III
-SELECT status, response->>'$.error.type', response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "s",
-"implementations": [{"sql": "1", "type": "scalar", "parameters": [{"parameter_name": "",
-"parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
-----
-400	Invalid Input	create_macro requires a parameter_name for every parameter
-
-query III
-SELECT status, response->>'$.error.type', response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "t",
-"implementations": [{"sql": "SELECT 1 AS x", "type": "table", "parameters": [{"parameter_name": "",
-"parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
-----
-400	Invalid Input	create_macro requires a parameter_name for every parameter
-
-# behind a parameter with a name, and with a default
-query III
-SELECT status, response->>'$.error.type', response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "s",
-"implementations": [{"sql": "a", "type": "scalar", "parameters": [{"parameter_name": "a",
-"parameter_type": "unknown", "default_value_type": "unknown"}, {"parameter_name": "",
-"parameter_type": "unknown", "default_value_type": "expression", "default_value": "1"}]}]}}}]}')
-----
-400	Invalid Input	create_macro requires a parameter_name for every parameter
-
-# the second implementation is checked like the first
-query III
-SELECT status, response->>'$.error.type', response->>'$.error.message'
-FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
-'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "s",
-"implementations": [{"sql": "a", "type": "scalar", "parameters": [{"parameter_name": "a",
-"parameter_type": "unknown", "default_value_type": "unknown"}]}, {"sql": "1", "type": "scalar",
-"parameters": [{"parameter_name": "a", "parameter_type": "unknown", "default_value_type": "unknown"},
-{"parameter_name": "", "parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
-----
-400	Invalid Input	create_macro requires a parameter_name for every parameter
 
 # a parameter name twice, also in another case and with defaults
 query III
@@ -110,6 +68,53 @@ query I rest_db:rest_server_con
 SELECT count(*) FROM __ducklake_metadata_rest_lake.ducklake_macro_parameters
 ----
 3
+
+# a parameter name can be empty, as in CREATE MACRO, in a scalar and in a table macro
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "s",
+"implementations": [{"sql": "1", "type": "scalar", "parameters": [{"parameter_name": "",
+"parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
+----
+200
+
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "t",
+"implementations": [{"sql": "SELECT 1 AS x", "type": "table", "parameters": [{"parameter_name": "",
+"parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
+----
+200
+
+# behind a parameter with a name, and with a default
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "s_default",
+"implementations": [{"sql": "a", "type": "scalar", "parameters": [{"parameter_name": "a",
+"parameter_type": "unknown", "default_value_type": "unknown"}, {"parameter_name": "",
+"parameter_type": "unknown", "default_value_type": "expression", "default_value": "1"}]}]}}}]}')
+----
+200
+
+# in the second implementation
+query I
+SELECT status
+FROM ducklake_rest_request('{rest_server}', 'POST', '/v1/transactions/commit',
+'{"requests": [{"create_macro": {"placeholder_id": -1, "schema_id": 0, "macro": {"macro_name": "s_second",
+"implementations": [{"sql": "a", "type": "scalar", "parameters": [{"parameter_name": "a",
+"parameter_type": "unknown", "default_value_type": "unknown"}]}, {"sql": "1", "type": "scalar",
+"parameters": [{"parameter_name": "a", "parameter_type": "unknown", "default_value_type": "unknown"},
+{"parameter_name": "", "parameter_type": "unknown", "default_value_type": "unknown"}]}]}}}]}')
+----
+200
+
+query IIIII
+SELECT dl.s(5), (SELECT x FROM dl.t(5)), dl.s_default(1), dl.s_default(1, 2), dl.s_second(1, 2)
+----
+1	1	1	1	1
 
 statement ok
 DETACH dl

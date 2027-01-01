@@ -161,6 +161,41 @@ WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
 statement ok
 CALL truncate_duckdb_logs()
 
+# neither is such a transaction when the connection that began it has left it to another one
+statement ok
+BEGIN
+
+statement ok
+FROM lake.snapshots()
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+statement ok con3
+JOIN TRANSACTION '{txid}'
+
+statement ok
+COMMIT
+
+statement error con3
+CALL lake.set_option('target_file_size', '1MB')
+----
+database is locked
+
+statement ok con3
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata')
+WHERE query LIKE '%INSERT INTO%ducklake_metadata VALUES%target_file_size%'
+----
+1
+
+statement ok
+CALL truncate_duckdb_logs()
+
 # neither is a statement that scans a table, the scan would read part of its metadata before and part after
 statement error
 SELECT * FROM ducklake_set_option('lake', 'target_file_size', '1MB'), lake.t

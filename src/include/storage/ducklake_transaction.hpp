@@ -708,6 +708,8 @@ private:
 	vector<pair<idx_t, Value>> extension_settings;
 	//! The connection that started the transaction, its metadata queries are logged against it
 	weak_ptr<ClientContext> starting_context;
+	//! Whether that connection was in autocommit, it is again once it has left a shared transaction
+	bool started_in_autocommit = false;
 	//! The base client of the starting connection, if it has one
 	weak_ptr<ClientContext> base_context;
 	//! The query the starting connection is running, else the one of its base client, if any

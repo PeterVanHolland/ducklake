@@ -873,6 +873,7 @@ DuckLakeTransaction::DuckLakeTransaction(DuckLakeCatalog &ducklake_catalog, Tran
 	auto client = context.TryGetClientContext();
 	if (client) {
 		starting_context = client->shared_from_this();
+		started_in_autocommit = client->transaction.IsAutoCommit();
 		base_context = client->base_context;
 	}
 }
@@ -1697,7 +1698,7 @@ bool DuckLakeTransaction::CanRestartMetadataTransaction(ClientContext &client_co
 	if (metadata_manager->CommitsEachStatement() || MetadataWritten()) {
 		return false;
 	}
-	if (!client_context.transaction.IsAutoCommit() || has_table_scans) {
+	if (!started_in_autocommit || !client_context.transaction.IsAutoCommit() || has_table_scans) {
 		// earlier statements and the scans of the statement would go on with newer metadata
 		return false;
 	}

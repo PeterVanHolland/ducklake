@@ -1,5 +1,5 @@
 # name: test/sql/retry/postgres_commit_connection_loss.test
-# description: a commit that loses its Postgres connection reports that and leaves no data file behind
+# description: a commit whose Postgres connection is gone runs again, one that loses it while writing reports that
 # group: [retry]
 
 require ducklake
@@ -28,6 +28,27 @@ DATA_INLINING_ROW_LIMIT 0)
 statement ok
 CREATE TABLE dl.t (i INTEGER)
 
+# a session that ends in its COMMIT has not committed when the catalog does not hold the commit, which runs again
+statement ok
+CALL postgres_execute('pg', 'CREATE SEQUENCE commit_connection_loss.commits;
+CREATE FUNCTION commit_connection_loss.end_first_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	IF nextval(''commit_connection_loss.commits'') = 1 THEN PERFORM pg_terminate_backend(pg_backend_pid()); END IF;
+	RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER end_first_commit AFTER INSERT ON commit_connection_loss.ducklake_snapshot
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION commit_connection_loss.end_first_commit()', prepare = false)
+
+statement ok
+CREATE TABLE dl.once (i INTEGER)
+
+query I
+SELECT count(*) FROM dl.once
+----
+0
+
+statement ok
+CALL postgres_execute('pg', 'DROP TRIGGER end_first_commit ON commit_connection_loss.ducklake_snapshot')
+
 statement ok
 BEGIN
 
@@ -48,9 +69,27 @@ WHERE datname = current_database() AND application_name = ''commit_connection_lo
 ----
 true
 
+# nothing of the commit was sent yet, so it runs again on a new connection
+statement ok
+COMMIT
+
+query I
+SELECT * FROM dl.t
+----
+1
+
+# a session that ends while the commit writes its snapshot ends in the next attempt too
+statement ok
+CALL postgres_execute('pg', 'CREATE FUNCTION commit_connection_loss.end_session() RETURNS trigger
+LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END $$')
+
+statement ok
+CALL postgres_execute('pg', 'CREATE TRIGGER end_session BEFORE INSERT ON commit_connection_loss.ducklake_snapshot
+FOR EACH ROW EXECUTE FUNCTION commit_connection_loss.end_session()')
+
 # the commit reports the lost connection, not the rollback that failed with it
 statement error
-COMMIT
+INSERT INTO dl.t VALUES (2)
 ----
 <REGEX>:.*Failed to commit DuckLake transaction.*(connection|server closed).*
 
@@ -58,15 +97,19 @@ COMMIT
 query I
 SELECT count(*) FROM glob('{DATA_PATH}/commit_connection_loss/**/*.parquet')
 ----
-0
+1
 
 statement ok
-INSERT INTO dl.t VALUES (2)
+CALL postgres_execute('pg', 'DROP TRIGGER end_session ON commit_connection_loss.ducklake_snapshot')
+
+statement ok
+INSERT INTO dl.t VALUES (3)
 
 query I
-SELECT * FROM dl.t
+SELECT * FROM dl.t ORDER BY i
 ----
-2
+1
+3
 
 statement ok
 DETACH dl

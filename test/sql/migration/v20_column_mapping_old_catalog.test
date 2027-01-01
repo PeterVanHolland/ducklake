@@ -1,0 +1,100 @@
+# name: test/sql/migration/v20_column_mapping_old_catalog.test
+# description: a catalog below 1.1 whose column mappings are refused is told the attach that takes it to 1.1
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+statement ok
+COPY (SELECT 42 AS i, 'x' AS s) TO '{TEST_DIR}/v20_old_mapping_added.parquet'
+
+# a 1.0 catalog with a repeated mapping_id
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_repeated.db' AS dl (DATA_PATH '{TEST_DIR}/v20_old_mapping_repeated_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/v20_old_mapping_added.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping SELECT mapping_id, 0, type FROM meta.ducklake_column_mapping
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_repeated.db' AS dl (AUTOMATIC_MIGRATION TRUE)
+----
+<REGEX>:.*appears more than once.*DUCKLAKE_VERSION '1.1' and AUTOMATIC_MIGRATION TRUE to keep using it at 1.1.*
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_repeated.db' AS dl (DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+1.1
+
+query IT
+SELECT * FROM dl.t
+----
+42	x
+
+statement ok
+DETACH dl
+
+# at 1.1 the attach needs no migration
+statement error
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_repeated.db' AS dl (AUTOMATIC_MIGRATION TRUE)
+----
+<REGEX>:.*appears more than once.*DUCKLAKE_VERSION '1.1' to keep using it without migrating.*
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_repeated.db' AS dl (DUCKLAKE_VERSION '1.1')
+
+query IT
+SELECT * FROM dl.t
+----
+42	x
+
+statement ok
+DETACH dl
+
+# a 1.0 catalog with a mapping that has no mapping_id
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_missing.db' AS dl (DATA_PATH '{TEST_DIR}/v20_old_mapping_missing_files',
+    METADATA_CATALOG 'meta', DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (i INTEGER, s VARCHAR)
+
+statement ok
+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/v20_old_mapping_added.parquet')
+
+statement ok
+INSERT INTO meta.ducklake_column_mapping VALUES (NULL, 0, 'map_by_name')
+
+statement ok
+DETACH dl
+
+statement error
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_missing.db' AS dl (AUTOMATIC_MIGRATION TRUE)
+----
+<REGEX>:.*rows without a mapping_id.*DUCKLAKE_VERSION '1.1' and AUTOMATIC_MIGRATION TRUE to keep using it at 1.1.*
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/v20_old_mapping_missing.db' AS dl (DUCKLAKE_VERSION '1.1', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT value FROM dl.options() WHERE option_name = 'version'
+----
+1.1
+
+query IT
+SELECT * FROM dl.t
+----
+42	x

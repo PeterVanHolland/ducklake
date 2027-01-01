@@ -2946,13 +2946,15 @@ static optional_idx InlinedDeletionTableId(const string &name) {
 	return table_id;
 }
 
+static const char *const V1_1_MIGRATING_ATTACH =
+    "Attach the catalog with DUCKLAKE_VERSION '1.1' and AUTOMATIC_MIGRATION TRUE";
+
 string DuckLakeMetadataManager::V2_0InlinedRowsMessage(const string &holder, idx_t table_id,
                                                        DuckLakeVersion stored_version) {
 	auto catalog_name = transaction.GetCatalog().GetName().GetIdentifierName();
 	// a catalog below 1.1 takes the steps to 1.1 first, they repair the inlined tables of older releases
-	string attach = stored_version >= DuckLakeVersion::V1_1
-	                    ? "Attach the catalog at its current version"
-	                    : "Attach the catalog with DUCKLAKE_VERSION '1.1' and AUTOMATIC_MIGRATION TRUE";
+	string attach =
+	    stored_version >= DuckLakeVersion::V1_1 ? "Attach the catalog at its current version" : V1_1_MIGRATING_ATTACH;
 	// a table is live by its open range in 1.x and by its companion once the catalog rows are converted
 	string live;
 	if (HasMetadataColumn("ducklake_table", "end_snapshot")) {
@@ -3122,7 +3124,7 @@ void DuckLakeMetadataManager::VerifyV2_0RefusingSteps(const V2_0Layout &layout, 
                                                       DuckLakeVersion stored_version) {
 	try {
 		VerifyV2_0InlinedCompanion(layout, stored_version);
-		VerifyV2_0ColumnMapping(layout.mapping);
+		VerifyV2_0ColumnMapping(layout.mapping, stored_version);
 	} catch (std::exception &) {
 		// a writer of the previous layout can commit until the first batch, its rows are flushed at that version
 		auto undo_query = V2_0RenameUndoSql(layout);
@@ -3290,7 +3292,8 @@ DROP TABLE {METADATA_CATALOG}.%s;
 	return result;
 }
 
-void DuckLakeMetadataManager::VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping) {
+void DuckLakeMetadataManager::VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping,
+                                                      DuckLakeVersion stored_version) {
 	if (mapping.has_table == mapping.has_old) {
 		// nothing to rebuild, or the rebuilt table is in place
 		return;
@@ -3305,17 +3308,19 @@ ORDER BY mapping_id NULLS FIRST LIMIT 1)",
 	invalid_mappings->ThrowIfError("Failed to read the column mappings while migrating DuckLake: ");
 	for (auto &row : *invalid_mappings) {
 		auto table_ids = row.GetValue<string>(1);
+		string attach = stored_version >= DuckLakeVersion::V1_1
+		                    ? "Attach the catalog with DUCKLAKE_VERSION '1.1' to keep using it without migrating"
+		                    : string(V1_1_MIGRATING_ATTACH) + " to keep using it at 1.1";
 		if (row.IsNull(0)) {
 			throw InvalidInputException(
 			    "Cannot migrate this DuckLake catalog: ducklake_column_mapping has rows without a mapping_id "
-			    "(table_id %s). Attach the catalog with DUCKLAKE_VERSION '1.1' to keep using it without migrating",
-			    table_ids);
+			    "(table_id %s). %s",
+			    table_ids, attach);
 		}
 		throw InvalidInputException(
 		    "Cannot migrate this DuckLake catalog: mapping_id %d appears more than once in ducklake_column_mapping "
-		    "(table_id %s), so the data files that reference it have no unique name map. Attach the catalog with "
-		    "DUCKLAKE_VERSION '1.1' to keep using it without migrating",
-		    row.GetValue<int64_t>(0), table_ids);
+		    "(table_id %s), so the data files that reference it have no unique name map. %s",
+		    row.GetValue<int64_t>(0), table_ids, attach);
 	}
 }
 

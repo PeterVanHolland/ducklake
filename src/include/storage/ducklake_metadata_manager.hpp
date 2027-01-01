@@ -1308,7 +1308,7 @@ public:
 	//! The second batch of the rebuild, which copies the renamed table into one keyed by mapping_id
 	static string V2_0ColumnMappingRebuildSql(const V2_0ColumnMapping &mapping);
 	//! Refuses the mappings the key cannot hold, a mapping_id that is NULL or appears more than once
-	void VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping);
+	void VerifyV2_0ColumnMapping(const V2_0ColumnMapping &mapping, DuckLakeVersion stored_version);
 	//! The shape of a catalog kind against the row companions, probed so an interrupted step resumes
 	struct V2_0RowCompanion {
 		string kind;

@@ -17,6 +17,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -263,11 +264,11 @@ void LocalTableChanges::AppendDeleteFiles(TableIndex table_id, const string &dat
 	entry.insert(entry.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
 }
 
-//! Cast the rows to the given types, as an ALTER COLUMN TYPE does not cast the rows that are already inlined
-static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined_data,
-                            const vector<LogicalType> &new_types) {
+//! Cast the rows to the given types, returns the original rows if their types differed
+static unique_ptr<ColumnDataCollection> CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined_data,
+                                                        const vector<LogicalType> &new_types) {
 	if (inlined_data.data->Types() == new_types) {
-		return;
+		return nullptr;
 	}
 	auto casted_data = DuckLakeInlinedData::CreateCollection(context, new_types);
 	ColumnDataAppendState append_state;
@@ -277,7 +278,48 @@ static void CastInlinedData(ClientContext &context, DuckLakeInlinedData &inlined
 		DuckLakeInlinedData::CastChunk(context, chunk, new_types, casted_chunk);
 		casted_data->Append(append_state, casted_chunk);
 	}
-	inlined_data.data = std::move(casted_data);
+	std::swap(inlined_data.data, casted_data);
+	return casted_data;
+}
+
+//! Whether the stored text of the rows preserves the values of their cast to the types
+static bool ReadsAsCast(ClientContext &context, DuckLakeMetadataManager &metadata_manager, ColumnDataCollection &rows,
+                        const vector<LogicalType> &types) {
+	if (metadata_manager.GetWrittenRowTypes(rows.Types(), types) != rows.Types()) {
+		// the catalog converts the value of a column whose text it does not keep
+		return false;
+	}
+	vector<LogicalType> text_types;
+	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+		bool is_cast = rows.Types()[col_idx] != types[col_idx];
+		// a VARIANT is not stored as its text, and a text without an offset is read in the time zone of its reader
+		if (is_cast && TypeVisitor::Contains(types[col_idx], [](const LogicalType &type) {
+			    return type.id() == LogicalTypeId::VARIANT || StatsBoundsRequireOffset(type);
+		    })) {
+			return false;
+		}
+		text_types.push_back(is_cast ? LogicalType::VARCHAR : types[col_idx]);
+	}
+	for (auto &chunk : rows.Chunks()) {
+		DataChunk cast_chunk;
+		DuckLakeInlinedData::CastChunk(context, chunk, types, cast_chunk);
+		DataChunk text_chunk;
+		DuckLakeInlinedData::CastChunk(context, chunk, text_types, text_chunk);
+		for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
+			if (text_types[col_idx] == types[col_idx]) {
+				continue;
+			}
+			Vector read(types[col_idx], chunk.size());
+			string error;
+			// the catalog cannot read a text that fails this cast either
+			if (!VectorOperations::TryCast(context, text_chunk.data[col_idx], read, chunk.size(), &error) ||
+			    VectorOperations::DistinctFrom(cast_chunk.data[col_idx], read, nullptr, chunk.size(), nullptr,
+			                                   nullptr) > 0) {
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 bool LocalTableChanges::CanInlineLocalData(ClientContext &context, DuckLakeMetadataManager &metadata_manager,
@@ -288,9 +330,35 @@ bool LocalTableChanges::CanInlineLocalData(ClientContext &context, DuckLakeMetad
 		throw InternalException("CanInlineLocalData called but no transaction-local inlined data exists");
 	}
 	auto &inlined_data = *table_changes->new_inlined_data;
+	auto &rows = *inlined_data.data;
 	// the commit casts the rows when it recomputes their stats
-	bool cast_rows = inlined_data.outdated_stats_table;
-	return metadata_manager.CanInlineRowsAs(context, *inlined_data.data, types, cast_rows);
+	if (inlined_data.outdated_stats_table && metadata_manager.CanInlineRowsAs(context, rows, types, true)) {
+		return true;
+	}
+	if (!metadata_manager.CanInlineRowsAs(context, rows, types, false)) {
+		return false;
+	}
+	return !inlined_data.outdated_stats_table || ReadsAsCast(context, metadata_manager, rows, types);
+}
+
+bool LocalTableChanges::KeepsRowsAsWritten(ClientContext &context, DuckLakeMetadataManager &metadata_manager,
+                                           TableIndex table_id, const vector<LogicalType> &types) const {
+	lock_guard<mutex> guard(lock);
+	auto table_changes = Find(table_id);
+	if (!table_changes || !table_changes->new_inlined_data) {
+		return false;
+	}
+	auto &rows = *table_changes->new_inlined_data->data;
+	if (rows.Types() == types) {
+		return false;
+	}
+	try {
+		return !metadata_manager.CanInlineRowsAs(context, rows, types, true) &&
+		       ReadsAsCast(context, metadata_manager, rows, types);
+	} catch (std::exception &) {
+		// the append casts the rows again and reports what fails
+		return false;
+	}
 }
 
 void LocalTableChanges::AppendInlinedData(ClientContext &context, TableIndex table_id,
@@ -398,7 +466,7 @@ void LocalTableChanges::SetOutdatedStatsTable(TableIndex table_id, DuckLakeTable
 	}
 }
 
-void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
+void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context, DuckLakeMetadataManager &metadata_manager) {
 	lock_guard<mutex> guard(lock);
 	for (auto &entry : changes) {
 		auto &inlined_data = entry.second.new_inlined_data;
@@ -406,8 +474,13 @@ void LocalTableChanges::RecomputeOutdatedStats(ClientContext &context) {
 			continue;
 		}
 		auto &table = *inlined_data->outdated_stats_table;
-		CastInlinedData(context, *inlined_data, table.GetColumns().GetColumnTypes());
+		auto types = table.GetColumns().GetColumnTypes();
+		auto written_rows = CastInlinedData(context, *inlined_data, types);
 		DuckLakeInlineData::RecomputeColumnStats(table, *inlined_data);
+		if (written_rows && !metadata_manager.CanInlineRowsAs(context, *inlined_data->data, types, true) &&
+		    ReadsAsCast(context, metadata_manager, *written_rows, types)) {
+			inlined_data->data = std::move(written_rows);
+		}
 	}
 }
 
@@ -1709,7 +1782,7 @@ void DuckLakeTransaction::FlushChanges(ClientContext &context) {
 		throw InvalidInputException("Cannot %s branch \"%s\", a branch is %sd in a transaction of its own", verb,
 		                            replayed_branches[0].name, verb);
 	}
-	state->local_changes.RecomputeOutdatedStats(context);
+	state->local_changes.RecomputeOutdatedStats(context, GetMetadataManager());
 	auto retry_config = DuckLakeRetryConfig::FromContext(context);
 	auto transaction_changes = GetTransactionChanges();
 	if (ducklake_catalog.OnBranch()) {
@@ -4085,6 +4158,11 @@ void DuckLakeTransaction::DeleteFromLocalInlinedData(ClientContext &context, Duc
 bool DuckLakeTransaction::CanInlineLocalData(ClientContext &context, TableIndex table_id,
                                              const vector<LogicalType> &types) {
 	return state->local_changes.CanInlineLocalData(context, GetMetadataManager(), table_id, types);
+}
+
+bool DuckLakeTransaction::KeepsRowsAsWritten(ClientContext &context, TableIndex table_id,
+                                             const vector<LogicalType> &types) {
+	return state->local_changes.KeepsRowsAsWritten(context, GetMetadataManager(), table_id, types);
 }
 
 void DuckLakeTransaction::AddColumnToLocalInlinedData(ClientContext &context, TableIndex table_id,

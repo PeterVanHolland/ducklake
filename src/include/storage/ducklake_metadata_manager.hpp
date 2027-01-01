@@ -272,6 +272,9 @@ public:
 	//! Check if the inlined data tables can store the rows in columns of the given types, cast to them or as they are
 	virtual bool CanInlineRowsAs(ClientContext &context, ColumnDataCollection &rows,
 	                             const vector<LogicalType> &column_types, bool cast_rows);
+	//! The types that rows are stored with when they are written without a cast to the given column types
+	virtual vector<LogicalType> GetWrittenRowTypes(const vector<LogicalType> &row_types,
+	                                               const vector<LogicalType> &column_types);
 	//! Check if this metadata manager supports the DuckDB Appender API for fast inserts
 	//! Returns true for DuckDB and SQLite metadata, false for Postgres and Quack
 	virtual bool SupportsAppender() const {

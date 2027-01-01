@@ -182,7 +182,7 @@ sleep 1 second
 statement error
 SELECT sum(id) FROM lake.small
 ----
-server closed the connection
+<REGEX>:.*(server closed the connection|no connection to the server).*
 
 statement ok
 ROLLBACK
@@ -203,7 +203,7 @@ sleep 1 second
 statement error
 SELECT sum(id) FROM lake.small
 ----
-server closed the connection
+<REGEX>:.*(server closed the connection|no connection to the server).*
 
 statement ok
 ROLLBACK

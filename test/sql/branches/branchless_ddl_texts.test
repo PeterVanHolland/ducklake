@@ -33,13 +33,14 @@ statement ok
 CREATE MACRO end_statements(kind) AS
     occurrences('INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT ')
 
-# the text of one that ends for branch 0 the rows the view of main holds at the commit
+# the text of one that ends for branch 0 the rows the view of main holds at the commit, a comment subtracts its ends
 statement ok
 CREATE MACRO main_end(kind, keys := '[^;]*') AS
     'INSERT INTO \S*ducklake_' || kind || '_visibility \(branch_id, [^)]*\) SELECT 0, ' || keys || ', ' ||
     't\.branch_id, t\.begin_snapshot, \d+ FROM \S+ t WHERE [^;]* AND t\.branch_id = 0 AND ' ||
-    't\.begin_snapshot <= \d+ AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.row_branch_id = ' ||
-    't\.branch_id AND vis\.row_snapshot = t\.begin_snapshot AND vis\.branch_id = 0 AND vis\.end_snapshot <= \d+\);'
+    't\.begin_snapshot <= \d+(?: AND NOT EXISTS \(SELECT 1 FROM \S+ vis WHERE [^;]* AND vis\.row_branch_id = ' ||
+    't\.branch_id AND vis\.row_snapshot = t\.begin_snapshot| EXCEPT SELECT 0, [^;]*, vis\.row_branch_id, ' ||
+    'vis\.row_snapshot, \d+ FROM \S+ vis WHERE [^;]*) AND vis\.branch_id = 0 AND vis\.end_snapshot <= \d+\)?;'
 
 # the statements with that text
 statement ok

@@ -730,8 +730,24 @@ static string KeyValues(const DuckLakeMetadataManager::RowVisibilityKind &kind, 
 	return StringUtil::Join(keys, ", ");
 }
 
+//! Subtracts the selected ends from the rows of alias t, as the tail of an end statement
+static string LiveRowsWithoutEnds(const DuckLakeBranchChain &chain,
+                                  const DuckLakeMetadataManager::RowVisibilityKind &kind, const string &end_filter) {
+	auto end_keys = StringUtil::Join(kind.key_columns, kind.key_columns.size(), ", ",
+	                                 [](const string &key) { return KeyColumn("vis", key); });
+	return StringUtil::Format(R"(%s
+EXCEPT
+SELECT {BRANCH_ID}, %s, vis.row_branch_id, vis.row_snapshot, {SNAPSHOT_ID}
+FROM {METADATA_CATALOG}.ducklake_%s_visibility vis
+WHERE %s AND %s)",
+	                          ChainView(chain, "t", kind.begin_column, "{SNAPSHOT_ID}", kind.branch_column), end_keys,
+	                          kind.kind, end_filter, ChainView(chain, "vis", "end_snapshot", "{SNAPSHOT_ID}"));
+}
+
 string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const RowVisibilityKind &kind,
-                                        const string &filter) {
+                                        const string &filter, const string &end_filter) {
+	auto live = end_filter.empty() ? RowVisibility(chain, "t", kind, "{SNAPSHOT_ID}")
+	                               : LiveRowsWithoutEnds(chain, kind, end_filter);
 	// a row born at the commit snapshot is not ended, the callers write it after the ends or leave it out
 	return StringUtil::Format(R"(INSERT INTO {METADATA_CATALOG}.ducklake_%s_visibility
     (branch_id, %s, row_branch_id, row_snapshot, end_snapshot)
@@ -740,13 +756,12 @@ FROM {METADATA_CATALOG}.%s t
 WHERE %s AND %s;
 )",
 	                          kind.kind, StringUtil::Join(kind.key_columns, ", "), KeyValues(kind, "t"),
-	                          kind.branch_column, kind.begin_column, RowTableName(kind), filter,
-	                          RowVisibility(chain, "t", kind, "{SNAPSHOT_ID}"));
+	                          kind.branch_column, kind.begin_column, RowTableName(kind), filter, live);
 }
 
-string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const string &kind_name,
-                                        const string &filter) {
-	return EndRows(chain, RowKind(kind_name), filter);
+string DuckLakeMetadataManager::EndRows(const DuckLakeBranchChain &chain, const string &kind_name, const string &filter,
+                                        const string &end_filter) {
+	return EndRows(chain, RowKind(kind_name), filter, end_filter);
 }
 
 string DuckLakeMetadataManager::DataFileTableColumns(bool with_ranges, bool with_row_group_count) {
@@ -10747,6 +10762,18 @@ string DuckLakeMetadataManager::WriteNewTableOptions(const vector<DuckLakeConfig
 	return InsertValuesSql("ducklake_metadata", values);
 }
 
+static TableIndex TagOwner(const DuckLakeTagInfo &tag) {
+	return TableIndex(tag.id);
+}
+
+static TableIndex TagOwner(const DuckLakeColumnTagInfo &tag) {
+	return tag.table_id;
+}
+
+static TableIndex TagOwner(const DuckLakeViewColumnTagInfo &tag) {
+	return tag.view_id;
+}
+
 //! The ends of the tag rows the new values overwrite, then the new version rows born at the commit snapshot
 template <class T, class OverwrittenValues, class NewValues>
 static string WriteNewColumnTagBatch(const DuckLakeBranchChain &chain, const vector<T> &new_tags, bool row_visibility,
@@ -10762,7 +10789,13 @@ static string WriteNewColumnTagBatch(const DuckLakeBranchChain &chain, const vec
 	    StringUtil::Format("\nWITH overwritten_tags(%s) AS (\nVALUES %s\n)\n", cte_columns, tags_list);
 	string batch_query;
 	if (row_visibility) {
-		batch_query = overwritten_cte + DuckLakeMetadataManager::EndRows(chain, kind, end_filter);
+		set<TableIndex> owners;
+		for (auto &tag : new_tags) {
+			owners.insert(TagOwner(tag));
+		}
+		auto &row_kind = DuckLakeMetadataManager::RowKind(kind);
+		auto owner_ends = StringUtil::Format("vis.%s IN (%s)", row_kind.key_columns[0], GenerateIDList(owners));
+		batch_query = overwritten_cte + DuckLakeMetadataManager::EndRows(chain, row_kind, end_filter, owner_ends);
 	} else {
 		batch_query = overwritten_cte + StringUtil::Format(R"(UPDATE {METADATA_CATALOG}.%s
 SET end_snapshot = {SNAPSHOT_ID}

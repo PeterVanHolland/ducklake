@@ -581,6 +581,7 @@
         "test/sql/stats/stale_record_count_commit_retry.test",
         "test/sql/stats/stale_record_count_dropped_files.test",
         "test/sql/stats/stale_record_count_equal_to_dropped_rows.test",
+        "test/sql/stats/stale_record_count_flush_and_drop.test",
         "test/sql/stats/stale_record_count_read_back_queries.test",
         "test/sql/stats/stats_exactness_inlined.test",
         "test/sql/stats/table_stats_null_totals.test",

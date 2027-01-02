@@ -48,9 +48,11 @@ CREATE MACRO call_read(query) AS CASE
     WHEN query LIKE '%del.begin_snapshot = data.begin_snapshot%' THEN 'insertions'
     WHEN query LIKE '%WITH main_results AS%' THEN 'deletions'
     WHEN query LIKE '%ducklake_table_stats%LEFT JOIN %ducklake_table_column_stats USING (table_id)%' THEN 'statistics'
+    WHEN query LIKE '%AS bounds(table_id, column_id, %' THEN 'narrow bounds'
     WHEN query LIKE '%SELECT data.data_file_id, del.delete_file_id, data.record_count,%' THEN 'delete map'
     WHEN query LIKE '%SELECT data.data_file_id, data.path AS data_path, data.path_is_relative%' THEN 'table files'
     WHEN regexp_matches(query, 'ducklake.?_inlined.?_delete.?_') THEN 'inlined deletion tables'
+    WHEN contains(query, 'transaction_isolation') THEN 'isolation level'
     ELSE query END
 
 # a call that passes, the transaction is rolled back
@@ -85,14 +87,14 @@ FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 [insertions, rewrite markers, deletions, insertions, deletions, insertions, deletions, insertions]
 
-# the reads of its delete and of its scans of the table end the seventeen reads of these kinds, none lists the branches
+# the reads of its delete and of its scans of the table end the eighteen reads of these kinds, none lists the branches
 query TII
 SELECT (list(call_read(query) ORDER BY timestamp))[-4:],
-    count(*) FILTER (WHERE call_read(query) NOT IN (query, 'inlined deletion tables')),
+    count(*) FILTER (WHERE call_read(query) NOT IN (query, 'inlined deletion tables', 'isolation level')),
     count(*) FILTER (WHERE call_read(query) = 'branch rows')
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
-[statistics, delete map, table files, table files]	17	0
+[narrow bounds, delete map, table files, table files]	18	0
 
 # no statement is of another kind, a Postgres or a Quack catalog lists its inlined deletion tables once beside them
 query II
@@ -101,6 +103,12 @@ SELECT count(*) FILTER (WHERE call_read(query) = query),
 FROM duckdb_logs_parsed('DuckLakeMetadata')
 ----
 0	true
+
+# a Postgres catalog is asked once for its isolation level, by the first comparison of bounds with files of the attach
+query I
+SELECT count(*) FILTER (WHERE call_read(query) = 'isolation level') <= 1 FROM duckdb_logs_parsed('DuckLakeMetadata')
+----
+true
 
 # the four lists of insertions are one statement, so are the three lists of deletions
 statement ok

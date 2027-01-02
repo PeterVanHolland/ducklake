@@ -38,8 +38,9 @@ CALL ducklake.set_option('parquet_row_group_size', 2048, table_name => 'many')
 statement ok
 CREATE MACRO metadata_queries() AS (SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata'))
 
+# the first use of the column statistics of a table compares its bounds with its files
 statement ok
-CREATE MACRO warm_up() AS TABLE SELECT count(*) FROM ducklake.few UNION ALL SELECT count(*) FROM ducklake.many
+CREATE MACRO warm_up() AS TABLE SELECT max(id) FROM ducklake.few UNION ALL SELECT max(id) FROM ducklake.many
 
 # inserts that write 4 and 40 files
 statement ok

@@ -1,0 +1,65 @@
+# name: test/sql/stats/stale_record_count_commit_retry.test
+# description: A retried commit that drops more rows than the stored record count of the table reads the count back
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(20)
+
+statement ok
+INSERT INTO lake.t SELECT range + 100 FROM range(20)
+
+statement ok
+CREATE TABLE lake.other (i INTEGER)
+
+# a stored count below the rows of a file
+statement ok
+UPDATE lake_meta.ducklake_table_stats SET record_count = 3
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM lake.t WHERE i < 50
+----
+20
+
+# the commit of the transaction is retried behind this commit
+statement ok con2
+INSERT INTO lake.other VALUES (1)
+
+statement ok
+COMMIT
+
+query IIII
+SELECT count(*), min(i), max(i), (SELECT count(*) FROM lake.other) FROM lake.t
+----
+20	100	119	1
+
+query I
+SELECT record_count
+FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_id)
+WHERE table_name = 't'
+----
+20

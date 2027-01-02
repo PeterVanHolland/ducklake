@@ -1,0 +1,94 @@
+# name: test/sql/stats/stale_record_count_equal_to_dropped_rows.test
+# description: A commit that drops exactly as many rows as the stored record count of the table keeps the other rows
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+# a file of twenty rows, which each statement below drops
+foreach name updated deleted merged
+
+statement ok
+CREATE TABLE lake.{name} (i INTEGER)
+
+statement ok
+INSERT INTO lake.{name} SELECT range FROM range(20)
+
+endloop
+
+# the rows that stay are in a second file, inlined, or inlined with one of them deleted
+statement ok
+INSERT INTO lake.updated SELECT range + 100 FROM range(20)
+
+statement ok
+INSERT INTO lake.deleted VALUES (100), (101), (102)
+
+statement ok
+INSERT INTO lake.merged VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM lake.merged WHERE i = 101
+
+# every table gets a stored count of twenty records, exactly the rows of its first file
+statement ok
+UPDATE lake_meta.ducklake_table_stats SET record_count = 20
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+query I
+UPDATE lake.updated SET i = i + 1 WHERE i < 50
+----
+20
+
+query III
+SELECT count(*), min(i), max(i) FROM lake.updated WHERE i >= 100
+----
+20	100	119
+
+query I
+DELETE FROM lake.deleted WHERE i < 50
+----
+20
+
+# the first rows that are written behind the drop
+statement ok
+INSERT INTO lake.deleted VALUES (1000)
+
+query III
+SELECT count(*), min(i), max(i) FROM lake.deleted WHERE i < 1000
+----
+3	100	102
+
+query I
+MERGE INTO lake.merged USING (SELECT range AS r FROM range(20)) ON i = r WHEN MATCHED THEN UPDATE SET i = i + 1
+----
+20
+
+query III
+SELECT count(*), min(i), max(i) FROM lake.merged WHERE i >= 100
+----
+2	100	102
+
+# the stored inlined rows are counted with the one that is deleted
+query II
+SELECT table_name, record_count
+FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_id)
+ORDER BY ALL
+----
+deleted	4
+merged	23
+updated	40

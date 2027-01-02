@@ -1,0 +1,104 @@
+# name: test/sql/migration/stale_record_count_after_rewrite.test
+# description: Whole-file drops on a catalog whose rewrite left the stored record count below the records of its data files
+# group: [migration]
+
+require ducklake
+
+require parquet
+
+# written by DuckDB 1.5.6: ducklake_rewrite_data_files counted the live rows only, and the flush after it wrote the
+# deleted inlined rows into its file as well
+unzip data/old_ducklake/stale_record_count.db.gz {TEST_DIR}/stale_record_count_delete.db
+
+unzip data/old_ducklake/stale_record_count.db.gz {TEST_DIR}/stale_record_count_truncate.db
+
+unzip data/old_ducklake/stale_record_count.db.gz {TEST_DIR}/stale_record_count_update.db
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/stale_record_count_delete.db' AS stale (DATA_PATH 'data/old_ducklake/stale_record_count/', OVERRIDE_DATA_PATH TRUE)
+
+# 37 live rows are counted, the two data files hold 39 records
+query II
+SELECT record_count, (SELECT sum(record_count) FROM __ducklake_metadata_stale.ducklake_data_file WHERE end_snapshot IS NULL)
+FROM __ducklake_metadata_stale.ducklake_table_stats
+----
+37	39
+
+query I
+DELETE FROM stale.t
+----
+37
+
+query III
+SELECT count(*), min(id), max(id) FROM stale.t
+----
+0	NULL	NULL
+
+query II
+SELECT record_count, file_size_bytes FROM __ducklake_metadata_stale.ducklake_table_stats
+----
+0	0
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/stale_record_count_truncate.db' AS stale2 (DATA_PATH 'data/old_ducklake/stale_record_count/', OVERRIDE_DATA_PATH TRUE)
+
+statement ok
+TRUNCATE stale2.t
+
+query II
+SELECT count(*), max(id) FROM stale2.t
+----
+0	NULL
+
+query II
+SELECT record_count, file_size_bytes FROM __ducklake_metadata_stale2.ducklake_table_stats
+----
+0	0
+
+# an UPDATE of every row writes a file, so this copy names the files of the fixture by their paths
+statement ok
+ATTACH '{TEST_DIR}/stale_record_count_update.db' AS fixture
+
+statement ok
+UPDATE fixture.ducklake_data_file
+SET path_is_relative = false, path = 'data/old_ducklake/stale_record_count/main/t/' || path
+
+statement ok
+UPDATE fixture.ducklake_delete_file
+SET path_is_relative = false, path = 'data/old_ducklake/stale_record_count/main/t/' || path
+
+statement ok
+DETACH fixture
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/stale_record_count_update.db' AS stale3 (DATA_PATH '{TEST_DIR}/stale_record_count_update_files/', OVERRIDE_DATA_PATH TRUE)
+
+query I
+UPDATE stale3.t SET k = k + 1
+----
+37
+
+query IIII
+SELECT count(*), sum(id), min(k), max(k) FROM stale3.t
+----
+37	5721	1	5
+
+query II
+SELECT record_count, (SELECT sum(record_count) FROM __ducklake_metadata_stale3.ducklake_data_file WHERE end_snapshot IS NULL)
+FROM __ducklake_metadata_stale3.ducklake_table_stats
+----
+37	37
+
+# the repaired count goes on with the next commits
+statement ok
+INSERT INTO stale3.t VALUES (2000, 0, 'new')
+
+query I
+DELETE FROM stale3.t WHERE id < 2000
+----
+37
+
+query III
+SELECT count(*), min(id), record_count FROM stale3.t, __ducklake_metadata_stale3.ducklake_table_stats GROUP BY ALL
+----
+1	2000	1

@@ -1,0 +1,45 @@
+# name: test/sql/retry/dropped_file_twice_first_attempt.test
+# description: A commit that drops the only data file of a table after another commit dropped it reports the conflict
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.t (i INTEGER)
+
+statement ok
+INSERT INTO lake.t SELECT range FROM range(20)
+
+statement ok con2
+BEGIN
+
+query I con2
+DELETE FROM lake.t
+----
+20
+
+# another connection drops the file, which leaves the table without records
+query I con3
+DELETE FROM lake.t
+----
+20
+
+# a catalog that shows that commit to the first attempt has no record left for this drop, which is no invalid input
+statement error con2
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*
+
+query I
+SELECT count(*) FROM lake.t
+----
+0

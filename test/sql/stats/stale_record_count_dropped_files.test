@@ -1,0 +1,121 @@
+# name: test/sql/stats/stale_record_count_dropped_files.test
+# description: A commit that drops more rows than the stored record count of the table reads the count back from the live data
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+# two files of twenty rows
+statement ok
+CREATE TABLE lake.partly (i INTEGER)
+
+statement ok
+INSERT INTO lake.partly SELECT range FROM range(20)
+
+statement ok
+INSERT INTO lake.partly SELECT range + 100 FROM range(20)
+
+# one file of twenty rows, emptied by each statement of the loop below
+foreach name truncated deleted updated
+
+statement ok
+CREATE TABLE lake.{name} (i INTEGER)
+
+statement ok
+INSERT INTO lake.{name} SELECT range FROM range(20)
+
+endloop
+
+# one file of twenty rows and three inlined rows, of which one is deleted
+statement ok
+CREATE TABLE lake.inlined (i INTEGER)
+
+statement ok
+INSERT INTO lake.inlined SELECT range FROM range(20)
+
+statement ok
+INSERT INTO lake.inlined VALUES (100), (101), (102)
+
+statement ok
+DELETE FROM lake.inlined WHERE i = 101
+
+# every table gets a stored count of three records, below the rows of its file
+statement ok
+UPDATE lake_meta.ducklake_table_stats SET record_count = 3
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+# the first file is dropped, the second stays
+query I
+DELETE FROM lake.partly WHERE i < 50
+----
+20
+
+query IIII
+SELECT count(*), min(i), max(i), sum(i) FROM lake.partly
+----
+20	100	119	2190
+
+statement ok
+TRUNCATE lake.truncated
+
+query I
+DELETE FROM lake.deleted
+----
+20
+
+# the file is dropped and a new one is written
+query I
+UPDATE lake.updated SET i = i + 1
+----
+20
+
+query III
+SELECT count(*), min(i), max(i) FROM lake.updated
+----
+20	1	20
+
+query I
+DELETE FROM lake.inlined WHERE i < 50
+----
+20
+
+query III
+SELECT count(*), min(i), max(i) FROM lake.inlined
+----
+2	100	102
+
+# the stored inlined rows are counted with the one that is deleted
+query II
+SELECT table_name, record_count
+FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_id)
+ORDER BY ALL
+----
+deleted	0
+inlined	3
+partly	20
+truncated	0
+updated	20
+
+foreach name truncated deleted
+
+query II
+SELECT count(*), max(i) FROM lake.{name}
+----
+0	NULL
+
+endloop

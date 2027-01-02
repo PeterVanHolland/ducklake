@@ -1,0 +1,87 @@
+# name: test/sql/stats/stale_record_count_flush_and_drop.test
+# description: A commit that flushes inlined rows and drops a file, with a stored record count that is right or too low
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+# five inlined rows and a file of forty rows, the stored count is below the rows of the file, exactly them, or right
+foreach stored 3 40 45
+
+statement ok
+CREATE TABLE lake.t_{stored} (i BIGINT)
+
+statement ok
+INSERT INTO lake.t_{stored} VALUES (1000), (1001), (1002), (1003), (1004)
+
+statement ok
+INSERT INTO lake.t_{stored} SELECT 100 + range FROM range(40)
+
+statement ok
+UPDATE lake_meta.ducklake_table_stats SET record_count = {stored}
+WHERE table_id IN (SELECT table_id FROM lake_meta.ducklake_table WHERE table_name = 't_{stored}')
+
+endloop
+
+statement ok
+DETACH lake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake
+(DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'lake_meta', DATA_INLINING_ROW_LIMIT 10)
+
+foreach stored 3 40 45
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('lake', table_name => 't_{stored}')
+
+statement ok
+DELETE FROM lake.t_{stored} WHERE i < 200
+
+statement ok
+COMMIT
+
+query I
+SELECT record_count
+FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_id)
+WHERE table_name = 't_{stored}'
+----
+5
+
+statement ok
+INSERT INTO lake.t_{stored} SELECT 3000 + range FROM range(50)
+
+query I
+SELECT record_count
+FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_id)
+WHERE table_name = 't_{stored}'
+----
+55
+
+query I
+SELECT count(*) FROM lake.t_{stored} WHERE i < 2000
+----
+5
+
+# a sorted copy holds the rows of the table
+statement ok
+CREATE TABLE lake.sorted_{stored} AS SELECT i FROM lake.t_{stored} ORDER BY i
+
+query III
+SELECT count(*), count(DISTINCT i), list(i ORDER BY i) FILTER (WHERE i < 3000) FROM lake.sorted_{stored}
+----
+55	55	[1000, 1001, 1002, 1003, 1004]
+
+endloop

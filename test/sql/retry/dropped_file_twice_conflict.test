@@ -1,0 +1,67 @@
+# name: test/sql/retry/dropped_file_twice_conflict.test
+# description: A commit that drops a data file another transaction dropped already reports the conflict
+# group: [retry]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS lake (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE lake.acc (id INTEGER, bal INTEGER, note VARCHAR)
+
+statement ok
+INSERT INTO lake.acc SELECT range + 1, 100, 'init' FROM range(8)
+
+# a file of one row
+statement ok con2
+INSERT INTO lake.acc (id, bal) VALUES (1003, 0)
+
+statement ok con2
+BEGIN
+
+statement ok con2
+UPDATE lake.acc SET bal = bal - 19 WHERE id = 6
+
+statement ok con2
+UPDATE lake.acc SET bal = bal + 19 WHERE id = 2
+
+# another connection drops the file of one row
+statement ok con3
+DELETE FROM lake.acc WHERE bal = 0 AND id > 1000 AND id % 2 = 1
+
+statement ok con2
+MERGE INTO lake.acc USING (VALUES (3, -29), (4, 29)) v(vid, d) ON lake.acc.id = v.vid WHEN MATCHED THEN UPDATE SET bal = bal + d
+
+statement ok con2
+MERGE INTO lake.acc USING (VALUES (5, -15), (1, 15)) v(vid, d) ON lake.acc.id = v.vid WHEN MATCHED THEN UPDATE SET bal = bal + d
+
+statement ok con2
+UPDATE lake.acc SET bal = bal - 16 WHERE id = 8
+
+statement ok con2
+UPDATE lake.acc SET bal = bal + 16 WHERE id = 7
+
+# the transaction drops the same file, its snapshot still has it
+statement ok con2
+DELETE FROM lake.acc WHERE bal = 0 AND id > 1000 AND id % 2 = 1
+
+statement ok con1
+INSERT INTO lake.acc (id, bal) VALUES (1006, 0)
+
+# both dropped the file of one row, the commit of the transaction reports that as a conflict
+statement error con2
+COMMIT
+----
+<REGEX>:.*Transaction conflict.*
+
+query II
+SELECT count(*), sum(bal) FROM lake.acc
+----
+9	800

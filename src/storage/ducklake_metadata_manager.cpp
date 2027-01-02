@@ -4811,7 +4811,7 @@ string DuckLakeMetadataManager::InlinedValuesExceedBounds(const string &column, 
 		exceeds("MAX", ">", bound.max);
 	}
 	if (bound.no_null) {
-		result += StringUtil::Format(" OR COUNT(%s) < COUNT(*)", column);
+		result += StringUtil::Format("%sCOUNT(%s) < COUNT(*)", result.empty() ? "" : " OR ", column);
 	}
 	return result;
 }
@@ -4841,7 +4841,8 @@ DuckLakeMetadataManager::GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snaps
 		vector<InlinedBoundCheck> checks;
 		vector<Identifier> columns;
 		for (auto &bound : bounds) {
-			// only a top-level column of the same type whose values DuckDB orders like its bounds
+			// only a top-level column, a bound also needs the same type and values that DuckDB orders like it
+			bool has_bound = bound.has_min || bound.has_max;
 			bool comparable = RequiresValueComparison(bound.type) || BoundsOrderedAsText(bound.type);
 			auto check = InlinedBoundCheck::UNKNOWN;
 			if (schema_table) {
@@ -4851,8 +4852,11 @@ DuckLakeMetadataManager::GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snaps
 						continue;
 					}
 					check = InlinedBoundCheck::UNKNOWN;
-					if (comparable && field->Type() == bound.type) {
-						auto column = CastColumnToTarget(SQLIdentifier::ToString(field->Name()), bound.type);
+					if (!has_bound || (comparable && field->Type() == bound.type)) {
+						auto column = SQLIdentifier::ToString(field->Name());
+						if (has_bound) {
+							column = CastColumnToTarget(column, bound.type);
+						}
 						select_list += ", " + InlinedValuesExceedBounds(column, bound);
 						columns.push_back(field->Name());
 						check = InlinedBoundCheck::COMPARED;

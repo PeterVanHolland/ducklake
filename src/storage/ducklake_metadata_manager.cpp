@@ -8150,13 +8150,124 @@ string DuckLakeMetadataManager::WriteNewInlinedData(ClientContext &context, Duck
 			continue;
 		}
 		const bool has_preserved_row_ids = entry.data->HasPreservedRowIds();
-		auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(context, transaction, *entry.data->data);
-		batch_query +=
-		    FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved_row_ids,
-		                            has_preserved_row_ids ? &entry.data->row_ids : nullptr, cells_per_row,
-		                            transaction.GetCatalog().SupportsRowVisibility(), commit_snapshot.branch_id);
+		auto row_ids = has_preserved_row_ids ? &entry.data->row_ids : nullptr;
+		auto row_visibility = transaction.GetCatalog().SupportsRowVisibility();
+		vector<DuckLakeInlinedColumnChunk> chunks;
+		if (InlinesRowsAsColumnLists() && InlinedDataToColumnChunks(context, transaction, *entry.data->data, chunks)) {
+			batch_query += FormatInlinedColumnsInsert(inlined_table_name, entry.row_id_start, row_ids, chunks,
+			                                          row_visibility, commit_snapshot.branch_id);
+		} else {
+			auto cells_per_row = DuckLakeUtil::InlinedDataToSQL(context, transaction, *entry.data->data);
+			batch_query += FormatInlinedDataInsert(inlined_table_name, entry.row_id_start, has_preserved_row_ids,
+			                                       row_ids, cells_per_row, row_visibility, commit_snapshot.branch_id);
+		}
 	}
 	return batch_query;
+}
+
+//! The id of an inlined row, which is new unless the row keeps the id of a committed row
+static int64_t InlinedRowId(const vector<int64_t> *row_ids, idx_t row, idx_t &next_row_id) {
+	if (row_ids && !DuckLakeConstants::IsTransactionLocalRowId((*row_ids)[row])) {
+		return (*row_ids)[row];
+	}
+	return static_cast<int64_t>(next_row_id++);
+}
+
+//! The columns of inlined rows, the birth branch follows the cells from 2.0 on, the NULL end precedes them before
+static string InlinedRowColumns(const string &row_id, const string &cells, bool row_visibility, idx_t branch_id) {
+	if (row_visibility) {
+		return StringUtil::Format("%s, {SNAPSHOT_ID}, %s, %d", row_id, cells, branch_id);
+	}
+	return StringUtil::Format("%s, {SNAPSHOT_ID}, NULL, %s", row_id, cells);
+}
+
+bool DuckLakeMetadataManager::InlinedDataToColumnChunks(ClientContext &context, DuckLakeTransaction &transaction,
+                                                        ColumnDataCollection &data,
+                                                        vector<DuckLakeInlinedColumnChunk> &chunks) {
+	auto &metadata_manager = transaction.GetMetadataManager();
+	vector<string> cast_types;
+	for (auto &type : data.Types()) {
+		string cast_type;
+		if (!DuckLakeUtil::GetInlinedListCast(type, cast_type)) {
+			return false;
+		}
+		cast_types.push_back(std::move(cast_type));
+	}
+	vector<string> lists(cast_types.size());
+	idx_t row_count = 0;
+	idx_t length = 0;
+	auto add_chunk = [&]() {
+		DuckLakeInlinedColumnChunk result;
+		result.row_count = row_count;
+		for (idx_t c = 0; c < lists.size(); c++) {
+			// a value arrives in its own type, whatever the type of the column it is inserted into
+			auto list = "[" + lists[c] + "]";
+			result.columns.push_back(cast_types[c].empty() ? list : "CAST(" + list + " AS " + cast_types[c] + "[])");
+			lists[c].clear();
+		}
+		chunks.push_back(std::move(result));
+		row_count = 0;
+		length = 0;
+	};
+	for (auto &chunk : data.Chunks()) {
+		for (idx_t r = 0; r < chunk.size(); r++) {
+			for (idx_t c = 0; c < lists.size(); c++) {
+				auto cell = DuckLakeUtil::InlinedListCell(metadata_manager, context, chunk.GetValue(c, r),
+				                                          !cast_types[c].empty());
+				if (row_count > 0) {
+					lists[c] += ", ";
+				}
+				lists[c] += cell;
+				length += cell.size() + 2;
+			}
+			row_count++;
+			if (length >= MAX_VALUES_LIST_LENGTH) {
+				add_chunk();
+			}
+		}
+	}
+	if (row_count > 0) {
+		add_chunk();
+	}
+	return true;
+}
+
+string DuckLakeMetadataManager::FormatInlinedColumnsInsert(const Identifier &inlined_table_name, idx_t row_id_start,
+                                                           const vector<int64_t> *row_ids,
+                                                           const vector<DuckLakeInlinedColumnChunk> &chunks,
+                                                           bool row_visibility, idx_t branch_id) {
+	string result;
+	auto table_name = SQLIdentifier::ToString(inlined_table_name);
+	idx_t row_id = row_id_start;
+	idx_t row = 0;
+	for (auto &chunk : chunks) {
+		string chunk_row_ids;
+		if (row_ids) {
+			for (idx_t i = 0; i < chunk.row_count; i++) {
+				chunk_row_ids += (i > 0 ? ", " : "[") + to_string(InlinedRowId(row_ids, row++, row_id));
+			}
+			chunk_row_ids += "]";
+		} else {
+			chunk_row_ids = StringUtil::Format("range(%llu, %llu)", row_id, row_id + chunk.row_count);
+			row_id += chunk.row_count;
+		}
+		string lists;
+		string cells;
+		string lengths;
+		for (idx_t c = 0; c < chunk.columns.size(); c++) {
+			auto name = "l" + to_string(c);
+			lists += (c > 0 ? ", " : "") + chunk.columns[c] + " AS " + name;
+			cells += (c > 0 ? ", unnest(" : "unnest(") + name + ")";
+			lengths += (c > 0 ? " AND len(" : "len(") + name + ") = " + to_string(chunk.row_count);
+		}
+		auto columns = InlinedRowColumns("unnest(" + chunk_row_ids + ")", cells, row_visibility, branch_id);
+		// a list of another length than the row ids would pad the rows with NULL
+		result += StringUtil::Format(
+		    "INSERT INTO {METADATA_CATALOG}.%s SELECT %s FROM (SELECT %s) WHERE CASE WHEN %s THEN true ELSE "
+		    "error('The column lists of inlined rows do not have their row count') END;",
+		    table_name, columns, lists, lengths);
+	}
+	return result;
 }
 
 //! Parsing a statement takes memory proportional to its length, so large VALUES lists are split over statements
@@ -8171,21 +8282,9 @@ string DuckLakeMetadataManager::FormatInlinedDataInsert(const Identifier &inline
 	vector<string> tuples;
 	tuples.reserve(cells_per_row.size());
 	for (idx_t i = 0; i < cells_per_row.size(); i++) {
-		int64_t emit_rid;
-		if (has_preserved_row_ids) {
-			int64_t staged_rid = (*row_ids)[i];
-			emit_rid =
-			    DuckLakeConstants::IsTransactionLocalRowId(staged_rid) ? static_cast<int64_t>(row_id++) : staged_rid;
-		} else {
-			emit_rid = static_cast<int64_t>(row_id++);
-		}
-		// the birth branch follows the cells from 2.0 on, the NULL end precedes them before
-		if (row_visibility) {
-			tuples.push_back(
-			    StringUtil::Format("(%lld, {SNAPSHOT_ID}, %s, %d)", emit_rid, cells_per_row[i], branch_id));
-		} else {
-			tuples.push_back(StringUtil::Format("(%lld, {SNAPSHOT_ID}, NULL, %s)", emit_rid, cells_per_row[i]));
-		}
+		auto emit_rid = InlinedRowId(has_preserved_row_ids ? row_ids : nullptr, i, row_id);
+		auto columns = InlinedRowColumns(to_string(emit_rid), cells_per_row[i], row_visibility, branch_id);
+		tuples.push_back("(" + columns + ")");
 	}
 	return InsertValuesSql(SQLIdentifier::ToString(inlined_table_name), tuples);
 }

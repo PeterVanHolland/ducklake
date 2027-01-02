@@ -104,6 +104,15 @@ string DuckLakeUtil::StatsToString(const string &text) {
 	return SQLString::ToString(text);
 }
 
+//! The text a value is cast from, an interval as its months, days and microseconds
+static string CastText(const Value &value) {
+	if (value.type().id() != LogicalTypeId::INTERVAL) {
+		return value.ToString();
+	}
+	auto interval = IntervalValue::Get(value);
+	return StringUtil::Format("%d months %d days %lld microseconds", interval.months, interval.days, interval.micros);
+}
+
 static string EscapeVarcharForSQL(const string &str_val) {
 	string ret;
 	bool concat = false;
@@ -147,16 +156,12 @@ static string ToSQLString(DuckLakeMetadataManager &metadata_manager, const Value
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::BLOB:
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::INTERVAL:
 		// ANSI CAST(value AS type) instead of the PostgreSQL-flavored
 		// `'value'::type` operator: SQLite's parser rejects `::` outright,
 		// which breaks SQLite-backed metadata backends that ship these
 		// inlined-INSERT batches directly to SQLite.
-		return StringUtil::Format("CAST('%s' AS %s)", value.ToString(), value_type);
-	case LogicalTypeId::INTERVAL: {
-		auto interval = IntervalValue::Get(value);
-		return StringUtil::Format("CAST('%d months %d days %lld microseconds' AS %s)", interval.months, interval.days,
-		                          interval.micros, value_type);
-	}
+		return StringUtil::Format("CAST('%s' AS %s)", CastText(value), value_type);
 	case LogicalTypeId::VARCHAR:
 	case LogicalTypeId::ENUM:
 		return EscapeVarcharForSQL(value.ToString());
@@ -230,6 +235,38 @@ string DuckLakeUtil::ValueToSQL(DuckLakeMetadataManager &metadata_manager, Clien
 		return result;
 	}
 	return SQLString::ToString(result);
+}
+
+bool DuckLakeUtil::GetInlinedListCast(const LogicalType &type, string &cast_type) {
+	if (type.HasAlias()) {
+		// the values are written as strings
+		return true;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::ENUM:
+		return true;
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::INTERVAL:
+		break;
+	default:
+		if (!type.IsNumeric() && !type.IsTemporal()) {
+			return false;
+		}
+	}
+	// a list of literals would unify their types before the insert casts them
+	cast_type = type.ToString();
+	return true;
+}
+
+string DuckLakeUtil::InlinedListCell(DuckLakeMetadataManager &metadata_manager, ClientContext &context,
+                                     const Value &val, bool as_text) {
+	if (!as_text || val.IsNull()) {
+		return ValueToSQL(metadata_manager, context, val);
+	}
+	return SQLString::ToString(CastText(val));
 }
 
 void DuckLakeUtil::EnsureDirectoryExists(FileSystem &fs, const string &data_path) {

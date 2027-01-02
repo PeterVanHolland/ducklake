@@ -34,6 +34,7 @@ public:
 	void SetRetryConfigOverride(const DuckLakeRetryConfig &retry_config);
 	//! The staged files belong to the client of a server that passed on the commit, which removes them itself
 	void SetFilesOwnedByClient(bool files_owned_by_client);
+	void SetStagedInlinedColumns(bool staged_inlined_columns);
 	//! What is known about the publication of the commit, also after it failed
 	DuckLakeCommitOutcome GetCommitOutcome() const {
 		return state ? state->commit_outcome : DuckLakeCommitOutcome::NOT_PUBLISHED;
@@ -102,6 +103,7 @@ private:
 	Connection fresh_conn;
 	DuckLakeRetryConfig retry_config;
 	bool files_owned_by_client = false;
+	bool staged_inlined_columns = false;
 
 	DuckLakeNameMapSet new_name_maps;
 	unique_ptr<DuckLakeTransactionState> state;
@@ -121,6 +123,8 @@ private:
 	map<TableIndex, vector<string>> staged_inlined_tuples;
 	//! Parallel row_ids for update-inlining; empty if !HasPreservedRowIds.
 	map<TableIndex, vector<int64_t>> staged_inlined_row_ids;
+	//! Column lists for tables without staged tuples
+	map<TableIndex, vector<DuckLakeInlinedColumnChunk>> staged_inlined_chunks;
 	//! Cache of inlined_table_name lookups across the commit retry loop.
 	map<idx_t, Identifier> inlined_table_name_cache;
 	//! Delete files attached to transaction-local data files.

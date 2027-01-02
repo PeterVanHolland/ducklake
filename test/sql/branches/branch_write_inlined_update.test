@@ -188,9 +188,12 @@ SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
            WHEN 'sqlite' THEN in_batch = 0 AND behind_batch = 1
            WHEN 'postgres' THEN in_batch = 1 AND behind_batch = 0 AND before_end
            WHEN 'quack' THEN in_batch = 1 AND behind_batch = 0 AND before_end END
-FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, 4, 401, 1)')
+FROM (SELECT count(*) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, 4, 401, 1)'
+                              OR statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT unnest([20]), 4, %'
+                              AND statement LIKE '%, unnest(l0), 1 FROM (SELECT CAST([''401''] AS INTEGER[]) AS l0) %')
                  AS in_batch,
-             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, %')
+             min(position) FILTER (WHERE statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1% VALUES (20, %'
+                                   OR statement LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT unnest([20]), %')
                  < min(position) FILTER (WHERE statement LIKE '%deleted_row_list%') AS before_end
       FROM batch_statements('dev', 2)),
      (SELECT count(*) FILTER (WHERE query LIKE 'INSERT INTO %ducklake_inlined_data_1_2_1 SELECT %'

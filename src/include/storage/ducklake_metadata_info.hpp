@@ -199,6 +199,12 @@ struct DuckLakeInlinedDataInfo {
 	optional_ptr<DuckLakeInlinedData> data;
 };
 
+//! Inlined rows as one list literal per column
+struct DuckLakeInlinedColumnChunk {
+	idx_t row_count = 0;
+	vector<string> columns;
+};
+
 struct DuckLakeDeletedInlinedDataInfo {
 	TableIndex table_id;
 	Identifier table_name;

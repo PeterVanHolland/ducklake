@@ -1,0 +1,344 @@
+# name: test/sql/quack/inlined_rows_column_lists.test
+# description: A Quack catalog gets inlined rows as one list per column, from the staged commit and the client
+# group: [quack]
+
+require ducklake
+
+require parquet
+
+require-env DUCKLAKE_CONNECTION quack:localhost:19999
+
+require quack
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files',
+    DATA_INLINING_ROW_LIMIT 100000)
+
+statement ok
+CREATE TABLE dl.t (a BIGINT, s VARCHAR, d DOUBLE, f FLOAT, x DECIMAL(18,3), dt DATE, ts TIMESTAMP, u UHUGEINT,
+    b BLOB, iv INTERVAL)
+
+statement ok
+CREATE TABLE dl.n (a BIGINT, st STRUCT(x INTEGER))
+
+# the forms in which the commits since the last log truncation sent their inlined rows
+statement ok
+CREATE MACRO inlined_forms() AS TABLE
+SELECT coalesce(sum(len(string_split(query, 'ducklake_staged_inlined_columns VALUES')) - 1), 0) AS staged_lists,
+    coalesce(sum(len(string_split(query, 'ducklake_staged_inlined_row VALUES')) - 1), 0) AS staged_tuples,
+    coalesce(sum(len(string_split(query, 'SELECT unnest(')) - 1), 0) AS client_lists,
+    coalesce(sum(len(regexp_extract_all(query, 'ducklake_inlined_data_[0-9_]+ VALUES'))), 0) AS client_values,
+    count(*) FILTER (contains(query, 'staged_inlined_columns => true')) AS told_server
+FROM duckdb_logs_parsed('DuckLakeMetadata')
+
+statement ok
+CREATE TEMP TABLE src AS
+SELECT range AS a, concat('it''s value ', range) AS s, range / 7 AS d, (range / 3)::FLOAT AS f,
+    (range * 1.125)::DECIMAL(18,3) AS x, DATE '2020-01-01' + (range % 1000)::INTEGER AS dt,
+    TIMESTAMP '2020-01-01 00:00:00' + to_microseconds(range * 1000001) AS ts,
+    CASE range % 3 WHEN 0 THEN range::UHUGEINT WHEN 1 THEN 100000000000000000000000000000::UHUGEINT + range::UHUGEINT
+        ELSE 340282366920938463463374607431768211455::UHUGEINT - range::UHUGEINT END AS u,
+    encode(concat('b''', range)) AS b, to_days((range % 50)::INTEGER) + to_microseconds(range) AS iv
+FROM range(1, 20001)
+
+statement ok
+CREATE TEMP TABLE special (a BIGINT, s VARCHAR, d DOUBLE, f FLOAT, x DECIMAL(18,3), dt DATE, ts TIMESTAMP, u UHUGEINT,
+    b BLOB, iv INTERVAL)
+
+statement ok
+INSERT INTO special VALUES
+    (-1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+    (-2, concat('a', chr(0), 'b'), 'inf', '-inf', -999999999999999.999, '0001-01-01', '0001-01-01 00:00:00', 0,
+     '\x00\x27\x5C\xFF', INTERVAL '1 year 2 months 3 days 04:05:06.789'),
+    (-3, '', 'nan', 'nan', 999999999999999.999, '9999-12-31', '9999-12-31 23:59:59.999999',
+     340282366920938463463374607431768211455, '', INTERVAL '0' DAY),
+    (-4, '{SNAPSHOT_ID} "quoted" ''text''', '-0.0', '-0.0', 0.001, '1970-01-01', '1969-12-31 23:59:59.999999',
+     170141183460469231731687303715884105728, 'x', INTERVAL '1' MICROSECOND),
+    (-5, 'NULL', 0.30000000000000004, 16777217, 0.100, NULL, NULL, 18446744073709551616, NULL, NULL),
+    (-6, 'ünïcödé 🦆', 1.7976931348623157e+308, 3.4028235e+38, -0.001, NULL, NULL, 1, NULL, NULL),
+    (-7, repeat('long ', 20000), 5e-324, 1e-45, 0, NULL, NULL, 2, NULL, NULL)
+
+statement ok
+INSERT INTO dl.t SELECT 0, 'first', 0, 0, 0, NULL, NULL, 0, NULL, NULL
+
+statement ok
+INSERT INTO dl.n VALUES (0, {'x': 0})
+
+# a commit of inserts alone is staged, with a few statements of lists in place of one tuple per row
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO dl.t FROM src
+
+statement ok
+CALL disable_logging()
+
+query IIIII
+SELECT staged_lists BETWEEN 20 AND 99, staged_tuples, client_lists, client_values, told_server FROM inlined_forms()
+----
+true	0	0	0	1
+
+statement ok
+INSERT INTO dl.t FROM special
+
+# the rows are the ones of the source
+query I
+SELECT count(*) FROM (FROM dl.t WHERE a > 0 EXCEPT FROM src)
+----
+0
+
+query I
+SELECT count(*) FROM (FROM src EXCEPT FROM dl.t)
+----
+0
+
+query I
+SELECT count(*) FROM (FROM special EXCEPT FROM dl.t)
+----
+0
+
+query IIIIII
+SELECT count(*), count(DISTINCT rowid), min(rowid), max(rowid), count(*) FILTER (a > 0 AND rowid <> a), sum(a)
+FROM dl.t
+----
+20008	20008	0	20007	0	200009972
+
+query IIIIII
+SELECT a, d::VARCHAR, f::VARCHAR, signbit(d), signbit(f), s FROM dl.t WHERE a IN (-4, -2) ORDER BY a
+----
+-4	-0.0	-0.0	true	true	{SNAPSHOT_ID} "quoted" 'text'
+-2	inf	-inf	false	true	a\0b
+
+query IIII
+SELECT a, u, b, iv FROM dl.t WHERE a IN (-4, -3, -2, 2, 4) ORDER BY a
+----
+-4	170141183460469231731687303715884105728	x	00:00:00.000001
+-3	340282366920938463463374607431768211455	(empty)	00:00:00
+-2	0	\x00\x27\x5C\xFF	1 year 2 months 3 days 04:05:06.789
+2	340282366920938463463374607431768211453	b\x272	2 days 00:00:00.000002
+4	100000000000000000000000000004	b\x274	4 days 00:00:00.000004
+
+# a table with a nested column keeps the tuples
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO dl.n SELECT range, {'x': range} FROM range(1, 100)
+
+statement ok
+CALL disable_logging()
+
+query IIIII
+FROM inlined_forms()
+----
+0	1	0	0	1
+
+statement ok
+UPDATE dl.n SET a = a + 1000 WHERE a < 10
+
+query IIII
+SELECT count(*), sum(a), sum(st.x), count(*) FILTER (rowid <> st.x) FROM dl.n
+----
+100	14950	4950	0
+
+# updated rows keep their row ids in the lists, the rows a transaction inserted and updated get new ones
+statement ok
+SET VARIABLE before_update = (SELECT max(snapshot_id) FROM dl.snapshots())
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+UPDATE dl.t SET s = 'updated' WHERE a % 4 = 0 AND a > 0
+
+statement ok
+CALL disable_logging()
+
+query IIIII
+SELECT staged_lists BETWEEN 2 AND 99, staged_tuples, client_lists, client_values, told_server FROM inlined_forms()
+----
+true	0	0	0	1
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO dl.t SELECT a + 100000, s, d, f, x, dt, ts, u, b, iv FROM src WHERE a <= 10
+
+statement ok
+UPDATE dl.t SET s = 'local' WHERE a > 100000 OR a = 1
+
+statement ok
+COMMIT
+
+query IIIIIII
+SELECT count(*), count(DISTINCT rowid), max(rowid), count(*) FILTER (a BETWEEN 1 AND 20000 AND rowid <> a),
+    count(*) FILTER (s = 'updated'), count(*) FILTER (s = 'local'), min(rowid) FILTER (a > 100000)
+FROM dl.t
+----
+20018	20018	20017	0	5000	11	20008
+
+query I
+SELECT count(*) FROM (SELECT * EXCLUDE (s) FROM dl.t WHERE a BETWEEN 1 AND 20000 EXCEPT SELECT * EXCLUDE (s) FROM src)
+----
+0
+
+query II
+SELECT count(*), count(*) FILTER (s = 'updated') FROM dl.t AT (VERSION => getvariable('before_update'))
+----
+20008	0
+
+# a commit that creates the table sends its rows from the client, as lists too
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+CREATE TABLE dl.c AS FROM dl.t
+
+statement ok
+CREATE TABLE dl.cn AS FROM dl.n
+
+statement ok
+CALL disable_logging()
+
+query IIIII
+SELECT staged_lists, staged_tuples, client_lists BETWEEN 20 AND 99, client_values, told_server FROM inlined_forms()
+----
+0	0	true	1	0
+
+query II
+SELECT (SELECT count(*) FROM (FROM dl.c EXCEPT FROM dl.t)), (SELECT count(*) FROM (FROM dl.t EXCEPT FROM dl.c))
+----
+0	0
+
+query IIII
+SELECT count(*), count(*) FILTER (signbit(d)), count(*) FILTER (isnan(f)), (SELECT count(*) FROM dl.cn) FROM dl.c
+----
+20018	1	1	100
+
+query I
+SELECT count(*) FROM ducklake_list_files('dl', 'c')
+----
+0
+
+# the rows of a branch go through the client and carry its id
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', BRANCH 'dev',
+    DATA_INLINING_ROW_LIMIT 100000)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO dev.t SELECT a + 200000, s, d, f, x, dt, ts, u, b, iv FROM src
+
+statement ok
+CALL disable_logging()
+
+query IIIII
+SELECT staged_lists, staged_tuples, client_lists BETWEEN 2 AND 99, client_values, told_server FROM inlined_forms()
+----
+0	0	true	0	0
+
+query III
+SELECT (SELECT count(*) FROM dev.t), (SELECT count(*) FROM dl.t), (SELECT count(*) FROM dev.t WHERE a > 200000)
+----
+40018	20018	20000
+
+query I
+SELECT count(*) FROM (SELECT a - 200000, s, d, f, x, dt, ts, u, b, iv FROM dev.t WHERE a > 200000 EXCEPT FROM src)
+----
+0
+
+# a catalog of the 1.1 layout has the end of a row in front of its cells
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_old_files',
+    METADATA_SCHEMA 'old', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 100000)
+
+statement ok
+CREATE TABLE old.t (a BIGINT, s VARCHAR, d DOUBLE)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+INSERT INTO old.t SELECT a, s, d FROM src WHERE a <= 3000
+
+statement ok
+UPDATE old.t SET s = 'updated' WHERE a % 4 = 0
+
+statement ok
+CREATE TABLE old.c AS FROM old.t
+
+statement ok
+CALL disable_logging()
+
+query IIIII
+SELECT staged_lists BETWEEN 2 AND 99, staged_tuples, client_lists BETWEEN 1 AND 99, client_values, told_server
+FROM inlined_forms()
+----
+true	0	true	0	2
+
+query IIIII
+SELECT count(*), count(DISTINCT rowid), count(*) FILTER (rowid <> a - 1), count(*) FILTER (s = 'updated'),
+    (SELECT count(*) FROM (FROM old.c EXCEPT FROM old.t))
+FROM old.t
+----
+3000	3000	0	750	0
+
+query I
+SELECT count(*) FROM (SELECT a, d FROM old.c EXCEPT SELECT a, d FROM src)
+----
+0
+
+# a value arrives in its own type, also in a table of the server that stores its column in another type
+statement ok
+CREATE TABLE dl.k (a BIGINT, b BOOLEAN, d DATE, x DOUBLE)
+
+statement ok
+SET VARIABLE k_table = (
+    SELECT table_name FROM __ducklake_metadata_dl.ducklake_inlined_data_tables ORDER BY table_id DESC LIMIT 1)
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl',
+    'ALTER TABLE main.' || getvariable('k_table') || ' ALTER b TYPE BIGINT')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl',
+    'ALTER TABLE main.' || getvariable('k_table') || ' ALTER d TYPE VARCHAR')
+
+statement ok
+CALL quack_query_by_name('__ducklake_metadata_dl',
+    'ALTER TABLE main.' || getvariable('k_table') || ' ALTER x TYPE VARCHAR')
+
+statement ok
+INSERT INTO dl.k VALUES (1, true, '2020-01-02', 0.5), (2, false, NULL, 1e300), (3, NULL, '1999-12-31', 100)
+
+query IIIIIII
+CALL quack_query_by_name('__ducklake_metadata_dl',
+    'SELECT a, b, d, x, typeof(b), typeof(d), typeof(x) FROM main.' || getvariable('k_table') || ' ORDER BY a')
+----
+1	1	2020-01-02	0.5	BIGINT	VARCHAR	VARCHAR
+2	0	NULL	1e+300	BIGINT	VARCHAR	VARCHAR
+3	NULL	1999-12-31	100.0	BIGINT	VARCHAR	VARCHAR

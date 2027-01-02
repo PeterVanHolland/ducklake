@@ -100,6 +100,10 @@ void DuckLakeServerSideCommit::SetFilesOwnedByClient(bool files_owned_by_client_
 	files_owned_by_client = files_owned_by_client_p;
 }
 
+void DuckLakeServerSideCommit::SetStagedInlinedColumns(bool staged_inlined_columns_p) {
+	staged_inlined_columns = staged_inlined_columns_p;
+}
+
 DuckLakeServerSideCommitResult DuckLakeServerSideCommit::Run() {
 	catalog_version = ReadCatalogVersion();
 	ReadCommitHeader();
@@ -322,6 +326,45 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 		}
 	}
 
+	map<TableIndex, idx_t> row_counts;
+	for (auto &entry : staged_inlined_tuples) {
+		row_counts[entry.first] = entry.second.size();
+	}
+	if (staged_inlined_columns) {
+		auto columns_result = ScanStagedTable(DuckLakeStagedTableType::INLINED_COLUMNS);
+		for (auto &row : *columns_result) {
+			TableIndex table_id(AsIdx(row, 0));
+			auto pt_it = has_preserved_row_ids.find(table_id);
+			if (pt_it == has_preserved_row_ids.end()) {
+				continue;
+			}
+			DuckLakeInlinedColumnChunk chunk;
+			chunk.row_count = AsIdx(row, 1);
+			auto row_ids = row.GetValue<Value>(2);
+			auto columns = row.GetValue<Value>(3);
+			// a table that keeps row ids stages one per row, NULL for a new row
+			bool has_row_ids = !row_ids.IsNull();
+			bool row_ids_fit = !has_row_ids || ListValue::GetChildren(row_ids).size() == chunk.row_count;
+			if (staged_inlined_tuples.count(table_id) || columns.IsNull() || has_row_ids != pt_it->second ||
+			    !row_ids_fit) {
+				throw InvalidInputException("Server-side ducklake_commit: malformed column lists of table %llu",
+				                            table_id.index);
+			}
+			for (auto &column : ListValue::GetChildren(columns)) {
+				chunk.columns.push_back(column.GetValue<string>());
+			}
+			if (pt_it->second) {
+				for (auto &row_id : ListValue::GetChildren(row_ids)) {
+					staged_inlined_row_ids[table_id].push_back(
+					    row_id.IsNull() ? static_cast<int64_t>(DuckLakeConstants::TRANSACTION_LOCAL_ROW_ID_START)
+					                    : row_id.GetValue<int64_t>());
+				}
+			}
+			row_counts[table_id] += chunk.row_count;
+			staged_inlined_chunks[table_id].push_back(std::move(chunk));
+		}
+	}
+
 	auto stats_result = ScanStagedTable(DuckLakeStagedTableType::INLINED_COLUMN_STATS);
 	// staged tables from older clients lack the min_is_exact/max_is_exact columns
 	bool has_exactness = DuckLakeMetadataManager::ResultHasColumn(*stats_result, "min_is_exact");
@@ -339,8 +382,7 @@ void DuckLakeServerSideCommit::ReadStagedInlinedData() {
 	// Build a DuckLakeInlinedData per table, data is null because tuples are spliced as SQL text.
 	for (auto &entry : has_preserved_row_ids) {
 		auto table_id = entry.first;
-		auto tuples_it = staged_inlined_tuples.find(table_id);
-		idx_t row_count = (tuples_it == staged_inlined_tuples.end()) ? 0 : tuples_it->second.size();
+		idx_t row_count = row_counts[table_id];
 
 		auto inlined = make_uniq<DuckLakeInlinedData>();
 		inlined->external_row_count = row_count;
@@ -624,10 +666,11 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 	string batch;
 	for (auto &entry : new_data) {
 		auto tuples_it = staged_inlined_tuples.find(entry.table_id);
-		if (tuples_it == staged_inlined_tuples.end() || tuples_it->second.empty()) {
+		auto chunks_it = staged_inlined_chunks.find(entry.table_id);
+		const bool has_tuples = tuples_it != staged_inlined_tuples.end() && !tuples_it->second.empty();
+		if (!has_tuples && chunks_it == staged_inlined_chunks.end()) {
 			continue;
 		}
-		auto &tuples = tuples_it->second;
 		auto row_ids_it = staged_inlined_row_ids.find(entry.table_id);
 		const bool has_preserved = row_ids_it != staged_inlined_row_ids.end();
 
@@ -638,14 +681,22 @@ string DuckLakeServerSideCommit::BuildInlinedDataInserts(const vector<DuckLakeIn
 			                        entry.table_id.index);
 		}
 
-		vector<string> cells_per_row;
-		cells_per_row.reserve(tuples.size());
-		for (auto &tuple : tuples) {
-			cells_per_row.push_back(tuple.size() >= 2 ? tuple.substr(1, tuple.size() - 2) : tuple);
+		auto row_ids = has_preserved ? &row_ids_it->second : nullptr;
+		if (has_tuples) {
+			auto &tuples = tuples_it->second;
+			vector<string> cells_per_row;
+			cells_per_row.reserve(tuples.size());
+			for (auto &tuple : tuples) {
+				cells_per_row.push_back(tuple.size() >= 2 ? tuple.substr(1, tuple.size() - 2) : tuple);
+			}
+			batch += DuckLakeMetadataManager::FormatInlinedDataInsert(inlined_table_name, entry.row_id_start,
+			                                                          has_preserved, row_ids, cells_per_row,
+			                                                          SupportsRowVisibility(catalog_version), 0);
+		} else {
+			batch += DuckLakeMetadataManager::FormatInlinedColumnsInsert(inlined_table_name, entry.row_id_start,
+			                                                             row_ids, chunks_it->second,
+			                                                             SupportsRowVisibility(catalog_version), 0);
 		}
-		batch += DuckLakeMetadataManager::FormatInlinedDataInsert(
-		    inlined_table_name, entry.row_id_start, has_preserved, has_preserved ? &row_ids_it->second : nullptr,
-		    cells_per_row, SupportsRowVisibility(catalog_version), 0);
 	}
 	return batch;
 }

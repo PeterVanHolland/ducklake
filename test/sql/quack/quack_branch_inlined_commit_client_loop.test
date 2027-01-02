@@ -115,8 +115,8 @@ SELECT count(*) FROM statements('dev')
 WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
   AND query LIKE '%ducklake_inlined_data_tables VALUES (1, ''ducklake_inlined_data_1_2_1'', 2, 3, 1);%CREATE %'
   AND query LIKE '%CREATE TABLE IF NOT EXISTS %ducklake_inlined_data_1_2_1%(%_ducklake_branch_id% BIGINT DEFAULT 0);%'
-  AND query LIKE '%DEFAULT 0);%INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (3, 3, 41, 1), (4, 3, 42, 1);%'
-  AND query LIKE '%(4, 3, 42, 1);%INSERT INTO %ducklake_snapshot_changes %'
+  AND query LIKE '%DEFAULT 0);%INSERT INTO %ducklake_inlined_data_1_2_1 SELECT unnest(range(3, 5)), 3, unnest(l0), 1 %'
+  AND query LIKE '%(SELECT CAST([''41'', ''42''] AS INTEGER[]) AS l0) WHERE %;%INSERT INTO %ducklake_snapshot_changes %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (3, %inlined_insert:1%, NULL, NULL, NULL, 1)%'
 ----
 1
@@ -353,8 +353,8 @@ WHERE query LIKE '%quack_query_by_name(%BEGIN TRANSACTION;%COMMIT;%'
   AND query LIKE '%next_file_id, branch_id) VALUES (5, %, 2, 2, 3, 1);%UPDATE %ducklake_id_counter SET %'
   AND query LIKE '%next_catalog_id = 2 AND next_file_id = 2 THEN ''2'' ELSE %, next_file_id = 3;%'
   AND query LIKE '%UPDATE %ducklake_table_stats SET next_row_id=CAST(CASE WHEN next_row_id = 5 THEN ''6'' ELSE %'
-  AND query LIKE '%WHERE table_id=1;%INSERT INTO %ducklake_inlined_data_1_2_1 VALUES (5, 5, 43, 1);%'
-  AND query LIKE '%(5, 5, 43, 1);%INSERT INTO %ducklake_snapshot_changes %'
+  AND query LIKE '%table_id=1;%INSERT INTO %ducklake_inlined_data_1_2_1 SELECT unnest(range(5, 6)), 5, unnest(l0), 1 %'
+  AND query LIKE '%(SELECT CAST([''43''] AS INTEGER[]) AS l0) WHERE %;%INSERT INTO %ducklake_snapshot_changes %'
   AND query LIKE '%commit_extra_info, branch_id) VALUES (5, %inlined_insert:1%, NULL, NULL, NULL, 1)%'
 ----
 1
@@ -401,8 +401,9 @@ FROM statements('dev')
 query II
 SELECT count(*) FILTER (WHERE query LIKE '%next_file_id, branch_id) VALUES (6, %, 2, 2, 4, 1);%UPDATE %'
                         AND query LIKE '%next_catalog_id = 2 AND next_file_id = 3 THEN ''2'' ELSE %, next_file_id = 4;%'
-                        AND query LIKE '%next_file_id = 4;%INSERT INTO %_inlined_data_1_2_1 VALUES (4, 6, 420, 1);%'
-                        AND query LIKE '%(4, 6, 420, 1);%WITH deleted_row_list(deleted_row_id) AS ( VALUES (4) ) %'
+                        AND query LIKE '%next_file_id = 4;%INSERT INTO %_inlined_data_1_2_1 SELECT unnest([4]), 6, %'
+                        AND query LIKE '%unnest([4]), 6, unnest(l0), 1 FROM (SELECT CAST([''420''] AS INTEGER[]) %'
+                        AND query LIKE '%AS l0) WHERE %;%WITH deleted_row_list(deleted_row_id) AS ( VALUES (4) ) %'
                         AND query LIKE '%end_snapshot) SELECT 1, 1, t._ducklake_row_id, t._ducklake_branch_id, %'
                         AND query LIKE '%VALUES (6, %inlined_insert:1,inlined_delete:1%, NULL, NULL, NULL, 1)%'),
        count(*) FILTER (WHERE query LIKE '%ducklake_table_stats%' OR query LIKE '%ducklake_table_column_stats%')
@@ -443,12 +444,14 @@ SELECT count(*) FROM statements('dl') WHERE query LIKE '%ducklake_commit(%'
 ----
 1
 
-# the server wrote the rows in one statement on the table of main, each of its tuples ends with branch 0
+# the server wrote the rows in one statement on the table of main, with branch 0 behind their cells
 query III
 SELECT * FROM quack_query_by_name('meta', 'SELECT count(*),
-    count(*) FILTER (WHERE message LIKE ''%ducklake_inlined_data_1_1 VALUES (6, 5, 7, 0), (7, 5, 8, 0);%''),
-    count(*) FILTER (WHERE regexp_matches(message, ''ducklake_inlined_data_1_1"? VALUES [^;]*, [1-9][0-9]*\)''))
-    FROM duckdb_logs WHERE type = ''QueryLog'' AND message LIKE ''%INSERT INTO %ducklake_inlined_data_1_1%VALUES %''')
+    count(*) FILTER (WHERE message LIKE ''%ducklake_inlined_data_1_1 SELECT unnest(range(6, 8)), 5, unnest(l0), 0 %''
+                     AND message LIKE ''% FROM (SELECT CAST([''''7'''', ''''8''''] AS INTEGER[]) AS l0) WHERE %''),
+    count(*) FILTER (WHERE regexp_matches(message, ''ducklake_inlined_data_1_1"? SELECT [^;]*, [1-9][0-9]* FROM \(''))
+    FROM duckdb_logs WHERE type = ''QueryLog''
+        AND message LIKE ''%INSERT INTO %ducklake_inlined_data_1_1%SELECT unnest(%''')
 ----
 1	1	0
 

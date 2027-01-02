@@ -323,7 +323,11 @@ public:
 	virtual bool InsertsInlinedRowsAfterBatch(idx_t row_count) const {
 		return !CommitsEachStatement();
 	}
-	//! Probe the metadata server for optional capabilities, for now we only check for server-side retries
+	//! Whether inlined rows that go as text are written as one list per column, which DuckDB parses faster
+	virtual bool InlinesRowsAsColumnLists() const {
+		return false;
+	}
+	//! Probe the metadata server for retries on the server and for staged column lists
 	virtual void ProbeServerCapabilities() {
 	}
 	//! Whether or not the commit retry loop should be executed on the metadata server rather than the client.
@@ -775,6 +779,14 @@ public:
 	                                   const vector<DuckLakeTableInfo> &new_tables,
 	                                   const vector<DuckLakeTableInfo> &new_inlined_data_tables_result,
 	                                   vector<unique_ptr<SQLStatement>> &inlined_inserts);
+	//! Splits the rows into chunks with one list per column, false when a column type cannot go in a list
+	static bool InlinedDataToColumnChunks(ClientContext &context, DuckLakeTransaction &transaction,
+	                                      ColumnDataCollection &data, vector<DuckLakeInlinedColumnChunk> &chunks);
+	//! Creates one INSERT INTO {METADATA_CATALOG}.<inlined_table_name> SELECT per chunk.
+	static string FormatInlinedColumnsInsert(const Identifier &inlined_table_name, idx_t row_id_start,
+	                                         const vector<int64_t> *row_ids,
+	                                         const vector<DuckLakeInlinedColumnChunk> &chunks, bool row_visibility,
+	                                         idx_t branch_id);
 	static string WriteNewInlinedDeletes(const vector<DuckLakeDeletedInlinedDataInfo> &new_deletes,
 	                                     const DuckLakeInlinedColNames &col_names, bool row_visibility);
 	//! Creates the INSERT INTO {METADATA_CATALOG}.<inlined_table_name> VALUES (...) batch.

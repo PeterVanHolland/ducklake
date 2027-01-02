@@ -84,18 +84,24 @@ FROM (SELECT row_number() OVER (ORDER BY timestamp) AS position,
              regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
       FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')
 
-# the rows of a commit are written behind its batch on a DuckDB file and on SQLite and inside it elsewhere
+# the rows of a commit are written behind its batch on a DuckDB file and on SQLite and inside it elsewhere, on Quack
+# as one list per column
 statement ok
 CREATE MACRO row_statements(table_name, snapshot, tuple) AS (
     SELECT CASE (SELECT catalog_type FROM ducklake_settings('dl'))
                WHEN 'duckdb' THEN behind_batch WHEN 'sqlite' THEN behind_batch
-               WHEN 'postgres' THEN in_batch WHEN 'quack' THEN in_batch END
+               WHEN 'postgres' THEN in_batch WHEN 'quack' THEN in_lists END
     FROM (SELECT count(*) FILTER (WHERE q LIKE 'INSERT INTO %' || table_name || ' SELECT %'
                                   AND q LIKE '%, ' || snapshot || ', col1, 1 FROM inlined_data /* %') AS behind_batch,
                  count(*) FILTER (WHERE q LIKE '%INSERT INTO %' || table_name || ' VALUES ' || tuple || ';%')
-                     AS in_batch
+                     AS in_batch,
+                 count(*) FILTER (WHERE q LIKE '%INSERT INTO %' || table_name || ' SELECT unnest(range(' || cells[1]
+                                  || ', ' || (cells[1]::BIGINT + 1) || ')), ' || cells[2] || ', unnest(l0), '
+                                  || cells[4] || ' FROM (SELECT CAST([''' || cells[3] || '''] AS INTEGER[]) AS l0) %')
+                     AS in_lists
           FROM (SELECT regexp_replace(replace(query, '''''', ''''), '\s+', ' ', 'g') AS q
-                FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev')))
+                FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE catalog = 'dev'),
+               (SELECT string_split(tuple[2:-2], ', ') AS cells)))
 
 # a checksum of the rows a commit of dev writes or moves, one row per capture
 statement ok

@@ -1219,25 +1219,25 @@ unique_ptr<DuckLakeStats> DuckLakeCatalog::ConstructStatsMap(vector<DuckLakeGlob
 	return lake_stats;
 }
 
-//! Adds the bounds of a column whose statistics are built from them
+//! Adds the bounds of a column whose statistics are built from them, and its NULL mark if that rules out NULL
 static void AddTableBounds(TableIndex table_id, FieldIndex column_id, const LogicalType &type, bool has_min,
                            const string &min, bool has_max, const string &max, bool no_null, idx_t table_size_bytes,
                            vector<DuckLakeTableBounds> &bounds) {
-	if ((!has_min && !has_max) || !DuckLakeColumnStats::StatsFromBounds(type) ||
-	    !DuckLakeColumnStats::BoundsAreTrusted(type)) {
-		return;
-	}
 	DuckLakeTableBounds bound;
 	bound.table_id = table_id;
 	bound.column_id = column_id;
 	bound.type = type;
-	bound.has_min = has_min;
-	bound.min = min;
-	bound.has_max = has_max;
-	bound.max = max;
+	if (DuckLakeColumnStats::StatsFromBounds(type) && DuckLakeColumnStats::BoundsAreTrusted(type)) {
+		bound.has_min = has_min;
+		bound.min = min;
+		bound.has_max = has_max;
+		bound.max = max;
+	}
 	bound.no_null = no_null;
 	bound.has_file_size = table_size_bytes > 0;
-	bounds.push_back(std::move(bound));
+	if (bound.has_min || bound.has_max || bound.no_null) {
+		bounds.push_back(std::move(bound));
+	}
 }
 
 //! Adds the bounds of the columns of a table

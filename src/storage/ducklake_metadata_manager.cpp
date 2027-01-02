@@ -4750,10 +4750,13 @@ set<pair<idx_t, idx_t>> DuckLakeMetadataManager::GetNarrowTableBounds(DuckLakeSn
 		                           bound.has_min ? DuckLakeUtil::StatsToString(bound.min) : "NULL",
 		                           bound.has_max ? DuckLakeUtil::StatsToString(bound.max) : "NULL",
 		                           DuckLakeUtil::BoolLiteral(bound.no_null));
-		if (types.insert(type_name).second) {
+		if ((bound.has_min || bound.has_max) && types.insert(type_name).second) {
 			exceeded += StringUtil::Format(" WHEN %s THEN %s OR %s", type_name, exceeds("min_value", "<", bound.type),
 			                               exceeds("max_value", ">", bound.type));
 		}
+	}
+	if (!exceeded.empty()) {
+		exceeded = "\n\tOR CASE bounds.column_type" + exceeded + " END";
 	}
 	// a file without a bound exceeds the loaded one unless it only holds NULL
 	auto read_narrow_bounds = [&](const set<pair<idx_t, idx_t>> &compared_columns, bool visible_files) {
@@ -4765,8 +4768,7 @@ JOIN (VALUES %s) AS bounds(table_id, column_id, column_type, min_value, max_valu
 WHERE (((bounds.min_value IS NOT NULL AND file_stats.min_value IS NULL)
 	OR (bounds.max_value IS NOT NULL AND file_stats.max_value IS NULL))
 	AND NOT COALESCE(file_stats.value_count = 0 AND file_stats.null_count > 0, FALSE))
-	OR (bounds.no_null AND file_stats.null_count > 0)
-	OR CASE bounds.column_type%s END)",
+	OR (bounds.no_null AND file_stats.null_count > 0)%s)",
 		                                                 GetFileStatsQuery(snapshot, compared_columns, visible_files),
 		                                                 rows, exceeded));
 		result->ThrowIfError("Failed to compare the table bounds with the bounds of the files of DuckLake: ");

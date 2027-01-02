@@ -236,7 +236,7 @@ SELECT stats(tz) FROM dl.o LIMIT 1
 ----
 <!REGEX>:.*'min'.*
 
-# no reader uses the bounds of a JSON column, they are not compared
+# no reader uses the bounds of a JSON column, only its NULL mark is compared
 statement ok
 CREATE TABLE dl.json_column AS SELECT '"b"'::JSON AS c
 
@@ -251,17 +251,19 @@ SELECT count(*) FROM dl.json_column WHERE c > '"a"'
 ----
 1
 
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%CASE bounds.column_type%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
 ----
-0
+1	0
 
 query I
 SELECT count(*) FROM dl.text_column WHERE c > 'a'
 ----
 1
 
-query I
-SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+query II
+SELECT count(*), count(*) FILTER (WHERE query LIKE '%CASE bounds.column_type%')
+FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
 ----
-1
+2	1

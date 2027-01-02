@@ -6,6 +6,8 @@ require ducklake
 
 require parquet
 
+require json
+
 test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
 
 test-env DATA_PATH {TEST_DIR}
@@ -25,16 +27,22 @@ INSERT INTO dl.t VALUES (4, 9.0)
 
 # the file with the NULL ends with its row, the statistics are computed again from the other file
 statement ok
-CREATE TABLE dl.ended (d DOUBLE)
+CREATE TABLE dl.ended (i INTEGER)
 
 statement ok
 INSERT INTO dl.ended VALUES (NULL)
 
 statement ok
-INSERT INTO dl.ended VALUES (1.0), (2.0)
+INSERT INTO dl.ended VALUES (1), (2)
 
 statement ok
-DELETE FROM dl.ended WHERE d IS NULL
+DELETE FROM dl.ended WHERE i IS NULL
+
+statement ok
+CREATE TABLE dl.no_bounds (id INTEGER, s VARCHAR, j JSON, g GEOMETRY, b BLOB)
+
+statement ok
+INSERT INTO dl.no_bounds VALUES (1, 'a', '1', 'POINT(1 1)', 'a'), (2, NULL, NULL, NULL, NULL)
 
 statement ok
 DETACH dl
@@ -49,6 +57,11 @@ ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
 # right bounds, but no NULL, as DuckDB 1.4.4 left them for a lake that it converted from Iceberg
 statement ok
 UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET contains_null = false WHERE table_id = 1
+
+# no NULL beside unknown bounds
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats
+SET contains_null = false, min_value = NULL, max_value = NULL WHERE table_id = 3
 
 query I
 SELECT list(id) FROM dl.t WHERE d IS NULL
@@ -81,18 +94,46 @@ the column has NULL values
 
 # the NULL of a file that ended does not count
 query I
-SELECT stats(d) FROM dl.ended LIMIT 1
+SELECT stats(i) FROM dl.ended LIMIT 1
 ----
-{'has_no_null': true, 'has_null': false, 'max': 2.0, 'min': 1.0}
+{'has_no_null': true, 'has_null': false, 'max': 2, 'min': 1}
 
 statement ok
 BEGIN
 
 statement ok
-ALTER TABLE dl.ended ALTER d SET NOT NULL
+ALTER TABLE dl.ended ALTER i SET NOT NULL
 
 statement ok
 ROLLBACK
+
+foreach column s j g b
+
+query I
+SELECT list(id) FROM dl.no_bounds WHERE {column} IS NULL
+----
+[2]
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.no_bounds WHERE {column} IS NOT NULL
+
+query I
+SELECT list(id) FROM (FROM dl.no_bounds LIMIT 100)
+----
+[2]
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE dl.no_bounds ALTER {column} SET NOT NULL
+----
+the column has NULL values
+
+endloop
 
 statement ok
 DETACH dl

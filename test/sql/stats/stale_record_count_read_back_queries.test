@@ -1,5 +1,5 @@
 # name: test/sql/stats/stale_record_count_read_back_queries.test
-# description: Only a commit that drops more rows than the stored record count of its table reads the count back
+# description: Only a commit that drops at least as many rows as the stored record count of its table reads it back
 # group: [stats]
 
 require ducklake
@@ -26,7 +26,16 @@ CREATE TABLE lake.stale (i INTEGER)
 statement ok
 INSERT INTO lake.stale SELECT range FROM range(30)
 
-# a stored count of twenty records covers the file of the first table and not the file of the second
+statement ok
+CREATE TABLE lake.partly (i INTEGER)
+
+statement ok
+INSERT INTO lake.partly SELECT range FROM range(5)
+
+statement ok
+INSERT INTO lake.partly SELECT range + 100 FROM range(15)
+
+# a stored count of twenty records is right for the first and the last table and below the file of the second
 statement ok
 UPDATE lake_meta.ducklake_table_stats SET record_count = 20
 
@@ -54,7 +63,7 @@ DELETE FROM lake.current
 query I
 SELECT read_back_queries()
 ----
-0
+1
 
 query I
 DELETE FROM lake.stale
@@ -64,7 +73,18 @@ DELETE FROM lake.stale
 query I
 SELECT read_back_queries()
 ----
-1
+2
+
+# a drop that leaves a part of the stored count reads nothing back
+query I
+DELETE FROM lake.partly WHERE i < 50
+----
+5
+
+query I
+SELECT read_back_queries()
+----
+2
 
 statement ok
 CALL disable_logging()
@@ -75,4 +95,5 @@ FROM lake_meta.ducklake_table_stats JOIN lake_meta.ducklake_table USING (table_i
 ORDER BY ALL
 ----
 current	0
+partly	15
 stale	0

@@ -3138,8 +3138,8 @@ void DuckLakeTransactionState::CheckDroppedRecordCounts(
 			continue;
 		}
 		auto record_count = current_stats->record_count;
-		if (dropped_row_count > record_count) {
-			// a stored count below the dropped rows is stale, the live data files and inlined rows give it again
+		if (dropped_row_count >= record_count) {
+			// a count that the dropped rows use up can be stale, the live data files and inlined rows give it again
 			record_count = ReadLiveRecordCount(table_id, context);
 		}
 		if (dropped_row_count > record_count) {

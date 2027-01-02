@@ -456,8 +456,8 @@ public:
 	                           const DuckLakeCommitContext &context) const;
 	//! The record count that the live data files and the stored inlined rows of a table add up to
 	idx_t ReadLiveRecordCount(TableIndex table_id, const DuckLakeCommitContext &context) const;
-	//! Checks the record count of every table against the rows this commit drops from it: a stored count below
-	//! them is read back, and a commit that drops more records than a table holds fails
+	//! Checks the record count of every table against the rows this commit drops from it: a stored count that they
+	//! use up is read back, and a commit that drops more records than a table holds fails
 	void CheckDroppedRecordCounts(const TransactionChangeInformation &transaction_changes,
 	                              optional_ptr<DuckLakeStats> dl_stats, const DuckLakeCommitContext &context,
 	                              const map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);

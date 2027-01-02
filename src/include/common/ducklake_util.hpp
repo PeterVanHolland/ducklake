@@ -151,6 +151,10 @@ public:
 	//! Formats inlined rows as comma separated cell literals in storage types
 	static vector<string> InlinedDataToSQL(ClientContext &context, DuckLakeTransaction &transaction,
 	                                       ColumnDataCollection &data);
+	//! Whether a column can go in one list, as the texts of its values cast to cast_type when that is set
+	static bool GetInlinedListCast(const LogicalType &type, string &cast_type);
+	static string InlinedListCell(DuckLakeMetadataManager &metadata_manager, ClientContext &context, const Value &val,
+	                              bool as_text);
 };
 
 } // namespace duckdb

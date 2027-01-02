@@ -54,7 +54,7 @@ CALL disable_logging()
 
 # each staged table gets a few statements instead of one per row
 query III
-SELECT sum(len(string_split(query, 'ducklake_staged_inlined_row VALUES')) - 1) BETWEEN 1 AND 99,
+SELECT sum(len(string_split(query, 'ducklake_staged_inlined_columns VALUES')) - 1) BETWEEN 1 AND 99,
     sum(len(string_split(query, 'ducklake_staged_inlined_delete VALUES')) - 1) BETWEEN 1 AND 99,
     sum(len(string_split(query, 'ducklake_staged_inlined_file_delete VALUES')) - 1) BETWEEN 1 AND 99
 FROM duckdb_logs_parsed('DuckLakeMetadata')

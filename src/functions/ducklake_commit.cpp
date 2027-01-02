@@ -8,6 +8,7 @@ namespace duckdb {
 struct DuckLakeCommitBindData : public TableFunctionData {
 	Identifier metadata_schema_name;
 	int64_t schema_version = 0;
+	bool staged_inlined_columns = false;
 	DuckLakeRetryConfig retry_config;
 	bool files_owned_by_client = false;
 };
@@ -30,6 +31,8 @@ static unique_ptr<FunctionData> DuckLakeCommitBind(ClientContext &, TableFunctio
 			result->retry_config.max_retry_count = entry.second.GetValue<uint64_t>();
 		} else if (entry.first == "retry_wait_ms") {
 			result->retry_config.retry_wait_ms = entry.second.GetValue<uint64_t>();
+		} else if (entry.first == "staged_inlined_columns") {
+			result->staged_inlined_columns = entry.second.GetValue<bool>();
 		} else if (entry.first == "retry_backoff") {
 			result->retry_config.retry_backoff = entry.second.GetValue<double>();
 		} else if (entry.first == "files_owned_by_client") {
@@ -57,6 +60,7 @@ static void DuckLakeCommitExecute(ClientContext &context, TableFunctionInput &da
 	DuckLakeServerSideCommit commit(context, data.metadata_schema_name, data.schema_version);
 	commit.SetRetryConfigOverride(data.retry_config);
 	commit.SetFilesOwnedByClient(data.files_owned_by_client);
+	commit.SetStagedInlinedColumns(data.staged_inlined_columns);
 	DuckLakeServerSideCommitResult result;
 	try {
 		result = commit.Run();
@@ -93,6 +97,7 @@ DuckLakeCommitFunction::DuckLakeCommitFunction()
 	GetSignature().WithTypedKwargs("options", [&](TypedKwargs &options) {
 		options.Add("max_retry_count", LogicalType::UBIGINT)
 		    .Add("retry_wait_ms", LogicalType::UBIGINT)
+		    .Add("staged_inlined_columns", LogicalType::BOOLEAN)
 		    .Add("retry_backoff", LogicalType::DOUBLE)
 		    .Add("files_owned_by_client", LogicalType::BOOLEAN);
 	});

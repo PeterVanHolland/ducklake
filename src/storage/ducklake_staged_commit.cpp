@@ -54,6 +54,8 @@ static const StagedTableDef STAGED_TABLES[] = {
      "table_id BIGINT, has_preserved_row_ids BOOLEAN"},
     {DuckLakeStagedTableType::INLINED_ROW, "ducklake_staged_inlined_row",
      "table_id BIGINT, row_order BIGINT, preserved_row_id BIGINT, value_literals VARCHAR"},
+    {DuckLakeStagedTableType::INLINED_COLUMNS, "ducklake_staged_inlined_columns",
+     "table_id BIGINT, row_count BIGINT, preserved_row_ids BIGINT[], column_lists VARCHAR[]"},
     {DuckLakeStagedTableType::INLINED_COLUMN_STATS, "ducklake_staged_inlined_column_stats",
      "table_id BIGINT, column_id BIGINT, " STAGED_STAT_COLUMNS},
     {DuckLakeStagedTableType::INLINED_DELETE, "ducklake_staged_inlined_delete",
@@ -226,7 +228,37 @@ static void StageDataFiles(StagedRows &staged, const LocalTableChanges &local_ch
 	}
 }
 
-//! Stages the inlined rows as tuple literals, with their column stats
+//! The row id that an inlined row keeps, NULL for a row that gets a new one
+static string PreservedRowId(int64_t row_id) {
+	return DuckLakeConstants::IsTransactionLocalRowId(row_id) ? "NULL" : std::to_string(row_id);
+}
+
+//! Stages the inlined rows of a table as one list per column, false when the server or a column type cannot take them
+static bool StageInlinedColumns(ClientContext &context, StagedRows &staged, TableIndex table_id,
+                                DuckLakeInlinedData &inlined, DuckLakeTransaction &transaction) {
+	vector<DuckLakeInlinedColumnChunk> chunks;
+	if (!transaction.GetCatalog().ServerReadsInlinedColumns() ||
+	    !DuckLakeMetadataManager::InlinedDataToColumnChunks(context, transaction, *inlined.data, chunks)) {
+		return false;
+	}
+	idx_t row = 0;
+	for (auto &chunk : chunks) {
+		string preserved_row_ids = "NULL";
+		if (inlined.HasPreservedRowIds()) {
+			vector<string> row_ids;
+			for (idx_t i = 0; i < chunk.row_count; i++) {
+				row_ids.push_back(PreservedRowId(inlined.row_ids[row++]));
+			}
+			preserved_row_ids = "[" + StringUtil::Join(row_ids, ", ") + "]";
+		}
+		auto columns = StringUtil::Join(chunk.columns, chunk.columns.size(), ", ", SQLString::ToString);
+		staged[DuckLakeStagedTableType::INLINED_COLUMNS].push_back(
+		    StringUtil::Format("(%llu, %llu, %s, [%s])", table_id.index, chunk.row_count, preserved_row_ids, columns));
+	}
+	return true;
+}
+
+//! Stages the inlined rows as column lists or as tuple literals, with their column stats
 static void StageInlinedData(ClientContext &context, StagedRows &staged, const LocalTableChanges &local_changes,
                              DuckLakeTransaction &transaction) {
 	for (auto &entry : local_changes.Changes()) {
@@ -239,16 +271,13 @@ static void StageInlinedData(ClientContext &context, StagedRows &staged, const L
 		const bool has_preserved = inlined.HasPreservedRowIds();
 		staged[DuckLakeStagedTableType::INLINED_DATA].push_back(
 		    StringUtil::Format("(%llu, %s)", table_id.index, DuckLakeUtil::BoolLiteral(has_preserved)));
-		auto rows = DuckLakeUtil::InlinedDataToSQL(context, transaction, *inlined.data);
+		vector<string> rows;
+		if (!StageInlinedColumns(context, staged, table_id, inlined, transaction)) {
+			rows = DuckLakeUtil::InlinedDataToSQL(context, transaction, *inlined.data);
+		}
 		for (idx_t row_order = 0; row_order < rows.size(); row_order++) {
 			string tuple = "(" + rows[row_order] + ")";
-			string preserved_row_id = "NULL";
-			if (has_preserved) {
-				auto rid = inlined.row_ids[row_order];
-				if (!DuckLakeConstants::IsTransactionLocalRowId(rid)) {
-					preserved_row_id = std::to_string(rid);
-				}
-			}
+			string preserved_row_id = has_preserved ? PreservedRowId(inlined.row_ids[row_order]) : "NULL";
 			staged[DuckLakeStagedTableType::INLINED_ROW].push_back(StringUtil::Format(
 			    "(%llu, %llu, %s, %s)", table_id.index, row_order, preserved_row_id, SQLString(tuple)));
 		}
@@ -401,12 +430,15 @@ string DuckLakeStagedCommit::Build(ClientContext &context, DuckLakeTransaction &
 	                                   ? static_cast<int64_t>(transaction_snapshot.schema_version)
 	                                   : -1;
 	// a server that passes on the commit of a client tells the next server whose files these are
-	string files_owned_by_client = transaction.FilesOwnedByClient() ? ", files_owned_by_client => true" : "";
+	string options = transaction.FilesOwnedByClient() ? ", files_owned_by_client => true" : "";
+	if (ducklake_catalog.ServerReadsInlinedColumns()) {
+		options += ", staged_inlined_columns => true";
+	}
 	batch += StringUtil::Format("SELECT * FROM ducklake_commit(%s, %lld, "
 	                            "max_retry_count => %llu, retry_wait_ms => %llu, retry_backoff => %s%s);",
 	                            SQLString::ToString(ducklake_catalog.MetadataSchemaName().GetIdentifierName()),
 	                            schema_version_param, retry_config.max_retry_count, retry_config.retry_wait_ms,
-	                            Value::DOUBLE(retry_config.retry_backoff).ToSQLString(), files_owned_by_client);
+	                            Value::DOUBLE(retry_config.retry_backoff).ToSQLString(), options);
 	return batch;
 }
 

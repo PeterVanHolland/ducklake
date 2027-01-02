@@ -167,6 +167,17 @@ bool DuckLakeTransactionState::InlinedTableFlushed(const Identifier &table_name)
 	                   });
 }
 
+bool DuckLakeTransactionState::InlinedDataFlushed(TableIndex table_id) const {
+	return std::any_of(flushed_inlined_tables.begin(), flushed_inlined_tables.end(),
+	                   [&](const FlushedInlinedTableInfo &flushed_table) {
+		                   idx_t schema_version;
+		                   optional_idx branch_id;
+		                   auto flushed_id = DuckLakeMetadataManager::ParseInlinedTableName(
+		                       flushed_table.inlined_table.table_name.GetIdentifierName(), schema_version, branch_id);
+		                   return flushed_id.IsValid() && flushed_id.GetIndex() == table_id.index;
+	                   });
+}
+
 void DuckLakeTransactionState::ThrowNameConflict(const string &name, const char *action, const char *conflict_action) {
 	throw TransactionException("Transaction conflict - attempting to %s with name %s"
 	                           " - but another transaction has %s",
@@ -4184,6 +4195,12 @@ bool DuckLakeTransactionState::ApplyDroppedFileStats(
 		} else {
 			stats.table_size_bytes -= dropped_stats.file_size_bytes;
 		}
+		// the stats rows stay, a table without them fails to load on DuckLake 1.0 readers
+		for (auto &column_stats : stats.column_stats) {
+			column_stats.second.ClearBounds();
+			column_stats.second.any_valid = false;
+			column_stats.second.bounds_unknown = true;
+		}
 	} else {
 		stats.table_size_bytes = 0;
 		for (auto &column_stats : stats.column_stats) {
@@ -4232,7 +4249,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 		DuckLakeNewGlobalStats new_globals;
 		InitializeGlobalStats(table_id, *current_stats, new_globals);
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
-		bool delete_column_stats = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+		bool rows_remain = ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
 		bool deletes_remaining_files = false;
 		for (auto &entry : local_changes.Changes()) {
 			if (entry.first == table_id) {
@@ -4240,7 +4257,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 			}
 		}
 		DuckLakeTableStats recomputed;
-		if (delete_column_stats && !current_stats->record_count_unknown && !deletes_remaining_files &&
+		if (rows_remain && !deletes_remaining_files &&
 		    TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
 			// the remaining files are delete-free, so their stats describe the live rows exactly
 			commit_state.PrepareFloatBounds(table_id, recomputed.column_stats);
@@ -4248,7 +4265,7 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 			recomputed_stats = true;
 			continue;
 		}
-		result += WriteGlobalTableStatsSql(table_id, new_globals, delete_column_stats, context);
+		result += WriteGlobalTableStatsSql(table_id, new_globals, false, context);
 	}
 	return result;
 }
@@ -4256,6 +4273,10 @@ string DuckLakeTransactionState::UpdateStatsForDroppedFiles(
 bool DuckLakeTransactionState::TryRecomputeGlobalStatsAfterDrop(TableIndex table_id, idx_t dropped_row_count,
                                                                 const DuckLakeCommitContext &context,
                                                                 DuckLakeTableStats &result) {
+	if (InlinedDataFlushed(table_id)) {
+		// neither the files nor the inlined tables read below hold the rows of a flushed inlined table
+		return false;
+	}
 	set<DataFileIndex> dropped_ids;
 	for (auto &entry : dropped_files) {
 		dropped_ids.insert(entry.first);
@@ -4882,16 +4903,13 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 			InitializeGlobalStats(table_id, *current_stats, new_globals);
 		}
 		auto dropped_row_count = GetDroppedRowCount(table_id, attempt_dropped_file_stats);
-		bool clear_column_stats =
-		    keeps_stats && ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
+		bool rows_remain = keeps_stats && ApplyDroppedFileStats(table_id, new_globals, attempt_dropped_file_stats);
 		bool adds_fields = added_field_stats.find(table_id) != added_field_stats.end();
-		if (clear_column_stats && current_stats && !current_stats->record_count_unknown && !adds_fields &&
-		    !DeletesRemainingFiles(table_changes, dropped_files)) {
+		if (rows_remain && current_stats && !adds_fields && !DeletesRemainingFiles(table_changes, dropped_files)) {
 			// merge the new data on top of the recomputed stats of the remaining files
 			DuckLakeTableStats recomputed;
 			if (TryRecomputeGlobalStatsAfterDrop(table_id, dropped_row_count, context, recomputed)) {
 				new_globals.stats = std::move(recomputed);
-				clear_column_stats = false;
 			}
 		}
 		auto &new_stats = new_globals.stats;
@@ -4997,7 +5015,7 @@ DuckLakeTransactionState::GetNewDataFiles(string &batch_query, DuckLakeCommitSta
 			continue;
 		}
 		// update the global stats for this table based on the newly written data
-		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, clear_column_stats, context);
+		batch_query += WriteGlobalTableStatsSql(table_id, new_globals, false, context);
 	}
 	return result;
 }

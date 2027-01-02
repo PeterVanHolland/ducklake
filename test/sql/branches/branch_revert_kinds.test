@@ -52,7 +52,7 @@ SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_colu
        (SELECT next_file_id FROM meta.ducklake_id_counter)
 FROM meta.ducklake_table_stats WHERE table_id = 1
 ----
-9	7	0	18
+9	7	3	18
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 10
@@ -143,7 +143,7 @@ SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_colu
        (SELECT next_file_id FROM meta.ducklake_id_counter)
 FROM meta.ducklake_table_stats WHERE table_id = 3
 ----
-10	8	0	20
+10	8	3	20
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 12
@@ -201,7 +201,7 @@ SELECT next_row_id, record_count, (SELECT count(*) FROM meta.ducklake_table_colu
        (SELECT next_file_id FROM meta.ducklake_id_counter)
 FROM meta.ducklake_table_stats WHERE table_id = 4
 ----
-11	9	0	22
+11	9	3	22
 
 query T
 SELECT changes_made FROM meta.ducklake_snapshot_changes WHERE snapshot_id = 13

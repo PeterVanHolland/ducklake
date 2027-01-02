@@ -490,10 +490,10 @@ public:
 	void ResolveNullOnlyBounds(TableIndex table_id, const LocalTableDataChanges &table_changes,
 	                           DuckLakeTableStats &stats, idx_t snapshot_id,
 	                           const DuckLakeCommitContext &context) const;
-	//! Decrement table-level stats for files dropped this commit; returns true if live rows remain.
+	//! Subtracts the dropped files from the table stats and returns whether rows remain, their bounds now unknown
 	bool ApplyDroppedFileStats(TableIndex table_id, DuckLakeNewGlobalStats &new_stats,
 	                           map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats);
-	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of cleared
+	//! Sets `recomputed_stats` when the column stats of a table were recomputed instead of left unknown
 	string UpdateStatsForDroppedFiles(const DuckLakeCommitState &commit_state, optional_ptr<DuckLakeStats> dl_stats,
 	                                  const DuckLakeCommitContext &context,
 	                                  map<TableIndex, DroppedDataFileStats> &attempt_dropped_file_stats,
@@ -553,6 +553,8 @@ public:
 
 	bool SchemaChangesMade() const;
 	bool InlinedTableFlushed(const Identifier &table_name) const;
+	//! Whether the transaction flushed inlined data of the table
+	bool InlinedDataFlushed(TableIndex table_id) const;
 
 public:
 	DatabaseInstance &db;

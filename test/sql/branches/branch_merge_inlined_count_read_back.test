@@ -34,7 +34,6 @@ INSERT INTO dl.a SELECT 2000 + range FROM range(35)
 statement ok
 INSERT INTO dl.a SELECT 3000 + range FROM range(12)
 
-# a flush and a delete in one transaction leave the count of main below the records of its files
 statement ok
 BEGIN
 
@@ -46,6 +45,15 @@ DELETE FROM dl.a WHERE id < 1003
 
 statement ok
 COMMIT
+
+# the record count is written by hand, below the records of the files of main
+statement ok
+UPDATE meta.ducklake_table_stats SET record_count = 47
+
+# and the bounds of its column
+statement ok
+INSERT INTO meta.ducklake_table_column_stats (table_id, column_id, contains_null, contains_nan, min_value, max_value,
+    extra_stats, min_is_exact, max_is_exact) VALUES (1, 1, false, NULL, '1000', '3011', NULL, true, true)
 
 # an attach of main that does not inline alters the table, so main holds no inlined data table of its columns
 statement ok

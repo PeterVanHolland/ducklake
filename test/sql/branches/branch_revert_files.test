@@ -32,14 +32,14 @@ set variable listed_insert tables_inserted_into
 
 set variable listed_delete tables_deleted_from
 
-# behind the revert the table counts seven rows, the counters stand at row id 10 and file id 7, no column statistics
+# behind the revert the table counts seven rows, the counters stand at row id 10 and file id 7, two statistics rows
 set variable reverted_record_count 7
 
 set variable reverted_next_row_id 10
 
 set variable reverted_next_file_id 7
 
-set variable reverted_column_stats 0
+set variable reverted_column_stats 2
 
 include test/template/branch_revert_checks.test_template
 

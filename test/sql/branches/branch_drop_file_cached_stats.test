@@ -1,0 +1,76 @@
+# name: test/sql/branches/branch_drop_file_cached_stats.test
+# description: A reader keeps the bounds of its snapshot while a commit drops a data file beside a branch with the same snapshot ids
+# group: [branches]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+CREATE TABLE dl.t AS SELECT range AS i FROM range(100)
+
+statement ok
+INSERT INTO dl.t VALUES (1000)
+
+statement ok
+CALL ducklake_create_branch('dl', 'dev')
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dev (DATA_PATH '{DATA_PATH}/{BASE_TEST_NAME}_files', METADATA_CATALOG 'meta',
+    BRANCH 'dev', DATA_INLINING_ROW_LIMIT 10)
+
+# an inlined deletion takes no file id, so both snapshots of dev have the next file id of the reader below
+statement ok
+DELETE FROM dev.t WHERE i = 0
+
+statement ok
+DELETE FROM dev.t WHERE i = 1
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT count(*), max(i) FROM dl.t
+----
+101	1000
+
+statement ok
+DELETE FROM dl.t WHERE i = 1000
+
+# the commit of main has the id of the last snapshot of dev and another next file id
+query II
+SELECT count(*), count(DISTINCT next_file_id) FROM meta.ducklake_snapshot
+WHERE snapshot_id = (SELECT max(snapshot_id) FROM meta.ducklake_snapshot)
+----
+2	2
+
+query I con1
+SELECT count(*) FROM dl.t WHERE i >= 1000
+----
+1
+
+query II con1
+SELECT count(*), max(i) FROM dl.t
+----
+101	1000
+
+statement ok con1
+COMMIT
+
+query II
+SELECT count(*), max(i) FROM dl.t
+----
+100	99
+
+query II
+SELECT count(*), min(i) FROM dev.t
+----
+99	2

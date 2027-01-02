@@ -1795,6 +1795,11 @@ void DuckLakeTransaction::ReportCommitOutcome(DuckLakeCommitOutcome reported) {
 	state->ReportCommitOutcome(reported);
 }
 
+idx_t DuckLakeTransaction::CommittedNextFileId(idx_t committed_snapshot_id) {
+	BoundAtClause at_clause(Identifier("version"), Value::UBIGINT(committed_snapshot_id));
+	return metadata_manager->GetSnapshot(at_clause, SnapshotBound::UPPER_BOUND, committed_snapshot_id)->next_file_id;
+}
+
 void DuckLakeTransaction::ApplyServerSideCommit(idx_t schema_version, optional_idx committed_next_file_id) {
 	if (snapshot) {
 		// as a local commit does, the stats of the committed snapshot are invalidated, older snapshots keep theirs

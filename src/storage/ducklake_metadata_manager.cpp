@@ -4866,7 +4866,7 @@ DuckLakeMetadataManager::GetBoundsNarrowerThanInlinedRows(DuckLakeSnapshot snaps
 			checks.push_back(check);
 		}
 		unique_ptr<QueryResult> result;
-		if (!InlinedTableIsGone(inlined_table.table_name)) {
+		if (FindInlinedColumns(inlined_table.table_name, columns)) {
 			auto source = GetInlinedRowsSource(inlined_table.table_name, columns);
 			result = Query(snapshot, ReadInlinedDataAggregatesSql(source, select_list, InlinedColNames()));
 		}
@@ -4917,9 +4917,9 @@ bool DuckLakeMetadataManager::ReadsLaterCommits() {
 	return ShowsConcurrentCommits();
 }
 
-bool DuckLakeMetadataManager::InlinedTableIsGone(const Identifier &) {
-	// not asked before the read: a failed read does no harm to these catalogs
-	return false;
+bool DuckLakeMetadataManager::FindInlinedColumns(const Identifier &, vector<Identifier> &) {
+	// these catalogs find a column in any letter case and a failed read does them no harm
+	return true;
 }
 
 string DuckLakeMetadataManager::GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &) {

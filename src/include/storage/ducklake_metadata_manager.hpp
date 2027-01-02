@@ -588,8 +588,8 @@ public:
 	virtual string GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &columns);
 	//! Whether metadata reads inside a transaction can show commits of other transactions, as the metadata server tells
 	virtual bool ReadsLaterCommits();
-	//! Whether the catalog confirms that a later commit dropped an inlined table of the snapshot
-	virtual bool InlinedTableIsGone(const Identifier &inlined_table_name);
+	//! Gives columns their names in the inlined table, returns false once the catalog confirms that it was dropped
+	virtual bool FindInlinedColumns(const Identifier &inlined_table_name, vector<Identifier> &columns);
 	//! The tables that have a data file
 	set<TableIndex> GetTablesWithDataFiles();
 	static string TablesWithDataFilesQuery(const string &metadata_catalog);

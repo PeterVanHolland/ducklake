@@ -79,7 +79,7 @@ protected:
 	string GetTablesWithDataFilesQuery() override;
 	string GetInlinedRowsSource(const Identifier &inlined_table_name, const vector<Identifier> &columns) override;
 	bool ReadsLaterCommits() override;
-	bool InlinedTableIsGone(const Identifier &inlined_table_name) override;
+	bool FindInlinedColumns(const Identifier &inlined_table_name, vector<Identifier> &columns) override;
 	string SnapshotTimeSql() const override {
 		// the server's clock, as NOW() is the start of the metadata transaction
 		return "clock_timestamp()";

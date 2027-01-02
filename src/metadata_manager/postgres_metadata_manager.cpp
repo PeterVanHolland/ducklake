@@ -742,19 +742,28 @@ string PostgresMetadataManager::GetTablesWithDataFilesQuery() {
 	    TablesWithDataFilesQuery(SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName())));
 }
 
-bool PostgresMetadataManager::InlinedTableIsGone(const Identifier &inlined_table_name) {
+bool PostgresMetadataManager::FindInlinedColumns(const Identifier &inlined_table_name, vector<Identifier> &columns) {
 	// the server tells without a read of the table, which would end the metadata transaction when it fails
 	auto schema = SQLQuotedIdentifier::ToString(transaction.GetCatalog().MetadataSchemaName());
 	auto name = schema + "." + SQLQuotedIdentifier::ToString(inlined_table_name);
-	auto remote_query = "SELECT pg_catalog.to_regclass(" + SQLString::ToString(name) + ") IS NULL";
+	auto remote_query = "SELECT attname FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass(" +
+	                    SQLString::ToString(name) + ") AND attnum > 0 AND NOT attisdropped";
 	auto result = Query(PostgresQuery(remote_query));
-	bool gone = false;
-	if (!result->HasError()) {
-		for (auto &row : *result) {
-			gone = row.GetValue<bool>(0);
+	if (result->HasError()) {
+		return true;
+	}
+	// some releases created the table without quotes, the server holds its column names in lower case
+	identifier_set_t stored_names;
+	for (auto &row : *result) {
+		stored_names.insert(row.GetValue<Identifier>(0));
+	}
+	for (auto &column : columns) {
+		auto stored_name = stored_names.find(column);
+		if (stored_name != stored_names.end()) {
+			column = *stored_name;
 		}
 	}
-	return gone;
+	return !stored_names.empty();
 }
 
 string PostgresMetadataManager::GetInlinedRowsSource(const Identifier &inlined_table_name,

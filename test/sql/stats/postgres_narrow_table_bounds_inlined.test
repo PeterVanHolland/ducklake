@@ -234,3 +234,40 @@ SELECT stats(i) FROM dl.u LIMIT 1
 
 statement ok con1
 COMMIT
+
+# some releases created the inlined table without quotes around its names, the server holds "Id" in lower case
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc_old', METADATA_SCHEMA 'metadata_s1',
+META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE old.t ("Id" INTEGER, "Name" VARCHAR)
+
+statement ok
+INSERT INTO old.t VALUES (1, 'a'), (2, 'b')
+
+statement ok
+CALL postgres_execute('__ducklake_metadata_old',
+'ALTER TABLE metadata_s1.ducklake_inlined_data_1_1 RENAME COLUMN "Id" TO id')
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS old
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_rc_old', METADATA_SCHEMA 'metadata_s1',
+META_ISOLATION_LEVEL 'READ COMMITTED', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+query I
+SELECT "Name" FROM old.t WHERE "Id" > 1
+----
+b
+
+statement ok
+DELETE FROM old.t WHERE "Id" = 1
+
+query II
+FROM old.t
+----
+2	b

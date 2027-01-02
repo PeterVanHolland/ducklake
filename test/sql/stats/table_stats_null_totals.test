@@ -158,3 +158,67 @@ query II
 SELECT min(i), max(i) FROM ducklake.v
 ----
 NULL	NULL
+
+# a transaction that also flushes inlined rows leaves the count unknown, they stand in no file it can read
+statement ok
+CREATE TABLE ducklake.w(i INTEGER)
+
+statement ok
+CALL ducklake.set_option('data_inlining_row_limit', 10, table_name => 'w')
+
+statement ok
+INSERT INTO ducklake.w FROM range(5)
+
+statement ok
+INSERT INTO ducklake.w FROM range(100, 120)
+
+statement ok
+UPDATE ducklake_meta.ducklake_table_stats SET record_count = NULL
+
+statement ok
+DETACH ducklake
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS ducklake
+(DATA_PATH '{DATA_PATH}/table_stats_null_totals', METADATA_CATALOG 'ducklake_meta', DATA_INLINING_ROW_LIMIT 0)
+
+statement ok
+BEGIN
+
+query I
+DELETE FROM ducklake.w WHERE i >= 100
+----
+20
+
+query III
+CALL ducklake_flush_inlined_data('ducklake', table_name => 'w')
+----
+main	w	5
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO ducklake.w VALUES (900)
+
+query I
+SELECT count(*) FROM ducklake.w WHERE i < 10
+----
+5
+
+query I
+DELETE FROM ducklake.w WHERE i < 10
+----
+5
+
+# that delete dropped the flushed file and counted the rows that are left
+query I
+FROM ducklake.w
+----
+900
+
+query I
+SELECT record_count FROM ducklake_meta.ducklake_table_stats
+WHERE table_id = (SELECT table_id FROM ducklake_meta.ducklake_table WHERE table_name = 'w')
+----
+1

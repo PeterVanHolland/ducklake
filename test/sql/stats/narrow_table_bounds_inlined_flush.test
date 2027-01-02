@@ -1,0 +1,143 @@
+# name: test/sql/stats/narrow_table_bounds_inlined_flush.test
+# description: Inlined rows that another connection flushes are compared with the table bounds in their file
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_flush', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, dt DATE)
+
+statement ok
+INSERT INTO dl.t VALUES (1, '2020-01-01')
+
+statement ok
+INSERT INTO dl.t VALUES (2, '3000-01-01')
+
+statement ok
+INSERT INTO dl.t VALUES (3, '25000-01-01')
+
+statement ok
+CREATE TABLE dl.u (i INTEGER)
+
+statement ok
+INSERT INTO dl.u VALUES (1)
+
+# a table with two files to merge and the same inlined rows
+statement ok
+CREATE TABLE dl.m (id INTEGER, dt DATE)
+
+statement ok
+INSERT INTO dl.m SELECT i, DATE '2020-01-01' FROM range(100, 120) r(i)
+
+statement ok
+INSERT INTO dl.m SELECT i, DATE '2020-01-01' FROM range(120, 140) r(i)
+
+statement ok
+INSERT INTO dl.m VALUES (1, '2020-01-01'), (2, '3000-01-01'), (3, '25000-01-01')
+
+# a table whose inlined table another connection will drop
+statement ok
+CREATE TABLE dl.dp (i INTEGER)
+
+statement ok
+INSERT INTO dl.dp VALUES (1), (2)
+
+# the upper bound that a release before 1.0 left for dt
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET max_value = '3000-01-01'
+WHERE table_id IN (1, 3) AND column_id = 2
+
+statement ok
+DETACH dl
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_flush', DATA_INLINING_ROW_LIMIT 10)
+
+# a transaction reads another table first: its snapshot has no data file of t
+statement ok con1
+BEGIN
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 't')
+
+# the rows of its snapshot are in a file now
+query II con1
+SELECT (SELECT list(id) FROM dl.t WHERE dt > DATE '3000-01-01'), (SELECT max(dt) FROM dl.t)
+----
+[3]	25000-01-01
+
+statement ok con1
+COMMIT
+
+# the rows that a transaction flushed stay in their inlined table until its commit: the merge it plans next
+# compares them, and its rollback leaves a comparison that holds
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+statement ok
+BEGIN
+
+statement ok
+CALL ducklake_flush_inlined_data('dl', table_name => 'm')
+
+statement ok
+EXPLAIN CALL ducklake_merge_adjacent_files('dl', 'm')
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%COALESCE(MAX(%'
+----
+1
+
+statement ok
+ROLLBACK
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT list(id) FROM dl.m WHERE dt > DATE '3000-01-01'
+----
+[3]
+
+# a later commit drops the inlined table that the snapshot of a transaction names. A catalog that no longer reads
+# a dropped table does not use the bounds then, and the transaction goes on
+statement ok con1
+BEGIN
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con2
+ALTER TABLE dl.dp ADD COLUMN j INTEGER
+
+statement ok con2
+CALL ducklake_flush_inlined_data('dl', table_name => 'dp')
+
+statement ok con1
+EXPLAIN SELECT i FROM dl.dp WHERE i > 2
+
+query I con1
+SELECT stats(i) FROM dl.u LIMIT 1
+----
+<REGEX>:.*'max': 1, 'min': 1.*
+
+statement ok con1
+ROLLBACK

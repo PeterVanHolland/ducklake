@@ -1,0 +1,160 @@
+# name: test/sql/stats/narrow_table_bounds_inlined_null_mark.test
+# description: Table statistics that rule out NULL are not used for a column with a NULL in an inlined row
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_null_mark', DATA_INLINING_ROW_LIMIT 10, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, i INTEGER)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 5), (2, NULL)
+
+# the rows from before a column was added without a default are NULL in it
+statement ok
+CREATE TABLE dl.added (id INTEGER)
+
+statement ok
+INSERT INTO dl.added VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.added ADD COLUMN i INTEGER
+
+statement ok
+INSERT INTO dl.added VALUES (3, 7)
+
+statement ok
+CREATE TABLE dl.healthy (i INTEGER)
+
+statement ok
+INSERT INTO dl.healthy VALUES (1), (9)
+
+statement ok
+CREATE TABLE dl.no_bounds (id INTEGER, s VARCHAR, j JSON, b BLOB)
+
+statement ok
+INSERT INTO dl.no_bounds VALUES (1, 'a', '1', 'a'), (2, NULL, NULL, NULL)
+
+# the rows have another type than the column
+statement ok
+CREATE TABLE dl.widened (f FLOAT)
+
+statement ok
+INSERT INTO dl.widened VALUES (1), (2)
+
+statement ok
+ALTER TABLE dl.widened ALTER f TYPE DOUBLE
+
+# every row is inlined
+query I
+SELECT count(*) FROM __ducklake_metadata_dl.ducklake_data_file
+----
+0
+
+# right bounds, but no NULL
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET contains_null = false WHERE table_id IN (1, 2)
+
+# no NULL beside unknown bounds
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats
+SET contains_null = false, contains_nan = NULL, min_value = NULL, max_value = NULL WHERE table_id IN (4, 5)
+
+statement ok
+DETACH dl
+
+foreach version 1.0 1.1
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_inlined_null_mark', DATA_INLINING_ROW_LIMIT 10,
+DUCKLAKE_VERSION '{version}', AUTOMATIC_MIGRATION TRUE)
+
+query I
+SELECT list(id) FROM dl.t WHERE i IS NULL
+----
+[2]
+
+query I
+SELECT count(i) FROM dl.t
+----
+1
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE i IS NOT NULL
+
+query I
+SELECT list(id) FROM (FROM dl.t LIMIT 100)
+----
+[2]
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE dl.t ALTER i SET NOT NULL
+----
+the column has NULL values
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM dl.added WHERE i IS NULL), (SELECT count(i) FROM dl.added)
+----
+[1, 2]	1
+
+query I
+SELECT stats(i) FROM dl.healthy LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 9, 'min': 1}
+
+foreach column s j b
+
+query I
+SELECT list(id) FROM dl.no_bounds WHERE {column} IS NULL
+----
+[2]
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.no_bounds WHERE {column} IS NOT NULL
+
+query I
+SELECT list(id) FROM (FROM dl.no_bounds LIMIT 100)
+----
+[2]
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE dl.no_bounds ALTER {column} SET NOT NULL
+----
+the column has NULL values
+
+endloop
+
+query I
+SELECT stats(f) FROM dl.widened LIMIT 1
+----
+{'has_no_null': true, 'has_null': false}
+
+statement ok
+DETACH dl
+
+endloop

@@ -1,0 +1,196 @@
+# name: test/sql/stats/narrow_table_bounds_null_mark.test
+# description: Table statistics that rule out NULL are not used for a column with a NULL in a live file
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+require json
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_null_mark', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.0')
+
+statement ok
+CREATE TABLE dl.t (id INTEGER, d DOUBLE)
+
+statement ok
+INSERT INTO dl.t VALUES (1, 1.0), (2, NULL)
+
+statement ok
+INSERT INTO dl.t VALUES (4, 9.0)
+
+# the file with the NULL ends with its row, the statistics are computed again from the other file
+statement ok
+CREATE TABLE dl.ended (i INTEGER)
+
+statement ok
+INSERT INTO dl.ended VALUES (NULL)
+
+statement ok
+INSERT INTO dl.ended VALUES (1), (2)
+
+statement ok
+DELETE FROM dl.ended WHERE i IS NULL
+
+statement ok
+CREATE TABLE dl.no_bounds (id INTEGER, s VARCHAR, j JSON, g GEOMETRY, b BLOB)
+
+statement ok
+INSERT INTO dl.no_bounds VALUES (1, 'a', '1', 'POINT(1 1)', 'a'), (2, NULL, NULL, NULL, NULL)
+
+statement ok
+DETACH dl
+
+# the catalog at 1.0, then at the default version
+foreach migration FALSE TRUE
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl
+(DATA_PATH '{DATA_PATH}/narrow_table_bounds_null_mark', DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION {migration})
+
+# right bounds, but no NULL, as DuckDB 1.4.4 left them for a lake that it converted from Iceberg
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats SET contains_null = false WHERE table_id = 1
+
+# no NULL beside unknown bounds
+statement ok
+UPDATE __ducklake_metadata_dl.ducklake_table_column_stats
+SET contains_null = false, min_value = NULL, max_value = NULL WHERE table_id = 3
+
+query I
+SELECT list(id) FROM dl.t WHERE d IS NULL
+----
+[2]
+
+query I
+SELECT count(d) FROM dl.t
+----
+2
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.t WHERE d IS NOT NULL
+
+query I
+SELECT list(id) FROM (FROM dl.t LIMIT 100)
+----
+[2]
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE dl.t ALTER d SET NOT NULL
+----
+the column has NULL values
+
+# the NULL of a file that ended does not count
+query I
+SELECT stats(i) FROM dl.ended LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 2, 'min': 1}
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE dl.ended ALTER i SET NOT NULL
+
+statement ok
+ROLLBACK
+
+foreach column s j g b
+
+query I
+SELECT list(id) FROM dl.no_bounds WHERE {column} IS NULL
+----
+[2]
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM dl.no_bounds WHERE {column} IS NOT NULL
+
+query I
+SELECT list(id) FROM (FROM dl.no_bounds LIMIT 100)
+----
+[2]
+
+statement ok
+ROLLBACK
+
+statement error
+ALTER TABLE dl.no_bounds ALTER {column} SET NOT NULL
+----
+the column has NULL values
+
+endloop
+
+statement ok
+DETACH dl
+
+endloop
+
+# from 1.1 on a comparison holds for the first NULL of a column, but not once its statistics begin to rule out NULL
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_later.db' AS later
+(DATA_PATH '{TEST_DIR}/narrow_table_bounds_null_mark_later', DATA_INLINING_ROW_LIMIT 0, DUCKLAKE_VERSION '1.1')
+
+statement ok
+CREATE TABLE later.t (i INTEGER)
+
+statement ok
+INSERT INTO later.t VALUES (1), (9)
+
+statement ok
+CALL enable_logging('DuckLakeMetadata')
+
+query I
+SELECT stats(i) FROM later.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 9, 'min': 1}
+
+statement ok
+INSERT INTO later.t VALUES (NULL)
+
+query I
+SELECT count(*) FROM later.t WHERE i IS NULL
+----
+1
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('DuckLakeMetadata') WHERE query LIKE '%AS bounds(table_id, column_id,%'
+----
+1
+
+statement ok
+DETACH later
+
+statement ok
+ATTACH 'ducklake:{TEST_DIR}/{BASE_TEST_NAME}_later.db' AS later
+(DATA_PATH '{TEST_DIR}/narrow_table_bounds_null_mark_later', DATA_INLINING_ROW_LIMIT 0)
+
+query I
+SELECT stats(i) FROM later.t LIMIT 1
+----
+{'has_no_null': true, 'has_null': true, 'max': 9, 'min': 1}
+
+statement ok
+INSERT INTO later.t VALUES (5)
+
+statement ok
+UPDATE __ducklake_metadata_later.ducklake_table_column_stats SET contains_null = false
+
+query I
+SELECT count(*) FROM later.t WHERE i IS NULL
+----
+1

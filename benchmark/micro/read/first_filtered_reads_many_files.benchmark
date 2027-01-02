@@ -1,0 +1,27 @@
+# name: benchmark/micro/read/first_filtered_reads_many_files.benchmark
+# description: Read a table of 1000 small files right after the attach, when its bounds are compared
+# group: [read]
+
+name First Filtered Reads Many Files
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument work first_filtered_reads_work
+
+include benchmark/micro/fixtures/compaction.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The first use of a table after an attach compares its bounds with its files, then the filter reads all of them
+run
+SELECT count(*) AS row_count, min(id) AS first_id, max(id) AS last_id FROM lake.frag
+WHERE id % 2 = 0;
+
+result_query III
+SELECT row_count, first_id, last_id FROM __answer
+----
+1024000	0	2047998

@@ -234,7 +234,7 @@ vector<PartitionStatistics> DuckLakeGetPartitionStats(ClientContext &context, Ge
 		return result;
 	}
 
-	auto table_stats = table.GetTableStats(*transaction);
+	auto table_stats = table.GetStoredTableStats(*transaction);
 	auto filter_info = file_list.GetFilterInfo();
 	if (filter_info && table_stats && FiltersRejectBound(*filter_info, *table_stats)) {
 		// the optimizer only uses the row count when every row passes the filters

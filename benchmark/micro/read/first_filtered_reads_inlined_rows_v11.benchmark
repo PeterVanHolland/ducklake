@@ -1,0 +1,62 @@
+# name: benchmark/micro/read/first_filtered_reads_inlined_rows_v11.benchmark
+# description: Read a v1.1 table of 2000 small files and 2000 inlined rows right after the attach
+# group: [read]
+
+name First Filtered Reads Inlined Rows v1.1
+group micro
+subgroup read
+
+require ducklake
+
+require parquet
+
+argument lake first_reads_inlined_v11
+
+argument work first_reads_inlined_v11_work
+
+cache_file ${lake}_ready.marker
+
+# Row group size 2048 and a 16KB target give one file per 2048 rows, the rows of the small inserts stay inlined
+load
+@create ${lake}_pristine
+@attach ${lake}_pristine AS lake (DATA_PATH '${BENCHMARK_DIR}/${lake}_files', DUCKLAKE_VERSION '1.1', DATA_INLINING_ROW_LIMIT 100)
+CREATE TABLE lake.frag (id BIGINT, k INTEGER, s VARCHAR, d DATE);
+CALL lake.set_option('parquet_row_group_size', 2048, table_name => 'frag');
+SET ducklake_target_file_size = '16KB';
+INSERT INTO lake.frag
+SELECT i, hash(i) % 1000, 'value_' || i, DATE '2020-01-01' + CAST(i % 1000 AS INTEGER) FROM range(4096000) t(i);
+RESET ducklake_target_file_size;
+@for k in range(20)
+INSERT INTO lake.frag
+SELECT 4096000 + @{k} * 100 + i, i, 'value_' || i, DATE '2024-01-01' + CAST(i AS INTEGER) FROM range(100) t(i);
+@end
+SELECT CASE WHEN (SELECT count(*) FROM ducklake_list_files('lake', 'frag')) NOT BETWEEN 1900 AND 2100
+OR (SELECT sum(record_count) FROM __ducklake_metadata_lake.ducklake_data_file) <> 4096000
+THEN error('frag must consist of ~2000 small files and 2000 inlined rows') END;
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+DETACH lake;
+COPY (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+TO '${BENCHMARK_DIR}/${lake}_filecount.csv' (FORMAT CSV, HEADER false);
+@seal ${lake}_pristine
+COPY (SELECT 1) TO '${BENCHMARK_DIR}/${lake}_ready.marker' (FORMAT CSV);
+DETACH DATABASE IF EXISTS lake;
+@copy ${lake}_pristine TO ${work}
+@attach ${work} AS lake
+CALL ducklake_delete_orphaned_files('lake', cleanup_all => true);
+SELECT CASE WHEN (SELECT count(*) FROM glob('${BENCHMARK_DIR}/${lake}_files/**'))
+<> (SELECT column0 FROM read_csv('${BENCHMARK_DIR}/${lake}_filecount.csv', header = false))
+THEN error('the fixture files were not restored') END;
+
+include benchmark/micro/fixtures/restore_reload.benchmark.in
+
+include benchmark/micro/fixtures/restore_cleanup.benchmark.in
+
+# The first use of a table after an attach compares its bounds with its files and its inlined rows
+run
+SELECT count(*) AS row_count, min(id) AS first_id, max(id) AS last_id FROM lake.frag
+WHERE id % 2 = 0;
+
+result_query III
+SELECT row_count, first_id, last_id FROM __answer
+----
+2049000	0	4097998

@@ -1,0 +1,38 @@
+# name: test/sql/stats/narrow_table_bounds_collation.test
+# description: Table bounds of strings are compared with the bounds of the files by their bytes
+# group: [stats]
+
+require ducklake
+
+require parquet
+
+test-env DUCKLAKE_CONNECTION {TEST_DIR}/{BASE_TEST_NAME}.db
+
+test-env DATA_PATH {TEST_DIR}
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/narrow_table_bounds_collation')
+
+statement ok
+CREATE TABLE dl.t (s VARCHAR) WITH (data_inlining_row_limit = 0)
+
+statement ok
+INSERT INTO dl.t VALUES ('Z')
+
+statement ok
+INSERT INTO dl.t VALUES ('a')
+
+statement ok
+DETACH dl
+
+# without its case a sorts before Z
+statement ok
+SET GLOBAL default_collation = 'nocase'
+
+statement ok
+ATTACH 'ducklake:{DUCKLAKE_CONNECTION}' AS dl (DATA_PATH '{DATA_PATH}/narrow_table_bounds_collation')
+
+query I
+SELECT stats(s) FROM dl.t LIMIT 1
+----
+<REGEX>:.*'max': a, 'min': Z.*
